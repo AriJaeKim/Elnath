@@ -24,3 +24,23 @@ Single-process discovery imports Pillow through `test_textures.py`. The existing
 - Layer lint with `--strict` requires at least two distinct layers and every unordered pair. Use `--expected-pairs N` to detect missing directory members.
 - Tests used stand-ins for gltfpack and Sculta. Khronos glTF-Validator was unavailable. No Cargo build or runtime playtest ran.
 - The four documentation indexes remain unchanged. Their refresh is deferred to rollup.
+
+## Review Fix Verification
+
+Implementation commit `dfbdfcd56411071b8c17977134d06857282a6a96` addresses all five review findings. Python 3.12.14 with Pillow 13.0.0 ran each module in a separate process using `python -I -B -m unittest discover -s tools -p <filename>`. The focused counts are included in the full sweep.
+
+| Check | Result |
+| --- | --- |
+| `test_optimize_meshes.py` | 26/26 passed |
+| `test_validate_props.py` | 34/34 passed |
+| `test_lint_layers.py` | 18/18 passed |
+| All 25 `tools/test_*.py` modules, isolated | 424/424 passed, 0 failures, 0 errors, 0 skipped |
+| `python -I -B tools/validate_props.py assets/avatars/traveler-layered.vrm assets/avatars/traveler.vrm assets/avatars/yura.vrm` | 3/3 accepted, 0 errors, 2 default-permission warnings on the Traveler files. Yura passed with 9/9 masks. |
+| `python -I -B tools/audit_privacy.py` | 0 findings across 526 tracked files |
+| `git diff --check` and `python -I -B tools/generate_architecture_map.py --check` | Passed |
+
+The optimizer now compares local transforms, hierarchy, scenes, textures, samplers, image SHA-256 digests, mesh extras and animation channels with decoded sampler data. Overlapping `BLEND` faces must retain draw order. Opaque face reordering and cyclic rotations still pass.
+
+The validator checks effective sparse and implicit-zero data, limits expanded accessor storage to 256 MiB per file and preserves warning-only handling of external and data-URI buffers in glTF. It requires set zero on each skin-bound primitive and checks nested VRM structures and references. Invalid weight formats no longer trigger a spurious pairing error.
+
+The optimizer tests used a gltfpack stand-in. Khronos glTF-Validator was unavailable. No Cargo build or runtime playtest ran.
