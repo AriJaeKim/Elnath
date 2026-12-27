@@ -556,9 +556,10 @@ pub(super) fn midnight(
     changed
 }
 
-pub fn view(plots: &Plots) -> PlotsView {
-    PlotsView {
-        plots: plots.plots.iter().map(|(&k, &v)| (k, v)).collect(),
-        owners: plots.owners.iter().map(|(&k, &v)| (k, v)).collect(),
-    }
+pub(super) fn view_into(plots: &Plots, out: &mut PlotsView) {
+    out.plots.clear();
+    out.plots.extend(plots.plots.iter().map(|(&k, &v)| (k, v)));
+    out.owners.clear();
+    out.owners
+        .extend(plots.owners.iter().map(|(&k, &v)| (k, v)));
 }

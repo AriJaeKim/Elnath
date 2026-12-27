@@ -139,9 +139,7 @@ pub(super) fn apply_accept(_duels: &mut Duels, _actor: usize, _challenger: usize
 
 pub(super) fn apply_toggle_pvp(_crafter: &mut Crafter, _enabled: bool) {}
 
-pub fn view(duels: &Duels) -> DuelsView {
-    DuelsView {
-        offers: duels.offers.clone(),
-        active: duels.active.clone(),
-    }
+pub(super) fn view_into(duels: &Duels, out: &mut DuelsView) {
+    out.offers.clone_from(&duels.offers);
+    out.active.clone_from(&duels.active);
 }
