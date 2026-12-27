@@ -18,7 +18,8 @@ use std::{
 
 /// Repairs waiting for the store, and separately outcomes waiting for the tick.
 const DEFAULT_QUEUE: NonZeroUsize = NonZeroUsize::new(64).unwrap();
-const DEFAULT_MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(5).unwrap();
+pub(super) const MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(5).unwrap();
+const MAX_BACKOFF: Duration = Duration::from_secs(1);
 /// Multiplied by the number of failed attempts.
 const DEFAULT_RETRY_PAUSE: Duration = Duration::from_millis(100);
 /// One year. Caps the shutdown timeout so that its deadline cannot overflow.
@@ -30,9 +31,9 @@ pub struct CommitWorkerConfig {
     /// stops draining, the completion queue fills, then the request queue, and
     /// then `try_submit` returns `Full`. No outcome is dropped.
     pub queue: NonZeroUsize,
-    /// Calls to `commit` for one request, including the first.
+    /// Attempts for one request, including the first. Capped at five.
     pub max_attempts: NonZeroU32,
-    /// Multiplied by the number of failed attempts.
+    /// Multiplied by the number of failed attempts, up to one second total.
     pub retry_pause: Duration,
 }
 
@@ -40,7 +41,7 @@ impl Default for CommitWorkerConfig {
     fn default() -> Self {
         Self {
             queue: DEFAULT_QUEUE,
-            max_attempts: DEFAULT_MAX_ATTEMPTS,
+            max_attempts: MAX_ATTEMPTS,
             retry_pause: DEFAULT_RETRY_PAUSE,
         }
     }
@@ -63,7 +64,7 @@ impl CommitRequest {
 #[derive(Debug)]
 pub struct CommitOutcome {
     pub request: CommitRequest,
-    /// Calls to `commit`, or 0 if the worker never reported back.
+    /// Calls to `commit_attempt`, or 0 if the worker never reported back.
     pub attempts: u32,
     /// `OutcomeUnknown` if any attempt may have committed and none settled it.
     /// Submit the identical request again to learn the result.
@@ -344,7 +345,7 @@ fn run(
         if cancelled.load(Ordering::Acquire) {
             return;
         }
-        let outcome = commit(&store, request, config, cancelled);
+        let outcome = commit(&store, request, config, |length| pause(length, cancelled));
         if completions.send(outcome).is_err() {
             return;
         }
@@ -372,23 +373,27 @@ fn commit(
     store: &impl TransactionalStore,
     request: CommitRequest,
     config: CommitWorkerConfig,
-    cancelled: &AtomicBool,
+    mut wait: impl FnMut(Duration) -> bool,
 ) -> CommitOutcome {
+    let limit = config.max_attempts.min(MAX_ATTEMPTS).get();
+    let mut remaining = MAX_BACKOFF;
     let mut attempts = 0;
     let mut maybe_committed = false;
     let result = loop {
         attempts += 1;
-        let error = match store.commit(request.delivery) {
+        let failure = match store.commit_attempt(request.delivery) {
             Ok(receipt) => break Ok(receipt),
-            Err(error) => error,
+            Err(failure) => failure,
         };
+        let error = failure.error;
         maybe_committed |= matches!(error, StoreError::OutcomeUnknown);
         let transient = matches!(error, StoreError::OutcomeUnknown | StoreError::Unavailable);
-        if transient
-            && attempts < config.max_attempts.get()
-            && pause(config.retry_pause.saturating_mul(attempts), cancelled)
-        {
-            continue;
+        if (failure.retry || transient) && attempts < limit {
+            let delay = config.retry_pause.saturating_mul(attempts).min(remaining);
+            remaining -= delay;
+            if wait(delay) {
+                continue;
+            }
         }
         // `Unavailable` and most other errors only describe the last attempt.
         // Reporting them would wrongly say that nothing was committed.
@@ -585,6 +590,56 @@ mod tests {
         let outcome = report.outcomes.remove(0);
         assert_eq!(calls.load(Ordering::Relaxed), outcome.attempts);
         (outcome.attempts, outcome)
+    }
+
+    #[test]
+    fn a_request_has_one_attempt_and_backoff_budget_even_for_store_conflicts() {
+        use super::super::tx_store::AttemptError;
+        use std::cell::Cell;
+
+        struct Conflicts(Cell<u32>);
+        impl TransactionalStore for Conflicts {
+            fn commit(&self, _: Delivery) -> Result<Receipt, StoreError> {
+                panic!("a queued commit must not start the standalone retry loop")
+            }
+            fn commit_attempt(&self, delivery: Delivery) -> Result<Receipt, AttemptError> {
+                assert_eq!(delivery, request(7).delivery);
+                self.0.set(self.0.get() + 1);
+                Err(AttemptError {
+                    retry: true,
+                    error: StoreError::Rejected("23505".into()),
+                })
+            }
+            fn reverse(&self, _: u64) -> Result<u64, StoreError> {
+                unreachable!()
+            }
+            fn snapshot(&self) -> Result<Snapshot, StoreError> {
+                unreachable!()
+            }
+        }
+
+        for config in [
+            CommitWorkerConfig::default(),
+            CommitWorkerConfig {
+                max_attempts: NonZeroU32::MAX,
+                retry_pause: Duration::MAX,
+                ..CommitWorkerConfig::default()
+            },
+        ] {
+            let store = Conflicts(Cell::new(0));
+            let mut pauses = Vec::new();
+            let outcome = commit(&store, request(7), config, |delay| {
+                pauses.push(delay);
+                true
+            });
+            assert_eq!((store.0.get(), outcome.attempts), (5, 5));
+            assert!(matches!(outcome.result, Err(StoreError::Rejected(code)) if code == "23505"));
+            assert_eq!(pauses.len(), 4);
+            assert_eq!(pauses.iter().sum::<Duration>(), Duration::from_secs(1));
+            if config.retry_pause == DEFAULT_RETRY_PAUSE {
+                assert_eq!(pauses, [100, 200, 300, 400].map(Duration::from_millis));
+            }
+        }
     }
 
     #[test]

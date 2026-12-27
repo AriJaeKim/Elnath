@@ -1209,6 +1209,48 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_atomic_atlas_write_keeps_the_old_bytes_but_fences_their_restore() {
+        assert_eq!(crate::PROTOCOL_ID, 0x454C_4E41_5448_000D);
+        assert_eq!(elnath_sim::ATLAS_SCHEMA, 1);
+        let (dir, save) = scratch("interrupted-atlas");
+        let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();
+        let old = atlas.save().unwrap();
+        let (mut file, _) = open_at(&save, None, SEED, 2).unwrap();
+        let write = |bytes: &[u8]| replace(&save, save_temp_name, |out| out.write_all(bytes));
+        file.commit(&old, numbers(1), || write(&old)).unwrap();
+        atlas.step(&[elnath_sim::RegionIntent::Gather; 2]).unwrap();
+        let changed = atlas.save().unwrap();
+        let failed = file.commit(&changed, numbers(2), || {
+            replace(&save, save_temp_name, |out| {
+                out.write_all(&changed[..changed.len() / 2])?;
+                Err(io::Error::other("interrupted before rename"))
+            })
+        });
+        assert!(matches!(failed, Err(ReplaceError::BeforeCommit(_))));
+        assert_eq!(fs::read(&save).unwrap(), old);
+        assert!(GenerationMark::read(&save).unwrap().is_pending());
+        assert_eq!(
+            open_at(&save, Some(&old), SEED, 2).unwrap_err(),
+            SeatFileError::PendingMismatch
+        );
+        assert!(crate::load_zone(&save, SEED, 2).is_err());
+
+        // Simulate the matching rename landing just before a restart.
+        write(&changed).unwrap();
+        let (restored, zone) = crate::load_zone(&save, SEED, 2).unwrap();
+        assert_eq!(restored.save().unwrap(), changed);
+        assert_eq!(zone.numbers, numbers(2));
+        assert_eq!(zone.revision().generation, 2);
+        assert!(!GenerationMark::read(&save).unwrap().is_pending());
+        write(&old).unwrap();
+        assert!(matches!(
+            open_at(&save, Some(&old), SEED, 2),
+            Err(SeatFileError::RolledBack { held: 1, newest: 2 })
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn pending_commits_fence_both_replacement_orders_across_restarts() {
         let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();
         let old = atlas.save().unwrap();
