@@ -1,5 +1,45 @@
 # Desktop rendering, camera and controller checks · 2026-12-27 JST
 
+## Blind review fixes · 2026-12-27 JST
+
+Fix commit 1 `4983b1b25c24b02aa7fbde1e08a0b84bcbd98469` follows the reviewed
+head `0ea450f324b0f72baa75a1b31364e01ac8a38a82`. Both fix commits share the `crates` tree
+`459eb4f46365fe5b5be5c72a8539eedb7c2c2f79`. Fix commit 2 changes only evidence.
+The earlier full-suite and workspace results below belong to the original integration.
+
+All four new regressions failed against the reviewed code before the fixes
+(`cargo test -p elnath_client --bin elnath_client -- delayed_garment_preserves photo_page`,
+0 passed, 4 failed, 1,023 filtered out).
+
+- `switch` in `MeshLodPlugin` keeps the distance decision separate from the mesh on
+  screen. The tests establish Far at 40 m or Medium at 20 m, then hold at
+  33 m or 15 m while a garment arrives. Body, hull and garment show Near
+  together for publication, then return to Far or Medium together.
+- `follow` → `Director::photograph` → `PhotoCameraRig::place` uses the rig yaw
+  and pitch when the sightline is vertical. PageUp raises the eye and tilts
+  the camera down. PageDown reverses both. Each test checks heading throughout
+  two wall and recovery cycles and compares the orientation at the wall
+  with the one at full reach.
+
+| Local check on fix commit 1 | Result |
+|---|---|
+| `cargo fmt --all -- --check` | Clean |
+| `cargo clippy -p elnath_client --all-targets -- -D warnings` | Clean |
+| `cargo test -p elnath_client -- mesh_lod framing` | 59 passed, 0 failed, 2 Vulkan crowd tests ignored, 966 unit and 18 integration tests filtered |
+| `python -I -B tools/generate_architecture_map.py --check` | Current |
+| `python -I -B tools/audit_privacy.py` | 0 findings |
+| `git diff --check` and `git diff --check HEAD^ HEAD` | Both clean |
+
+Local log SHA-256 digests
+
+| Run | SHA-256 |
+|---|---|
+| Four regressions before fixes | `a02c93e291ee271267058aed16f3da16e58676c73420c690fbc5da4c0155753f` |
+| Client Clippy | `634d7fc49bfa69dd05d9ec36f32b052acd9f94a2f8255b916bb84718ad148227` |
+| Focused client tests | `be790296c87f24f21229fd10c5f642072a8f31eda35765e02c6416afc20f84c5` |
+
+## Original integration
+
 Commit 1 `9c7f938c4b8b78bb9af5be8cd42bbf84f9f30718` on `origin/main` at `381e1538fe937ecc36a7c8afc6c1146b7e7f8814`.
 The integrated `crates` tree is `2256377787e38acf4e622ee7e808096a32a7c675`.
 Commit 2 adds only this report. Windows, Ryzen 7 7800X3D, CPU only.
@@ -34,7 +74,7 @@ the exact Far garment handle and a group size of three. Blocking workers
 make the arrival sequence deterministic. Separate queue tests cover async
 publication.
 
-## Local commands on Commit 1
+## Local commands on the original integration commit
 
 | Command | Passed | Failed | Skipped or filtered |
 |---|---|---|---|
@@ -91,14 +131,14 @@ tests exercised the corresponding paths.
 
 The changes reuse Bevy ECS, the existing mesh tiers, Silk materials, roof
 predicates and controller release path. No dependency, journal, replay
-format or simulation authority changed. Hosted Rust Clippy and tests cover
-headless crates only. Desktop checks ran locally.
+format or simulation authority changed. Path gating skipped hosted headless
+Clippy and tests on the reviewed head. Desktop checks ran locally.
 
 No hidden GPU captures, GPU timings, physical controller session or human
 playtest ran. The 1080p p95 budget, visual quality and transfer times remain
-unverified. Independent review of the combined head is pending.
+unverified. The fixes await independent review on the new head.
 
-## Local log SHA-256
+## Original integration log SHA-256
 
 | Run | SHA-256 |
 |---|---|

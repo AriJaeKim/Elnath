@@ -19,4 +19,4 @@ CPU verification on 2026-12-27 JST for code commit `b6cd450970229f3db28542b8582e
 - At both 20 m and 40 m, late hulls matched the displayed tier immediately. A new garment and trim held the entire group at Near across two upload frames. All parts switched together on the following frame.
 - The thread-local allocation counter recorded zero allocations in warmed `switch` and `work` calls at 5 m, 20 m, 40 m and 5 m, and during queue fill and 32 rotations at capacity.
 
-These CPU tests count mesh buffer bytes at publication. GPU transfer time and visual quality remain unverified. The two ignored Vulkan crowd tests for Aster and Yura await the RTX 2080 Ti pass. Rollup #149 will refresh the architecture map, feature catalog, systems list and backlog.
+These CPU tests count mesh buffer bytes at publication. GPU transfer time and visual quality remain unverified. The two ignored Vulkan crowd tests for Aster and Yura await the RTX 2080 Ti pass. Rollup #151 will refresh the architecture map, feature catalog, systems list and backlog.

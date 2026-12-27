@@ -25,4 +25,4 @@ All **100,000** point queries matched the linear scan. On the same samples, the 
 | `git diff --check` against the pinned base | 0 errors |
 | `python -I -B tools/audit_privacy.py` | 0 findings |
 
-The read-only architecture map check reported drift. PR #149 owns the index updates. An additional `tools/lint_hotpaths.py --strict` scan flagged two existing `unwrap()` calls in clock selection and fleck mesh creation. Neither call changed.
+The read-only architecture map check reported drift. PR #151 owns the index updates. An additional `tools/lint_hotpaths.py --strict` scan flagged two existing `unwrap()` calls in clock selection and fleck mesh creation. Neither call changed.
