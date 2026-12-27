@@ -49,22 +49,157 @@ pub(crate) fn coverage_scale(reference: f32, alpha: impl ExactSizeIterator<Item 
 // once per sheet so oblique roads and distant roofs stay stable.
 pub(crate) fn sheet(bytes: &[u8], srgb: bool) -> Image {
     let mut level = image::load_from_memory(bytes).unwrap().into_rgba8();
-    let mut image = Image::from_dynamic(level.clone().into(), srgb, default());
+    let mut image = tiling(level.clone(), srgb);
+    while level.width() > 1 {
+        let side = level.width() / 2;
+        level = image::imageops::resize(&level, side, side, image::imageops::FilterType::Triangle);
+        push_mip(&mut image, level.as_raw().iter().copied());
+    }
+    image
+}
+
+fn tiling(base: image::RgbaImage, srgb: bool) -> Image {
+    let mut image = Image::from_dynamic(base.into(), srgb, default());
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         anisotropy_clamp: 4,
         ..ImageSamplerDescriptor::linear()
     });
-    while level.width() > 1 {
-        let side = level.width() / 2;
-        level = image::imageops::resize(&level, side, side, image::imageops::FilterType::Triangle);
-        image
-            .data
-            .as_mut()
-            .unwrap()
-            .extend_from_slice(level.as_raw());
-        image.texture_descriptor.mip_level_count += 1;
+    image
+}
+
+fn push_mip(image: &mut Image, texels: impl Iterator<Item = u8>) {
+    image.data.as_mut().unwrap().extend(texels);
+    image.texture_descriptor.mip_level_count += 1;
+}
+
+/// Halves a square, power-of-two masonry level with a wrapping tent filter, so
+/// a tiling sheet still tiles. Weights are 1, 3, 3, 1 on each axis, as in the
+/// interior of [`sheet`]. Albedo, normals and roughness all use this footprint.
+fn halve<const N: usize>(level: &[[f32; N]], side: usize) -> Vec<[f32; N]> {
+    // One axis at a time. Each pass halves the rows and transposes the level.
+    let pass = |level: &[[f32; N]], width: usize, height: usize| -> Vec<[f32; N]> {
+        (0..width / 2 * height)
+            .map(|i| {
+                let (x, row) = (i / height * 2, i % height * width);
+                let taps = [x + width - 1, x, x + 1, x + 2].map(|x| level[row + x % width]);
+                std::array::from_fn(|lane| {
+                    let [a, b, c, d] = taps.map(|texel| texel[lane]);
+                    (a + 3. * (b + c) + d) * 0.125
+                })
+            })
+            .collect()
+    };
+    pass(&pass(level, side, side), side, side / 2)
+}
+
+fn unorm(value: f32) -> u8 {
+    (value * 255.).round() as u8
+}
+
+/// Masonry albedo with mips averaged as light, so distant stone keeps the mean
+/// brightness of its sheet. Averaging the sRGB bytes darkens it.
+pub(crate) fn masonry_albedo(bytes: &[u8]) -> Image {
+    let base = image::load_from_memory(bytes).unwrap().into_rgba8();
+    let mut side = base.width() as usize;
+    let light: [f32; 256] = std::array::from_fn(|v| Srgba::gamma_function(v as f32 / 255.));
+    let mut level: Vec<[f32; 4]> = base
+        .pixels()
+        .map(|p| {
+            let [r, g, b, a] = p.0;
+            let [r, g, b] = [r, g, b].map(|v| light[v as usize]);
+            [r, g, b, a as f32 / 255.]
+        })
+        .collect();
+    let mut image = tiling(base, true);
+    while side > 1 {
+        level = halve(&level, side);
+        side /= 2;
+        push_mip(
+            &mut image,
+            level.iter().flat_map(|&[r, g, b, a]| {
+                let [r, g, b] = [r, g, b].map(|v| unorm(Srgba::gamma_function_inverse(v)));
+                [r, g, b, unorm(a)]
+            }),
+        );
+    }
+    image
+}
+
+/// Largest squared GGX alpha that lost normal detail may add. Matches the
+/// screen-space limit of `steadied` in masonry.wesl.
+pub(crate) const NORMAL_VARIANCE_MAX: f32 = 0.18;
+
+/// Squared GGX alpha hidden in an averaged unit normal of length `r`. It fits
+/// a von Mises-Fisher lobe, whose sharpness is `(3r - r^3) / (1 - r^2)`.
+fn normal_variance(r: f32) -> f32 {
+    let r = r.clamp(1e-3, 1.);
+    (2. * (1. - r * r) / (3. * r - r * r * r)).min(NORMAL_VARIANCE_MAX)
+}
+
+fn unit_normal(texel: [u8; 3]) -> Vec3 {
+    Vec3::from(texel.map(|v| v as f32 / 127.5 - 1.)).normalize_or(Vec3::Z)
+}
+
+/// Masonry normals. Each mip stores the mean unit normal whose length sets the
+/// roughness of the same texel in [`masonry_orm`].
+pub(crate) fn masonry_normal(bytes: &[u8]) -> Image {
+    let base = image::load_from_memory(bytes).unwrap().into_rgba8();
+    let mut side = base.width() as usize;
+    let mut level: Vec<[f32; 3]> = base
+        .pixels()
+        .map(|p| unit_normal([p[0], p[1], p[2]]).to_array())
+        .collect();
+    let mut image = tiling(base, false);
+    while side > 1 {
+        level = halve(&level, side);
+        side /= 2;
+        push_mip(
+            &mut image,
+            level.iter().flat_map(|n| {
+                let [x, y, z] = n.map(|v| unorm(v * 0.5 + 0.5));
+                [x, y, z, 255]
+            }),
+        );
+    }
+    image
+}
+
+/// Masonry occlusion, roughness and metallic. Each mip widens its roughness by
+/// the spread of the normals it no longer resolves, so far stone does not turn
+/// glossy as its normal map flattens. Both sheets must share one size.
+pub(crate) fn masonry_orm(bytes: &[u8], normals: &[u8]) -> Image {
+    let base = image::load_from_memory(bytes).unwrap().into_rgba8();
+    let normals = image::load_from_memory(normals).unwrap().into_rgb8();
+    assert_eq!(base.dimensions(), normals.dimensions());
+    let mut side = base.width() as usize;
+    // Occlusion, squared alpha, metallic, then the unit normal.
+    let mut level: Vec<[f32; 6]> = base
+        .pixels()
+        .zip(normals.pixels())
+        .map(|(orm, normal)| {
+            let [ao, rough, metal, _] = orm.0.map(|v| v as f32 / 255.);
+            let n = unit_normal(normal.0);
+            [ao, rough.powi(4), metal, n.x, n.y, n.z]
+        })
+        .collect();
+    let mut image = tiling(base, false);
+    while side > 1 {
+        level = halve(&level, side);
+        side /= 2;
+        push_mip(
+            &mut image,
+            level.iter().flat_map(|&[ao, alpha2, metal, x, y, z]| {
+                let widened = alpha2 + normal_variance(Vec3::new(x, y, z).length());
+                [
+                    unorm(ao),
+                    unorm(widened.min(1.).powf(0.25)),
+                    unorm(metal),
+                    255,
+                ]
+            }),
+        );
     }
     image
 }
@@ -323,6 +458,143 @@ mod tests {
             alpha.map(|a| (a as f32 * scale).round() as u8),
             [0, 108, 108, 255]
         );
+    }
+
+    fn png(side: u32, texel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_fn(side, side, |x, y| image::Rgb(texel(x, y)))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn texels(image: &Image) -> &[[u8; 4]] {
+        image.data.as_ref().unwrap().as_chunks::<4>().0
+    }
+
+    #[test]
+    fn only_masonry_albedo_mips_average_light() {
+        let checker = png(4, |x, y| [if (x + y) % 2 == 0 { 255 } else { 0 }; 3]);
+        let (stone, shared) = (masonry_albedo(&checker), sheet(&checker, true));
+        assert_eq!(texels(&stone)[..16], texels(&shared)[..16]);
+        assert_eq!(stone.texture_descriptor.mip_level_count, 3);
+        assert!(stone.texture_descriptor.format.is_srgb());
+        // Half the light is sRGB 188. The shared filter averages bytes, so it is darker.
+        assert!(
+            texels(&stone)[16..]
+                .iter()
+                .all(|p| *p == [188, 188, 188, 255])
+        );
+        assert!(texels(&shared)[16..].iter().all(|p| p[0] < 170));
+    }
+
+    #[test]
+    fn shared_sheets_keep_their_filtered_bytes() {
+        for (bytes, srgb) in [
+            (
+                include_bytes!("../../../assets/textures/timber.png").as_slice(),
+                true,
+            ),
+            (
+                include_bytes!("../../../assets/textures/water.png").as_slice(),
+                false,
+            ),
+        ] {
+            let mut level = image::load_from_memory(bytes).unwrap().into_rgba8();
+            let mut expected = level.as_raw().clone();
+            while level.width() > 1 {
+                let side = level.width() / 2;
+                level = image::imageops::resize(
+                    &level,
+                    side,
+                    side,
+                    image::imageops::FilterType::Triangle,
+                );
+                expected.extend_from_slice(level.as_raw());
+            }
+            assert!(sheet(bytes, srgb).data.unwrap() == expected);
+        }
+    }
+
+    #[test]
+    fn masonry_roughness_widens_only_where_normals_disagree() {
+        const ROUGH: u8 = 77;
+        let orm = png(4, |_, _| [200, ROUGH, 10]);
+        let flat = png(4, |_, _| [128, 128, 255]);
+        let tilted = |tilt: u8| {
+            png(4, move |x, _| {
+                [if x % 2 == 0 { 128 + tilt } else { 128 - tilt }, 128, 230]
+            })
+        };
+        assert!(
+            texels(&masonry_orm(&orm, &flat))
+                .iter()
+                .all(|p| *p == [200, ROUGH, 10, 255])
+        );
+        let mut last = ROUGH;
+        for tilt in [15, 40, 90] {
+            let image = masonry_orm(&orm, &tilted(tilt));
+            assert!(!image.texture_descriptor.format.is_srgb());
+            let pixels = texels(&image);
+            assert!(pixels[..16].iter().all(|p| p[1] == ROUGH));
+            let far = pixels[20];
+            assert!(far[1] > last, "{tilt}: {} {last}", far[1]);
+            assert_eq!([far[0], far[2], far[3]], [200, 10, 255]);
+            last = far[1];
+        }
+        for r in [f32::NAN, -1., 0., 0.2, 0.7, 1., 2.] {
+            let variance = normal_variance(if r.is_nan() { 0. } else { r });
+            assert!((0. ..=NORMAL_VARIANCE_MAX).contains(&variance), "{r}");
+        }
+        assert_eq!(normal_variance(1.), 0.);
+        // For slight tilts of standard deviation s, GGX alpha squared is 2 s^2.
+        let s2 = 0.01_f32;
+        assert!((normal_variance(1. - s2) - 2. * s2).abs() < 1e-3);
+        assert!(
+            include_str!("masonry.wesl")
+                .contains(&format!("min(2.0 * spread, {NORMAL_VARIANCE_MAX})"))
+        );
+    }
+
+    #[test]
+    fn masonry_roughness_counts_normals_blended_across_blocks() {
+        const ROUGH: u8 = 77;
+        // Every 2x2 block is uniform, but its neighbours lean the other way.
+        let orm = png(8, |_, _| [200, ROUGH, 10]);
+        let leaning = |x: u32| if (x / 2).is_multiple_of(2) { 218 } else { 38 };
+        for vertical in [false, true] {
+            let normals = png(8, |x, y| {
+                if vertical {
+                    [128, leaning(y), 218]
+                } else {
+                    [leaning(x), 128, 218]
+                }
+            });
+            let (normal, rough) = (masonry_normal(&normals), masonry_orm(&orm, &normals));
+            assert_eq!(normal.texture_descriptor.mip_level_count, 4);
+            assert!(!normal.texture_descriptor.format.is_srgb());
+            assert_eq!(texels(&normal)[..64], texels(&sheet(&normals, false))[..64]);
+            let mut widened = 0;
+            for (n, orm) in texels(&normal).iter().zip(texels(&rough)).skip(64) {
+                // The stored normal and the stored roughness describe one average.
+                let mean = Vec3::from([n[0], n[1], n[2]].map(|v| v as f32 / 127.5 - 1.));
+                let alpha2 = (ROUGH as f32 / 255.).powi(4) + normal_variance(mean.length());
+                assert!(orm[1].abs_diff(unorm(alpha2.powf(0.25))) <= 1);
+                assert!(mean.length() < 0.95 && orm[1] > ROUGH, "{mean} {}", orm[1]);
+                widened += 1;
+            }
+            assert_eq!(widened, 16 + 4 + 1);
+        }
+    }
+
+    #[test]
+    fn masonry_mips_wrap_and_keep_the_mean() {
+        // One bright texel in a corner reaches the opposite edges.
+        let mut level = vec![[0.; 1]; 16];
+        level[0] = [1.];
+        let half = halve(&level, 4);
+        assert_eq!(half, [[9. / 64.], [3. / 64.], [3. / 64.], [1. / 64.]]);
+        assert_eq!(halve(&half, 2), [[1. / 16.]]);
     }
 
     fn sky(weather: Weather) -> Shade {

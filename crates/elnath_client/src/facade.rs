@@ -162,7 +162,7 @@ pub(crate) fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Pa
 pub(crate) const WOOD: u32 = 0x4c3a32;
 pub(crate) const TRIM: u32 = 0xb8935a;
 const AMBER: u32 = 0xffc35d;
-const BRICK: u32 = 0x8f5647;
+pub(crate) const BRICK: u32 = 0x8f5647;
 const LEAF: u32 = 0x4f6f4a;
 const SHUTTER: u32 = 0x2f5552;
 const TILE: u32 = 0x34505c;
@@ -172,7 +172,7 @@ const FASCIA: u32 = 0x4f3f3c;
 const GABLE: u32 = 0xcdb894;
 pub(crate) const IRON: u32 = 0x2f3036;
 const TERRACOTTA: u32 = 0x9a5f4a;
-const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
+pub(crate) const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
 pub(crate) const STONES: [u32; 3] = [0xa9a5a0, 0x9f9da0, 0xb0a89b];
 const ROOM: u32 = 0x8a5a4e;
 pub(crate) const CURTAINS: [u32; 3] = [0x7a3d4a, 0x35595f, 0x5a4a6b];
@@ -214,7 +214,8 @@ const PLINTH_LEDGE_M: f32 = 0.14;
 const PLINTH_TOP_M: f32 = 0.26;
 /// Walls at least this tall get a second storey above the string course.
 const TWO_STOREY_M: f32 = 4.3;
-const STRING_M: f32 = 2.4;
+/// Height of the string course. Forges are brick below it and plaster above.
+pub(crate) const STRING_M: f32 = 2.4;
 const CORNICE_DROP_M: f32 = 0.355;
 const ARC_SEGMENTS: usize = 8;
 const ORIEL_M: f32 = 0.45;
