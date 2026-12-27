@@ -2,10 +2,10 @@
 use super::*;
 use elnath_core::craft_session::{
     BP_SCALE, Catalyst, CraftSession, CraftSessionConfig, CulinaryFocus, DisciplineProcess,
-    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SessionStatus, StepOption, StepOutcome,
-    TemperColor,
+    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SMITH_MARTENSITE_FINISH_DC,
+    SMITH_QUENCH_START_MIN_DC, SessionStatus, StepOption, StepOutcome, TemperColor,
 };
-use elnath_core::{INVENTORY_SLOTS, MAX_RECIPE_INPUTS, Maker};
+use elnath_core::{INVENTORY_SLOTS, MAX_RECIPE_INPUTS, Maker, RECIPE_BLADE, RECIPE_POT};
 
 /// Physical window tags carried by [`MasteryView`] so the UI never recomputes
 /// discipline temperature or phase thresholds.
@@ -48,6 +48,31 @@ impl MasteryView {
     /// Whether an interactive mastery session is currently active.
     pub fn is_active(&self) -> bool {
         self.status == Some(SessionStatus::Active) && self.active_recipe.is_some()
+    }
+
+    /// Filter recipe options whose meaning depends on the visible process phase.
+    pub fn phase_allows(&self, step: CraftStep, option: StepOption) -> bool {
+        match (self.active_recipe, step, option) {
+            (Some(RECIPE_BLADE), CraftStep::Temper, StepOption::Quench(_)) => {
+                self.temp_dc >= SMITH_QUENCH_START_MIN_DC
+            }
+            (Some(RECIPE_BLADE), CraftStep::Temper, StepOption::TargetTempDc(_)) => {
+                // The quench tag also covers active cooling before martensite forms.
+                // At the finish temperature only a hardened blade keeps that tag.
+                self.temp_dc < SMITH_QUENCH_START_MIN_DC
+                    && (self.window == WINDOW_TEMPER
+                        || (self.window == WINDOW_QUENCH
+                            && self.temp_dc <= SMITH_MARTENSITE_FINISH_DC))
+            }
+            (Some(RECIPE_POT), CraftStep::Work, StepOption::TargetTempDc(_)) => {
+                // A centered, unfired pot reports heat before the first firing step.
+                matches!(
+                    self.window,
+                    WINDOW_HEAT | WINDOW_FIRE | WINDOW_CONE10 | WINDOW_OVERHEAT
+                )
+            }
+            _ => true,
+        }
     }
 
     /// Integer completion percentage (`0..=100`) derived from `work_progress_bp`.
@@ -417,26 +442,30 @@ pub(super) fn tick(actors: &[Body], crafters: &mut [Crafter], obstacles: &Obstac
 }
 
 pub fn view(crafter: &Crafter) -> MasteryView {
-    let registry = RulesRegistry::builtin();
-    match crafter.craft_session() {
-        Some(session) => {
-            let (quality_preview, purity_preview) = match session.previews(registry) {
-                Some((quality, purity)) => (Some(quality), Some(purity)),
-                None => (None, None),
-            };
-            MasteryView {
-                active_recipe: Some(session.recipe_id),
-                temp_dc: session.temp_dc,
-                elapsed_ticks: session.elapsed_ticks,
-                impurity_bp: session.impurity_bp,
-                catalyst: session.catalyst,
-                status: Some(session.status),
-                work_progress_bp: session.work_progress_bp,
-                quality_preview,
-                purity_preview,
-                window: classify_window(session),
-            }
+    crafter
+        .craft_session()
+        .map(MasteryView::from)
+        .unwrap_or_default()
+}
+
+impl From<&CraftSession> for MasteryView {
+    fn from(session: &CraftSession) -> Self {
+        let registry = RulesRegistry::builtin();
+        let (quality_preview, purity_preview) = match session.previews(registry) {
+            Some((quality, purity)) => (Some(quality), Some(purity)),
+            None => (None, None),
+        };
+        MasteryView {
+            active_recipe: Some(session.recipe_id),
+            temp_dc: session.temp_dc,
+            elapsed_ticks: session.elapsed_ticks,
+            impurity_bp: session.impurity_bp,
+            catalyst: session.catalyst,
+            status: Some(session.status),
+            work_progress_bp: session.work_progress_bp,
+            quality_preview,
+            purity_preview,
+            window: classify_window(session),
         }
-        None => MasteryView::default(),
     }
 }

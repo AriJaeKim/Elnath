@@ -22,7 +22,7 @@ use bevy::{
 use elnath_core::{
     CraftStep, ItemKind, RECIPE_BLADE, RECIPE_HERBAL_TONIC, RECIPE_POT, RECIPE_WAYFARER_RATION,
     RecipeId, RulesRegistry,
-    craft_session::{Catalyst, KilnAtmosphere, QuenchMedium, StepOption, quantized_skill_level},
+    craft_session::{KilnAtmosphere, QuenchMedium, StepOption, quantized_skill_level},
     quality,
 };
 use elnath_sim::{MasteryView, RegionIntent};
@@ -167,6 +167,11 @@ const CHOICES: &[(RecipeId, CraftStep, StepOption, &str)] = &[
     ),
 ];
 
+fn available(i: usize, view: MasteryView) -> bool {
+    let (recipe, step, option, _) = CHOICES[i];
+    view.active_recipe == Some(recipe) && view.phase_allows(step, option)
+}
+
 #[derive(Resource, Default)]
 struct Selection {
     recipe: Option<RecipeId>,
@@ -181,11 +186,12 @@ impl Selection {
             && self.recipe == view.active_recipe
             && session.continues(self.session)
             && view.elapsed_ticks >= self.elapsed
+            && self.choice.is_none_or(|i| available(i, view))
     }
 
-    fn cycle(&mut self, recipe: RecipeId) {
+    fn cycle(&mut self, view: MasteryView) {
         let start = self.choice.map_or(0, |i| i + 1);
-        self.choice = (start..CHOICES.len()).find(|&i| CHOICES[i].0 == recipe);
+        self.choice = (start..CHOICES.len()).find(|&i| available(i, view));
     }
 
     fn option(&self, step: CraftStep) -> StepOption {
@@ -373,18 +379,18 @@ fn step_target(
     data: &PanelData,
     valley: Option<&Valley>,
     controls: Option<&Controls>,
-) -> Option<(RecipeId, Catalyst)> {
+) -> Option<(RecipeId, MasteryView)> {
     let view = data
         .mastery()
         .map(|owner| owner.mastery)
         .unwrap_or_default();
     match (button, view.is_active()) {
         (StepButton::Step(CraftStep::Start), false) => {
-            nearby_recipe(data, valley, controls).map(|recipe| (recipe, Catalyst::None))
+            nearby_recipe(data, valley, controls).map(|recipe| (recipe, MasteryView::default()))
         }
         (StepButton::Step(CraftStep::Start), true) | (_, false) => None,
         (_, true) if selection.follows(data.session(), view) => {
-            view.active_recipe.map(|recipe| (recipe, view.catalyst))
+            view.active_recipe.map(|recipe| (recipe, view))
         }
         _ => None,
     }
@@ -500,7 +506,7 @@ fn on_step_click(
     {
         return;
     }
-    if let Some((recipe, catalyst)) = step_target(
+    if let Some((recipe, view)) = step_target(
         *button,
         &selection,
         &data,
@@ -510,13 +516,13 @@ fn on_step_click(
     .filter(|(recipe, _)| *recipe == press.recipe)
     {
         match *button {
-            StepButton::Cycle => selection.cycle(recipe),
+            StepButton::Cycle => selection.cycle(view),
             StepButton::Step(step) => {
                 queued.0 = Some(RegionIntent::CraftAction {
                     recipe,
                     step,
                     option: selection.option(step),
-                    catalyst,
+                    catalyst: view.catalyst,
                 });
             }
         }
@@ -856,7 +862,13 @@ pub(in crate::live) mod tests {
     };
     use crate::live::RegionJournal;
     use bevy::ecs::system::RunSystemOnce;
-    use elnath_core::{BuildingKind, RegionId};
+    use elnath_core::{
+        BuildingKind, Maker, RegionId,
+        craft_session::{
+            Catalyst, CraftSession, CraftSessionConfig, DisciplineProcess, InputPurities,
+            SessionStatus,
+        },
+    };
     use elnath_sim::{Atlas, TICKS_PER_SECOND, Task};
 
     fn walk_to(atlas: &mut Atlas, target: [i32; 2]) {
@@ -1025,7 +1037,6 @@ pub(in crate::live) mod tests {
         use CraftStep::{Finish, Refine, Temper, Work};
         use StepButton::{Cycle, Step};
         use StepOption::{Quench, TargetTempDc};
-        use elnath_core::craft_session::SessionStatus;
 
         let mut app = panel_app();
         let mut snapshot = network_snapshot();
@@ -1072,17 +1083,14 @@ pub(in crate::live) mod tests {
             choose(&mut app, label);
             submit(&mut app, RECIPE_BLADE, Temper, Quench(medium));
         }
-        choose(&mut app, "255 C");
-        submit(&mut app, RECIPE_BLADE, Temper, TargetTempDc(2_550));
         choose(&mut app, "Default");
         submit(&mut app, RECIPE_BLADE, Temper, StepOption::None);
         choose(&mut app, "840 C");
-        snapshot.owner.mastery.mastery.active_recipe = Some(RECIPE_POT);
+        snapshot.owner.mastery.mastery = MasteryView::from(&craft_session(RECIPE_POT));
+        snapshot.owner.mastery.mastery.elapsed_ticks = 50;
         app.insert_resource(snapshot.clone());
         app.update();
         submit(&mut app, RECIPE_POT, Work, StepOption::None);
-        choose(&mut app, "1240 C");
-        submit(&mut app, RECIPE_POT, Work, TargetTempDc(12_400));
         for (label, atmosphere) in [
             ("Oxidizing", KilnAtmosphere::Oxidizing),
             ("Neutral", KilnAtmosphere::Neutral),
@@ -1115,19 +1123,10 @@ pub(in crate::live) mod tests {
         }
     }
 
-    #[test]
-    fn craft_score_and_quality_match_the_finished_item() {
-        use super::super::tests::panel_app;
-        use crate::live::tests::{lines, network_snapshot};
-        use elnath_core::{
-            Maker,
-            craft_session::{CraftSession, CraftSessionConfig, InputPurities, SessionStatus},
-        };
-
-        let rules = RulesRegistry::builtin();
-        let mut session = CraftSession::start(
+    fn craft_session(recipe_id: RecipeId) -> CraftSession {
+        CraftSession::start(
             CraftSessionConfig {
-                recipe_id: RECIPE_POT,
+                recipe_id,
                 maker_id: Maker::Actor(0),
                 started_tick: 0,
                 dedication_level: 0,
@@ -1135,9 +1134,155 @@ pub(in crate::live) mod tests {
                 streak: 0,
                 catalyst: Catalyst::None,
             },
-            rules,
+            RulesRegistry::builtin(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn craft_choices_execute_the_advertised_solver_phase() {
+        use super::super::tests::panel_app;
+        use crate::live::tests::{lines, network_snapshot};
+        use CraftStep::{Temper, Work};
+        use StepButton::{Cycle, Step};
+
+        let rules = RulesRegistry::builtin();
+        let mut app = panel_app();
+        app.add_plugins(ButtonPlugin);
+        register(&mut app);
+        let show = |app: &mut App, session: &CraftSession| {
+            let mut snapshot = network_snapshot();
+            snapshot.owner.mastery.mastery = MasteryView::from(session);
+            app.insert_resource(snapshot);
+            app.update();
+        };
+        let choose = |app: &mut App, label: &str| {
+            assert_eq!(activate(app, Cycle), None);
+            app.update();
+            assert!(lines(app).contains(label), "{label}");
+        };
+        let apply = |app: &mut App, session: &mut CraftSession, step, expected| {
+            let Some(RegionIntent::CraftAction {
+                recipe,
+                option,
+                step: queued,
+                ..
+            }) = activate(app, Step(step))
+            else {
+                panic!("missing craft step")
+            };
+            assert_eq!(
+                (recipe, queued, option),
+                (session.recipe_id, step, expected)
+            );
+            session.apply_step(queued, option, rules).unwrap();
+        };
+
+        let mut blade = craft_session(RECIPE_BLADE);
+        show(&mut app, &blade);
+        choose(&mut app, "840 C");
+        choose(&mut app, "Default"); // Cold, but not hardened.
+        for _ in 0..5 {
+            blade.apply_step(Work, StepOption::None, rules).unwrap();
+        }
+        blade.tick(25);
+        let mut boundary = MasteryView::from(&blade);
+        boundary.temp_dc = 6_500;
+        assert!(boundary.phase_allows(Temper, StepOption::Quench(QuenchMedium::Water)));
+        assert!(!boundary.phase_allows(Temper, StepOption::TargetTempDc(2_550)));
+        show(&mut app, &blade);
+        choose(&mut app, "840 C");
+        choose(&mut app, "Quench in water");
+        apply(
+            &mut app,
+            &mut blade,
+            Temper,
+            StepOption::Quench(QuenchMedium::Water),
+        );
+        let DisciplineProcess::Smithing(hot) = blade.process else {
+            unreachable!()
+        };
+        assert!(hot.quenching);
+        assert_eq!(hot.quench_medium, Some(QuenchMedium::Water));
+
+        // A snapshot can arrive after the press and before the next refresh.
+        let held = button(&mut app, Step(Temper));
+        press(&mut app, held);
+        blade.tick(20);
+        assert!(blade.temp_dc < 6_500);
+        let mut snapshot = network_snapshot();
+        snapshot.owner.mastery.mastery = MasteryView::from(&blade);
+        app.insert_resource(snapshot);
+        click(&mut app, held);
+        assert_eq!(app.world().resource::<QueuedIntent>().0, None);
+        app.update();
+        assert!(lines(&mut app).contains("Default"));
+        choose(&mut app, "840 C");
+        choose(&mut app, "Default"); // Still quenching without martensite.
+
+        blade.tick(100);
+        show(&mut app, &blade);
+        choose(&mut app, "840 C");
+        choose(&mut app, "Reheat to 255 C");
+        let cold = blade.temp_dc;
+        apply(
+            &mut app,
+            &mut blade,
+            Temper,
+            StepOption::TargetTempDc(2_550),
+        );
+        assert_eq!(blade.temp_dc, cold + 600);
+        let DisciplineProcess::Smithing(cooled) = blade.process else {
+            unreachable!()
+        };
+        assert!(!cooled.quenching && cooled.martensite_bp > 0);
+
+        // In the temper color band the final pulse must stop at the chosen target.
+        blade
+            .apply_step(Work, StepOption::TargetTempDc(2_100), rules)
+            .unwrap();
+        blade.tick(1);
+        show(&mut app, &blade);
+        assert!(lines(&mut app).contains("Reheat to 255 C"));
+        apply(
+            &mut app,
+            &mut blade,
+            Temper,
+            StepOption::TargetTempDc(2_550),
+        );
+        assert_eq!(blade.temp_dc, 2_550);
+
+        let mut pot = craft_session(RECIPE_POT);
+        show(&mut app, &pot);
+        choose(&mut app, "Oxidizing kiln"); // Skip firing while Work shapes clay.
+        let ambient = pot.temp_dc;
+        for _ in 0..4 {
+            apply(&mut app, &mut pot, Work, StepOption::None);
+        }
+        assert_eq!(pot.temp_dc, ambient);
+        show(&mut app, &pot);
+        choose(&mut app, "Neutral kiln");
+        choose(&mut app, "Reducing kiln");
+        choose(&mut app, "Default");
+        choose(&mut app, "Fire to 1240 C");
+        for _ in 0..6 {
+            apply(&mut app, &mut pot, Work, StepOption::TargetTempDc(12_400));
+            show(&mut app, &pot);
+        }
+        let DisciplineProcess::Pottery(fired) = pot.process else {
+            unreachable!()
+        };
+        assert!(fired.firing);
+        assert_eq!(pot.temp_dc, 12_400);
+    }
+
+    #[test]
+    fn craft_score_and_quality_match_the_finished_item() {
+        use super::super::tests::panel_app;
+        use crate::live::tests::{lines, network_snapshot};
+
+        let rules = RulesRegistry::builtin();
+        let mut session = craft_session(RECIPE_POT);
         for _ in 0..4 {
             session
                 .apply_step(CraftStep::Work, StepOption::None, rules)
@@ -1639,8 +1784,14 @@ pub(in crate::live) mod tests {
             "steady-state craft::refresh must allocate 0 heap"
         );
 
+        let view = world
+            .resource::<RegionJournal>()
+            .sim()
+            .owner_mastery(0)
+            .unwrap()
+            .mastery;
         for _ in 0..60 {
-            world.resource_mut::<Selection>().cycle(RECIPE_BLADE);
+            world.resource_mut::<Selection>().cycle(view);
             update.run(&mut world);
         }
         assert_eq!(
