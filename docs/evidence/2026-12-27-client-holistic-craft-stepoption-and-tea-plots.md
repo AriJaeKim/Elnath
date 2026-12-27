@@ -1,7 +1,9 @@
 # Desktop workshop choices and tea plot previews
 
 - Date: 2026-12-28 JST (2026-12-27 slice)
-- Tested commit: 4a4fdbe7a217fc52f0eced4f6adb8d9982899299
+- Tested commit: dd01dc7eb14ce02ecfe90e03d0047b5a8d777da3
+- Previous verification: 4a4fdbe7a217fc52f0eced4f6adb8d9982899299
+- Reheat fix parent: fc100dab192f472cc3fcf225fc7d7ae1c37afb36
 - Base: origin/main at f5a696f6e2537770e0a302d1ed28c47be7b6c7d3
 - Host: Windows 11 Home, Intel Core i7-11370H, unoptimized dev and test profiles
 
@@ -12,23 +14,28 @@ Cargo used `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, an empty `RUSTC_WRAPPER`
 | Command | Passed | Failed | Ignored / skipped |
 |---|---:|---:|---:|
 | `cargo fmt --all -- --check` | pass (exit 0) | 0 | 0 |
-| `cargo clippy -p elnath_client --all-targets -- -D warnings` | pass (exit 0) | 0 | 0 |
+| `cargo clippy -p elnath_sim -p elnath_client --all-targets -- -D warnings` | pass (exit 0) | 0 | 0 |
+| `cargo test -p elnath_sim mastery` | 0 | 0 | 0 |
+| `cargo test -p elnath_sim --test mastery_craft` | 12 | 0 | 0 |
+| `cargo test -p elnath_net --test net_perf message_bytes_are_pinned` | 1 | 0 | 0 |
 | `cargo test -p elnath_client craft` | 18 | 0 | 0 |
 | `cargo test -p elnath_client plots` | 8 | 0 | 0 |
 | `cargo test -p elnath_client panels` | 50 | 0 | 0 |
 | `python -I -B tools/audit_provenance.py` | pass (exit 0, 60 assets, 898 crates) | 0 | 0 |
 | `python -I -B tools/audit_privacy.py` | pass (exit 0, 0 findings) | 0 | 0 |
 | `git diff --check` | pass (exit 0) | 0 | 0 |
-| `git diff --check f5a696f6e2537770e0a302d1ed28c47be7b6c7d3 HEAD` | pass (exit 0) | 0 | 0 |
+| `git diff --check fc100dab192f472cc3fcf225fc7d7ae1c37afb36 HEAD` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/generate_architecture_map.py --check` | 0 | stale map (exit 1) | 0 |
 
-The filters overlap. The main binary filtered out 1,051, 1,061 and 1,019 tests respectively. Each command also filtered out 18 integration tests (11, 3 and 4). The initial cold Clippy build was stopped during dependency compilation and restarted with the third-party cache. Only completed runs on the tested commit are counted.
+The simulation name filter matched zero tests (538 filtered out), so the full `mastery_craft` integration target ran separately, including mid-quench save and restore. The wire check filtered out four other tests. The client filters overlap. The main binary filtered out 1,051, 1,061 and 1,019 tests respectively. Each client command also filtered out 18 integration tests (11, 3 and 4).
 
 ## Phase-dependent workshop options
 
 The panel filters the menu and rechecks the selected option on press, click and refresh against the latest owner view. The simulation exposes the same view conversion for live crafters and test sessions. The solver's existing quench and cooling thresholds are shared unchanged. No Fluent strings, assets, wire fields or replay rules changed.
 
 - `craft_choices_execute_the_advertised_solver_phase` feeds real `CraftSession` views into the panel and applies its queued steps to those sessions. A fresh blade skips both special Temper actions. A heated blade starts water quenching. At exactly 650 °C the view allows a quench and excludes reheating. During cooling, crossing below that threshold invalidates a held quench click before refresh.
-- After cooling, the targeted reheat increases temperature by 60 °C with martensite present and quenching off. In the temper band a final targeted pulse stops at 255 °C. The replicated quench tag alone cannot distinguish active cooling from hardened steel. Outside the temper window the panel only offers reheating when that tag persists at or below the quench finish temperature.
+- After the water quench, the blade has martensite and active quenching has stopped at 83.9 °C. The test selects “Reheat to 255 C” once. Three consecutive panel clicks queue `Temper` with `TargetTempDc(2_550)` and take the blade through **83.9 → 143.9 → 203.9 → 255 °C**. Each refreshed owner snapshot retains the selection. No direct `Work` step or intervening tick bridges the gap.
+- The simulation now reports the existing temper window for hardened steel below the quench threshold, preserving active quench and overheat precedence. The sweet-spot highlight uses the solver’s oxide band. It stays off at 143.9 °C and turns on at 203.9 °C and 255 °C. The Protocol 13 owner view keeps the same serialized fields and window codes. Schema 1 session replay is unchanged.
 - An uncentred pot skips firing. Four ordinary Work clicks shape the clay without changing temperature. Six targeted Work clicks after centring set the firing flag and reach 1240 °C.
 
 ## Callers checked
@@ -45,4 +52,6 @@ The panel filters the menu and rechecks the selected option on press, click and 
 
 ## Limitations
 
-The score and stamped quality apply to the sampled state. Protocol 13 omits internal kiln blister ticks, so the panel cannot predict a later finish. It also omits plot coordinates, so online reach remains unknown. Shade comparisons are for immediate picking without advancing the day. No hidden GPU run, GPU timing, visual inspection or human playtest was performed. GPU verification, the four project index updates including architecture map regeneration and checking, and independent blind review are deferred to rollup.
+The score and stamped quality apply to the sampled state. Protocol 13 omits internal kiln blister ticks, so the panel cannot predict a later finish. It also omits plot coordinates, so online reach remains unknown. Shade comparisons are for immediate picking without advancing the day. No hidden GPU run, GPU timing, visual inspection or human playtest was performed.
+
+The read-only architecture check reported stale entries including the craft and plot panels. The four project indexes were left untouched for rollup. Map regeneration and rechecking, GPU verification and independent blind review remain open.
