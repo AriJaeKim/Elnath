@@ -292,7 +292,7 @@ impl Net {
         }
         self.pump(SETTLE);
         assert_eq!(self.atlas().prefetched().count(), 0);
-        let views = [self.view(0), self.view(1)];
+        let mut views = [self.view(0), self.view(1)];
         let zone = self.zone();
         let digest = zone.atlas().digest().unwrap();
         for (slot, view) in views.iter().enumerate() {
@@ -304,6 +304,15 @@ impl Net {
             );
             assert_eq!(view.poses, zone.visible_to(slot));
             assert_eq!(view.stamp.as_ref().unwrap().digest, digest);
+        }
+        // Each server draws its own world id, whatever the worker does.
+        let world = zone.world_id();
+        for view in &mut views {
+            let ids = [
+                &mut view.owner.as_mut().unwrap().world_id,
+                &mut view.stamp.as_mut().unwrap().world_id,
+            ];
+            assert_eq!(ids.map(std::mem::take), [world; 2]);
         }
         let outcome = Outcome {
             digests,

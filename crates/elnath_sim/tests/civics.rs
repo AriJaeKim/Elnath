@@ -465,6 +465,54 @@ fn coins(sim: &Simulation, actor: usize) -> u64 {
 }
 
 #[test]
+fn a_tea_leaf_commission_is_posted_and_pays_one_gifted_leaf() {
+    let bundle = village(RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    sim.deposit_market_coins(MarketParticipant::Actor(0), 500)
+        .unwrap();
+    gather_one(&mut sim, 1);
+    // Actor 1 holds one raw item. Make it the leaf a tea plot would have given.
+    let leaf = Item::raw_with_purity(ItemKind::TeaLeaf, 70);
+    let held = serde_json::to_string(&sim.inventory(1).unwrap().items()[0]).unwrap();
+    let saved = sim.save().unwrap();
+    let payload = unseal_payload(&saved);
+    let held = format!("\"items\":[{held}]");
+    assert_eq!(payload.matches(&held).count(), 1);
+    let tea = format!("\"items\":[{}]", serde_json::to_string(&leaf).unwrap());
+    let bytes = reseal_raw(payload.replacen(&held, &tea, 1));
+    let mut sim = Simulation::restore(&bundle, &bytes).unwrap();
+    assert_eq!(sim.inventory(1).unwrap().items(), [leaf]);
+
+    sim.step(&[RegionIntent::PostNotice {
+        kind: NoticeKind::Commission,
+        wanted: ItemKind::TeaLeaf,
+        quantity: 1,
+        min_quality: 0,
+    }])
+    .unwrap();
+    let card = sim.living().civics.notices.cards()[0];
+    assert_eq!(card.item, ItemKind::TeaLeaf);
+    assert!(card.price_coins > 0);
+    assert_eq!(coins(&sim, 0), 500 - card.price_coins);
+
+    let resident = sim.residents()[0].profile.id;
+    walk_actors_to_resident0(&mut sim, &[1]);
+    let gift = [RegionIntent::Move([0; 3]), RegionIntent::Gift(resident, 0)];
+    sim.step(&gift).unwrap();
+    assert!(sim.inventory(1).unwrap().items().is_empty());
+    assert_eq!(coins(&sim, 1), card.price_coins);
+    assert!(sim.living().civics.notice_escrows.is_empty());
+    assert!(sim.step(&gift).is_err());
+    assert_eq!(coins(&sim, 1), card.price_coins);
+}
+
+#[test]
 fn multi_unit_bounty_pays_each_deliverer_and_refunds_only_the_remainder() {
     let bundle = village(RegionId {
         seed: 3,

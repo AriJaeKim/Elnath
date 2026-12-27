@@ -157,7 +157,9 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
     let first = net.give_unseen();
     // Re-importing a matching atlas must never reset its submission history.
     assert_eq!(
-        net.restart(|path| ZoneSave::import_solo(path).unwrap()),
+        net.restart(|path| {
+            ZoneSave::import_solo(path).unwrap();
+        }),
         first,
         "the seat remembers the gift"
     );

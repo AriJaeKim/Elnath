@@ -640,6 +640,88 @@ fn harvest_with_a_full_pack_keeps_the_crop() {
         sim_room.living().plots.plots[&0].stage(),
         GrowthStage::Vegetative
     );
+    // The leaf took the last slot, and the ungraded gathers kept theirs.
+    let pack = sim_room.inventory(0).unwrap();
+    assert!(pack.is_full());
+    assert_eq!(pack.items()[INVENTORY_SLOTS - 1].kind, ItemKind::TeaLeaf);
+    assert!(
+        pack.items()[..INVENTORY_SLOTS - 1]
+            .iter()
+            .all(|item| item.kind != ItemKind::TeaLeaf)
+    );
+}
+
+/// Plants a Gokou plot, tends it with or without the honzu cloth and picks it
+/// on the first ready day. Returns the world and the leaf.
+fn pick_gokou(shaded: bool) -> (Simulation, Item) {
+    let bundle = satoyama_valley(RegionId {
+        seed: 11,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    let site = sim.plot_site_position(0).unwrap();
+    walk_sim_actor_to(&mut sim, 0, site);
+    let tend = |action| [RegionIntent::TendPlot { plot: 0, action }];
+    for action in [
+        PlotAction::Plant(Cultivar::Gokou),
+        PlotAction::Shade(shaded),
+        PlotAction::Water,
+        PlotAction::Mulch,
+    ] {
+        sim.step(&tend(action)).unwrap();
+    }
+    // An unripe plot gives nothing.
+    assert_eq!(
+        sim.step(&tend(PlotAction::Harvest)),
+        Err("Tea plot is not ready to harvest")
+    );
+    // Both crops stand for the same days, long enough to grade the cloth.
+    for _ in 0..(20 * DAY_TICKS) {
+        sim.step(&[]).unwrap();
+    }
+    let crop = sim.living().plots.plots[&0];
+    assert_eq!(crop.stage(), GrowthStage::FlushReady);
+    let graded = crop.preview_harvest().unwrap();
+    let skill = sim.skills(0).unwrap().xp(Skill::Foraging);
+    let discipline = sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING);
+
+    sim.step(&tend(PlotAction::Harvest)).unwrap();
+    let leaf = Item::raw_with_purity(ItemKind::TeaLeaf, graded.purity);
+    assert_eq!(sim.inventory(0).unwrap().items(), [leaf]);
+    assert_eq!(sim.skills(0).unwrap().xp(Skill::Foraging), skill + 1);
+    assert_eq!(
+        sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING),
+        discipline + 1
+    );
+    assert_eq!(
+        sim.living().plots.plots[&0].stage(),
+        GrowthStage::Vegetative
+    );
+    // One crop, one leaf.
+    assert!(sim.check(0, tend(PlotAction::Harvest)[0]).is_err());
+    (sim, leaf)
+}
+
+#[test]
+fn a_harvest_yields_one_graded_leaf_and_shade_grades_it_higher() {
+    let (sim, honzu) = pick_gokou(true);
+    let (_, sencha) = pick_gokou(false);
+    assert!(honzu.purity > sencha.purity, "{honzu:?} {sencha:?}");
+    assert!(sencha.purity > 0);
+
+    // The leaf and its grade survive a save.
+    let bundle = satoyama_valley(RegionId {
+        seed: 11,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let restored = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+    assert_eq!(restored.inventory(0).unwrap().items(), [honzu]);
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
 }
 
 #[test]

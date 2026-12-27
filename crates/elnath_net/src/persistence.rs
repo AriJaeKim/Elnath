@@ -236,9 +236,9 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
 /// Give the seats their numbers back, then checkpoint a server like a solo
 /// journal, including on Ctrl+C. `app` must serve the atlas loaded with `save`.
 pub fn enable_zone_saves(app: &mut App, save: ZoneSave) {
-    app.world_mut()
-        .resource_mut::<ZoneServer>()
-        .restore_seat_numbers(&save.numbers);
+    let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+    zone.restore_seat_numbers(&save.numbers);
+    zone.restore_revision(save.revision());
     schedule(
         app,
         save.path,

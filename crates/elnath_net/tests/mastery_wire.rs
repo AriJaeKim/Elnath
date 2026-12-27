@@ -204,6 +204,8 @@ fn owner_state() -> OwnerState {
         rejected: None,
         mastery: OwnerMastery::default(),
         board: RegionBoard::default(),
+        world_id: WorldInstanceId::from_bytes([0xA5; 16]),
+        world_generation: 7,
         help: None,
     }
 }

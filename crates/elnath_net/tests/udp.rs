@@ -175,6 +175,8 @@ fn a_client_joins_moves_and_converges_over_loopback_udp() {
             tick: zone.atlas().tick(),
             digest: zone.atlas().digest().unwrap(),
             rules_digest: zone.atlas().rules_digest(),
+            world_id: zone.world_id(),
+            world_generation: zone.world_generation(),
         };
         let truth = zone.visible_to(0);
         let view = ZoneView::read(client);
@@ -260,14 +262,18 @@ fn refused_peer(server: &mut App, viewer: &mut App, port: u16) {
     // Netcode reports the two long datagrams as errors and drops the others
     // without a word. No link may outlive the frame that read it.
     let before = server.world().resource::<Opened>().0;
-    for junk in [&[0; 1078][..], &[7; 64], &[7], &[]] {
+    // All four sockets stay bound until the count is checked, so the system
+    // cannot hand a later one an earlier one's port.
+    let sockets = [&[0; 1078][..], &[7; 64], &[7], &[]].map(|junk| {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.send_to(junk, addr(port)).unwrap();
-    }
+        socket
+    });
     until(server, viewer, "malformed datagrams", |server, _| {
         assert_eq!(links(server), 1);
         server.world().resource::<Opened>().0 == before + 4
     });
+    drop(sockets);
     assert_eq!(ZoneView::read(&mut rival), ZoneView::default());
     assert_eq!(ZoneView::read(viewer).owner.unwrap().slot, 0);
     assert!(server.world().resource::<ZoneServer>().connected(0));

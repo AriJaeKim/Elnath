@@ -1,13 +1,22 @@
-//! Seat submission numbers beside an atlas save, in `<save>.seats`. The atlas
+//! World identity and seat submission numbers beside an atlas save, in `<save>.seats`. The atlas
 //! format does not change, and solo play neither reads nor writes this file.
 //!
 //! Two files cannot be renamed as one. This one is replaced first and holds the
 //! numbers for the atlas about to be written and for the one it replaces, each
 //! under the BLAKE3 of that atlas file. The atlas rename stays the only commit
 //! point: whichever atlas a crash leaves behind finds its own numbers.
+//!
+//! The file also names the world and counts its commits. A copy restored from a
+//! backup therefore shows an older generation than its clients and operator
+//! have seen, and [`WorldFence`] refuses it. `--restore-backup` accepts the
+//! loss by giving that copy a new name.
 use super::{ReplaceError, replace, save_temp_name};
+use crate::{WorldFence, WorldInstanceId, WorldRevision};
 use elnath_core::seal;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use std::{
     ffi::OsString,
     fmt, fs,
@@ -15,7 +24,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SCHEMA: u32 = 1;
+/// Schema 2 added `world_id` and `generation`. Schema 1 is still read, and the
+/// next commit writes schema 2.
+const SCHEMA: u32 = 2;
 /// Neither read nor written past this. Slots are `u16`, and two checkpoints of
 /// that many seats fit.
 const MAX_BYTES: u64 = 8 << 20;
@@ -31,16 +42,55 @@ pub(crate) struct SeatNumbers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Checkpoint {
     atlas: String,
+    /// Which commit of this world wrote it, from 1.
+    generation: u64,
     seats: Vec<SeatNumbers>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Body {
     schema: u32,
-    /// The world's seed. With the seat count it tells most worlds apart.
+    /// The world's seed. An atlas never changes it.
     seed: u64,
+    world_id: WorldInstanceId,
     /// Newest first. The second is the atlas the newest one replaces.
     checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointV1 {
+    atlas: String,
+    seats: Vec<SeatNumbers>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BodyV1 {
+    schema: u32,
+    seed: u64,
+    checkpoints: Vec<CheckpointV1>,
+}
+
+impl BodyV1 {
+    /// Name the world and number its commits from the file alone, so that every
+    /// start before the first schema 2 commit reads the same values.
+    fn upgrade(self, file: &[u8]) -> Body {
+        let count = self.checkpoints.len() as u64;
+        Body {
+            schema: SCHEMA,
+            seed: self.seed,
+            world_id: WorldInstanceId::derived(file),
+            checkpoints: self
+                .checkpoints
+                .into_iter()
+                .zip((1..=count).rev())
+                .map(|(old, generation)| Checkpoint {
+                    atlas: old.atlas,
+                    generation,
+                    seats: old.seats,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Why a server refused a seat number file. It never repeats the contents.
@@ -52,16 +102,22 @@ pub(super) enum SeatFileError {
     OtherWorld,
     Missing,
     GenerationMismatch,
+    /// A new world could not be named.
+    NoWorldId(io::ErrorKind),
 }
 
 impl fmt::Display for SeatFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::NoWorldId(kind) = self {
+            return write!(f, "No random world ID for a new world: {kind}");
+        }
         f.write_str("The seat number file beside the save ")?;
         match self {
             Self::Unreadable(kind) => write!(f, "cannot be read: {kind}"),
             Self::Damaged => f.write_str("is damaged"),
             Self::Unsupported => f.write_str("has an unsupported schema"),
             Self::OtherWorld => f.write_str("belongs to another world"),
+            Self::NoWorldId(_) => Ok(()),
             Self::Missing | Self::GenerationMismatch => {
                 f.write_str(if matches!(self, Self::Missing) {
                     "is missing"
@@ -75,22 +131,43 @@ impl fmt::Display for SeatFileError {
 }
 
 fn encode(body: &Body) -> serde_json::Result<Vec<u8>> {
-    // The widest pair of numbers takes 41 bytes and the rest under 100 each.
+    // The widest pair of numbers takes 41 bytes and the rest under 140 each.
     let seats: usize = body.checkpoints.iter().map(|c| c.seats.len()).sum();
-    Ok(seal(body, 256 + 100 * body.checkpoints.len() + 42 * seats)?.1)
+    Ok(seal(body, 256 + 140 * body.checkpoints.len() + 42 * seats)?.1)
+}
+
+/// Encoding again covers the digest and anything the parser would ignore.
+fn unseal<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, SeatFileError> {
+    let (_, body): (String, T) =
+        serde_json::from_slice(bytes).map_err(|_| SeatFileError::Damaged)?;
+    match seal(&body, bytes.len()) {
+        Ok((_, sealed)) if sealed == bytes => Ok(body),
+        _ => Err(SeatFileError::Damaged),
+    }
 }
 
 fn decode(bytes: &[u8]) -> Result<Body, SeatFileError> {
-    let (_, body): (String, Body) =
+    #[derive(Deserialize)]
+    struct Header {
+        schema: u32,
+    }
+    let (_, header): (IgnoredAny, Header) =
         serde_json::from_slice(bytes).map_err(|_| SeatFileError::Damaged)?;
-    // Encoding again covers the digest and anything the parser would ignore.
-    if encode(&body).ok().as_deref() != Some(bytes) {
-        return Err(SeatFileError::Damaged);
+    match header.schema {
+        1 => Ok(unseal::<BodyV1>(bytes)?.upgrade(bytes)),
+        SCHEMA => {
+            let body: Body = unseal(bytes)?;
+            let mut generations = body.checkpoints.iter().map(|c| c.generation);
+            let ordered = generations
+                .clone()
+                .is_sorted_by(|newer, older| newer > older);
+            if body.world_id.is_unbound() || !ordered || generations.any(|g| g == 0) {
+                return Err(SeatFileError::Damaged);
+            }
+            Ok(body)
+        }
+        _ => Err(SeatFileError::Unsupported),
     }
-    if body.schema != SCHEMA {
-        return Err(SeatFileError::Unsupported);
-    }
-    Ok(body)
 }
 
 /// None if there is no file, as for every save from before this one existed.
@@ -111,57 +188,144 @@ fn read(path: &Path) -> Result<Option<Body>, SeatFileError> {
     decode(&bytes).map(Some)
 }
 
-/// Both recovery and explicit import require an intact history for this world.
-fn validated_checkpoints(
-    body: Body,
-    seed: u64,
-    seats: usize,
-) -> Result<Vec<Checkpoint>, SeatFileError> {
+/// Recovery, import and restore all require an intact history for this world.
+/// Returns it with its newest generation, whichever atlas is on disk.
+fn validated(body: Body, seed: u64, seats: usize) -> Result<(Body, u64), SeatFileError> {
     // An atlas never changes its seed or its seat count.
     if body.seed != seed || body.checkpoints.iter().any(|c| c.seats.len() != seats) {
         return Err(SeatFileError::OtherWorld);
     }
-    if body.checkpoints.is_empty() {
-        return Err(SeatFileError::Damaged);
+    let newest = body.checkpoints.first().ok_or(SeatFileError::Damaged)?;
+    let newest = newest.generation;
+    Ok((body, newest))
+}
+
+/// An atlas file prepared offline, and the seat file that goes with it.
+struct Offline {
+    bytes: Vec<u8>,
+    seed: u64,
+    seats: usize,
+    path: PathBuf,
+}
+
+impl Offline {
+    fn open(save: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let bytes = fs::read(save)?;
+        let atlas = elnath_sim::Atlas::restore(elnath_worldgen::generate, &bytes)?;
+        Ok(Self {
+            bytes,
+            seed: atlas.seed(),
+            seats: atlas.actors(),
+            path: seat_path(save),
+        })
     }
-    Ok(body.checkpoints)
+
+    fn stored(&self) -> Result<Option<(Body, u64)>, String> {
+        read(&self.path)
+            .and_then(|body| {
+                body.map(|body| validated(body, self.seed, self.seats))
+                    .transpose()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Replace the seat file with one checkpoint for the atlas, which stays as it is.
+    fn write(
+        self,
+        world_id: WorldInstanceId,
+        newest: u64,
+        numbers: Vec<SeatNumbers>,
+    ) -> io::Result<WorldRevision> {
+        let mut file = SeatFile {
+            path: self.path,
+            seed: self.seed,
+            world_id,
+            newest,
+            committed: None,
+        };
+        file.commit(&self.bytes, numbers, || Ok(()))
+            .map_err(|error| match error {
+                ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
+            })?;
+        Ok(file.revision())
+    }
 }
 
 impl super::ZoneSave {
+    /// The world in this save and its last committed generation.
+    pub fn revision(&self) -> WorldRevision {
+        self.file.revision()
+    }
+
+    /// Refuse a save of another world, or one older than the operator expects.
+    /// Call it before serving. Nothing has been written yet.
+    pub fn check_fence(&self, fence: WorldFence) -> Result<(), String> {
+        let held = self.revision();
+        fence.check(held).map_err(|_| {
+            let world = if fence.world_id.is_unbound() {
+                String::new()
+            } else {
+                format!("world {} ", fence.world_id)
+            };
+            format!(
+                "The save {} holds {held}, but {world}generation {} or later is required",
+                self.path.display(),
+                fence.min_generation
+            )
+        })
+    }
+
+    /// Accept a save restored from a backup, offline. Its later history is lost,
+    /// so it becomes a new world at generation 1: clients and operators that
+    /// name the old world are refused. The atlas must match a checkpoint in the
+    /// seat file restored with it, whose numbers are kept. The atlas bytes stay
+    /// untouched, and so does the seat file on any error.
+    pub fn restore_backup(path: &Path) -> Result<WorldRevision, Box<dyn std::error::Error>> {
+        let save = Offline::open(path)?;
+        let (body, _) = save
+            .stored()?
+            .ok_or_else(|| SeatFileError::Missing.to_string())?;
+        let hash = file_hash(&save.bytes);
+        let matched = body.checkpoints.into_iter().find(|c| c.atlas == hash);
+        let matched = matched.ok_or_else(|| SeatFileError::GenerationMismatch.to_string())?;
+        let mut world_id = WorldInstanceId::fresh()?;
+        while world_id == body.world_id {
+            world_id = WorldInstanceId::fresh()?;
+        }
+        Ok(save.write(world_id, 0, matched.seats)?)
+    }
+
     /// Prepare a solo or legacy atlas offline before calling `load_zone`.
     /// Keep a matching history or carry the newest numbers across solo play.
     /// Only a missing file starts at zero, so restore lost server files instead.
     /// The atlas bytes and any damaged or foreign seat file stay untouched.
-    pub fn import_solo(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = fs::read(path)?;
-        let atlas = elnath_sim::Atlas::restore(elnath_worldgen::generate, &bytes)?;
-        let seed = atlas.seed();
-        let seats = atlas.actors();
-        let path = seat_path(path);
-        let numbers = match read(&path).map_err(|error| error.to_string())? {
-            None => vec![SeatNumbers::default(); seats],
-            Some(body) => {
-                let mut checkpoints =
-                    validated_checkpoints(body, seed, seats).map_err(|error| error.to_string())?;
-                let hash = file_hash(&bytes);
-                if checkpoints.iter().any(|c| c.atlas == hash) {
-                    return Ok(());
+    ///
+    /// The world keeps its ID and moves to the next generation, because solo
+    /// play continued it. An older atlas looks the same as solo progress here,
+    /// so use [`Self::restore_backup`] for backups.
+    pub fn import_solo(path: &Path) -> Result<WorldRevision, Box<dyn std::error::Error>> {
+        let save = Offline::open(path)?;
+        let (world_id, newest, numbers) = match save.stored()? {
+            None => {
+                let numbers = vec![SeatNumbers::default(); save.seats];
+                (WorldInstanceId::fresh()?, 0, numbers)
+            }
+            Some((mut body, newest)) => {
+                let world_id = body.world_id;
+                let hash = file_hash(&save.bytes);
+                if let Some(held) = body.checkpoints.iter().find(|c| c.atlas == hash) {
+                    let generation = held.generation;
+                    return Ok(WorldRevision {
+                        world_id,
+                        generation,
+                    });
                 }
                 // Solo play cannot consume a submission number. Keep both
                 // counters so a retry from before the import is still stale.
-                checkpoints.swap_remove(0).seats
+                (world_id, newest, body.checkpoints.swap_remove(0).seats)
             }
         };
-        let mut file = SeatFile {
-            path,
-            seed,
-            committed: None,
-        };
-        file.commit(&bytes, numbers, || Ok(()))
-            .map_err(|error| match error {
-                ReplaceError::BeforeCommit(e) | ReplaceError::CommittedButNotSynced(e) => e,
-            })?;
-        Ok(())
+        Ok(save.write(world_id, newest, numbers)?)
     }
 }
 
@@ -178,11 +342,20 @@ pub(crate) fn local_zone_path(world: &bevy_ecs::world::World) -> Option<PathBuf>
     Some(saves.seats.as_ref()?.path.clone())
 }
 
+/// What the last durable checkpoint of a saved zone holds. None without a save.
+pub(crate) fn saved_revision(world: &bevy_ecs::world::World) -> Option<WorldRevision> {
+    let saves = world.get_resource::<super::Saves>()?;
+    Some(saves.seats.as_ref()?.revision())
+}
+
 /// The seat number file of one save, and what the atlas file on disk goes with.
 #[derive(Debug)]
 pub(super) struct SeatFile {
     path: PathBuf,
     seed: u64,
+    world_id: WorldInstanceId,
+    /// Newest generation ever tried, so that a failed commit's is not reused.
+    newest: u64,
     /// None while there is no atlas file.
     committed: Option<Checkpoint>,
 }
@@ -190,7 +363,8 @@ pub(super) struct SeatFile {
 impl SeatFile {
     /// Read the numbers for the atlas file `atlas`, or for a new world. Damage
     /// is an error in both cases, and the file is left as it is. So is a file
-    /// from another world beside an atlas.
+    /// from another world beside an atlas. Without an atlas the world is new and
+    /// gets its own ID, whatever a lost one left in the file.
     pub fn open(
         save: &Path,
         atlas: Option<&[u8]>,
@@ -199,25 +373,41 @@ impl SeatFile {
     ) -> Result<(Self, Vec<SeatNumbers>), SeatFileError> {
         let path = seat_path(save);
         let stored = read(&path)?;
-        let committed = atlas
-            .map(|bytes| {
-                let atlas = file_hash(bytes);
-                validated_checkpoints(stored.ok_or(SeatFileError::Missing)?, seed, seats)?
-                    .into_iter()
-                    .find(|c| c.atlas == atlas)
-                    .ok_or(SeatFileError::GenerationMismatch)
-            })
-            .transpose()?;
-        let numbers = committed.as_ref().map_or_else(
-            || vec![SeatNumbers::default(); seats],
-            |checkpoint| checkpoint.seats.clone(),
-        );
+        let Some(bytes) = atlas else {
+            let world_id =
+                WorldInstanceId::fresh().map_err(|error| SeatFileError::NoWorldId(error.kind()))?;
+            let file = Self {
+                path,
+                seed,
+                world_id,
+                newest: 0,
+                committed: None,
+            };
+            return Ok((file, vec![SeatNumbers::default(); seats]));
+        };
+        let (body, newest) = validated(stored.ok_or(SeatFileError::Missing)?, seed, seats)?;
+        let hash = file_hash(bytes);
+        let mut checkpoints = body.checkpoints.into_iter();
+        let committed = checkpoints
+            .find(|c| c.atlas == hash)
+            .ok_or(SeatFileError::GenerationMismatch)?;
+        let numbers = committed.seats.clone();
         let file = Self {
             path,
             seed,
-            committed,
+            world_id: body.world_id,
+            newest,
+            committed: Some(committed),
         };
         Ok((file, numbers))
+    }
+
+    /// The world and the generation of the atlas on disk.
+    pub fn revision(&self) -> WorldRevision {
+        WorldRevision {
+            world_id: self.world_id,
+            generation: self.committed.as_ref().map_or(0, |c| c.generation),
+        }
     }
 
     /// Store `seats` for `atlas`, then let `write_atlas` replace the atlas file.
@@ -227,8 +417,12 @@ impl SeatFile {
         seats: Vec<SeatNumbers>,
         write_atlas: impl FnOnce() -> Result<(), ReplaceError>,
     ) -> Result<(), ReplaceError> {
+        let generation = self.newest.checked_add(1);
+        let generation =
+            generation.ok_or_else(|| io::Error::other("no world generation is left"))?;
         let next = Checkpoint {
             atlas: file_hash(atlas),
+            generation,
             seats,
         };
         let checkpoints = std::iter::once(next.clone())
@@ -237,12 +431,14 @@ impl SeatFile {
         let bytes = encode(&Body {
             schema: SCHEMA,
             seed: self.seed,
+            world_id: self.world_id,
             checkpoints,
         })
         .map_err(io::Error::from)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::other("too many seats for the seat number file").into());
         }
+        self.newest = generation;
         // Until the atlas follows, even a replaced seat file has saved nothing.
         replace(&self.path, save_temp_name, |file| file.write_all(&bytes)).map_err(|error| {
             match error {
@@ -355,6 +551,170 @@ mod tests {
     }
 
     #[test]
+    fn generations_count_commits_and_are_never_reused() {
+        let (dir, save) = scratch("seat-generation");
+        let crash = || Err(io::Error::other("crash").into());
+        let open = |atlas| SeatFile::open(&save, atlas, SEED, 2).unwrap().0;
+        let mut file = open(None);
+        let world = file.world_id;
+        assert!(!world.is_unbound());
+        assert_eq!(file.revision().generation, 0);
+        for (atlas, generation) in [(b"one", 1), (b"two", 2)] {
+            file.commit(atlas, numbers(1), || Ok(())).unwrap();
+            assert_eq!(file.revision().generation, generation);
+        }
+        // The crash wrote generation 3 for an atlas that never landed.
+        file.commit(b"six", numbers(6), crash).unwrap_err();
+        assert_eq!(file.revision().generation, 2);
+        let mut file = open(Some(b"two"));
+        let held = WorldRevision {
+            world_id: world,
+            generation: 2,
+        };
+        assert_eq!(file.revision(), held);
+        file.commit(b"ten", numbers(9), || Ok(())).unwrap();
+        assert_eq!(file.revision().generation, 4);
+        assert_eq!(open(Some(b"ten")).revision(), file.revision());
+
+        // The last number is refused before either file is touched.
+        let good = fs::read(&file.path).unwrap();
+        file.newest = u64::MAX;
+        file.commit(b"end", numbers(9), || panic!("must not write"))
+            .unwrap_err();
+        assert_eq!(fs::read(&file.path).unwrap(), good);
+        // A lost atlas starts another world, not a new life of this one.
+        let fresh = open(None).revision();
+        assert_eq!(fresh.generation, 0);
+        assert_ne!(fresh.world_id, world);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_schema_1_file_is_read_unchanged_and_upgraded_by_the_first_commit() {
+        let (dir, save) = scratch("seat-upgrade");
+        let old = |atlas: &[u8], seq| CheckpointV1 {
+            atlas: file_hash(atlas),
+            seats: numbers(seq),
+        };
+        let body = BodyV1 {
+            schema: 1,
+            seed: SEED,
+            checkpoints: vec![old(b"two", 2), old(b"one", 1)],
+        };
+        let shipped = seal(&body, 0).unwrap().1;
+        let path = seat_path(&save);
+        fs::write(&path, &shipped).unwrap();
+        let open = |atlas| SeatFile::open(&save, Some(atlas), SEED, 2).unwrap();
+        let world = open(b"two").0.world_id;
+        assert!(!world.is_unbound());
+        for (atlas, seq) in [(b"two", 2), (b"one", 1), (b"two", 2)] {
+            let (file, seats) = open(atlas);
+            assert_eq!(seats, numbers(seq));
+            // The older checkpoint is the older generation.
+            assert_eq!(file.revision().generation, u64::from(seq));
+            assert_eq!(file.world_id, world);
+            assert_eq!(fs::read(&path).unwrap(), shipped);
+        }
+        let (mut file, _) = open(b"one");
+        file.commit(b"ten", numbers(9), || Ok(())).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&format!(
+            "{{\"schema\":2,\"seed\":{SEED},\"world_id\":\"{world}\","
+        )));
+        let (file, seats) = open(b"ten");
+        assert_eq!((file.world_id, file.revision().generation), (world, 3));
+        assert_eq!(seats, numbers(9));
+        assert_eq!(open(b"one").0.revision().generation, 1);
+
+        // The old schema keeps its tamper check, and another file another name.
+        let tampered = String::from_utf8(shipped).unwrap().replace(":2,", ":3,");
+        fs::write(&path, tampered).unwrap();
+        let error = SeatFile::open(&save, Some(b"two"), SEED, 2).unwrap_err();
+        assert_eq!(error, SeatFileError::Damaged);
+        let other = seal(
+            &BodyV1 {
+                checkpoints: vec![old(b"two", 3)],
+                ..body
+            },
+            0,
+        );
+        fs::write(&path, other.unwrap().1).unwrap();
+        assert_ne!(open(b"two").0.world_id, world);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_is_fenced_until_it_is_restored_as_a_new_world() {
+        let (dir, save) = scratch("seat-backup");
+        let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();
+        let old = atlas.save().unwrap();
+        atlas.step(&[elnath_sim::RegionIntent::Gather; 2]).unwrap();
+        let new = atlas.save().unwrap();
+        let path = seat_path(&save);
+        let write = |bytes: &[u8]| {
+            let (save, bytes) = (save.clone(), bytes.to_vec());
+            move || Ok(fs::write(save, bytes)?)
+        };
+        let (mut file, _) = SeatFile::open(&save, None, SEED, 2).unwrap();
+        file.commit(&old, numbers(4), write(&old)).unwrap();
+        let backup = fs::read(&path).unwrap();
+        file.commit(&new, numbers(6), write(&new)).unwrap();
+        file.commit(&new, numbers(7), write(&new)).unwrap();
+        let latest = file.revision();
+        let load = || crate::load_zone(&save, SEED, 2).unwrap().1;
+        assert_eq!(load().revision(), latest);
+        load().check_fence(WorldFence::at_least(latest)).unwrap();
+
+        // The atlas alone matches no checkpoint. Neither command changes that file.
+        fs::write(&save, &old).unwrap();
+        let good = fs::read(&path).unwrap();
+        let error = crate::ZoneSave::restore_backup(&save).unwrap_err();
+        assert!(error.to_string().contains("no checkpoint matching"));
+        assert_eq!(fs::read(&path).unwrap(), good);
+        // The pair loads, but it is older than its operator and clients know.
+        fs::write(&path, &backup).unwrap();
+        let stale = load();
+        assert_eq!(stale.revision().world_id, latest.world_id);
+        let error = stale.check_fence(WorldFence::at_least(latest)).unwrap_err();
+        assert!(error.contains("generation 1, but") && error.contains("generation 3 or later"));
+        stale.check_fence(WorldFence::default()).unwrap();
+
+        let restored = crate::ZoneSave::restore_backup(&save).unwrap();
+        assert_ne!(restored.world_id, latest.world_id);
+        assert!(!restored.world_id.is_unbound());
+        assert_eq!(restored.generation, 1);
+        assert_eq!(fs::read(&save).unwrap(), old);
+        let zone = load();
+        assert_eq!(zone.revision(), restored);
+        assert_eq!(zone.numbers, numbers(4));
+        zone.check_fence(WorldFence::at_least(restored)).unwrap();
+        for min_generation in [0, 1] {
+            let error = zone.check_fence(WorldFence {
+                world_id: latest.world_id,
+                min_generation,
+            });
+            assert!(error.unwrap_err().contains(&latest.world_id.to_string()));
+        }
+        // Solo play and an import keep the new name.
+        fs::write(&save, &new).unwrap();
+        let imported = crate::ZoneSave::import_solo(&save).unwrap();
+        assert_eq!(imported.world_id, restored.world_id);
+        assert_eq!(imported.generation, 2);
+        assert_eq!(load().numbers, numbers(4));
+        // Importing a matching pair writes nothing and reports the same world.
+        assert_eq!(crate::ZoneSave::import_solo(&save).unwrap(), imported);
+
+        // Without an intact seat file there is no history to restore.
+        fs::write(&path, b"damaged").unwrap();
+        assert!(crate::ZoneSave::restore_backup(&save).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+        fs::remove_file(&path).unwrap();
+        assert!(crate::ZoneSave::restore_backup(&save).is_err());
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_file_from_another_world_is_refused_and_kept() {
         let (dir, save) = scratch("seat-world");
         let (mut file, _) = SeatFile::open(&save, None, SEED, 2).unwrap();
@@ -422,16 +782,23 @@ mod tests {
             encode(&Body {
                 schema,
                 seed: SEED,
+                world_id: WorldInstanceId::from_bytes([1; 16]),
                 checkpoints,
             })
             .unwrap()
         };
-        let own = |seats| {
-            vec![Checkpoint {
-                atlas: file_hash(b"now"),
-                seats,
-            }]
+        let at = |generation, seats| Checkpoint {
+            atlas: file_hash(b"now"),
+            generation,
+            seats,
         };
+        let own = |seats| vec![at(1, seats)];
+        let unnamed = encode(&Body {
+            schema: SCHEMA,
+            seed: SEED,
+            world_id: WorldInstanceId::UNBOUND,
+            checkpoints: own(numbers(3)),
+        });
         for (bad, reason) in [
             (Vec::new(), "is damaged"),
             (b"leak".to_vec(), "is damaged"),
@@ -444,8 +811,19 @@ mod tests {
             ),
             (format!("{text}\n").into_bytes(), "is damaged"),
             (body(SCHEMA, Vec::new()), "is damaged"),
+            (unnamed.unwrap(), "is damaged"),
+            (body(SCHEMA, vec![at(0, numbers(3))]), "is damaged"),
+            (
+                body(SCHEMA, vec![at(4, numbers(3)), at(4, numbers(3))]),
+                "is damaged",
+            ),
+            (
+                body(SCHEMA, vec![at(4, numbers(3)), at(5, numbers(3))]),
+                "is damaged",
+            ),
             (vec![b' '; MAX_BYTES as usize + 1], "is damaged"),
             (body(SCHEMA + 1, own(numbers(3))), "unsupported schema"),
+            (body(0, own(numbers(3))), "unsupported schema"),
         ] {
             fs::write(&file.path, &bad).unwrap();
             let error = SeatFile::open(&save, Some(b"now"), SEED, 2).unwrap_err();

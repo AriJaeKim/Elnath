@@ -229,7 +229,7 @@ fn sync_panel(
         return;
     }
 
-    // Protocol 12 carries the discovery mask, but no clue IDs or prerequisites.
+    // Protocol 13 carries the discovery mask, but no clue IDs or prerequisites.
     let (view, next_clue) = match &data.online {
         Some(snapshot) => (Cow::Borrowed(&snapshot.owner.board.civics), None),
         None => (

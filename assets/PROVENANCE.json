@@ -33,13 +33,13 @@
     "author": "Ariel"
   },
   "assets/locales/en-US.ftl": {
-    "sha256": "ef50b1502fb1dbda6e7c243105ef599ef5a448b4f68cc4946a2e0eefcd8f1730",
+    "sha256": "19866ced30afa18bc335ced541e89423d578eb91612b4020b3715d6e4b4e6e0d",
     "license": "MIT",
     "origin": "Original Elnath en-US dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
   "assets/locales/ja-JP.ftl": {
-    "sha256": "1e7e59f94794c29f527422d549d04bb8839636ad8a9f8d31d868aee716e06a4f",
+    "sha256": "0104ecc03500a42d3126c1070356f51dcab9a0275af0f994fc4afc66ef070a68",
     "license": "MIT",
     "origin": "Original Elnath ja-JP dialogue, HUD and customizer strings",
     "author": "Ariel"
@@ -117,13 +117,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/plots.en-US.ftl": {
-    "sha256": "1534295486cfa338622a335cd8f2ddb1aa6712a2e303040727a265f3c0b64abe",
+    "sha256": "6cb184c2acb49f16243f71e19aa64c3f8b7fb297d098d0e13d033466d26c81ef",
     "license": "MIT",
     "origin": "Original Elnath en-US plots panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/plots.ja-JP.ftl": {
-    "sha256": "a482842c08cdcb2f6b7145be1a6b9dff4e789c8dc9e515fce90ab44dae2c10c1",
+    "sha256": "77306cbad38d6834c8aa9ef723bfb50612a0f2e690d37c0ce57e89f415d379c7",
     "license": "MIT",
     "origin": "Original Elnath ja-JP plots panel strings",
     "author": "Ariel"

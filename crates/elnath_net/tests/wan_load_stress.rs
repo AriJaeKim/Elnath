@@ -626,6 +626,8 @@ impl Load {
             digest: replayed.digest().unwrap(),
             bridge: replayed.bridge(),
             rules_digest: replayed.rules_digest(),
+            world_id: zone.world_id(),
+            world_generation: zone.world_generation(),
         };
         assert_eq!(stamp.digest, zone.atlas().digest().unwrap());
         eprintln!("Replay matched at tick {}: {}", stamp.tick, stamp.digest);

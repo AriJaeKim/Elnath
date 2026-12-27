@@ -17,7 +17,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use elnath_core::{
-    PositionMm,
+    Inventory, ItemKind, PositionMm,
     agronomy::{Cultivar, GrowthStage, KABUSE_SHADE_MIN_BP, TeaPlot},
 };
 use elnath_sim::{MAX_REGION_PLOTS, PlotAction, RegionIntent};
@@ -65,6 +65,8 @@ struct PlotsPanelRoot {
     cultivar: Cultivar,
     slots: [SlotDisplay; MAX_REGION_PLOTS],
     online: bool,
+    /// Tea leaves in the player's pack.
+    leaves: usize,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -228,6 +230,19 @@ fn snapshot_slots(data: &PanelData) -> [SlotDisplay; MAX_REGION_PLOTS] {
     out
 }
 
+/// Tea leaves in the player's pack.
+fn held_leaves(data: &PanelData) -> usize {
+    let pack: Option<&Inventory> = match (&data.online, &data.journal) {
+        (Some(snapshot), _) => Some(&snapshot.owner.inventory),
+        (None, Some(journal)) => journal.sim().inventory(0),
+        (None, None) => None,
+    };
+    pack.map_or(0, |pack| {
+        let tea = |item: &&elnath_core::Item| item.kind == ItemKind::TeaLeaf;
+        pack.items().iter().filter(tea).count()
+    })
+}
+
 fn sync_panel(
     state: Res<PlotsPanelState>,
     studio: Res<Studio>,
@@ -250,6 +265,7 @@ fn sync_panel(
         cultivar: state.cultivar(),
         slots: snapshot_slots(&data),
         online: data.online.is_some(),
+        leaves: held_leaves(&data),
     };
 
     if let Some(panel) = existing {
@@ -269,6 +285,23 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
     let cultivar = root.cultivar;
     let slots = root.slots;
     let online = root.online;
+    let count = format!("{:02}", root.leaves);
+    let item = speech.item(ItemKind::TeaLeaf);
+    // The grade the selected crop would give if picked now.
+    let crop = slots.iter().find(|entry| entry.slot == selected_slot);
+    let grade = crop
+        .and_then(|entry| entry.planted)
+        .and_then(|(_, tea)| tea.preview_harvest().ok());
+    let leaves = match grade {
+        Some(crop) => tr!(
+            speech,
+            "plots-leaves-grade",
+            item = item,
+            count = count,
+            purity = u32::from(crop.purity)
+        ),
+        None => tr!(speech, "plots-leaves", item = item, count = count),
+    };
 
     commands
         .spawn((
@@ -329,7 +362,7 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 };
                 let secondary_color = if selected { LIME } else { MUTED };
 
-                // Protocol 12 sends planted slots and owners, but no site list,
+                // Protocol 13 sends planted slots and owners, but no site list,
                 // coordinates, terrain flow or reach. An absent slot may not exist.
                 let reach = if entry.in_reach {
                     speech.label("plots-reach-near")
@@ -402,8 +435,9 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 13.,
                 AQUA,
                 [16, HEIGHT - 44],
-                WIDTH - 32,
+                286,
             ));
+            p.spawn(hud::row(leaves, 13., LIME, [308, HEIGHT - 44], WIDTH - 324));
             p.spawn(hud::row(
                 speech.label("plots-actions-tend"),
                 13.,
@@ -462,6 +496,10 @@ mod tests {
         tea.set_shade(8_000);
         snapshot.owner.board.plots.plots = vec![(2, tea)];
         snapshot.owner.board.plots.owners = vec![(2, 17)];
+        for kind in [ItemKind::TeaLeaf, ItemKind::Reed, ItemKind::TeaLeaf] {
+            let item = elnath_core::Item::raw_with_purity(kind, 70);
+            snapshot.owner.inventory.add(item).unwrap();
+        }
         app.insert_resource(snapshot.clone());
         register(&mut app);
         chord(&mut app, &[Digit8]);
@@ -473,6 +511,7 @@ mod tests {
             "SHADE 80% (ON)",
             "FLOW --",
             "#1  --",
+            "Tea leaf 02",
         ] {
             assert!(text.contains(expected), "{text}");
         }
@@ -482,6 +521,7 @@ mod tests {
             tea.fertility_bp() / 100
         )));
         assert!(!text.contains("NO SITE") && !text.contains("IN REACH") && !text.contains("0m"));
+        assert!(!text.contains("PICK"), "a seedling has no grade: {text}");
         super::super::tests::assert_steady(&mut app, sync_panel);
         chord(&mut app, &[Digit3, Digit8, Digit9]);
         chord(&mut app, &[Digit6]);
@@ -509,6 +549,26 @@ mod tests {
                 action: PlotAction::Shade(true)
             })
         );
+
+        // A ripe crop names the grade that picking it now would give, and the
+        // count follows the replicated pack.
+        let mut ripe = TeaPlot::new(Cultivar::Gokou, 0);
+        while ripe.stage() != GrowthStage::FlushReady {
+            assert!(ripe.stage() != GrowthStage::Overgrown);
+            ripe.water(2_000);
+            ripe.advance_days(1, 4, 7_000, 0);
+        }
+        let purity = ripe.preview_harvest().unwrap().purity;
+        snapshot.owner.board.plots.plots[0].1 = ripe;
+        let leaf = elnath_core::Item::raw_with_purity(ItemKind::TeaLeaf, purity);
+        snapshot.owner.inventory.add(leaf).unwrap();
+        app.insert_resource(snapshot.clone());
+        app.update();
+        let text = panel_texts(&mut app).join("\n");
+        let graded = format!("Tea leaf 03  PICK {purity}%");
+        assert!(text.contains(&graded), "{text}");
+        super::super::tests::assert_steady(&mut app, sync_panel);
+
         snapshot.owner.board.plots = default();
         app.insert_resource(snapshot);
         app.update();
@@ -705,6 +765,7 @@ mod tests {
                 cultivar: Cultivar::Asatsuyu,
                 slots,
                 online: false,
+                leaves: 3,
             };
             let mut commands = app.world_mut().commands();
             spawn_panel(&mut commands, &speech, root);
@@ -723,6 +784,8 @@ mod tests {
             assert!(joined.contains("#1"), "owner #1 missing ({locale})");
             assert!(joined.contains("Gokou"), "cultivar missing ({locale})");
             assert!(joined.contains("80%"), "shade metric missing ({locale})");
+            let leaves = format!("{} 03", speech.item(ItemKind::TeaLeaf));
+            assert!(joined.contains(&leaves), "leaf count missing ({locale})");
             assert!(
                 joined.contains("75%"),
                 "moisture/mulch metric missing ({locale})"

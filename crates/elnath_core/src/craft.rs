@@ -103,6 +103,10 @@ pub enum ItemKind {
     Blade,
     HerbalTonic,
     WayfarerRation,
+    /// Leaf picked from a tended tea plot. Appended, so older kinds keep their
+    /// postcard discriminants. The ground never yields it and no recipe makes
+    /// or consumes it.
+    TeaLeaf,
 }
 
 /// Where an item is made, the skill it trains and the materials it consumes.
@@ -125,7 +129,7 @@ impl ItemKind {
         matches!(self, Self::HerbalTonic | Self::WayfarerRation)
     }
 
-    /// None for raw materials.
+    /// None for raw materials, tea leaf included.
     pub fn recipe(self) -> Option<Recipe> {
         match self {
             Self::Pot => Some(Recipe {
@@ -148,8 +152,14 @@ impl ItemKind {
                 skill: Skill::Cooking,
                 inputs: [Self::Reed, Self::Reed],
             }),
-            Self::Reed | Self::Clay | Self::Ore => None,
+            Self::Reed | Self::Clay | Self::Ore | Self::TeaLeaf => None,
         }
+    }
+
+    /// Whether this raw material lies on open ground. The stall hands these out
+    /// by kind alone. Tea leaf carries the grade of the plot that grew it.
+    pub fn gatherable(self) -> bool {
+        matches!(self, Self::Reed | Self::Clay | Self::Ore)
     }
 
     /// The raw material found on this ground.
@@ -525,6 +535,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tea_leaf_is_an_appended_raw_kind_that_the_ground_never_yields() {
+        use ItemKind::*;
+        let kinds = [
+            Reed,
+            Clay,
+            Ore,
+            Pot,
+            Blade,
+            HerbalTonic,
+            WayfarerRation,
+            TeaLeaf,
+        ];
+        for (tag, kind) in (0u8..).zip(kinds) {
+            assert_eq!(
+                crate::chronicle::postcard_wire::to_allocvec(&kind).unwrap(),
+                [tag],
+                "{kind:?}"
+            );
+        }
+        assert_eq!(serde_json::to_string(&TeaLeaf).unwrap(), "\"TeaLeaf\"");
+        assert!(TeaLeaf.recipe().is_none() && !TeaLeaf.consumable());
+        assert!(!ItemKind::RECIPES.contains(&TeaLeaf));
+        for biome in [Biome::Grass, Biome::Dirt, Biome::Rock, Biome::Snow] {
+            assert!(ItemKind::gathered(biome).gatherable());
+        }
+        assert_eq!(
+            kinds.into_iter().filter(|kind| kind.gatherable()).count(),
+            3
+        );
+    }
+
+    #[test]
     fn practice_raises_levels_and_quality_to_a_cap() {
         let mut skills = Skills::default();
         let mut levels = Vec::new();
@@ -653,6 +695,12 @@ mod tests {
     #[test]
     fn item_purity_and_versioned_craft_stamp_validate_and_preserve_raw_provenance() {
         let reg = RulesRegistry::builtin();
+        let leaf = Item::raw_with_purity(ItemKind::TeaLeaf, 85);
+        assert!(leaf.valid(0, 0));
+        assert_eq!(
+            serde_json::from_str::<Item>(&serde_json::to_string(&leaf).unwrap()).unwrap(),
+            leaf
+        );
         let raw_pure = Item::raw_with_purity(ItemKind::Ore, 85);
         assert_eq!(raw_pure.provenance, None);
         assert_eq!(raw_pure.purity, 85);

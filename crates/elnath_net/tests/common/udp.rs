@@ -130,12 +130,15 @@ impl Udp {
 
     pub fn converge(&mut self, players: &[(usize, usize)]) {
         self.pause(true);
-        let atlas = self.zone().atlas();
+        let zone = self.zone();
+        let atlas = zone.atlas();
         let stamp = ZoneStamp {
             bridge: atlas.bridge(),
             tick: atlas.tick(),
             digest: atlas.digest().unwrap(),
             rules_digest: atlas.rules_digest(),
+            world_id: zone.world_id(),
+            world_generation: zone.world_generation(),
         };
         self.until("public board, digest and private inventories", |u| {
             players.iter().all(|&(who, slot)| {
