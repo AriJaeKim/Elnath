@@ -17,6 +17,8 @@ use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
 mod ajian_gait;
+#[path = "carried_props.rs"]
+mod carried_props;
 #[path = "gesture_track.rs"]
 mod gesture_track;
 #[path = "hand_pose.rs"]
@@ -873,6 +875,7 @@ impl FootPinState {
 }
 
 pub fn register(app: &mut App) {
+    carried_props::register(app);
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind).add_systems(
             Update,
@@ -1253,6 +1256,7 @@ impl Gait {
             work,
             work_s: self.work_s,
             social: self.social(),
+            arms_busy: self.tea || self.gestures.owns_arms(),
             dodging: self.dodging,
             striking,
             guarding: self.combat.weights[2] > 0.01,
@@ -1416,6 +1420,26 @@ pub(crate) struct Skeleton {
     pins: FootPinState,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct GripFrame {
+    position: Vec3,
+    rotation: Quat,
+}
+
+/// +X follows the fingers, +Y points out of the palm. Orthogonalize after
+/// both affine maps so a rolled bind bone or a scaled parent cannot skew a prop.
+fn frame_rotation(along: Vec3, palm: Vec3) -> Option<Quat> {
+    let x = along.try_normalize()?;
+    let palm = palm.try_normalize()?;
+    let y = palm - x * palm.dot(x);
+    if y.length_squared() <= f32::EPSILON {
+        return None;
+    }
+    let z = x.cross(y).try_normalize()?;
+    let rotation = Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).normalize();
+    rotation.is_normalized().then_some(rotation)
+}
+
 impl Skeleton {
     // Measure after transform propagation, independently of the IK target.
     pub(crate) fn sole_positions(&self, globals: &Query<&GlobalTransform>) -> Option<[Vec3; 2]> {
@@ -1441,17 +1465,44 @@ impl Skeleton {
         grips_m: [Vec2; 2],
         global: impl Fn(Entity) -> Option<GlobalTransform>,
     ) -> Option<[Vec3; 2]> {
-        let grip = |i: usize| {
-            let wrist = self.sides[i].wrist?;
-            // The bind pose holds the arms out with the palms down.
-            let along = (wrist.model.translation - self.sides[i].elbow.model.translation)
-                .try_normalize()?;
-            let at = wrist.model.translation + along * grips_m[i].x - Vec3::Y * grips_m[i].y;
-            let local = wrist.model.compute_affine().inverse().transform_point3(at);
-            let at = global(wrist.entity)?.transform_point(local);
-            at.is_finite().then_some(at)
+        Some([
+            self.grip_frame(0, grips_m[0], &global)?.position,
+            self.grip_frame(1, grips_m[1], global)?.position,
+        ])
+    }
+
+    fn grip_frame(
+        &self,
+        side: usize,
+        offset_m: Vec2,
+        global: impl Fn(Entity) -> Option<GlobalTransform>,
+    ) -> Option<GripFrame> {
+        let side = self.sides.get(side)?;
+        let wrist = side.wrist?;
+        if !wrist.model.rotation.is_normalized() || !offset_m.is_finite() {
+            return None;
+        }
+        let posed = global(wrist.entity)?;
+        let bind = wrist.model.compute_affine();
+        for map in [bind, posed.affine()] {
+            let volume = map.matrix3.determinant().abs();
+            if !map.is_finite() || !volume.is_finite() || volume <= f32::EPSILON {
+                return None;
+            }
+        }
+        let along = (wrist.model.translation - side.elbow.model.translation).try_normalize()?;
+        let at = wrist.model.translation + along * offset_m.x - Vec3::Y * offset_m.y;
+        let inverse = bind.inverse();
+        let position = posed.transform_point(inverse.transform_point3(at));
+        let axis = |v| {
+            posed
+                .affine()
+                .transform_vector3(inverse.transform_vector3(v))
         };
-        Some([grip(0)?, grip(1)?])
+        let rotation = frame_rotation(axis(along), axis(Vec3::NEG_Y))?;
+        position
+            .is_finite()
+            .then_some(GripFrame { position, rotation })
     }
 
     fn tea_arms(&self, lift: f32) -> Option<[[Quat; 3]; 2]> {
@@ -2146,12 +2197,12 @@ fn sole_patch(
 }
 
 fn pose(
-    valley: Option<Res<Valley>>,
-    paving: Option<Res<crate::scenery::Paving>>,
+    (valley, paving): (Option<Res<Valley>>, Option<Res<crate::scenery::Paving>>),
     (qa, tea): (
         Option<Res<crate::secondary::render::Metrics>>,
         Option<Res<crate::tea::TeaBreak>>,
     ),
+    mut props: Option<ResMut<carried_props::BundleSupport>>,
     (journal, time): (Option<Res<crate::RegionJournal>>, Option<Res<Time>>),
     mut rigs: Query<(
         Entity,
@@ -2163,6 +2214,9 @@ fn pose(
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
 ) {
+    if let Some(support) = props.as_deref_mut() {
+        support.0 = None;
+    }
     let Some(valley) = valley else { return };
     let pin_dt = time.as_deref().map_or(STEP_S, |t| {
         let dt = t.delta_secs();
@@ -2436,6 +2490,10 @@ fn pose(
         // The arms come down at their own rate. Their swing is gone before the
         // resting stride moves to its next phase.
         let carried = 1. - (1. - smooth(gait.poise / WALK_MPS)) * still;
+        let bundle = props
+            .as_ref()
+            .filter(|_| player)
+            .and_then(|_| carried_props::support(&rig, gait.hands.bundle_weight(), &bones));
         // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
             let weight = tea.weight()
@@ -2727,6 +2785,10 @@ fn pose(
                 ),
                 arm_weight,
             );
+            if let Some((weight, arms)) = bundle {
+                apply(side.arm, arms[i][0], weight);
+                apply(side.elbow, arms[i][1], weight);
+            }
             if let Some((weight, arms)) = tea {
                 apply(side.arm, arms[i][0], weight);
                 apply(side.elbow, arms[i][1], weight);
@@ -2769,7 +2831,12 @@ fn pose(
             });
         });
         let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
-        rig.hands.blend_hands(&gait.hands, wrists, tea, repose);
+        let bundle = bundle.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        rig.hands
+            .blend_hands(&gait.hands, bundle, wrists, tea, repose);
+        if let (Some(support), Some(_)) = (props.as_deref_mut(), bundle) {
+            support.0 = Some(entity);
+        }
     }
 }
 
