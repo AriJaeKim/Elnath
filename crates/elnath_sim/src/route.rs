@@ -20,7 +20,9 @@ type Sample = [usize; 2];
 /// it at any tick changes nothing.
 #[derive(Debug, Default)]
 pub(crate) struct RouteMemo {
-    leg: Option<Leg>,
+    ends: Option<[Sample; 2]>,
+    // Empty for a remembered failure. Successful paths include both endpoints.
+    path: Vec<Point>,
     exit: Option<Exit>,
     scratch: SearchScratch,
 }
@@ -30,12 +32,6 @@ pub(crate) struct RouteMemo {
 struct Exit {
     goal: Point,
     sample: Option<Sample>,
-}
-
-#[derive(Debug)]
-struct Leg {
-    ends: [Sample; 2],
-    path: Option<Vec<Point>>,
 }
 
 pub(crate) struct Navigator(Option<NavBake>);
@@ -69,11 +65,21 @@ impl Navigator {
         let end = memo.exit.as_ref()?.sample?;
         let start = join(nav, obstacles, from, true)?;
         let ends = [start, end];
-        if memo.leg.as_ref().is_none_or(|leg| leg.ends != ends) {
-            let path = nav.find_path_mm_with(start, end, MAX_ROUTE_EXPANSIONS, &mut memo.scratch);
-            memo.leg = Some(Leg { ends, path });
+        if memo.ends != Some(ends) {
+            // Even the longest budgeted route fits after the first grid search.
+            if memo.ends.is_none() {
+                memo.path.reserve_exact(MAX_ROUTE_EXPANSIONS + 1);
+            }
+            nav.find_path_mm_into(
+                start,
+                end,
+                MAX_ROUTE_EXPANSIONS,
+                &mut memo.scratch,
+                &mut memo.path,
+            );
+            memo.ends = Some(ends);
         }
-        let path = memo.leg.as_ref()?.path.as_deref()?;
+        let path = &memo.path;
         let farthest = path.iter().rev().find(|&&at| open(from, at));
         // A walker standing in water has no dry line. The join is the way out.
         farthest.or(path.first()).copied()
@@ -402,7 +408,7 @@ mod tests {
             .next(&ground.obstacles, &mut memo, from, [80_000, 80_000]);
         assert_eq!(none, None);
         // The failure is remembered too, so waiting costs no further search.
-        assert!(memo.leg.is_some_and(|leg| leg.path.is_none()));
+        assert!(memo.ends.is_some() && memo.path.is_empty());
     }
 
     /// Length of the walk by corner detours alone, which ignore water.
@@ -487,8 +493,18 @@ mod tests {
         let navigator = Navigator::new(Some(nav));
         let (open, mut memo) = (Obstacles::default(), RouteMemo::default());
         let mut next = |goal| navigator.next(&open, &mut memo, [400, 0], goal);
-        assert_eq!(next([128_000, 128_000]), None);
-        assert!(next([128_000, 8_000]).is_some());
+        let short = [128_000, 8_000];
+        let first = next(short).unwrap();
+        // Change the endpoint each time to force replans, including a longer
+        // successful route and recovery from an exhausted search budget.
+        let mut replan = |goal| {
+            let (step, used) = crate::heap::allocated(|| next(goal));
+            assert_eq!(used.calls, 0);
+            step
+        };
+        assert!(replan([128_000, 16_000]).is_some());
+        assert_eq!(replan([128_000, 128_000]), None);
+        assert_eq!(replan(short), Some(first));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Character & Model Fidelity (Paramount)
 
-3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion toward 1:1 parity with **Silver Palace**, the primary graphical benchmark for a semi-PBR Victorian-noir anime hybrid. Keep ZZZ cel shading available as the optional `RenderStyleMode::Zzz`. Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
+3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion toward 1:1 parity with **Silver Palace**, the primary graphical benchmark for a semi-PBR Victorian-noir anime hybrid. Use `RenderStyleMode::Hybrid` by default and keep ZZZ cel shading optional through `RenderStyleMode::Zzz`. Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
 
 ### Visual fidelity benchmark: Silver Palace
 

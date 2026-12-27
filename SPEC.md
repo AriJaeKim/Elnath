@@ -11,7 +11,7 @@
 Build an open-source anime cel-shaded open-world MMO inspired by fantasy/isekai open-world anime MMOs, developed in the open from commit one, where the world is not static: new zones, towns, dungeons, faction conflicts, quests, and dynamic events are **auto-generated and evolved over time** in response to player activity while staying strictly deterministic, balanced, and visually cohesive.
 
 ### Visual Fidelity Target
-**Silver Palace** (a UE5 high-detail Victorian-anime action RPG) is the project-wide benchmark for visual fidelity and detailing, alongside ZZZ / HoYoverse. The engine stack in §2 does not change.
+**Silver Palace** is the primary graphical benchmark for a semi-PBR Victorian-noir anime hybrid. `RenderStyleMode::Hybrid` is the default. ZZZ cel shading is optional through `RenderStyleMode::Zzz`. The engine stack in §2 does not change.
 
 | Area | Target |
 |---|---|

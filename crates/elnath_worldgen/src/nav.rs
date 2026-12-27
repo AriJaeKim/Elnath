@@ -481,13 +481,29 @@ impl NavBake {
         max_expansions: usize,
         scratch: &mut SearchScratch,
     ) -> Option<Vec<[i32; 2]>> {
+        let mut path = Vec::new();
+        self.find_path_mm_into(start, goal, max_expansions, scratch, &mut path)
+            .then_some(path)
+    }
+
+    /// Like [`Self::find_path_mm`], reusing both search and waypoint storage.
+    /// Replaces `out` on success and leaves it empty on failure.
+    pub fn find_path_mm_into(
+        &self,
+        start: Point,
+        goal: Point,
+        max_expansions: usize,
+        scratch: &mut SearchScratch,
+        out: &mut Vec<[i32; 2]>,
+    ) -> bool {
         let mm = |steps: usize| {
             let steps = u32::try_from(steps).ok()?;
             i32::try_from(steps.checked_mul(self.spacing_mm)?).ok()
         };
-        self.search_mapped(start, goal, max_expansions, scratch, |[x, z]| {
+        self.search_mapped(start, goal, max_expansions, scratch, out, |[x, z]| {
             Some([mm(x)?, mm(z)?])
         })
+        .is_some()
     }
 
     /// Like [`Self::find_path`], with an explicit expansion budget.
@@ -503,18 +519,22 @@ impl NavBake {
         max_expansions: usize,
         scratch: &mut SearchScratch,
     ) -> Option<Vec<Point>> {
-        self.search_mapped(start, goal, max_expansions, scratch, Some)
+        let mut path = Vec::new();
+        self.search_mapped(start, goal, max_expansions, scratch, &mut path, Some)?;
+        Some(path)
     }
 
-    // Reconstruct directly in the caller's units, with one allocation for the path.
+    // Reconstruct directly in the caller's units and storage.
     fn search_mapped<T>(
         &self,
         start: Point,
         goal: Point,
         max_expansions: usize,
         scratch: &mut SearchScratch,
+        path: &mut Vec<T>,
         waypoint: impl Fn(Point) -> Option<T>,
-    ) -> Option<Vec<T>> {
+    ) -> Option<()> {
+        path.clear();
         let side = self.side;
         if !valid_grid(side, self.spacing_mm)
             || self.cells.len() != side * side
@@ -555,14 +575,20 @@ impl NavBake {
                 continue;
             }
             if i == to {
-                let mut path = Vec::with_capacity(f as usize + 1);
-                path.push(waypoint(goal)?);
-                while i != from {
+                path.reserve_exact(f as usize + 1);
+                loop {
+                    let Some(point) = waypoint([i % side, i / side]) else {
+                        path.clear();
+                        return None;
+                    };
+                    path.push(point);
+                    if i == from {
+                        break;
+                    }
                     i = parent[i] as usize;
-                    path.push(waypoint([i % side, i / side])?);
                 }
                 path.reverse();
-                return Some(path);
+                return Some(());
             }
             if expansions == max_expansions {
                 return None;
@@ -665,6 +691,18 @@ mod tests {
         nav.cells.fill(NavCell::Walkable);
         nav.components.fill(1);
         nav
+    }
+
+    #[test]
+    fn millimetre_overflow_clears_a_partially_reconstructed_path() {
+        let mut nav = open_grid();
+        let last = nav.side - 1;
+        nav.spacing_mm = i32::MAX as u32 / last as u32 + 1;
+        let mut scratch = SearchScratch::default();
+        let mut path = Vec::new();
+        // The goal fits, but the preceding sample exceeds i32::MAX.
+        assert!(!nav.find_path_mm_into([last, 0], [last - 1, 0], 1, &mut scratch, &mut path));
+        assert!(path.is_empty());
     }
 
     #[test]

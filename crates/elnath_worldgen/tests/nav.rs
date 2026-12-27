@@ -324,6 +324,7 @@ fn clearance_is_bounded_and_only_removes_ground() {
 #[test]
 fn reused_search_matches_fresh_paths_and_exact_budgets_across_64_seeds() {
     let mut scratch = SearchScratch::default();
+    let mut path = Vec::new();
     for seed in 0..64 {
         let nav = NavBake::bake(&world(seed)).unwrap();
         let label = |[x, z]: Point| nav.components[z * nav.side + x];
@@ -357,9 +358,12 @@ fn reused_search_matches_fresh_paths_and_exact_budgets_across_64_seeds() {
                     fresh,
                     "seed {seed}, budget {budget}"
                 );
+                let expected = nav.find_path_mm(from, to, budget);
+                let found = nav.find_path_mm_into(from, to, budget, &mut scratch, &mut path);
+                assert_eq!(found, expected.is_some(), "seed {seed}, budget {budget}");
                 assert_eq!(
-                    nav.find_path_mm_with(from, to, budget, &mut scratch),
-                    nav.find_path_mm(from, to, budget),
+                    path,
+                    expected.unwrap_or_default(),
                     "seed {seed}, budget {budget}"
                 );
             }
@@ -385,21 +389,24 @@ fn town_queries() -> (NavBake, Vec<[Point; 2]>) {
 }
 
 #[test]
-fn warm_errands_allocate_only_the_returned_path() {
+fn warm_errands_reuse_the_path_without_allocating() {
     let (nav, queries) = town_queries();
+    assert_eq!(queries.len(), 256);
     let mut scratch = SearchScratch::default();
+    let mut path = Vec::with_capacity(1_024 + 1);
     let [from, to] = queries[0];
-    nav.find_path_mm_with(from, to, 1_024, &mut scratch)
-        .unwrap();
+    assert!(nav.find_path_mm_into(from, to, 1_024, &mut scratch, &mut path));
     for [from, to] in queries {
-        let (path, used) = heap::allocated(|| nav.find_path_mm_with(from, to, 1_024, &mut scratch));
-        let path = path.unwrap();
-        assert_eq!(used.calls, 1);
-        assert_eq!(used.bytes, std::mem::size_of_val(path.as_slice()));
+        let (found, used) =
+            heap::allocated(|| nav.find_path_mm_into(from, to, 1_024, &mut scratch, &mut path));
+        assert!(found);
+        assert_eq!(used.calls, 0);
+        assert_eq!(path, nav.find_path_mm(from, to, 1_024).unwrap());
         let short = path.len() - 2;
-        let (failed, used) =
-            heap::allocated(|| nav.find_path_mm_with(from, to, short, &mut scratch));
-        assert!(failed.is_none());
+        let (found, used) =
+            heap::allocated(|| nav.find_path_mm_into(from, to, short, &mut scratch, &mut path));
+        assert!(!found);
+        assert!(path.is_empty());
         assert_eq!(used.calls, 0);
     }
 }
@@ -411,16 +418,17 @@ fn profile_uncached_errands() {
     let (nav, queries) = town_queries();
     let mut times = Vec::with_capacity(COUNT);
     let mut scratch = SearchScratch::default();
+    let mut path = Vec::new();
     let mut search = |[start, goal]: [Point; 2]| {
-        nav.find_path_mm_with(start, goal, 1_024, &mut scratch)
-            .unwrap()
+        assert!(nav.find_path_mm_into(start, goal, 1_024, &mut scratch, &mut path));
+        std::hint::black_box(&path);
     };
     for &query in &queries {
-        std::hint::black_box(search(query));
+        search(query);
     }
     for &query in queries.iter().cycle().take(COUNT) {
         let start = Instant::now();
-        std::hint::black_box(search(query));
+        search(query);
         times.push(start.elapsed().as_nanos());
     }
     times.sort_unstable();
