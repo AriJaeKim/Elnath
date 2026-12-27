@@ -3,7 +3,7 @@
 - Date: 2026-12-28 JST
 - Tested commit: dee96c5a0607a04893951e3f5ca1fe49ce87253e
 - Base: main at 5dad7d1976338dc015f9216a77a65789d111143f
-- Host: DESKTOP-5PR6M9A, Windows 11, Intel i7-11370H, debug build, one Cargo job, no GPU run
+- Host: Windows 11, Intel i7-11370H, debug build, one Cargo job, no GPU run
 
 ## What changed
 

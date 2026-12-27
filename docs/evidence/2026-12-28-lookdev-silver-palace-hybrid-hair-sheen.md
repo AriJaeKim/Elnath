@@ -3,7 +3,7 @@
 - Date: 2026-12-28 JST
 - Tested commit: 0faa5308128802f1ffa7578b25fc8dc1c395a64e
 - Base: main at 5dad7d1976338dc015f9216a77a65789d111143f
-- Host: Ariels-PC, Windows 11 Pro, CPU only, debug build
+- Host: Windows 11 Pro, CPU only, debug build
 
 ## Commands
 

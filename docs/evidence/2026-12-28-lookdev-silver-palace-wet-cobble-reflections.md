@@ -4,7 +4,7 @@
 - Tested commit: `e2cf92684e28cf273b9a85806471cd05d071e76a` (review fixes on `7ff8a6900483578bb200bccd79ac2d8464ddaa52`)
 - Checks finished: 2026-12-27 13:11, host clock
 - Base: `origin/main` at `5dad7d1976338dc015f9216a77a65789d111143f`
-- Host: Windows, Ariels-PC, unoptimized dev and test profiles
+- Host: Windows, unoptimized dev and test profiles
 
 **GPU capture is pending the RTX 2080 Ti rollup pass.** Nobody has seen this change rendered yet.
 
