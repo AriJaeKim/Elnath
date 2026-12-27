@@ -71,6 +71,19 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [ ] Add in-game audio shortcut hints. Check physical controller use and device audio. Capture day/night and wet scenes, verify silhouettes and measure 1080p GPU p50/p95 before visual sign-off.
 
+### [Craft choices, tea plots and server work rollup](evidence/2026-12-28-rollup-155-craft-plots-worldgen-sim-net-perf.md)
+
+- [x] Offer only the workshop options the current phase accepts. Show score, stamped quality and purity while crafting.
+- [x] Show tea plot distance and reach in solo play. Compare purity now, without cloth and under 80% cloth.
+- [x] Prune the settlement search by 41.14% of scalar operations over 64 regions with unchanged hashes.
+- [x] Rank workshop makers once per trade and decision round (Polymath 6.1). The 16-maker fixture reads 16 outputs instead of 256.
+- [x] Stream residents into Atlas saves without staging lists. Skip dormant eviction scans while within budget.
+- [x] Build one region board per active region and publication. 100 alternating seats need 120 builds per second instead of 6,000.
+- [x] Give the repair worker one budget of five attempts and one second of pauses. Keep a repair pending after a conflict on its last attempt. Reuse prepared statements per connection.
+- [ ] Send plot coordinates to connected clients so the panel can show reach. This needs a protocol change.
+- [ ] Run the PostgreSQL tests against a live server. Request write-through renames on Windows.
+- [ ] Review the craft and plots panels on a GPU and with a human player.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
