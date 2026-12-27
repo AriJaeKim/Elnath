@@ -1,10 +1,10 @@
 # Rollup PR #148: World Identity, Tea Leaves, Avatar Timing, Navigation, Live Inspection and Resource Repair
 
 - Date: 2026-12-27 JST
-- Tested commit: `7c361c790aee7d16f6004593826efb8411338088`, the integration commit. The commit after it adds only this file.
-- Reviewed: each slice was reviewed on its own branch. The integration commit has not been reviewed yet.
-- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`
-- Host: Windows 11 x86_64, 8 logical CPUs, headless, no GPU run. Tests used the debug/test profile and the timings below the release profile. Cargo used `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=2`, except that the release timing builds used four jobs. Formatting, clippy and the test build ran one after another, beside the Python tests. Then three test runs of two threads each ran together.
+- Tested commit: `c2946ef5bbe3f754750c3152e768c6c3ac0c7967`. The following commit updates only this evidence file.
+- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`. The previous draft head was `cc1fa9766d4bf81beea9c3a5378add7f74110fad`.
+- Review: the individual slices received review. Two blind reviews of the previous draft identified the issues below. Independent review of the revised head remains open.
+- Host: Windows 11 x86_64, 8 logical CPUs, headless. Sequential Cargo commands with `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=1`. The Python checks ran alongside Rust verification.
 
 ## Merged slices
 
@@ -22,7 +22,16 @@ Each branch was merged `--no-ff` in this order.
 
 ## Review fixes
 
-All of these are in the integration commit.
+### Draft review follow-up
+
+- A changed checkpoint first seals the target world ID, generation and atlas hash in `<save>.mark`. The seat rename commits a counter-only change. With different atlas bytes the seat file is staged first and the atlas rename commits the pair. Only then does the writer replace the pending mark with a committed one.
+- `pending_commits_fence_both_replacement_orders_across_restarts` interrupts both paths after the intent, between data replacements where applicable, and after the commit before finalization. It checks refusal of the previous generation even with an explicit minimum, exact recovery without another increment, refusal after finalization, and deliberate `--restore-backup` under a fresh ID. A failed intent write leaves both data files untouched. A changed solo import with existing schema 2 history requires its matching mark.
+- `load_zone` delegates to `load_zone_with_fence`. Both check the fence before returning a save that `enable_zone_saves` can consume. `server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files` attempts library startup from an older pair with and without its mark.
+- The process tests retry transient reads and check the committed mark against the newest seat checkpoint and atlas hash before killing the writer. The Python CI job now has ten minutes. The feature catalog, PostgreSQL startup and restore guidance, and inspection help reflect the actual callers and time limits.
+
+### Earlier integration fixes
+
+The following fixes landed in `7c361c790aee7d16f6004593826efb8411338088`.
 
 | Finding | Fix | Check |
 |---|---|---|
@@ -41,28 +50,25 @@ Other integration changes:
 
 - The playtest packager refuses `.mark` files.
 - The locale test totals include 148-A's five tea leaf keys per language.
-- `restart_gift.rs` simulates a crash between the seat file and the atlas. It now puts back the mark from that moment too, because the server raises it only after the atlas.
+- `restart_gift.rs` now models a stop before the checkpoint begins by putting all three files back. The deterministic unit test above covers interruptions between replacements.
 - The [systems list](../SYSTEMS.md), feature catalog, [backlog](../BACKLOG.md), tool ruleset, README, reference sheet and architecture map are refreshed for Protocol 13 and all five slices. The save compatibility audit, which failed in 148-A, passes again.
 
 An earlier full run, before the integration commit, had three failures. One was a fault in the new host redaction, which hid the word after an address such as `::`. The other two were tests: the crash simulation above and a wrong expected error text. All are fixed in the tested commit.
 
 ## Commands
 
-All of these ran on exactly `7c361c790aee7d16f6004593826efb8411338088` with a clean tree.
+The following checks ran on `c2946ef5bbe3f754750c3152e768c6c3ac0c7967`. The focused runs overlap the workspace total.
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
 | `cargo fmt --all -- --check` | pass (exit 0) | 0 | 0 |
-| `cargo clippy --locked -j 2 --workspace --all-targets -- -D warnings` | pass (exit 0) | 0 | 0 |
-| Rust workspace tests, all five crates | 1930 | 0 | 57 `#[ignore]` |
-| part: `elnath_core` | 113 | 0 | 0 |
-| part: `elnath_worldgen` | 81 | 0 | 4 |
-| part: `elnath_sim` | 512 | 0 | 17 |
-| part: `elnath_net` | 242 | 0 | 12 |
-| part: `elnath_client` | 982 | 0 | 24 |
-| `cargo test --locked --workspace --doc` | pass (exit 0; there are no doc tests) | 0 | 0 |
-| `cargo test --release --locked -p elnath_sim --test worldgen_invariants reachable_generation_changes_only_the_thirteen_missing_ore_regions -- --ignored --nocapture` | 1 | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p <file>`, one process for each of 25 `test_*.py` files | 435 | 0 | 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | pass (exit 0) | 0 | 0 |
+| `cargo test --locked -p elnath_net --all-targets` | 243 | 0 | 12 ignored |
+| `cargo test --locked -p elnath_client -- help` | 13 | 0 | 0 ignored, other names filtered |
+| `cargo test --locked --workspace --no-fail-fast` | 1931 | 0 | 57 ignored |
+| `cargo test --release --locked -p elnath_net --lib profile_checkpoint -- --ignored --nocapture` | 1 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_*.py"` | 435 | 0 | 0 |
+| `python -I -B tools/audit_save_compat.py` | pass (exit 0) | 0 | 0 |
 | `python -I -B tools/audit_save_compat.py --check-repo --save-json crates/elnath_sim/tests/fixtures/248fc13-atlas.json --save-json crates/elnath_sim/tests/fixtures/248fc13-region.json` | pass (exit 0; protocol 13) | 0 | 0 |
 | `python -I -B tools/audit_provenance.py` | pass (exit 0; 60 assets, 898 crates) | 0 | 0 |
 | `python -I -B tools/audit_privacy.py` | pass (exit 0; 0 findings) | 0 | 0 |
@@ -71,19 +77,11 @@ All of these ran on exactly `7c361c790aee7d16f6004593826efb8411338088` with a cl
 | `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0) | 0 | 0 |
 | `git diff --check origin/main..HEAD` | pass (exit 0) | 0 | 0 |
 
-The Rust tests were split into three commands that together cover every target once:
-
-- `cargo test --locked --workspace --no-fail-fast --bin elnath_client -- secondary:: locomotion:: motion_qa:: framing::`
-- the same command with those four names after `--skip`
-- `cargo test --locked --workspace --no-fail-fast --lib --bin elnath_cli --bin elnath_server --bin elnath --bin elnath_journal --bin elnath_worldgen --test '*'`
-
-The ignored tests are 17 that need Vulkan, 8 that need a live PostgreSQL, 1 that needs an audio device, and 31 timing profiles, long sweeps and soaks. Three of those 31 ran separately in the release profile: the sweep above and the two profiles below.
-
-`tools/test_textures.py` needs Pillow, which `python -I` hides on this host, so that one file ran without `-I`.
+The workspace ignores include Vulkan, live PostgreSQL, audio-device, profiling, sweep and soak tests. The checkpoint profile ran separately. Isolated Python used a temporary virtual environment with the installed Pillow 13.0.0 available for the texture tests. The first combined discovery run had one failure because another test had already imported Pillow. The revised test imports the generator, renders a brick sheet and decodes its PNG with Pillow unavailable. All 435 tests then passed in one process. The previous integration run covered the separate release worldgen sweep and region timings. Those unchanged release checks were not repeated.
 
 ## Callers checked
 
-- `elnath_server --save` → `load_zone` → `GenerationMark::read`, `SeatFile::open` → `ZoneSave::check_fence`: `world_fence_process.rs`, `restart_gift_process.rs`.
+- `elnath_server --save` and `load_zone` both use `load_zone_with_fence`, `GenerationMark::read`, `SeatFile::open`, `ZoneSave::check_fence` and `ZoneSave::finish_pending`. Covered by `world_fence_process.rs`, `restart_gift_process.rs`, `persistence.rs` and seat unit tests.
 - `enable_zone_saves` and `checkpoint_turn` → `Saves::write` → `SeatFile::commit`: `restart_gift.rs`, `checkpoint_failure.rs`, `net_perf.rs`.
 - `--import-solo` and `--restore-backup` → `Offline::write` → the same commit: `seat_numbers.rs` tests, `restart_gift_process.rs`, `world_fence_process.rs`.
 - `elnath_server` → `serving_app`, then `open_pg_world`: `transactional_persistence.rs`, both refused and accepted starts.
@@ -94,7 +92,7 @@ The ignored tests are 17 that need Vulkan, 8 that need a live PostgreSQL, 1 that
 
 ## Performance
 
-Release profile, three runs, nothing else started by this work running. Each cell is the median of the three. "Before" and "after" alternate inside one process, so host noise falls on both.
+The region measurements below are from the earlier integration commit, using the median of three release runs. The revised server profile follows separately.
 
 Region generation, 101 samples per run, from `cargo test --release --locked -p elnath_worldgen --test profile profile_reachable_generation -- --ignored --nocapture`:
 
@@ -107,16 +105,15 @@ Region generation, 101 samples per run, from `cargo test --release --locked -p e
 
 The client and server still call `generate`, so players pay none of this.
 
-Server checkpoint, 8 seats, 1674-byte atlas, 200 samples per run, from `cargo test --release --locked -p elnath_net --lib profile_checkpoint -- --ignored --nocapture`:
+Server checkpoint on the revised code, 8 seats, 1674-byte atlas, one release run with 200 samples per case. `profile_checkpoint` alternates the cases in one process.
 
 | Checkpoint | p50 | p95 |
 |---|---|---|
-| Changed, without the mark | 3.08 ms | 4.45 ms |
-| Changed, with the mark | 4.73 ms | 7.08 ms |
-| Unchanged, writes nothing | 0.012 ms | 0.014 ms |
+| Changed, without the mark | 2.807 ms | 4.286 ms |
+| Changed, pending and committed marks | 6.153 ms | 7.541 ms |
+| Unchanged, writes nothing | 0.011 ms | 0.014 ms |
 
-- The mark is one more synced file and rename, about 1.7 ms here. The server makes a checkpoint every 5 s, and on exit and after some expedition turns, on the thread that runs the 60 Hz tick. It fits the 16.7 ms tick on this disk. A slower disk was not measured.
-- An unchanged checkpoint used to write both files. It now writes nothing.
+- The two synced mark replacements added 3.346 ms at p50 in this run. The old single-mark measurement was 4.73 ms p50 and 7.08 ms p95 on a different run. The server checkpoints every 5 s, on exit and after some expedition turns on the tick thread. These timings cover only the checkpoint on this disk.
 - Protocol 13 message sizes are in the 148-A evidence. Avatar timing and navigation costs are in the 148-B and 148-C evidence. They were not measured again here, and the whole server update was not compared with `origin/main`.
 - **GPU frame time is not measured.** The performance gate is therefore only partly met.
 
@@ -128,7 +125,7 @@ Clippy passes with warnings denied. The simulation remains the only authority, a
 
 - **Not run: any GPU capture, human playtest, live PostgreSQL, WAN run or long soak.** Everything here is headless and CPU-only. Avatar breathing, blinks and tea leaf text still need a person to look at them.
 - The mark detects an older backup only if the backup leaves the mark out. If someone restores all three files, only `--min-generation` or a client's fence can catch it. The README says not to back the mark up.
-- A crash after a commit and before its mark leaves the mark one generation behind until the next start. A backup of exactly that previous generation, restored in between, would be accepted.
+- An interrupted write with a mismatched pair requires operator recovery. Keep a matching backup. If the first save never produced a valid pair, recover the missing files or use a fresh path. `--restore-backup` leaves PostgreSQL untouched, so restore the matching database or use a new schema.
 - A schema 1 save has no mark and is accepted once without a fence, because it is older than both.
 - The desktop sends no world fence with `--connect` or `--token`, so its sign-in accepts whichever world answers, including one restored from an older backup. The check inside a running client is in `resend`, which the desktop does not call. A backlog item tracks storing the last world.
 - Protocol 12 clients and tokens are refused. Reissue tokens and update clients with the server.
