@@ -39,7 +39,7 @@ struct Weathered {
     blocker_meta: vec4<u32>,
     // Building opaque wall footprints (min_x, min_z, max_x, max_z) in world metres.
     blocker_xz: array<vec4<f32>, 16>,
-    // Building opaque wall vertical spans (min_y, max_y, 0, 0) in world metres.
+    // Building opaque wall spans (min_y, max_y) in world metres, then the brick share.
     blocker_y: array<vec4<f32>, 16>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;
@@ -190,6 +190,68 @@ fn lamp_wall_visibility(point: vec3<f32>, face: vec3<f32>, lamp_pos: vec3<f32>) 
         }
     }
     return vis;
+}
+
+// Hit distance (m) over which a mirrored house fades back to the sky.
+const FACADE_FADE_M = vec2<f32>(9.0, 18.0);
+// Perceptual roughness over which wet setts stop mirroring houses.
+const FACADE_ROUGH_FADE = vec2<f32>(0.16, 0.38);
+// Smallest silhouette feather (m), and its growth per metre of travel and unit alpha.
+const FACADE_EDGE_M = 0.10;
+const FACADE_SPREAD = 0.9;
+// Walls darken toward the pavement over this height (m).
+const FACADE_FOOT_M = 2.5;
+const FACADE_FOOT_SHADE = 0.55;
+// Linear average of the facade kit's plaster and brick tints.
+const FACADE_PLASTER = vec3<f32>(0.553, 0.479, 0.363);
+const FACADE_BRICK = vec3<f32>(0.275, 0.093, 0.063);
+
+// The houses that a unit ray from the paving meets, as premultiplied wall
+// colour and coverage. It keeps the two nearest walls, so the soft outline of
+// one house opens onto the next house and not onto the sky.
+fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> vec4<f32> {
+    let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);
+    var near = vec4<f32>(0.0);
+    var far = vec4<f32>(0.0);
+    var near_m = FACADE_FADE_M.y;
+    var far_m = FACADE_FADE_M.y;
+    for (var b = 0u; b < count; b++) {
+        let b_xz = masonry.blocker_xz[b];
+        let gap = max(max(b_xz.xy - origin.xz, origin.xz - b_xz.zw), vec2<f32>(0.0));
+        let gap2 = dot(gap, gap);
+        // Ground under a house mirrors no street.
+        if gap2 <= 0.0 {
+            return vec4<f32>(0.0);
+        }
+        if gap2 >= FACADE_FADE_M.y * FACADE_FADE_M.y {
+            continue;
+        }
+        let b_y = masonry.blocker_y[b];
+        let ix = slab_interval(origin.x, ray.x, b_xz.x, b_xz.z);
+        let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
+        let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
+        let enter = max(ix.x, max(iy.x, iz.x));
+        // The chord shrinks to zero at every silhouette but not at a corner
+        // between two visible walls, so the box itself never shows.
+        let chord = min(ix.y, min(iy.y, iz.y)) - enter;
+        if enter <= 0.0 || chord <= 0.0 || enter >= far_m {
+            continue;
+        }
+        let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
+        let cover = smoothstep(0.0, feather, chord) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));
+        let foot = mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter));
+        let wall = vec4<f32>(mix(FACADE_PLASTER, FACADE_BRICK, b_y.z) * foot, 1.0) * cover;
+        if enter < near_m {
+            far = near;
+            far_m = near_m;
+            near = wall;
+            near_m = enter;
+        } else {
+            far = wall;
+            far_m = enter;
+        }
+    }
+    return near + far * (1.0 - near.a);
 }
 
 // Bevy lights a white surface facing the noon sun to 4.9 at the default
@@ -402,7 +464,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     // The street mirrors the open sky. Houses hide it near the horizon.
     let ray = reflect(-v, n);
-    let open = mix(0.25, 1.0, smoothstep(0.03, 0.5, ray.y)) * smoothstep(-0.25, 0.05, ray.y);
+    var open = mix(0.25, 1.0, smoothstep(0.03, 0.5, ray.y)) * smoothstep(-0.25, 0.05, ray.y);
+    // Smooth pooled setts near the camera mirror the houses in place of the sky.
+    var houses = vec4<f32>(0.0);
+    let polish = near_cobble * puddle * smoothstep(0.0, 0.05, ray.y)
+               * (1.0 - smoothstep(FACADE_ROUGH_FADE.x, FACADE_ROUGH_FADE.y, rough));
+    if polish > 0.001 {
+        houses = facade_mirror(p, ray, rough) * polish;
+        open *= 1.0 - houses.a;
+    }
     let mirror = heavens(
         safe_normalize(vec3<f32>(ray.x, max(ray.y, 0.0), ray.z), vec3<f32>(0.0, 1.0, 0.0)),
         rough,
@@ -410,6 +480,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let reflect_tint = mix(vec3<f32>(1.0), NOIR_REFLECT_TINT, masonry.nocturne * puddle);
     lit += mirror * sky_light * reflect_tint * EnvBRDFApprox(f0, F_AB(rough, facing))
          * (open * mix(orm_occlusion, 1.0, 0.75 * puddle));
+    if houses.a > 0.0 {
+        // An upright wall sees half sky and half street.
+        lit += houses.rgb * mix(ground_fill, sky_fill, 0.5) * sky_light
+             * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);
+    }
 
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, masonry.air);
