@@ -1,4 +1,7 @@
-use elnath_sim::{Actor, Effect, Game, Inspection, Intent, Journal, Place, Repair};
+use elnath_sim::{
+    Actor, Effect, FORD_ADVICE_PHASE, Game, Inspection, Intent, Journal, Place, Repair,
+    WadeForecast,
+};
 use std::{
     env,
     io::{self, Write},
@@ -54,6 +57,33 @@ fn board(game: &Game, actor: Actor) {
     }
     if let Some(t) = partner.offer_until {
         println!("Seal offered until tick {t}. Type take or cancel.");
+    }
+    if let Some(ford) = game.ford_preview(actor) {
+        print!(
+            "Ford   Leave now to reach the bank at phase {}/450 ({}). ",
+            ford.bank_phase,
+            ford.tide.label()
+        );
+        match ford.wade {
+            WadeForecast::Finishes => println!(
+                "Wading then finishes with {} ticks to spare{}. Depot in {} ticks.",
+                ford.margin_ticks,
+                if ford.within_advice() {
+                    ""
+                } else {
+                    ", later than the apprentice advises"
+                },
+                ford.route_ticks
+            ),
+            WadeForecast::SweptBack => println!(
+                "Wading then gets swept back. wait {} first to arrive at the ebb.",
+                ford.wait_ticks
+            ),
+            WadeForecast::Refused => println!(
+                "The surge blocks wading then. wait {} first to arrive at the ebb.",
+                ford.wait_ticks
+            ),
+        }
     }
     let hint = match p.place {
         Place::Bank => {
@@ -188,7 +218,7 @@ fn main() -> io::Result<()> {
                     println!("The potter is {}.", v.potter_routine.goal.activity());
                 } else {
                     println!(
-                        "Apprentice   Watch the posts. Start by phase 150 to leave room. The ridge stays dry."
+                        "Apprentice   Watch the posts. Start by phase {FORD_ADVICE_PHASE} to leave room. The ridge stays dry."
                     );
                 }
                 continue;
