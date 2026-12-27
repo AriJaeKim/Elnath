@@ -3,6 +3,7 @@
 use crate::{
     atmosphere::Air,
     garden::{self, TreeSite},
+    paint::{LEAF_CUT, coverage_scale},
 };
 use bevy::{
     asset::{RenderAssetUsages, uuid_handle},
@@ -32,8 +33,6 @@ const SAMPLES: usize = 2;
 /// The bounding sphere fills this much of a frame. The clear border left over
 /// is half a texel wide in the smallest mip.
 const FILL: f32 = 0.875;
-/// Matches LEAF_CUT in world.wgsl.
-const LEAF_CUT: f32 = 0.42;
 /// Leaf values are lit relative to this one. See `leaf_light` in world.wgsl.
 const NEUTRAL_LEAF: f32 = 0.46;
 const LEAF_PX: u32 = 64;
@@ -84,6 +83,21 @@ struct Texel {
     cover: f32,
     normal: Vec3,
     leaf: f32,
+}
+
+impl Texel {
+    fn scale_coverage(&mut self, scale: f32) {
+        if self.cover == 0. {
+            return;
+        }
+        // After saturation the gain can be smaller than the requested scale.
+        let cover = (self.cover * scale).min(1.);
+        let gain = cover / self.cover;
+        self.cover = cover;
+        self.rgb *= gain;
+        self.normal *= gain;
+        self.leaf *= gain;
+    }
 }
 
 /// Halves a square picture by averaging blocks of four.
@@ -268,14 +282,32 @@ fn bake() -> Sheets {
                 });
                 let mut side = easel.side;
                 let mut picture = easel.texels;
+                let mut reference = 0.;
                 for (mip, level) in levels.iter_mut().enumerate() {
                     picture = halve(&picture, side);
                     side /= 2;
+                    let scale = if mip == 0 {
+                        reference = picture.iter().filter(|p| p.cover >= LEAF_CUT).count() as f32
+                            / picture.len() as f32;
+                        1.
+                    } else {
+                        coverage_scale(
+                            reference,
+                            picture.iter().map(|p| (p.cover * 255.).round() as u8),
+                        )
+                    };
                     let stride = ((GRID * FRAME_PX) >> mip) * SPECIES;
                     let left = (usize::from(evergreen) * GRID + column) * side;
                     for (y, line) in picture.chunks_exact(side).enumerate() {
                         let start = (row * side + y) * stride + left;
-                        level[start..start + side].copy_from_slice(line);
+                        // Keep the next box filter independent of this mip's correction.
+                        let output = &mut level[start..start + side];
+                        output.copy_from_slice(line);
+                        if scale != 1. {
+                            for texel in output {
+                                texel.scale_coverage(scale);
+                            }
+                        }
                     }
                 }
             }
@@ -469,6 +501,27 @@ pub(crate) fn cards(trees: &[(TreeSite, f32)]) -> Option<(Mesh, Aabb)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn coverage_gain_preserves_premultiplied_channels_even_when_saturated() {
+        let source = Texel {
+            cover: 0.5,
+            rgb: Vec3::new(0.25, 0.125, 0.375),
+            normal: Vec3::NEG_Y * 0.5,
+            leaf: 0.125,
+        };
+        for scale in [0.5, 1.5, 4.] {
+            let mut pixel = source;
+            pixel.scale_coverage(scale);
+            assert_eq!(pixel.cover, (source.cover * scale).min(1.));
+            assert_eq!(pixel.rgb / pixel.cover, source.rgb / source.cover);
+            assert_eq!(pixel.normal / pixel.cover, source.normal / source.cover);
+            assert_eq!(pixel.leaf / pixel.cover, source.leaf / source.cover);
+        }
+        let mut empty = Texel::default();
+        empty.scale_coverage(4.);
+        assert_eq!(empty, Texel::default());
+    }
+
     /// The shader's inverse of [`direction`], in frames.
     fn coordinate(d: Vec3) -> Vec2 {
         let d = d / (d.x.abs() + d.y.abs() + d.z.abs());
@@ -516,11 +569,14 @@ mod tests {
         }
         let pigment = sheets.pigment.data.as_ref().unwrap();
         let cut = (LEAF_CUT * 255.) as u8;
+        let mut reference = [0.; GRID * GRID * SPECIES];
         let mut start = 0;
         for mip in 0..MIPS {
             let side = FRAME_PX >> mip;
             let stride = side * GRID * SPECIES;
-            for frame in 0..GRID * GRID * SPECIES {
+            let mut worst = 0.;
+            let mut sum = 0.;
+            for (frame, base) in reference.iter_mut().enumerate() {
                 let (column, row) = (frame % (GRID * SPECIES), frame / (GRID * SPECIES));
                 let alpha = |x: usize, y: usize| {
                     pigment[start + ((row * side + y) * stride + column * side + x) * 4 + 3]
@@ -528,19 +584,45 @@ mod tests {
                 let solid = (0..side * side)
                     .filter(|i| alpha(i % side, i / side) > cut)
                     .count();
-                let share = solid as f32 / (side * side) as f32;
+                let share = solid as f64 / (side * side) as f64;
+                if mip == 0 {
+                    *base = share;
+                }
+                let delta = (share - *base).abs() * 100.;
+                sum += delta;
+                worst = delta.max(worst);
+                assert!(
+                    delta <= if side == 8 { 5. } else { 2. },
+                    "mip {mip} frame {frame} {delta} pp"
+                );
                 assert!(
                     (0.1..0.8).contains(&share),
                     "mip {mip} frame {frame} {share}"
                 );
-                if side >= 16 {
-                    for i in 0..side {
-                        for [x, y] in [[i, 0], [i, side - 1], [0, i], [side - 1, i]] {
+                // At 8px the border is only half a texel wide. Only
+                // footprints with a real base sample may have alpha.
+                let empty_at_base = |x: usize, y: usize| {
+                    let size = 1 << mip;
+                    let left = (column * side + x) * size;
+                    let top = (row * side + y) * size;
+                    (top..top + size).all(|v| {
+                        (left..left + size)
+                            .all(|u| pigment[(v * FRAME_PX * GRID * SPECIES + u) * 4 + 3] == 0)
+                    })
+                };
+                for i in 0..side {
+                    for [x, y] in [[i, 0], [i, side - 1], [0, i], [side - 1, i]] {
+                        if side >= 16 || empty_at_base(x, y) {
                             assert_eq!(alpha(x, y), 0, "mip {mip} frame {frame} at {x},{y}");
                         }
                     }
                 }
             }
+            // Plain averaging can meet the per-frame limits yet leave a
+            // systematic error across the smaller views.
+            let mean = sum / reference.len() as f64;
+            println!("atlas {side}px deviation (pp) mean {mean} max {worst}");
+            assert!(mean <= 0.5, "mip {mip} mean error {mean} pp");
             start += stride * side * GRID * 4;
         }
     }

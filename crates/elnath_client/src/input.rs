@@ -603,7 +603,8 @@ pub(crate) fn register(app: &mut App) {
 }
 
 #[derive(SystemParam)]
-pub(crate) struct Mouse<'w> {
+pub(crate) struct DesktopInput<'w, 's> {
+    primary: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     buttons: Option<Res<'w, ButtonInput<MouseButton>>>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
 }
@@ -624,18 +625,25 @@ fn trigger(pad: &Gamepad, button: GamepadButton) -> f32 {
 pub(crate) fn read_pad(
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
     studio: Res<crate::customizer::Studio>,
-    mouse: Mouse,
+    desktop: DesktopInput,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut hotbar: ResMut<HotbarResource>,
     mut glyphs: ResMut<ActiveGlyphFamily>,
     mut state: ResMut<PadState>,
 ) {
-    let current = state.active.and_then(|id| pads.get(id).ok());
-    let pad = current
-        .filter(|(_, pad, _)| in_use(pad))
-        .or_else(|| pads.iter().find(|(_, pad, _)| in_use(pad)))
-        .or(current)
-        .or_else(|| pads.iter().next());
+    // Drivers keep reporting in the background. Treat focus loss like unplugging
+    // so shared keys, stick and trigger latches all follow the same release path.
+    // Headless apps have no primary window.
+    let pad = if desktop.primary.iter().any(|window| !window.focused) {
+        None
+    } else {
+        let current = state.active.and_then(|id| pads.get(id).ok());
+        current
+            .filter(|(_, pad, _)| in_use(pad))
+            .or_else(|| pads.iter().find(|(_, pad, _)| in_use(pad)))
+            .or(current)
+            .or_else(|| pads.iter().next())
+    };
     let id = pad.map(|(id, ..)| id);
     // Before the controller's keys go back in, so it cannot pass for a
     // keyboard.
@@ -649,12 +657,14 @@ pub(crate) fn read_pad(
         state.active = id;
     }
 
-    let clicked = mouse
+    let clicked = desktop
         .buttons
         .is_some_and(|buttons| buttons.get_just_pressed().next().is_some());
     let mut activity = InputActivity {
         keyboard_or_mouse_button: clicked || typed,
-        mouse_delta_px: mouse.motion.map_or((0., 0.), |motion| motion.delta.into()),
+        mouse_delta_px: desktop
+            .motion
+            .map_or((0., 0.), |motion| motion.delta.into()),
         ..default()
     };
     if let Some((_, pad, name)) = pad {
@@ -803,6 +813,72 @@ mod tests {
     const DOWN: [bool; 3] = [true, true, false];
     const HELD: [bool; 3] = [true, false, false];
     const UP: [bool; 3] = [false, false, true];
+
+    fn window_with_active_pad(focused: bool) -> (App, Entity, Entity) {
+        use bevy::input::gamepad::RawGamepadAxisChangedEvent;
+        let (mut app, pad) = desk();
+        let window = app
+            .world_mut()
+            .spawn((
+                bevy::window::PrimaryWindow,
+                Window {
+                    focused,
+                    ..default()
+                },
+            ))
+            .id();
+        app.world_mut()
+            .write_message(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
+                pad,
+                GamepadAxis::LeftStickX,
+                1.,
+            )));
+        turn(&mut app, pad, GamepadButton::LeftTrigger2, 1.);
+        turn(&mut app, pad, GamepadButton::North, 1.);
+        (app, pad, window)
+    }
+
+    #[test]
+    fn unfocused_primary_window_ignores_stick_hotbar_and_menu_buttons() {
+        let (mut app, pad, window) = window_with_active_pad(false);
+        turn(&mut app, pad, GamepadButton::Start, 1.);
+        for _ in 0..2 {
+            assert_eq!(gather_key(&mut app), IDLE);
+            let world = app.world();
+            let keys = world.resource::<ButtonInput<KeyCode>>();
+            assert_eq!(keys.get_pressed().next(), None);
+            assert_eq!(world.resource::<PadState>().stick(), Vec2::ZERO);
+            assert_eq!(world.resource::<HotbarResource>().0.active_bank(), None);
+            assert!(!world.resource::<ActiveGlyphFamily>().active().is_gamepad());
+        }
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        // Resume live axes, but never replay button edges from the background.
+        assert_eq!(gather_key(&mut app), IDLE);
+        assert_eq!(app.world().resource::<PadState>().stick(), Vec2::X);
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert_eq!(keys.get_pressed().next(), None);
+        turn(&mut app, pad, GamepadButton::North, 0.);
+        app.update();
+        turn(&mut app, pad, GamepadButton::North, 1.);
+        assert_eq!(gather_key(&mut app), DOWN);
+    }
+
+    #[test]
+    fn losing_window_focus_releases_held_pad_keys_and_movement_once() {
+        let (mut app, pad, window) = window_with_active_pad(true);
+        turn(&mut app, pad, GamepadButton::DPadUp, 1.);
+        assert_eq!(gather_key(&mut app), DOWN);
+        assert_eq!(app.world().resource::<PadState>().stick(), Vec2::X);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        app.world_mut().write_message(KeyboardFocusLost);
+        assert_eq!(gather_key(&mut app), UP);
+        assert_eq!(app.world().resource::<PadState>().stick(), Vec2::ZERO);
+        assert_eq!(
+            app.world().resource::<HotbarResource>().0.active_bank(),
+            None
+        );
+        assert_eq!(gather_key(&mut app), IDLE);
+    }
 
     #[test]
     fn a_key_stays_down_until_both_devices_let_go() {

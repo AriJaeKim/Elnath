@@ -100,6 +100,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - [ ] Measure the final device mix of score, ambience, effects and dialogue, and hold a listening test.
   - [ ] Run `--optimize` with a real `gltfpack`, and glTF-Validator and Sculta on the shipped avatars.
 
+- [x] [Rollup 151 desktop checks](evidence/2026-12-27-rollup-151-client-lookdev-perf-camera.md). Split skin highlights in Hybrid and Endfield, preserve leaf and tree atlas coverage across mips, index roof shelter for rain, and budget async mesh publication at 4 MiB per frame with retries for delayed garments. Ease the camera around walls, protect the near plane at a 1 cm gap, keep photo yaw and release gamepad input on focus loss.
+  - [ ] Capture portraits, receding trees, storm shelter and both avatar crowds on GPU. Measure frame times and review tier changes in motion.
+  - [ ] Playtest wall turns, F10 recovery and focus changes with a physical gamepad.
+
 Each area requires a supported path or bounded experiment with pass/fail evidence and an explicit fallback:
 
 | Area | Gate Requirement |
