@@ -24,11 +24,12 @@ const TEMP_MARK: &str = ".txtmp-";
 const UNCOMMITTED: &[u8] = b"elnath-tx-store uncommitted\n";
 
 /// Write everything except the start of the store, which stays marked as
-/// uncommitted. The caller must seal the file before renaming it.
+/// uncommitted. Only the sealed file needs to be durable: replace syncs it
+/// before rename. A crash earlier can leave an unrecognizable temporary,
+/// which the conservative sweep keeps, never a partial destination.
 fn stage(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(UNCOMMITTED)?;
-    file.write_all(&bytes[UNCOMMITTED.len()..])?;
-    file.sync_all()
+    file.write_all(&bytes[UNCOMMITTED.len()..])
 }
 
 /// Replace the marker with the real start. A crash between this and the
@@ -182,11 +183,33 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// A conflict can warrant a fresh transaction even when the final error
+/// (for example a unique constraint violation) would be a refusal.
+#[derive(Debug)]
+pub struct AttemptError {
+    pub retry: bool,
+    pub error: StoreError,
+}
+
+impl From<StoreError> for AttemptError {
+    fn from(error: StoreError) -> Self {
+        Self {
+            retry: false,
+            error,
+        }
+    }
+}
+
 /// See sql/0001_transactional_persistence.sql. Each call observes a single
 /// revision. On uncertain I/O outcomes retry with the identical input.
 pub trait TransactionalStore {
     /// Compare the whole approved delivery before testing crate ownership.
     fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError>;
+    /// One attempt under the commit worker's retry budget. Stores that retry
+    /// internally must override this to avoid nesting two retry loops.
+    fn commit_attempt(&self, delivery: Delivery) -> Result<Receipt, AttemptError> {
+        self.commit(delivery).map_err(Into::into)
+    }
     /// Reverse credits only. The original tx_id is the idempotency key.
     /// Returns the new posting group's ID, including on repeated calls.
     fn reverse(&self, tx_id: u64) -> Result<u64, StoreError>;
@@ -656,6 +679,49 @@ mod tests {
             drop(file);
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn neither_staging_nor_sealing_publishes_a_partial_schema_one_history() {
+        assert_eq!(SCHEMA, 1);
+        let dir = std::env::temp_dir().join(format!("elnath-interrupt-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("world");
+        let store = FileTransactionalStore::open(&path).unwrap();
+        store.commit(delivery()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut next = History::decode(&before).unwrap();
+        next.append(Change::Reverse(1)).unwrap();
+        let bytes = next.encode().unwrap();
+        for sealed in [false, true] {
+            let result = super::super::replace(&path, temp_name, |file| {
+                stage(file, &bytes)?;
+                if sealed {
+                    seal(file, &bytes)?;
+                }
+                Err(io::Error::other("interrupted before sync"))
+            });
+            assert!(matches!(
+                result,
+                Err(super::super::ReplaceError::BeforeCommit(_))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            let reopened = FileTransactionalStore::open(&path).unwrap();
+            assert_eq!(
+                reopened.snapshot().unwrap(),
+                History::decode(&before).unwrap().state
+            );
+        }
+        store.reverse(1).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            FileTransactionalStore::open(&path)
+                .unwrap()
+                .snapshot()
+                .unwrap(),
+            next.state
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

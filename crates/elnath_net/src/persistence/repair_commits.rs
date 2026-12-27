@@ -199,7 +199,7 @@ impl RepairCommits {
 mod tests {
     use super::super::{
         commit_worker::CommitWorkerConfig,
-        tx_store::{Snapshot, TransactionalStore},
+        tx_store::{AttemptError, Snapshot, TransactionalStore},
     };
     use super::*;
     use elnath_core::{Actor, Command, Intent, Receipt};
@@ -213,7 +213,7 @@ mod tests {
     /// Only a failing test waits this long.
     const LIMIT: Duration = Duration::from_secs(10);
 
-    type Reply = Result<Receipt, StoreError>;
+    type Reply = Result<Receipt, AttemptError>;
 
     /// Reports each commit, then answers with whatever the test sends. Closing
     /// the answers makes it panic.
@@ -223,7 +223,10 @@ mod tests {
     }
 
     impl TransactionalStore for Scripted {
-        fn commit(&self, delivery: Delivery) -> Reply {
+        fn commit(&self, _: Delivery) -> Result<Receipt, StoreError> {
+            unreachable!("the worker only calls commit_attempt")
+        }
+        fn commit_attempt(&self, delivery: Delivery) -> Reply {
             self.calls.send(delivery).unwrap();
             self.replies.lock().unwrap().recv().expect("no reply left")
         }
@@ -235,17 +238,16 @@ mod tests {
         }
     }
 
-    fn scripted() -> (RepairCommits, Receiver<Delivery>, Sender<Reply>) {
+    fn scripted(max_attempts: u32) -> (RepairCommits, Receiver<Delivery>, Sender<Reply>) {
         let (calls, called) = channel();
         let (reply, replies) = channel();
         let store = Scripted {
             calls,
             replies: replies.into(),
         };
-        // One attempt each, so every reply reaches the zone.
         let config = CommitWorkerConfig {
             queue: NonZeroUsize::MIN,
-            max_attempts: NonZeroU32::MIN,
+            max_attempts: NonZeroU32::new(max_attempts).unwrap(),
             retry_pause: Duration::ZERO,
         };
         let worker = CommitWorker::spawn(store, config).unwrap();
@@ -279,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_full_worker_keeps_repairs_waiting_in_order() {
-        let (mut commits, called, reply) = scripted();
+        let (mut commits, called, reply) = scripted(1);
         // One in the store, one in the worker's queue and two still here.
         for id in 1..=4 {
             commits.queue_once(Some(delivery(id)));
@@ -305,7 +307,7 @@ mod tests {
 
     #[test]
     fn an_unsettled_repair_is_submitted_again_after_a_pause_until_confirmed() {
-        let (mut commits, called, reply) = scripted();
+        let (mut commits, called, reply) = scripted(1);
         commits.queue_once(Some(delivery(1)));
         let secret = || std::io::Error::other("leak");
         let unsettled = [
@@ -315,7 +317,7 @@ mod tests {
             (StoreError::CommittedButNotSynced(secret()), "not-synced"),
         ];
         for (round, (error, label)) in (1..).zip(unsettled) {
-            reply.send(Err(error)).unwrap();
+            reply.send(Err(error.into())).unwrap();
             poll_until(&mut commits, |stats| stats.retries == round);
             let stats = commits.stats();
             assert_eq!((stats.waiting, stats.error), (1, Some(label)));
@@ -336,11 +338,40 @@ mod tests {
     }
 
     #[test]
+    fn a_unique_conflict_on_the_last_attempt_keeps_the_repair_pending() {
+        let (mut commits, called, reply) = scripted(5);
+        let repair = delivery(1);
+        commits.queue_once(Some(repair));
+        for _ in 0..4 {
+            reply.send(Err(StoreError::Unavailable.into())).unwrap();
+        }
+        reply
+            .send(Err(AttemptError {
+                retry: true,
+                error: StoreError::Rejected("23505".into()),
+            }))
+            .unwrap();
+        poll_until(&mut commits, |stats| stats.error.is_some());
+        let stats = commits.stats();
+        assert_eq!((stats.waiting, stats.retries, stats.refused), (1, 1, 0));
+        assert_eq!(stats.error, Some("unavailable"));
+        assert_eq!(called.try_iter().collect::<Vec<_>>(), [repair; 5]);
+
+        reply.send(Ok(repair.receipt)).unwrap();
+        for _ in 0..RETRY_TICKS {
+            commits.poll();
+        }
+        poll_until(&mut commits, |stats| stats.recorded == 1);
+        assert_eq!(called.try_iter().collect::<Vec<_>>(), [repair]);
+        assert_eq!(commits.stats().waiting, 0);
+    }
+
+    #[test]
     fn a_refused_repair_is_counted_once_and_not_submitted_again() {
-        let (mut commits, called, reply) = scripted();
+        let (mut commits, called, reply) = scripted(1);
         commits.queue_once(Some(delivery(1)));
         reply
-            .send(Err(StoreError::Rejected("leak".into())))
+            .send(Err(StoreError::Rejected("leak".into()).into()))
             .unwrap();
         poll_until(&mut commits, |stats| stats.refused == 1);
         for _ in 0..2 * RETRY_TICKS {
@@ -355,7 +386,7 @@ mod tests {
 
     #[test]
     fn shutdown_commits_a_repair_that_was_never_polled() {
-        let (mut commits, called, reply) = scripted();
+        let (mut commits, called, reply) = scripted(1);
         commits.queue_once(Some(delivery(1)));
         reply.send(Ok(delivery(1).receipt)).unwrap();
         for _ in 0..2 {
@@ -369,14 +400,14 @@ mod tests {
 
     #[test]
     fn a_store_that_never_answers_or_panics_leaves_the_repair_waiting() {
-        let (mut commits, _called, _reply) = scripted();
+        let (mut commits, _called, _reply) = scripted(1);
         commits.queue_once(Some(delivery(1)));
         commits.shutdown(Duration::from_millis(20));
         let stats = commits.stats();
         assert_eq!((stats.recorded, stats.waiting), (0, 1));
         assert_eq!(stats.end, Some(WorkerEnd::TimedOut));
 
-        let (mut commits, _called, reply) = scripted();
+        let (mut commits, _called, reply) = scripted(1);
         commits.queue_once(Some(delivery(1)));
         drop(reply);
         // Only a new submission notices the dead thread, and that waits out the
