@@ -1,7 +1,9 @@
 import bevy_pbr::render::{
     clustered_forward as clusters,
     forward_io::VertexOutput,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{clustered_lights, fog, globals, lights, view},
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_bindings::{occlusion_sampler, occlusion_texture},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, calculate_diffuse_color, calculate_F0_dielectric},
@@ -252,20 +254,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     // Rain soaks into stone, pools in mortar joints first, then floods low basins.
     let film = masonry.wet * mix(0.45, 1.0, smoothstep(-0.2, 0.7, face.y));
-    let micro = wash(p.xz * 5.2);
-    let low = patches + 0.28 * wash(p.xz * 1.9) + 0.16 * micro + 0.48 * mortar;
-    let wet_ramp = smoothstep(0.0, 0.55, masonry.wet);
-    let mortar_pool = smoothstep(0.22, 0.58, mortar) * smoothstep(0.12, 0.65, masonry.wet);
-    let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (masonry.wet - 0.65)) * wet_ramp;
-    let puddle = masonry.pooling * level * (1.0 - (1.0 - basin_pool) * (1.0 - 0.72 * mortar_pool));
-    albedo *= 1.0 - masonry.porosity * film * mix(0.36, 0.52, puddle);
-
-    let near = 1.0 - smoothstep(RING_FADE_M.x, RING_FADE_M.y, distance_m);
-    let ripple_weight = RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, masonry.wet);
+    var puddle = 0.0;
     var ring = vec2<f32>(0.0);
-    if ripple_weight > 0.001 {
-        ring = rings(p.xz, globals.time) * ripple_weight;
+    if masonry.wet > 0.0 && masonry.pooling > 0.0 && level > 0.0 {
+        let micro = wash(p.xz * 5.2);
+        let low = patches + 0.28 * wash(p.xz * 1.9) + 0.16 * micro + 0.48 * mortar;
+        let wet_ramp = smoothstep(0.0, 0.55, masonry.wet);
+        let mortar_pool = smoothstep(0.22, 0.58, mortar) * smoothstep(0.12, 0.65, masonry.wet);
+        let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (masonry.wet - 0.65)) * wet_ramp;
+        puddle = masonry.pooling * level * (1.0 - (1.0 - basin_pool) * (1.0 - 0.72 * mortar_pool));
+
+        let near = 1.0 - smoothstep(RING_FADE_M.x, RING_FADE_M.y, distance_m);
+        let ripple_weight = RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, masonry.wet);
+        if ripple_weight > 0.001 {
+            ring = rings(p.xz, globals.time) * ripple_weight;
+        }
     }
+    albedo *= 1.0 - masonry.porosity * film * mix(0.36, 0.52, puddle);
     let water = safe_normalize(face + vec3<f32>(ring.x, 0.0, ring.y), face);
     let n = safe_normalize(mix(surface.N, water, 0.95 * puddle), face);
     var rough = surface.material.perceptual_roughness;
@@ -281,10 +286,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let f0 = mix(mix(vec3<f32>(0.035), vec3<f32>(WET_F0), puddle), albedo, metal);
     let facing = max(dot(n, v), 0.02);
 
-    // The plaza sun uses shadow maps. Bevy multiplies only its directional
-    // shadow by this factor, before adding point lights and indirect light.
-    if lights.n_directional_lights > 0u {
-        surface.directional_shadow_factor *= touching(p, lights.directional_lights[0].direction_to_light);
+    // Bevy applies this factor to every shadow-mapped directional light.
+    // Dry stone still receives sun. Only use the first light to cull when
+    // it is the sole sun, and test the same mapped normal as the BRDF.
+    @if(CONTACT_SHADOWS && DEPTH_PREPASS) {
+        if lights.n_directional_lights > 0u && (surface.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
+            && surface.directional_shadow_factor > 0.0 && contact_shadows_settings.length > 0.0 {
+            let sun = lights.directional_lights[0].direction_to_light;
+            let mapped = (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+            let lit_side = dot(n, sun) > 0.0 && any(lights.directional_lights[0].color.rgb > vec3<f32>(0.0));
+            if lights.n_directional_lights > 1u || (mapped && lit_side) {
+                surface.directional_shadow_factor *= touching(p, sun);
+            }
+        }
     }
     var lit = apply_pbr_lighting(surface).rgb;
 
@@ -303,7 +317,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         let lamp = clustered_lights.data[light_id];
         let delta = lamp.position_radius.xyz - p;
         let d2 = max(dot(delta, delta), 0.001);
-        if d2 * lamp.color_inverse_square_range.w >= 1.0 {
+        if !lamp_in_range(d2, lamp.color_inverse_square_range) {
             continue;
         }
         let vis = lamp_wall_visibility(p, face, lamp.position_radius.xyz);
@@ -333,9 +347,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         }
         if vis > 0.001 {
             let contrib = lamp_eval(
-                lamp.position_radius.xyz,
+                delta,
+                d2,
                 lamp.color_inverse_square_range,
-                p,
                 n,
                 v,
                 f0,
