@@ -2444,6 +2444,57 @@ mod tests {
     }
 
     #[test]
+    fn the_glow_fits_the_lamp_and_weather_drives_its_shaft() {
+        let [_, _, _, _, cap, paper, base] = lamp_parts();
+        assert!(paper.paper);
+        assert_eq!(paper.pose.scale.y / 2., cone::CONE_GLASS_HALF_M);
+        // The halo is down to its faint level by the top of the iron cap.
+        let cap_top = cap.pose.translation.y + cap.pose.scale.y / 2. - PAPER_M.y;
+        assert!(cone::CONE_CAP_FADE_M <= cap_top);
+        // The shaft reaches full weight clear of the base plate and inside the volume.
+        let base_bottom = PAPER_M.y - base.pose.translation.y + base.pose.scale.y / 2.;
+        assert!(cone::CONE_SHAFT_FULL_M > base_bottom);
+        const { assert!(cone::CONE_SHAFT_FULL_M < cone::CONE_RADIUS_M) };
+
+        let mut app = pool_app();
+        let clock = phase(TimeOfDay::Dusk, Weather::Clear);
+        app.insert_resource(Sky(clock))
+            .insert_resource(Shade::from(clock))
+            .insert_resource(Effects::FULL)
+            .add_systems(Update, (attach_missing_cones, illuminate, glow).chain());
+        app.update();
+        app.world_mut().spawn(lantern(STREET_LUMENS));
+        app.update();
+        app.update();
+        let mut last = 0.;
+        for rain in [0., 0.25, 0.5, 0.75, 1.] {
+            app.world_mut().resource_mut::<Shade>().rain = rain;
+            app.update();
+            let world = app.world_mut();
+            let handles: Vec<_> = world
+                .query_filtered::<&MeshMaterial3d<GaslampConeUniform>, With<GaslampCone>>()
+                .iter(world)
+                .map(|material| material.0.clone())
+                .collect();
+            // Two plaza lamps and the one spawned above.
+            assert_eq!(handles.len(), 3);
+            let materials = world.resource::<Assets<GaslampConeUniform>>();
+            let [first, second, third] = [0, 1, 2].map(|i| {
+                let rain_in_air = materials.get(&handles[i]).unwrap().scatter_params.z;
+                cone::aperture_weight(Vec3::NEG_Y * 0.6, Vec3::NEG_Z, rain_in_air)
+            });
+            assert_eq!(
+                [second, third],
+                [first; 2],
+                "the same rain falls on every lamp"
+            );
+            let shaft = first;
+            assert!(shaft > last, "rain {rain}: {shaft} {last}");
+            last = shaft;
+        }
+    }
+
+    #[test]
     fn gaslamps_spawn_analytic_cones_and_scale_with_lamp_intensity_and_rain() {
         use crate::detail::{MIST_CLEAR, MIST_RAIN};
         use bevy::light::{FogVolume, VolumetricLight};
