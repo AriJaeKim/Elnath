@@ -1043,6 +1043,43 @@ mod tests {
         println!("largest lamps, banners, planter pairs, props, total: {largest:?}");
     }
 
+    // Every house in a full town takes each profile in turn.
+    #[test]
+    fn facade_profiles_keep_the_street_entity_and_light_caps() {
+        use crate::facade::tests::dressed;
+        let mut full_town = 0;
+        for bundle in bundles() {
+            let mut region = bundle.region.clone();
+            if region.settlement.buildings.len() != 16 {
+                continue;
+            }
+            full_town += 1;
+            let plain = dress(&settled(&region), &region);
+            let houses = region.settlement.buildings.clone();
+            for profile in 0..3 {
+                region.settlement.buildings = houses
+                    .iter()
+                    .map(|house| dressed(house)[profile].clone())
+                    .collect();
+                let props = dress(&settled(&region), &region);
+                assert_eq!(props, plain, "a profile moved the street props");
+                let used: usize = props.iter().map(|prop| prop.kind.entities()).sum();
+                let built: usize = region
+                    .settlement
+                    .buildings
+                    .iter()
+                    .map(|house| {
+                        let Facade { near, far } = Facade::build(house);
+                        near.len().max(far.len())
+                    })
+                    .sum();
+                assert!(built + used <= ENTITIES, "{built} + {used} entities");
+                assert!(lights(&props).count() <= LIGHTS);
+            }
+        }
+        assert!(full_town > 0);
+    }
+
     #[test]
     fn crowned_road_has_camber_analytic_normals_valid_tangents_and_flat_crossings() {
         use crate::masonry::tests::{assert_reference_tangents, floats};
