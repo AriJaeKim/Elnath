@@ -3,7 +3,7 @@
 //! the walker stands, the goal and the region, so a restored simulation steers
 //! exactly like one that kept running.
 use crate::obstacle::Obstacles;
-use elnath_worldgen::{NavBake, NavCell};
+use elnath_worldgen::{NavBake, NavCell, SearchScratch};
 
 /// Cells one route search may expand. A search that runs out counts as no route.
 pub(crate) const MAX_ROUTE_EXPANSIONS: usize = 1_024;
@@ -19,7 +19,11 @@ type Sample = [usize; 2];
 /// The last route a walker asked for. Only spares repeated searches: dropping
 /// it at any tick changes nothing.
 #[derive(Debug, Default)]
-pub(crate) struct RouteMemo(Option<Leg>, Option<Exit>);
+pub(crate) struct RouteMemo {
+    leg: Option<Leg>,
+    exit: Option<Exit>,
+    scratch: SearchScratch,
+}
 
 /// Where a route to `goal` leaves the grid.
 #[derive(Debug)]
@@ -58,18 +62,18 @@ impl Navigator {
         if open(from, goal) {
             return Some(goal);
         }
-        if memo.1.as_ref().is_none_or(|exit| exit.goal != goal) {
+        if memo.exit.as_ref().is_none_or(|exit| exit.goal != goal) {
             let sample = join(nav, obstacles, goal, false);
-            memo.1 = Some(Exit { goal, sample });
+            memo.exit = Some(Exit { goal, sample });
         }
-        let end = memo.1.as_ref()?.sample?;
+        let end = memo.exit.as_ref()?.sample?;
         let start = join(nav, obstacles, from, true)?;
         let ends = [start, end];
-        if memo.0.as_ref().is_none_or(|leg| leg.ends != ends) {
-            let path = nav.find_path_mm(start, end, MAX_ROUTE_EXPANSIONS);
-            memo.0 = Some(Leg { ends, path });
+        if memo.leg.as_ref().is_none_or(|leg| leg.ends != ends) {
+            let path = nav.find_path_mm_with(start, end, MAX_ROUTE_EXPANSIONS, &mut memo.scratch);
+            memo.leg = Some(Leg { ends, path });
         }
-        let path = memo.0.as_ref()?.path.as_deref()?;
+        let path = memo.leg.as_ref()?.path.as_deref()?;
         let farthest = path.iter().rev().find(|&&at| open(from, at));
         // A walker standing in water has no dry line. The join is the way out.
         farthest.or(path.first()).copied()
@@ -398,7 +402,7 @@ mod tests {
             .next(&ground.obstacles, &mut memo, from, [80_000, 80_000]);
         assert_eq!(none, None);
         // The failure is remembered too, so waiting costs no further search.
-        assert!(memo.0.is_some_and(|leg| leg.path.is_none()));
+        assert!(memo.leg.is_some_and(|leg| leg.path.is_none()));
     }
 
     /// Length of the walk by corner detours alone, which ignore water.

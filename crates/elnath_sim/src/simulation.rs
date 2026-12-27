@@ -555,8 +555,11 @@ pub struct Simulation {
     places: Vec<Places>,
     /// Baked from the bundle and never saved.
     navigator: Navigator,
-    /// One per resident, in resident order. Never saved: see [`RouteMemo`].
+    /// One per resident, in resident order. Routes and A* scratch live outside
+    /// the serialized [`State`] and are rebuilt lazily after restore.
     routes: Vec<RouteMemo>,
+    /// Derived once from this simulation's immutable region geometry. Never saved.
+    wild_spawns: OnceLock<wilds::SpawnTable>,
     /// One per wildlife slot. Never saved: see [`wilds::HomePaths`].
     wild_paths: [Option<wilds::HomePaths>; wilds::MAX_WILDS_CREATURES],
     materials: RegionSurface,
@@ -626,6 +629,32 @@ impl Fragments {
         self.events.clear();
         self.market.clear();
     }
+}
+
+#[test]
+fn resident_replay_matches_fresh_routes_across_64_seeds() {
+    let mut digests = Vec::new();
+    for seed in 0..64 {
+        let bundle = elnath_worldgen::generate(crate::RegionId { seed, x: 0, z: 0 }).unwrap();
+        let [mut kept, mut fresh] = [(); 2].map(|()| Simulation::new(&bundle, 0).unwrap());
+        for _ in 0..2 * TICKS_PER_SECOND {
+            kept.step(&[]).unwrap();
+            fresh.routes.fill_with(RouteMemo::default);
+            fresh.step(&[]).unwrap();
+        }
+        let save = kept.save().unwrap();
+        assert_eq!(save, fresh.save().unwrap(), "seed {seed}");
+        let restored = Simulation::restore(&bundle, &save).unwrap();
+        let hash = kept.digest().unwrap();
+        assert_eq!(hash, fresh.digest().unwrap(), "seed {seed}");
+        assert_eq!(hash, restored.digest().unwrap(), "seed {seed}");
+        digests.push(hash);
+    }
+    // Captured with the original allocating A* on a3c69989.
+    assert_eq!(
+        digest(&digests).unwrap(),
+        "5c52f1a5da9d2e44f3be8d7c59d26aa5106dcbb3dc83d96100b646cd161a28c9"
+    );
 }
 
 #[cfg(test)]

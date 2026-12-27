@@ -16,6 +16,44 @@ const BENCH_GAP_MM: u32 = 1_000;
 
 type Point = [usize; 2];
 
+/// Reusable A* storage. A score and parent are live only in the generation
+/// that stamped their cell. This is derived work space, independent of the bake.
+#[derive(Debug, Default)]
+pub struct SearchScratch {
+    generation: u32,
+    stamp: Vec<u32>,
+    g_score: Vec<u32>,
+    parent: Vec<u32>,
+    open: BinaryHeap<Reverse<(u32, u32, u32)>>,
+}
+
+impl SearchScratch {
+    fn begin(&mut self, side: usize, max_expansions: usize) {
+        let cells = side * side;
+        self.open.clear();
+        if self.stamp.len() != cells || self.generation == u32::MAX {
+            self.stamp.clear();
+            self.stamp.resize(cells, 0);
+            self.g_score.resize(cells, 0);
+            self.parent.resize(cells, 0);
+            self.generation = 1;
+        } else {
+            self.generation += 1;
+        }
+        // The first expansion can add four entries. Every later expansion
+        // pops one and adds at most three (its parent already costs less).
+        // Stale pops only shrink the heap. Reserve that bound for budgeted
+        // routes. For whole-grid queries keep the old linear initial capacity
+        // and retain any larger frontier reached during warm-up.
+        let capacity = if max_expansions < cells {
+            2 * max_expansions + 2
+        } else {
+            4 * side
+        };
+        self.open.reserve(capacity);
+    }
+}
+
 /// One flag per sample. Water takes priority over buildings, then slope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(crate = "elnath_core::serde")]
@@ -184,7 +222,12 @@ fn expand_terrain(cells: &mut [NavCell], side: usize, radius: usize) {
 
 /// Mark each steep step at its less shared endpoint (both on ties).
 /// Borders only depend on their own line, corners on their own sample.
-fn mark_slopes(cells: &mut [NavCell], heights_mm: &[i32], side: usize, max_rise_mm: u32) {
+pub(super) fn mark_slopes(
+    cells: &mut [NavCell],
+    heights_mm: &[i32],
+    side: usize,
+    max_rise_mm: u32,
+) {
     let boundary_axes = |i: usize| {
         let edge = |v| usize::from(v == 0 || v == side - 1);
         edge(i % side) + edge(i / side)
@@ -427,17 +470,51 @@ impl NavBake {
         goal: Point,
         max_expansions: usize,
     ) -> Option<Vec<[i32; 2]>> {
+        self.find_path_mm_with(start, goal, max_expansions, &mut SearchScratch::default())
+    }
+
+    /// Like [`Self::find_path_mm`], reusing search storage across routes.
+    pub fn find_path_mm_with(
+        &self,
+        start: Point,
+        goal: Point,
+        max_expansions: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<Vec<[i32; 2]>> {
         let mm = |steps: usize| {
             let steps = u32::try_from(steps).ok()?;
             i32::try_from(steps.checked_mul(self.spacing_mm)?).ok()
         };
-        self.search(start, goal, max_expansions)?
-            .into_iter()
-            .map(|[x, z]| Some([mm(x)?, mm(z)?]))
-            .collect()
+        self.search_mapped(start, goal, max_expansions, scratch, |[x, z]| {
+            Some([mm(x)?, mm(z)?])
+        })
     }
 
-    fn search(&self, start: Point, goal: Point, max_expansions: usize) -> Option<Vec<Point>> {
+    /// Like [`Self::find_path`], with an explicit expansion budget.
+    pub fn search(&self, start: Point, goal: Point, max_expansions: usize) -> Option<Vec<Point>> {
+        self.search_with(start, goal, max_expansions, &mut SearchScratch::default())
+    }
+
+    /// Like [`Self::search`], reusing storage even across different bakes.
+    pub fn search_with(
+        &self,
+        start: Point,
+        goal: Point,
+        max_expansions: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<Vec<Point>> {
+        self.search_mapped(start, goal, max_expansions, scratch, Some)
+    }
+
+    // Reconstruct directly in the caller's units, with one allocation for the path.
+    fn search_mapped<T>(
+        &self,
+        start: Point,
+        goal: Point,
+        max_expansions: usize,
+        scratch: &mut SearchScratch,
+        waypoint: impl Fn(Point) -> Option<T>,
+    ) -> Option<Vec<T>> {
         let side = self.side;
         if !valid_grid(side, self.spacing_mm)
             || self.cells.len() != side * side
@@ -453,25 +530,36 @@ impl NavBake {
         {
             return None;
         }
-        let heuristic = |i: usize| (i % side).abs_diff(goal[0]) + (i / side).abs_diff(goal[1]);
-        // `valid_grid` keeps every index, and so every cost, within 32 bits.
-        let mut cost = vec![u32::MAX; self.cells.len()];
-        let mut parent = vec![0u32; self.cells.len()];
-        let mut open = BinaryHeap::with_capacity(4 * side);
+        // Even g + h fits u32: at most side² - 1 steps plus 2 * (side - 1)
+        // Manhattan distance, and `valid_grid` bounds side by u16::MAX.
+        let heuristic =
+            |i: usize| ((i % side).abs_diff(goal[0]) + (i / side).abs_diff(goal[1])) as u32;
+        scratch.begin(side, max_expansions);
+        let SearchScratch {
+            generation,
+            stamp,
+            g_score,
+            parent,
+            open,
+        } = scratch;
+        let generation = *generation;
         let mut expansions = 0;
-        cost[from] = 0;
+        stamp[from] = generation;
+        g_score[from] = 0;
         // A row-major index orders ties by (z, x).
-        open.push(Reverse((heuristic(from), heuristic(from), from)));
-        while let Some(Reverse((f, h, mut i))) = open.pop() {
-            if f - h != cost[i] as usize {
+        let h = heuristic(from);
+        open.push(Reverse((h, h, from as u32)));
+        while let Some(Reverse((f, h, index))) = open.pop() {
+            let mut i = index as usize;
+            if f - h != g_score[i] {
                 continue;
             }
             if i == to {
-                let mut path = Vec::with_capacity(f + 1);
-                path.push(goal);
+                let mut path = Vec::with_capacity(f as usize + 1);
+                path.push(waypoint(goal)?);
                 while i != from {
                     i = parent[i] as usize;
-                    path.push([i % side, i / side]);
+                    path.push(waypoint([i % side, i / side])?);
                 }
                 path.reverse();
                 return Some(path);
@@ -480,13 +568,15 @@ impl NavBake {
                 return None;
             }
             expansions += 1;
+            let g = g_score[i] + 1;
             for j in neighbours(i, side) {
-                let g = cost[i] + 1;
-                if self.cells[j] == NavCell::Walkable && g < cost[j] {
-                    cost[j] = g;
-                    parent[j] = i as u32;
+                if self.cells[j] == NavCell::Walkable && (stamp[j] != generation || g < g_score[j])
+                {
+                    stamp[j] = generation;
+                    g_score[j] = g;
+                    parent[j] = index;
                     let h = heuristic(j);
-                    open.push(Reverse((g as usize + h, h, j)));
+                    open.push(Reverse((g + h, h, j as u32)));
                 }
             }
         }
@@ -558,4 +648,71 @@ fn valid_grid(side: usize, spacing_mm: u32) -> bool {
         && u16::try_from(side).is_ok()
         && spacing_mm > 0
         && spacing_mm.checked_mul(side as u32 - 1).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_grid() -> NavBake {
+        let bundle = crate::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let mut nav = NavBake::bake(&bundle).unwrap();
+        nav.cells.fill(NavCell::Walkable);
+        nav.components.fill(1);
+        nav
+    }
+
+    #[test]
+    fn generation_wrap_cannot_revive_an_old_score_or_frontier() {
+        let nav = open_grid();
+        let mut scratch = SearchScratch::default();
+        let route = |a, b, scratch: &mut SearchScratch| {
+            nav.search_with([a, 0], [b, 0], 1, scratch).unwrap()
+        };
+        route(0, 1, &mut scratch);
+        assert!(!scratch.open.is_empty());
+        assert_eq!(scratch.generation, 1);
+        assert_eq!(scratch.stamp[nav.side], 1);
+        scratch.generation = u32::MAX;
+        // The old start has score zero and cannot be relaxed if its stamp survived.
+        assert_eq!(route(1, 0, &mut scratch), [[1, 0], [0, 0]]);
+        assert_eq!(scratch.generation, 1);
+        assert_eq!(scratch.stamp[nav.side], 0);
+        assert_eq!(scratch.open.len(), 2);
+        route(3, 4, &mut scratch);
+        assert_eq!(scratch.generation, 2);
+        assert_eq!(scratch.stamp[0], 1);
+        assert_eq!(scratch.g_score[0], 1);
+        assert_eq!(scratch.parent[0], 1);
+    }
+
+    #[test]
+    fn resizing_resets_even_the_retained_prefix_of_the_grid() {
+        let mut nav = open_grid();
+        let mut scratch = SearchScratch::default();
+        for side in [5, 3, 7] {
+            let cells = side * side;
+            nav.side = side;
+            nav.cells.resize(cells, NavCell::Walkable);
+            nav.components.resize(cells, 1);
+            let goal = [side - 1; 2];
+            assert_eq!(
+                nav.search_with(goal, goal, 0, &mut scratch),
+                Some(vec![goal])
+            );
+            assert_eq!(scratch.generation, 1);
+            assert_eq!(scratch.stamp.len(), cells);
+            assert!(scratch.stamp[..cells - 1].iter().all(|&stamp| stamp == 0));
+            assert_eq!(
+                nav.search_with(goal, [0, 0], cells, &mut scratch),
+                nav.find_path(goal, [0, 0])
+            );
+            assert_eq!(scratch.generation, 2);
+        }
+    }
 }

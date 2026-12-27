@@ -22,7 +22,7 @@ pub fn height_mm(map: &HeightMap, x: usize, z: usize) -> i32 {
     to_mm(map.get(x + HALO, z + HALO))
 }
 
-fn to_mm(height: f32) -> i32 {
+pub(super) fn to_mm(height: f32) -> i32 {
     (height * HEIGHT_RANGE_MM).round() as i32
 }
 

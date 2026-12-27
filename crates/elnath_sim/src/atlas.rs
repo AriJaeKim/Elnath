@@ -720,6 +720,17 @@ impl Atlas {
     pub fn step_with_replies(
         &mut self,
         inputs: &[RegionIntent],
+        reply: impl FnMut(usize, Outcome),
+    ) -> Result<Vec<Crossing>, &'static str> {
+        self.step_with_refund_policy(inputs, false, reply)
+    }
+
+    /// A draining authority rejects trades, posts and gifts before stepping.
+    /// Also defer automatic notice refunds, including on dormant arrivals.
+    pub fn step_with_refund_policy(
+        &mut self,
+        inputs: &[RegionIntent],
+        defer_refunds: bool,
         mut reply: impl FnMut(usize, Outcome),
     ) -> Result<Vec<Crossing>, &'static str> {
         let next = self
@@ -753,7 +764,11 @@ impl Atlas {
                 }
             }));
             entry.json.take();
-            sim.step(&self.frame)?;
+            sim.step_with_refund_policy(
+                &self.frame,
+                crate::NpcDecisionSource::Authored,
+                defer_refunds,
+            )?;
         }
         // Seat order breaks ties independently of packet order.
         for (slot, &input) in inputs.iter().enumerate() {
@@ -794,7 +809,7 @@ impl Atlas {
                 continue;
             };
             let to = [to_x, to_z];
-            let outcome = self.cross(actor, from, to, [entry_x, entry_z], width);
+            let outcome = self.cross(actor, from, to, [entry_x, entry_z], width, defer_refunds);
             crossings.push(Crossing {
                 actor,
                 from,
@@ -813,6 +828,7 @@ impl Atlas {
         to: RegionCoord,
         entry: [i32; 2],
         width: i32,
+        defer_refunds: bool,
     ) -> Result<(), &'static str> {
         self.load(to)?;
         let tick = self.tick;
@@ -835,7 +851,7 @@ impl Atlas {
         if living_rev != 0 {
             arrival.enable_living();
         }
-        arrival.fast_forward(tick);
+        arrival.fast_forward_with_refund_policy(tick, defer_refunds);
         arrival.admit(actor, body, crafter)?;
         if let Some(left) = self.sim_mut(from) {
             left.depart(actor);
@@ -1014,9 +1030,10 @@ impl Atlas {
         }
         let encoded = canonical.regions;
         let ordered = save.regions.windows(2).all(|pair| pair[0].0 < pair[1].0);
-        let simulated =
-            |(_, delta): &(RegionCoord, RegionDelta)| delta.tick > 0 && delta.tick <= save.tick;
-        if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(simulated) {
+        let valid_region = |(_, delta): &(RegionCoord, RegionDelta)| {
+            delta.tick > 0 && delta.tick <= save.tick && !delta.has_empty_bank_or_book()
+        };
+        if save.actors.len() > MAX_ACTORS || !ordered || !save.regions.iter().all(valid_region) {
             return Err("Invalid atlas regions");
         }
         let living = |(_, delta): &(_, RegionDelta)| delta.living_matches(save.living_rev);
@@ -1090,6 +1107,73 @@ mod tests {
     use super::*;
     use crate::{DAY_SECONDS, ListingId, RegionIntent::*, TICKS_PER_SECOND};
     use elnath_worldgen::generate;
+
+    #[test]
+    fn post_tick_atlas_rejects_empty_subsystems_and_invalid_memories() {
+        use crate::{MemoryEvent, MemorySubject, ResidentMemoryBank, simulation::RefOrBox};
+
+        let mut atlas = Atlas::new(8, 1, hamlet).unwrap();
+        atlas.step(&[]).unwrap();
+        let mut save = atlas.full_snapshot();
+        let check = |save: &Save<'_, RegionDelta<'_>, &Crafter>| {
+            // Reseal each payload so a bad checksum cannot mask the validation.
+            let (_, bytes) = seal(save, 0).unwrap();
+            Atlas::restore(hamlet, &bytes).err()
+        };
+        assert_eq!(check(&save), None);
+
+        save.regions[0].1.npc_memories = Some(RefOrBox::Owned(Box::default()));
+        assert_eq!(check(&save), Some("Invalid atlas regions"));
+        let mut bank = ResidentMemoryBank::new();
+        bank.preallocate_for_residents(2);
+        save.regions[0].1.npc_memories = Some(RefOrBox::Owned(Box::new(bank.clone())));
+        assert_eq!(check(&save), Some("Invalid atlas regions"));
+
+        bank.record_firsthand(
+            0,
+            save.tick + 1,
+            MemorySubject::Actor(0),
+            MemoryEvent::HelpedTask,
+            500,
+        )
+        .unwrap();
+        save.regions[0].1.npc_memories = Some(RefOrBox::Borrowed(&bank));
+        assert_eq!(check(&save), Some("Invalid checkpoint population"));
+
+        save.regions[0].1.npc_memories = None;
+        save.regions[0].1.order_book = Some(RefOrBox::Owned(Box::default()));
+        assert_eq!(check(&save), Some("Invalid atlas regions"));
+    }
+
+    #[test]
+    fn post_tick_atlas_round_trips_omitted_and_sparse_memories() {
+        use crate::{MemoryEvent, MemorySubject};
+
+        let mut atlas = Atlas::new(8, 1, hamlet).unwrap();
+        atlas.step(&[]).unwrap();
+        for populated in [false, true] {
+            if populated {
+                atlas
+                    .sim_mut([0, 0])
+                    .unwrap()
+                    .record_npc_memory(0, MemorySubject::Actor(0), MemoryEvent::HelpedTask, 500)
+                    .unwrap();
+            }
+            let bytes = atlas.save().unwrap();
+            let restored = Atlas::restore(hamlet, &bytes).unwrap();
+            let bank = restored.region([0, 0]).unwrap().npc_memories();
+            assert_eq!(bank.ring(0).is_some(), populated);
+            assert!(bank.ring(1).is_none());
+            assert_eq!(
+                restored.digest().unwrap(),
+                restored.digest_uncached().unwrap()
+            );
+            let resaved = restored.save().unwrap();
+            assert_eq!(resaved, bytes);
+            let again = Atlas::restore(hamlet, &resaved).unwrap();
+            assert_eq!(again.digest().unwrap(), atlas.digest().unwrap());
+        }
+    }
 
     #[test]
     fn atlas_rejects_duplicate_pieces_across_actors_and_dormant_stock() {

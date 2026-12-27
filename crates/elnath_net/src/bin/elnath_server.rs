@@ -546,8 +546,11 @@ fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
     if tick.saturating_sub(*previous) >= 5 * u64::from(elnath_core::TICKS_PER_SECOND) {
         *previous = tick;
         let m = zone.metrics();
+        let digest_tick = m
+            .digest_tick
+            .map_or_else(|| "unknown".to_owned(), |t| t.to_string());
         println!(
-            "tick={tick} clients={} revoked={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
+            "tick={tick} digest_tick={digest_tick} clients={} revoked={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
             m.connected_clients,
             m.revoked_connections,
             m.p50_us,

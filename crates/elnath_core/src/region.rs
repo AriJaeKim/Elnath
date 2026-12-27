@@ -186,10 +186,42 @@ pub struct WorldBundle {
     pub blake3: String,
 }
 
+// Worldgen integration tests run core as a dependency, without cfg(test).
+#[cfg(feature = "test-region-hashes")]
+#[doc(hidden)]
+pub static REGION_HASH_HOOK: std::sync::OnceLock<fn(RegionId)> = std::sync::OnceLock::new();
+
+impl Region {
+    fn valid_structure(&self) -> bool {
+        let len = usize::from(self.side).pow(2);
+        self.schema == REGION_SCHEMA
+            && self.generator == REGION_GENERATOR
+            && self.side >= 2
+            && self.spacing_mm > 0
+            && self.heights_mm.len() == len
+            && self.water_mm.len() == len
+            && self
+                .water_mm
+                .iter()
+                .zip(&self.heights_mm)
+                .all(|(surface, ground)| surface.is_none_or(|y| y > *ground))
+            && self.biome_weights.len() == len
+    }
+
+    fn canonical_hash(&self) -> serde_json::Result<String> {
+        let hash = digest(self)?;
+        #[cfg(feature = "test-region-hashes")]
+        if let Some(record) = REGION_HASH_HOOK.get() {
+            record(self.id);
+        }
+        Ok(hash)
+    }
+}
+
 impl WorldBundle {
     pub fn new(region: Region) -> serde_json::Result<Self> {
         Ok(Self {
-            blake3: digest(&region)?,
+            blake3: region.canonical_hash()?,
             region,
         })
     }
@@ -198,28 +230,25 @@ impl WorldBundle {
     /// authenticity check or gameplay validation of untrusted content.
     pub fn verify(&self) -> bool {
         let r = &self.region;
-        let len = usize::from(r.side).pow(2);
-        r.schema == REGION_SCHEMA
-            && r.generator == REGION_GENERATOR
-            && r.side >= 2
-            && r.spacing_mm > 0
-            && r.heights_mm.len() == len
-            && r.water_mm.len() == len
-            && r.water_mm
-                .iter()
-                .zip(&r.heights_mm)
-                .all(|(surface, ground)| surface.is_none_or(|y| y > *ground))
-            && r.biome_weights.len() == len
-            && digest(r).is_ok_and(|hash| hash == self.blake3)
+        r.valid_structure() && r.canonical_hash().is_ok_and(|hash| hash == self.blake3)
     }
 }
 
-/// A bundle that passed [`WorldBundle::verify`] and cannot change since. Whoever
+/// An immutable bundle satisfying [`WorldBundle::verify`]. Whoever
 /// holds one need not hash the region again, so a worker thread can pay for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBundle(Arc<WorldBundle>);
 
 impl VerifiedBundle {
+    /// Validate a freshly generated region and seal it with its first digest.
+    /// For a bundle with an existing digest, use [`Self::new`] to check it.
+    pub fn from_owned(region: Region) -> Option<Self> {
+        if !region.valid_structure() {
+            return None;
+        }
+        Some(Self(Arc::new(WorldBundle::new(region).ok()?)))
+    }
+
     /// Hashes the region. `None` if it is damaged or of another version.
     pub fn new(bundle: WorldBundle) -> Option<Self> {
         bundle.verify().then(|| Self(Arc::new(bundle)))

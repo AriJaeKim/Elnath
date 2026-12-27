@@ -54,7 +54,7 @@ impl Simulation {
             living_rev: living.rev,
             wilds: wilds::view(&living.wilds),
             plots: plots::view(&living.plots),
-            civics: civics::view(&living.civics),
+            civics: civics::view(&living.civics, self.clock().day),
             duels: duels::view(&living.duels),
         }
     }

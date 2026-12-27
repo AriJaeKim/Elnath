@@ -1,8 +1,11 @@
 //! Clearance, budget and determinism checks for millimetre routes.
 //! `nav_bake.rs` covers the artifact format, tie order, seams and the CLI.
 use elnath_core::{Region, RegionId, WorldBundle};
-use elnath_worldgen::{MAX_CLEARANCE_MM, NavBake, NavCell, generate};
+use elnath_worldgen::{MAX_CLEARANCE_MM, NavBake, NavCell, SearchScratch, generate};
 use std::time::Instant;
+
+#[path = "../../elnath_sim/tests/support/heap.rs"]
+mod heap;
 
 const SEEDS: [u64; 4] = [0, 8, 42, 99];
 const STANDING_MM: u32 = 450;
@@ -315,6 +318,117 @@ fn clearance_is_bounded_and_only_removes_ground() {
     assert_eq!(
         forged.verify(),
         Err("Invalid navigation header or dimensions")
+    );
+}
+
+#[test]
+fn reused_search_matches_fresh_paths_and_exact_budgets_across_64_seeds() {
+    let mut scratch = SearchScratch::default();
+    for seed in 0..64 {
+        let nav = NavBake::bake(&world(seed)).unwrap();
+        let label = |[x, z]: Point| nav.components[z * nav.side + x];
+        // The settlement centre can be flooded. Use a walkable sample near
+        // it and the farthest sample in that island, in both directions.
+        let distance = |[x, z]: Point, [a, b]: Point| x.abs_diff(a) + z.abs_diff(b);
+        let near = samples(&nav)
+            .filter(|&p| label(p) != 0)
+            .min_by_key(|&p| distance(p, [nav.side / 2; 2]))
+            .unwrap();
+        let far = samples(&nav)
+            .filter(|&p| label(p) == label(near))
+            .max_by_key(|&p| distance(p, near))
+            .unwrap();
+        assert_ne!(near, far, "seed {seed}");
+        for (from, to) in [(near, far), (far, near)] {
+            let (mut low, mut high) = (0, nav.cells.len());
+            while low + 1 < high {
+                let mid = (low + high) / 2;
+                if nav.search(from, to, mid).is_some() {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            for budget in [high, low, 0, 1_024, high] {
+                let fresh = nav.search(from, to, budget);
+                assert_eq!(fresh.is_some(), budget >= high, "seed {seed}");
+                assert_eq!(
+                    nav.search_with(from, to, budget, &mut scratch),
+                    fresh,
+                    "seed {seed}, budget {budget}"
+                );
+                assert_eq!(
+                    nav.find_path_mm_with(from, to, budget, &mut scratch),
+                    nav.find_path_mm(from, to, budget),
+                    "seed {seed}, budget {budget}"
+                );
+            }
+        }
+    }
+}
+
+/// Uncached resident errands between doors and benches on a standing bake.
+fn town_queries() -> (NavBake, Vec<[Point; 2]>) {
+    let bundle = world(42);
+    let nav = NavBake::bake(&bundle).unwrap();
+    let lots = nav.reachability_report(&bundle.region).unwrap().buildings;
+    let mut queries = Vec::new();
+    for home in &lots {
+        for work in &lots {
+            if home.door != work.bench && home.door_reachable && work.bench_reachable {
+                queries.push([home.door, work.bench]);
+            }
+        }
+    }
+    assert!(!queries.is_empty());
+    (nav, queries)
+}
+
+#[test]
+fn warm_errands_allocate_only_the_returned_path() {
+    let (nav, queries) = town_queries();
+    let mut scratch = SearchScratch::default();
+    let [from, to] = queries[0];
+    nav.find_path_mm_with(from, to, 1_024, &mut scratch)
+        .unwrap();
+    for [from, to] in queries {
+        let (path, used) = heap::allocated(|| nav.find_path_mm_with(from, to, 1_024, &mut scratch));
+        let path = path.unwrap();
+        assert_eq!(used.calls, 1);
+        assert_eq!(used.bytes, std::mem::size_of_val(path.as_slice()));
+        let short = path.len() - 2;
+        let (failed, used) =
+            heap::allocated(|| nav.find_path_mm_with(from, to, short, &mut scratch));
+        assert!(failed.is_none());
+        assert_eq!(used.calls, 0);
+    }
+}
+
+#[test]
+#[ignore = "opt-in wall-clock profile, run with --nocapture"]
+fn profile_uncached_errands() {
+    const COUNT: usize = 10_000;
+    let (nav, queries) = town_queries();
+    let mut times = Vec::with_capacity(COUNT);
+    let mut scratch = SearchScratch::default();
+    let mut search = |[start, goal]: [Point; 2]| {
+        nav.find_path_mm_with(start, goal, 1_024, &mut scratch)
+            .unwrap()
+    };
+    for &query in &queries {
+        std::hint::black_box(search(query));
+    }
+    for &query in queries.iter().cycle().take(COUNT) {
+        let start = Instant::now();
+        std::hint::black_box(search(query));
+        times.push(start.elapsed().as_nanos());
+    }
+    times.sort_unstable();
+    println!(
+        "{} pairs, {COUNT} queries, p50={} ns p95={} ns",
+        queries.len(),
+        times[COUNT / 2 - 1],
+        times[COUNT * 95 / 100 - 1]
     );
 }
 

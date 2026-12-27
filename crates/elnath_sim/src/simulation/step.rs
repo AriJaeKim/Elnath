@@ -255,6 +255,10 @@ impl Simulation {
     /// not physics-stepped: afterwards a resident stands at their destination
     /// when the elapsed time covers the walk, and otherwise where they were.
     pub(crate) fn fast_forward(&mut self, to: u64) {
+        self.fast_forward_with_refund_policy(to, false);
+    }
+
+    pub(crate) fn fast_forward_with_refund_policy(&mut self, to: u64, defer_refunds: bool) {
         let rate = u64::from(TICKS_PER_SECOND);
         let State {
             tick,
@@ -324,8 +328,12 @@ impl Simulation {
             events.advance(clock, second, goodwill, residents.len());
             // Yesterday's issue goes out before today's first event is recorded.
             if next.is_multiple_of(DAY_TICKS) {
-                let (civics_changed, book_changed) =
-                    civics::midnight_region(living, order_book, self.region, clock.day);
+                let (civics_changed, book_changed) = civics::midnight_region(
+                    living,
+                    (!defer_refunds).then_some(&mut *order_book),
+                    self.region,
+                    clock.day,
+                );
                 if civics_changed {
                     self.encoded.living.clear();
                 }
@@ -453,7 +461,16 @@ impl Simulation {
     pub fn step_with_decisions(
         &mut self,
         inputs: &[RegionIntent],
+        source: NpcDecisionSource<'_>,
+    ) -> Result<(), &'static str> {
+        self.step_with_refund_policy(inputs, source, false)
+    }
+
+    pub(crate) fn step_with_refund_policy(
+        &mut self,
+        inputs: &[RegionIntent],
         mut source: NpcDecisionSource<'_>,
+        defer_refunds: bool,
     ) -> Result<(), &'static str> {
         use RegionIntent::*;
         source.validate()?;
@@ -465,7 +482,6 @@ impl Simulation {
             self.check(slot, *input)?;
         }
         let State {
-            region_hash,
             tick,
             clock,
             actors,
@@ -733,9 +749,8 @@ impl Simulation {
             &self.sanctuary,
             &mut self.wild_paths,
             self.region,
-            region_hash,
+            &self.wild_spawns,
             &mut self.encoded.living,
-            next,
         );
         let deciding = next.is_multiple_of(u64::from(TICKS_PER_SECOND));
         let scene = Scene {
@@ -757,8 +772,12 @@ impl Simulation {
             events.advance(clock, second, goodwill, residents.len());
             // Yesterday's issue goes out before today's first event is recorded.
             if next.is_multiple_of(DAY_TICKS) {
-                let (civics_changed, book_changed) =
-                    civics::midnight_region(living, order_book, self.region, clock.day);
+                let (civics_changed, book_changed) = civics::midnight_region(
+                    living,
+                    (!defer_refunds).then_some(&mut *order_book),
+                    self.region,
+                    clock.day,
+                );
                 if civics_changed {
                     self.encoded.living.clear();
                 }

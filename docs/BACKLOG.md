@@ -48,6 +48,17 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Exercise rapid K panel edits, speech, jump recovery, direction changes and spring response together in the CPU scene. Ignore an unavailable resident slot during fitting.
 - [ ] Check live speech timing and clothing through turns and landings with a human player. Measure WAN recovery separately from the deterministic link test.
 
+### Headless simulation, world generation and developer checks
+
+- [x] Validate post-tick Atlas restores, preserve escrow through drain and replay, and log `digest_tick` while leaving intermediate live stamp digests empty.
+- [x] Reuse resident A* storage (Polymath 5.1) and per-simulation wildlife spawn tables. Check replay parity and zero warm rebuilds.
+- [x] Preserve legacy generation hashes. Opt into a dry border route with `generate_constrained`. The 1,000 mm ridge measurement is fixture-specific.
+- [x] Test `Prefetcher::for_horizon` in worldgen (48 → 24 hashes for 24 neighbors).
+- [ ] Switch desktop `horizon.rs::with_workers` to `Prefetcher::for_horizon` and verify the client path.
+- [x] Add bounded PCHIP to remote poses (Polymath 5.4). The 50% p95 improvement covers smooth ramps, excluding abrupt 0/75 mm starts and stops.
+- [x] Index visible functions and share architecture map fixtures (Slot 3 #9 and #10). Verify byte parity.
+- [x] Reduce warm built-in rules hashes (1,024 → 0) and 32-page CLI verifications (36 → 2) in Wave H0. These are operation counts.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**

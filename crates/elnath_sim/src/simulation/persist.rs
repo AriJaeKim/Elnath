@@ -107,6 +107,15 @@ pub(crate) struct RegionDelta<'a> {
 }
 
 impl RegionDelta<'_> {
+    /// Both delta encoders omit empty banks and books. Accepting either as
+    /// present would leave the restored atlas hash covering bytes lost on load.
+    pub fn has_empty_bank_or_book(&self) -> bool {
+        self.npc_memories
+            .as_deref()
+            .is_some_and(ResidentMemoryBank::is_empty)
+            || self.order_book.as_deref().is_some_and(OrderBook::is_empty)
+    }
+
     /// Whether living state is populated and carries the revision of the atlas
     /// around it. Loading would rewrite any other, under a stale digest.
     pub fn living_matches(&self, rev: u8) -> bool {

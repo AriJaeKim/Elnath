@@ -33,6 +33,14 @@ elnath_net    → elnath_core
 
 ## Implementation boundaries
 
+### Headless simulation and tooling
+
+- `Atlas::restore` checks post-tick deltas for empty banks and books before accepting the cached digest. Omitted subsystems remain valid. `RouteMemo` owns reusable generation-stamped `SearchScratch` per resident. Wildlife ticks and queries share one lazy spawn table per loaded `Simulation`. Neither cache enters the save or replay state.
+- Direct and cached `generate_constrained` check dry border access after settlement grading, retry disconnected sites and drop a site if the retry fails. The retry band widens by 1,000 mm per ring. Steeper steps can remain along other edges. `generate` retains legacy terrain and hashes. `Prefetcher::for_horizon` verifies freshly generated regions once in worldgen tests. Desktop `horizon.rs` still uses the generic worker.
+- `RemotePoses::sample` smooths delayed presentation with bounded PCHIP segments and linear fallback. The 50% reduction in p95 velocity change applies to ramped traces only. The Protocol 13 layout and authoritative movement are unchanged.
+- `ZoneServer::step` rejects escrow-changing actions during drain. `Atlas::step_with_refund_policy` defers refunds during active ticks and dormant catch-up. Replay records the freeze boundary. Expired cards stay hidden and funded until credit succeeds.
+- `RulesRegistry::rules_digest` caches only the built-in registry. `run_playtest` verifies a fresh bundle for each of two executions, then shares it with navigation and inspection. Public page reads still verify caller input. [Operation counts](evidence/2026-12-27-core-cli-perf-wave-h0.md) cover warm scrolls (1,024 → 0 full hashes) and 32-page inspection (36 → 2 verifications).
+
 `docs/ARCHITECTURE_MAP.md` holds `file:line` for every function named here.
 
 | Boundary | Rule in the code | Where |
@@ -573,7 +581,7 @@ Limits: only the trips are stepped, about 72,000 to 78,000 ticks per 90 days. On
 
 ### M3 Atlas profiling
 
-`ZoneServer::publish` in `elnath_net/src/server.rs` asks for one digest per new tick. In `elnath_sim/src/atlas.rs`, `Atlas::digest` shares the whole-world hash with `Atlas::save`. A hit visits zero regions. An accepted tick invalidates the hash and occupied deltas. Crossing invalidates the arrival before fast-forward and the departure before parking. Dropping terrain preserves the delta. Rejected input leaves the cache intact.
+`ZoneServer::publish` samples every tick while recording. With recording off, live servers sample every 60 ticks and on forced refreshes. Intermediate `ZoneStamp.digest` strings are empty. `latest_digest` pairs the last hash with its sample tick, reported as `digest_tick` in metrics and server logs. In `elnath_sim/src/atlas.rs`, `Atlas::digest` shares the whole-world hash with `Atlas::save`. A hit visits zero regions. An accepted tick invalidates the hash and occupied deltas. Crossing invalidates the arrival before fast-forward and the departure before parking. Dropping terrain preserves the delta. Rejected input leaves the cache intact.
 
 `RegionEntry` keeps canonical JSON beside each dormant region, using the pinned `serde_json` crate's `raw_value` feature. An occupied region changes every tick, so its delta is encoded in place and never cached. `RegionDelta` and `ResidentDelta` borrow simulation state instead of cloning it. A miss still hashes the entire ordered payload. `elnath_core::digest` streams that JSON into BLAKE3 through a block that starts at 1 KiB and stops growing at 16 KiB. Memory grows by roughly the encoded dormant delta bytes plus bookkeeping.
 
@@ -644,7 +652,7 @@ With region JSON already cached, median save times were 13.2, 29.1, 25.4 and 75.
 | 16 | One region digest | 395476 | 59.0 / 71.1 / 180.5 | 65.1 / 88.8 / 208.4 |
 | 16 | Repeat digest | 395476 | 0.2 / 0.3 / 1.1 | 0.1 / 0.2 / 0.4 |
 
-The server digests at 60 Hz and saves every 5 s, so the change favors the digest after a tick. At 16 regions its median fell from 337.2 to 144.7 µs, and its heap traffic from 1,771,527 bytes in 92 requests to 36,504 bytes in 11. A save after a tick fell from 2,944,322 bytes in 93 requests to 1,110,058 bytes in 7.
+This benchmark assumed 60 Hz digests and saves every 5 s, favoring the digest after a tick. At 16 regions its median fell from 337.2 to 144.7 µs, and its heap traffic from 1,771,527 bytes in 92 requests to 36,504 bytes in 11. A save after a tick fell from 2,944,322 bytes in 93 requests to 1,110,058 bytes in 7.
 
 Some paths got slower. A save that follows a digest in the same tick encodes occupied regions again, so its median rose from 11.7 to 42.1 µs at 4 regions and from 45.2 to 133.2 µs at 16. Restore with terrain in memory rose from 1990.6 to 2422.9 µs at 16 regions and from 856.4 to 925.5 µs at 4, because it now does encoding that the next digest used to do. At 16 regions the first digest after restore fell by 708.7 µs, which covers the increase. Generating terrain dominates a full restore, and that showed no gain. Neither did the uncached digest or the one-region digest.
 
@@ -1092,7 +1100,7 @@ Limits: a dry run does not run the configured commands, so it cannot predict a f
 
 ## Architecture map
 
-`tools/generate_architecture_map.py` writes `docs/ARCHITECTURE_MAP.md` from the manifests and Rust sources. Python standard library only. Output is deterministic.
+`tools/generate_architecture_map.py` writes `docs/ARCHITECTURE_MAP.md` from the manifests and Rust sources. Python standard library only. Output is deterministic. The resolver indexes visible functions per file. Tests reuse rendered fixtures across assertions and check [byte parity](evidence/2026-12-27-tools-perf-arch-map-index-and-fixtures.md).
 
 | Task | Command |
 |---|---|

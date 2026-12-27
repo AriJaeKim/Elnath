@@ -13,6 +13,8 @@ const WINDOW: usize = elnath_core::TICKS_PER_SECOND as usize;
 
 #[derive(Debug, Copy, Clone, Default)]
 pub struct ServerMetrics {
+    /// Tick of the last successful whole-atlas digest, including off-cadence refreshes.
+    pub digest_tick: Option<u64>,
     pub connected_clients: usize,
     /// Seated links closed by a revocation since startup.
     pub revoked_connections: u64,

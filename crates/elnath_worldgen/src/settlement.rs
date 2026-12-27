@@ -1,6 +1,6 @@
 use super::{
-    SIDE, SPACING_MM, WATER_MM, position,
-    terrain::{HALO, HEIGHT_RANGE_MM, height_mm, heights_mm},
+    NavCell, SIDE, SPACING_MM, WALKABLE_SLOPE_MM_PER_STEP, WATER_MM, nav, position,
+    terrain::{HALO, HEIGHT_RANGE_MM, height_mm, heights_mm, to_mm},
 };
 use elnath_core::{Building, BuildingKind, BuildingLayer, LotId, Paving, RegionId, Settlement};
 use ghx_proc_gen::{
@@ -37,6 +37,44 @@ impl Site {
 
     pub fn contains(self, x: usize, z: usize) -> bool {
         self.distance(x, z) <= self.radius + APRON
+    }
+
+    fn smooth_height(self, ground: f32, steps: usize) -> f32 {
+        let t = steps as f32 / APRON as f32;
+        let weight = t * t * (3. - 2. * t);
+        ground * weight + self.y_mm as f32 / HEIGHT_RANGE_MM * (1. - weight)
+    }
+
+    /// A steep patch is fine if another dry route survives. Use the bake's
+    /// slope flags (both ends of an interior cliff are blocked) and stop at
+    /// the first reachable seam, before buildings and scatter are placed.
+    fn reaches_border(self, heights: &[i32]) -> bool {
+        let mut cells = [NavCell::Walkable; SIDE * SIDE];
+        nav::mark_slopes(&mut cells, heights, SIDE, WALKABLE_SLOPE_MM_PER_STEP);
+        let mut seen = [false; SIDE * SIDE];
+        let mut stack = [0usize; SIDE * SIDE];
+        stack[0] = self.z * SIDE + self.x;
+        seen[stack[0]] = true;
+        let mut len = 1;
+        while len != 0 {
+            len -= 1;
+            let i = stack[len];
+            if i.is_multiple_of(SIDE)
+                || i % SIDE == SIDE - 1
+                || i / SIDE == 0
+                || i / SIDE == SIDE - 1
+            {
+                return true;
+            }
+            for j in nav::neighbours(i, SIDE) {
+                if !seen[j] && cells[j] == NavCell::Walkable && heights[j] >= WATER_MM {
+                    seen[j] = true;
+                    stack[len] = j;
+                    len += 1;
+                }
+            }
+        }
+        false
     }
 
     /// The first centre in row-major order with the least relief around it.
@@ -98,28 +136,69 @@ fn widen(low: &mut [i32], high: &mut [i32], lows: &[i32], highs: &[i32]) {
     }
 }
 
-pub fn grade(map: &mut HeightMap, seed: u64) -> Option<Site> {
+pub(super) enum Grading {
+    Legacy,
+    Connected,
+}
+
+pub(super) fn grade(map: &mut HeightMap, seed: u64, grading: Grading) -> Option<Site> {
     // Try a town or village first. Downsize on rough coasts, leaving wholly
     // unsuitable regions wild instead of reclaiming water or cutting cliffs.
     let largest = if seed.is_multiple_of(3) { 4 } else { 3 };
-    let heights = heights_mm(map);
+    let mut heights = heights_mm(map);
     let site = (2..=largest)
         .rev()
         .find_map(|lots| Site::find(&heights, lots))?;
-    let extent = site.radius + APRON;
-    for z in site.z - extent..=site.z + extent {
-        for x in site.x - extent..=site.x + extent {
-            let t = site.distance(x, z).saturating_sub(site.radius) as f32 / APRON as f32;
-            let weight = t * t * (3. - 2. * t);
-            let ground = map.get(x + HALO, z + HALO);
-            map.set(
-                x + HALO,
-                z + HALO,
-                ground * weight + site.y_mm as f32 / HEIGHT_RANGE_MM * (1. - weight),
-            );
+    // Unversioned saves check the entire region digest. Keep the original
+    // smooth grade even when it isolates the settlement.
+    if matches!(grading, Grading::Legacy) {
+        let extent = site.radius + APRON;
+        for z in site.z - extent..=site.z + extent {
+            for x in site.x - extent..=site.x + extent {
+                let steps = site.distance(x, z).saturating_sub(site.radius);
+                let ground = map.get(x + HALO, z + HALO);
+                map.set(x + HALO, z + HALO, site.smooth_height(ground, steps));
+            }
+        }
+        return Some(site);
+    }
+    grade_connected(map, site, &mut heights)
+}
+
+fn grade_connected(map: &mut HeightMap, site: Site, heights: &mut [i32]) -> Option<Site> {
+    // Stage only the changed samples. The outermost ring stays at its
+    // original height, including the normal samples next to region seams.
+    let extent = site.radius + APRON - 1;
+    let rows = site.z - extent..=site.z + extent;
+    let columns = site.x - extent..=site.x + extent;
+    let mut graded = [0.; SIDE * SIDE];
+    for smooth in [true, false] {
+        for z in rows.clone() {
+            for x in columns.clone() {
+                let steps = site.distance(x, z).saturating_sub(site.radius);
+                let ground = map.get(x + HALO, z + HALO);
+                let i = z * SIDE + x;
+                graded[i] = if smooth {
+                    site.smooth_height(ground, steps)
+                } else {
+                    // Clamp the original terrain to a band around the
+                    // plateau, widening by one walkable step per ring.
+                    let rise = (steps as u32 * WALKABLE_SLOPE_MM_PER_STEP) as i32;
+                    to_mm(ground).clamp(site.y_mm - rise, site.y_mm + rise) as f32 / HEIGHT_RANGE_MM
+                };
+                heights[i] = to_mm(graded[i]);
+            }
+        }
+        if site.reaches_border(heights) {
+            for z in rows {
+                for x in columns.clone() {
+                    map.set(x + HALO, z + HALO, graded[z * SIDE + x]);
+                }
+            }
+            return Some(site);
         }
     }
-    Some(site)
+    None
 }
 
 fn layout(n: usize, seed: u64) -> Result<Vec<BuildingKind>, Box<dyn std::error::Error>> {
@@ -274,17 +353,139 @@ pub fn place(
 mod tests {
     use super::*;
 
+    const ID: RegionId = RegionId {
+        seed: 1,
+        x: 0,
+        z: 0,
+    };
+
+    fn dry_bundle(map: &HeightMap) -> crate::WorldBundle {
+        crate::WorldBundle::new(crate::Region {
+            schema: crate::REGION_SCHEMA,
+            generator: crate::REGION_GENERATOR,
+            id: ID,
+            side: SIDE as u16,
+            spacing_mm: SPACING_MM,
+            heights_mm: heights_mm(map),
+            water_mm: vec![None; SIDE * SIDE],
+            biome_weights: vec![[255, 0, 0, 0]; SIDE * SIDE],
+            scatter: vec![],
+            settlement: place(ID, 1, None, map).unwrap(),
+        })
+        .unwrap()
+    }
+
+    fn dry_ridge() -> HeightMap {
+        let side = SIDE + 2 * HALO;
+        let mut map = HeightMap::new(side, side, 0.1);
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let r = x.abs_diff(32).max(z.abs_diff(32)) as i32;
+                let mm = if r <= 5 {
+                    14_000 - 800 * r
+                } else {
+                    7_300.max(10_000 - 450 * (r - 5))
+                };
+                map.set(x + HALO, z + HALO, mm as f32 / HEIGHT_RANGE_MM);
+            }
+        }
+        map
+    }
+
+    // Exclude building footprints when counting reachable terrain samples.
+    fn measure(map: &HeightMap) -> (u32, usize, bool) {
+        let bundle = dry_bundle(map);
+        let heights = &bundle.region.heights_mm;
+        let max_step = (0..heights.len())
+            .flat_map(|i| nav::neighbours(i, SIDE).map(move |j| heights[i].abs_diff(heights[j])))
+            .max()
+            .unwrap();
+        let nav = crate::NavBake::bake(&bundle).unwrap();
+        let spawn = crate::solve_dry_spawn(&bundle.region, &nav).unwrap();
+        assert_eq!(spawn.cell, [32, 32]);
+        let component = nav.components[32 * SIDE + 32];
+        let count = nav.components.iter().filter(|&&c| c == component).count();
+        (max_step, count, spawn.border_connected)
+    }
+
+    #[test]
+    fn legacy_generation_preserves_the_dry_ridge_save_hash() {
+        // Pinned with the original generator, substituting only the elevation.
+        let legacy = crate::generate_with(ID, dry_ridge(), Grading::Legacy).unwrap();
+        assert_eq!(
+            elnath_core::digest(&legacy.region.heights_mm).unwrap(),
+            "ac898427b2b87263356d78267ef60eb04ca268d7519a24196c7fd75f10ca2e95"
+        );
+        assert_eq!(
+            legacy.blake3,
+            "41b8d1e68c711f417d15785b30541f2767e724f5f95b9981fda5473c0084f43a"
+        );
+    }
+
+    #[test]
+    fn grading_a_dry_ridge_keeps_the_border_reachable() {
+        let map = dry_ridge();
+        assert_eq!(measure(&map), (800, SIDE * SIDE, true));
+        let legacy = crate::Ground::new(ID, map.clone(), Grading::Legacy);
+        assert_eq!(measure(&legacy.terrain), (1_234, 169, false));
+        let connected = crate::Ground::new(ID, map.clone(), Grading::Connected);
+        let site = connected.site.unwrap();
+        assert_eq!((site.x, site.z, site.lots), (32, 32, 2));
+        assert_eq!(
+            measure(&connected.terrain),
+            (WALKABLE_SLOPE_MM_PER_STEP, SIDE * SIDE, true)
+        );
+        let repaired = crate::generate_with(ID, map, Grading::Connected).unwrap();
+        assert_eq!(
+            repaired.blake3,
+            "508d70901971cb44502f0895d187cbc3156629300916f3b762277767165513da"
+        );
+        let town = crate::constrain(repaired).unwrap();
+        assert!(town.validation.is_valid());
+        assert!(town.spawn.border_connected);
+    }
+
+    #[test]
+    fn a_stranded_dry_spawn_cannot_pass_grading_or_validation() {
+        let side = SIDE + 2 * HALO;
+        let mut map = HeightMap::new(side, side, 0.1);
+        // No five-step apron can bridge this plateau to the low ground.
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let mm = if x.abs_diff(32).max(z.abs_diff(32)) <= 5 {
+                    14_000
+                } else {
+                    7_300
+                };
+                map.set(x + HALO, z + HALO, mm as f32 / HEIGHT_RANGE_MM);
+            }
+        }
+        let original = map.clone();
+        assert!(grade(&mut map, 1, Grading::Connected).is_none());
+        assert_eq!(map.data(), original.data());
+        let bundle = dry_bundle(&map);
+        let nav = crate::NavBake::bake(&bundle).unwrap();
+        let spawn = crate::solve_dry_spawn(&bundle.region, &nav).unwrap();
+        assert!(!spawn.border_connected);
+        assert!(
+            crate::constrain(bundle)
+                .unwrap_err()
+                .to_string()
+                .contains("BorderDisconnected")
+        );
+    }
+
     #[test]
     fn rejects_flooded_and_steep_sites_before_grading() {
         let side = SIDE + 2 * HALO;
         let mut map = HeightMap::new(side, side, 0.1);
-        assert!(grade(&mut map, 0).is_none());
+        assert!(grade(&mut map, 0, Grading::Legacy).is_none());
         for z in 0..side {
             for x in 0..side {
                 map.set(x, z, if x % 2 == 0 { 0.5 } else { 0.8 });
             }
         }
-        assert!(grade(&mut map, 0).is_none());
+        assert!(grade(&mut map, 0, Grading::Legacy).is_none());
     }
 
     #[test]

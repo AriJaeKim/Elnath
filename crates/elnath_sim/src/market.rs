@@ -640,6 +640,16 @@ impl OrderBook {
         participant: MarketParticipant,
         amount: u64,
     ) -> Result<(), &'static str> {
+        let new_coins = self.balance_after_deposit(participant, amount)?;
+        self.accounts.entry(participant).or_default().coins = new_coins;
+        Ok(())
+    }
+
+    pub(crate) fn balance_after_deposit(
+        &self,
+        participant: MarketParticipant,
+        amount: u64,
+    ) -> Result<u64, &'static str> {
         let (current_coins, current_escrow) = self
             .accounts
             .get(&participant)
@@ -650,8 +660,7 @@ impl OrderBook {
         if new_coins.checked_add(current_escrow).is_none() {
             return Err("Coin balance overflow");
         }
-        self.accounts.entry(participant).or_default().coins = new_coins;
-        Ok(())
+        Ok(new_coins)
     }
 
     /// Withdraw available (non-escrowed) coins from a participant's account.

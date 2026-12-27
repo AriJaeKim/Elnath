@@ -14,7 +14,7 @@ use elnath_core::chronicle::{
 };
 use elnath_core::notice::{
     MAX_NOTICE_PRICE_COINS, MAX_NOTICE_QUANTITY, MAX_NOTICES_PER_REGION, NoticeAuthor, NoticeBoard,
-    NoticeCard, NoticeKind,
+    NoticeCard, NoticeError, NoticeKind,
 };
 use elnath_core::{Maker, RegionId};
 use elnath_worldgen::BiomeKind;
@@ -584,17 +584,21 @@ pub(super) fn check_post_notice(
         return Err("Outside interaction range");
     }
     let day = sim.clock().day;
-    let active_cards = sim
-        .state
-        .living
-        .civics
-        .notices
-        .cards()
-        .iter()
-        .filter(|card| !card.is_expired(day))
-        .count();
-    if active_cards >= MAX_NOTICES_PER_REGION {
-        return Err("Notice board has reached MAX_NOTICES_PER_REGION");
+    let civics = &sim.state.living.civics;
+    // A full board needs at least one slot that pruning can actually release.
+    let can_prune = |card: &NoticeCard| {
+        card.is_expired(day)
+            && civics.notice_escrows.get(&card.id).is_none_or(|escrow| {
+                let poster = MarketParticipant::Actor(escrow.poster);
+                sim.order_book()
+                    .balance_after_deposit(poster, escrow.coins)
+                    .is_ok()
+            })
+    };
+    if civics.notices.len() >= MAX_NOTICES_PER_REGION
+        && !civics.notices.cards().iter().any(can_prune)
+    {
+        return Err(NoticeError::BoardFull.as_str());
     }
     match kind {
         NoticeKind::Commission | NoticeKind::ShortageHelp | NoticeKind::MeibutsuWanted => {
@@ -749,7 +753,7 @@ pub(super) fn apply_post_notice(
         return (pruned, book_changed);
     }
     let reserved = price_coins > 0;
-    if civics.notices.post(card, day).is_err() {
+    if civics.notices.post_preserving_expired(card, day).is_err() {
         // Defensive rollback if post fails for any reason.
         if reserved {
             let _ = order_book.deposit_coins(poster, price_coins);
@@ -781,18 +785,21 @@ fn prune_and_refund_expired(civics: &mut Civics, order_book: &mut OrderBook, day
             expired_len += 1;
         }
     }
-    if expired_len == 0 {
-        return false;
-    }
-    civics.notices.prune_expired(day);
     let mut book_changed = false;
     for &id in &expired_ids[..expired_len] {
-        if let Some(escrow) = civics.notice_escrows.remove(&id) {
+        if let Some(escrow) = civics.notice_escrows.get(&id) {
             let poster = MarketParticipant::Actor(escrow.poster);
-            if escrow.coins > 0 && order_book.deposit_coins(poster, escrow.coins).is_ok() {
+            if escrow.coins > 0 {
+                // Another payout may have filled the account during deferral.
+                // Keep both records for the next prune if the credit won't fit.
+                if order_book.deposit_coins(poster, escrow.coins).is_err() {
+                    continue;
+                }
                 book_changed = true;
             }
+            civics.notice_escrows.remove(&id);
         }
+        civics.notices.remove(id);
     }
     book_changed
 }
@@ -1012,7 +1019,7 @@ pub(super) fn midnight(_civics: &mut Civics, _day: u64) -> bool {
 /// [`record_second_events`] records anything for the new day. A storm spanning
 /// midnight is then two events, one per day, each published once:
 /// 1. Rev-0 gate: immediate no-op (zero bytes persisted, zero arcs/broadsheets).
-/// 2. Prune expired notices (`prune_expired(day)`) and refund unfulfilled escrows.
+/// 2. Refund expired notices when possible and remove only settled cards.
 /// 3. Rebuild `EditorialDesk` from persisted `events_today`, publish daily issue
 ///    into `broadsheets` via `publish_daily_into_archive`, and clear `events_today`.
 /// 4. Advance active story arc gently via `ActiveArc::fast_forward_days` once
@@ -1022,7 +1029,7 @@ pub(super) fn midnight(_civics: &mut Civics, _day: u64) -> bool {
 /// Returns `(civics_changed, order_book_changed)`.
 pub(super) fn midnight_region(
     living: &mut LivingRegion,
-    order_book: &mut OrderBook,
+    order_book: Option<&mut OrderBook>,
     region: RegionId,
     day: u64,
 ) -> (bool, bool) {
@@ -1032,9 +1039,10 @@ pub(super) fn midnight_region(
     let civics = &mut living.civics;
     let mut civics_changed = false;
 
-    // 1. Prune expired notices and refund any unfulfilled escrows.
+    // A frozen book keeps each card and its escrow together for the next
+    // unfrozen prune (midnight or post), including across a checkpoint.
     let had_notices = civics.notices.len();
-    let book_changed = prune_and_refund_expired(civics, order_book, day);
+    let book_changed = order_book.is_some_and(|book| prune_and_refund_expired(civics, book, day));
     if civics.notices.len() != had_notices || book_changed {
         civics_changed = true;
     }
@@ -1086,13 +1094,19 @@ pub(super) fn midnight_region(
     (civics_changed, book_changed)
 }
 
-pub fn view(civics: &Civics) -> CivicsView {
+pub fn view(civics: &Civics, day: u64) -> CivicsView {
     let (arc_phase, arc_outcome, arc_discovered_clues) = match civics.arc.active() {
         Some(arc) => (Some(arc.phase), Some(arc.outcome), arc.discovered_mask),
         None => (None, None, 0),
     };
     CivicsView {
-        notices: civics.notices.cards().to_vec(),
+        notices: civics
+            .notices
+            .cards()
+            .iter()
+            .filter(|card| !card.is_expired(day))
+            .copied()
+            .collect(),
         latest_broadsheet: civics.broadsheets.latest().copied(),
         arc_phase,
         arc_outcome,
@@ -1308,6 +1322,68 @@ mod tests {
         deliver(&mut civics, &mut book, genuine, DAY_TICKS + 10);
         assert!(civics.notices.is_empty() && civics.notice_escrows.is_empty());
         assert_eq!(coins(&book), card.price_coins);
+    }
+
+    #[test]
+    fn overflowing_deferred_refund_survives_a_post_and_restart_until_credit_fits() {
+        let bundle = tiny_hamlet(3);
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.enable_living();
+        let poster = MarketParticipant::Actor(0);
+        let balance = |sim: &Simulation| sim.order_book().account(poster).unwrap().coins;
+        let post = RegionIntent::PostNotice {
+            kind: NoticeKind::Commission,
+            wanted: ItemKind::Reed,
+            quantity: 1,
+            min_quality: 0,
+        };
+        sim.deposit_market_coins(poster, u64::MAX).unwrap();
+        sim.step(&[post]).unwrap();
+        let expired = sim.living().civics.notices.cards()[0];
+        assert!(expired.price_coins > 0);
+        sim.fast_forward_with_refund_policy(expired.expiry_day * DAY_TICKS, true);
+        let mut sim = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+
+        // Model a bounty credit taking the last space before the next prune.
+        sim.deposit_market_coins(poster, expired.price_coins)
+            .unwrap();
+        assert_eq!(balance(&sim), u64::MAX);
+        let free = RegionIntent::PostNotice {
+            kind: NoticeKind::TeaGathering,
+            wanted: ItemKind::Reed,
+            quantity: 0,
+            min_quality: 0,
+        };
+        // A pending refund occupies a slot even though the card is hidden.
+        let mut full = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        for _ in 1..MAX_NOTICES_PER_REGION {
+            full.step(&[free]).unwrap();
+        }
+        assert_eq!(full.check(0, free), Err(NoticeError::BoardFull.as_str()));
+
+        // Posting retries the refund before it reserves the new bounty.
+        sim.step(&[post]).unwrap();
+        let mut sim = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        let civics = &sim.living().civics;
+        assert_eq!(civics.notices.len(), 2);
+        let active = civics.notices.cards()[1];
+        assert_eq!(civics.notices.cards(), &[expired, active]);
+        assert_eq!(
+            civics.notice_escrows[&expired.id].coins,
+            expired.price_coins
+        );
+        assert_eq!(balance(&sim), u64::MAX - active.price_coins);
+        assert_eq!(sim.region_board().civics.notices, [active]);
+
+        // The new reservation made room. Only the old obligation settles.
+        for _ in 0..2 {
+            sim.step(&[free]).unwrap();
+            assert_eq!(balance(&sim), u64::MAX);
+            let civics = &sim.living().civics;
+            assert!(!civics.notices.cards().contains(&expired));
+            assert_eq!(civics.notice_escrows.len(), 1);
+            assert_eq!(civics.notice_escrows[&active.id].coins, active.price_coins);
+        }
     }
 
     #[test]
