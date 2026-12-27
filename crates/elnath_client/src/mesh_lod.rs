@@ -3,7 +3,11 @@
 //! Tiers draw a subset of the source vertices, copied bit for bit, so skins,
 //! morph targets and custom attributes such as `_SOFT_*` need no conversion.
 //! Drawing only: nothing here reads or writes the region journal.
-use crate::{Chase, paint::Paint, secondary::render::Skin};
+use crate::{
+    Chase,
+    paint::Paint,
+    secondary::{render::Skin, soft_tissue::upload_bytes},
+};
 use bevy::{
     camera::visibility::VisibilityRange,
     math::{DMat3, DVec3},
@@ -67,6 +71,9 @@ const REPORT_CACHE: usize = 16;
 /// Triangles copied for background work per frame.
 const START_TRIANGLES: usize = 100_000;
 const MAX_JOBS: usize = 4;
+/// Reserve a completion slot for every running job, even during an upload backlog.
+const MAX_COMPLETED_JOBS: usize = MAX_JOBS * 2;
+const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Goal {
@@ -84,7 +91,7 @@ enum Tier {
 impl Tier {
     const ALL: [Self; 3] = [Self::Near, Self::Medium, Self::Far];
 
-    /// The tier for a distance, given the one now shown.
+    /// The tier for a distance, given the previous distance decision.
     fn at(self, distance_m: f32) -> Self {
         if !distance_m.is_finite() {
             return self;
@@ -801,6 +808,84 @@ enum Job {
     Tiers(Task<Option<[Option<Mesh>; 2]>>),
 }
 
+// Store both tiers inline so moving a result into the bounded FIFO never allocates.
+#[allow(clippy::large_enum_variant)]
+enum Completed {
+    Order {
+        source: Option<Indices>,
+        ordered: Option<Mesh>,
+    },
+    Tiers([Option<Mesh>; 2]),
+}
+
+type CompletedQueue = VecDeque<(AssetId<Mesh>, Completed)>;
+
+impl Completed {
+    /// A tier pair is indivisible. The first upload can exceed the frame budget
+    /// so even the largest primitive eventually leaves the front of the FIFO.
+    fn publish(
+        &mut self,
+        id: AssetId<Mesh>,
+        records: &mut HashMap<AssetId<Mesh>, Record>,
+        meshes: &mut Assets<Mesh>,
+        uploaded: &mut u64,
+    ) -> bool {
+        let (Some(record), Some(live)) = (records.get_mut(&id), meshes.get(id)) else {
+            return true;
+        };
+        let mut admit = |bytes: u64| {
+            if *uploaded != 0 && bytes > MAX_UPLOAD_BYTES_PER_FRAME.saturating_sub(*uploaded) {
+                return false;
+            }
+            *uploaded += bytes;
+            true
+        };
+        match self {
+            Self::Order { source, ordered } => {
+                let Some(result) = ordered else {
+                    record.ordered = true;
+                    return true;
+                };
+                if live.try_indices_option().ok() != Some(source.as_ref()) {
+                    record.ordered = false;
+                    return true;
+                }
+                // Bevy re-uploads the whole asset. For skins, keep the live
+                // vertices and morphs, and replace only the index buffer.
+                let skinned = live.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+                let bytes = if skinned {
+                    let index_bytes =
+                        |mesh: &Mesh| mesh.get_index_buffer_bytes().map_or(0, |b| b.len() as u64);
+                    upload_bytes(live) - index_bytes(live) + index_bytes(result)
+                } else {
+                    upload_bytes(result)
+                };
+                if !admit(bytes) {
+                    return false;
+                }
+                let mut mesh = meshes.get_mut(id).unwrap();
+                if skinned {
+                    if let Ok(Some(indices)) = result.try_remove_indices() {
+                        mesh.insert_indices(indices);
+                    }
+                } else {
+                    *mesh = ordered.take().unwrap();
+                }
+                record.ordered = true;
+            }
+            Self::Tiers(made) => {
+                if !admit(made.iter().flatten().map(upload_bytes).sum()) {
+                    return false;
+                }
+                record.tiers = Tiers::Ready(
+                    std::mem::take(made).map(|tier| tier.map(|mesh| meshes.add(mesh))),
+                );
+            }
+        }
+        true
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Wish {
     Order,
@@ -815,6 +900,7 @@ struct Library {
     records: HashMap<AssetId<Mesh>, Record>,
     wishes: VecDeque<(AssetId<Mesh>, Wish)>,
     jobs: Vec<(AssetId<Mesh>, Job)>,
+    completed: CompletedQueue,
 }
 
 impl Library {
@@ -892,6 +978,8 @@ struct Part {
 struct Detail {
     parts: Vec<Part>,
     radius_m: f32,
+    // A temporary Near mesh during publication must not reset hysteresis.
+    intended: Tier,
     shown: Tier,
 }
 
@@ -904,6 +992,7 @@ impl Plugin for MeshLodPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Library {
             blocking: self.blocking,
+            completed: CompletedQueue::with_capacity(MAX_COMPLETED_JOBS),
             ..default()
         })
         .add_systems(
@@ -971,34 +1060,58 @@ fn adopt_avatars(
         commands.entity(root).try_insert(Detail {
             parts,
             radius_m: 0.,
+            intended: Tier::Near,
             shown: Tier::Near,
         });
     }
 }
 
+/// A mesh handle can precede its asset. Keep the retry on the part itself so
+/// despawning it also cancels the retry.
+#[derive(Component)]
+struct AwaitingLodMesh;
+
+type LatePart = (OnBody, Or<(Added<Mesh3d>, With<AwaitingLodMesh>)>);
+
 /// Garments and hulls that arrive after their avatar.
 fn adopt_late(
-    added: Query<SkinnedPart, (Added<Mesh3d>, OnBody)>,
+    mut commands: Commands,
+    parts: Query<(SkinnedPart, Has<AwaitingLodMesh>), LatePart>,
     parents: Query<&ChildOf>,
     mut details: Query<&mut Detail>,
     toon: Res<Assets<MToonMaterial>>,
     meshes: Res<Assets<Mesh>>,
     mut library: ResMut<Library>,
 ) {
-    for (entity, mesh, material) in &added {
+    for ((entity, mesh, material), waiting) in &parts {
+        let Some(source) = meshes.get(&mesh.0) else {
+            if !waiting {
+                commands.entity(entity).try_insert(AwaitingLodMesh);
+            }
+            continue;
+        };
+        if waiting {
+            commands.entity(entity).remove::<AwaitingLodMesh>();
+        }
         let root = parents
             .iter_ancestors(entity)
             .find(|&e| details.contains(e));
         if let Some(root) = root
             && let Ok(mut detail) = details.get_mut(root)
-            && let Some(source) = meshes.get(&mesh.0)
             && detail.parts.iter().all(|part| part.entity != entity)
         {
-            library.meet(mesh.0.id(), source, blends(material, &toon));
-            detail.parts.push(Part {
-                entity,
-                near: mesh.0.clone(),
-            });
+            // A hull can arrive with a copy of its parent's currently drawn
+            // handle. Keep the original near handle for the return trip.
+            let near = detail
+                .parts
+                .iter()
+                .find(|part| library.handle(&part.near, detail.shown) == &mesh.0)
+                .map(|part| part.near.clone())
+                .unwrap_or_else(|| {
+                    library.meet(mesh.0.id(), source, blends(material, &toon));
+                    mesh.0.clone()
+                });
+            detail.parts.push(Part { entity, near });
         }
     }
 }
@@ -1028,6 +1141,7 @@ fn adopt_props(
                     near: mesh.0.clone(),
                 }],
                 radius_m: record.radius_m,
+                intended: Tier::Near,
                 shown: Tier::Near,
             });
         }
@@ -1042,26 +1156,31 @@ fn switch(
     mut drawn: Query<&mut Mesh3d>,
     mut library: ResMut<Library>,
 ) {
-    let Ok((eye, projection)) = camera.single() else {
-        return;
-    };
-    let zoom = match projection {
-        Projection::Perspective(lens) => {
+    let camera = camera.single().ok();
+    let zoom = match camera.map(|(_, projection)| projection) {
+        Some(Projection::Perspective(lens)) => {
             let reference = (REFERENCE_FOV_DEG.to_radians() / 2.).tan();
             ((lens.fov / 2.).tan() / reference).min(1.)
         }
         _ => 1.,
     };
     for (at, mut detail, simulated) in &mut details {
-        let reach_m = detail.radius_m * at.scale().abs().max_element();
-        let distance_m = (eye.translation().distance(at.translation()) - reach_m).max(0.) * zoom;
         // The cloth solver's shader reads tables by vertex number.
-        let wanted = if simulated {
+        let mut wanted = if simulated {
             Tier::Near
+        } else if let Some((eye, _)) = camera {
+            let reach_m = detail.radius_m * at.scale().abs().max_element();
+            let distance_m =
+                (eye.translation().distance(at.translation()) - reach_m).max(0.) * zoom;
+            detail.intended.at(distance_m)
         } else {
-            detail.shown.at(distance_m)
+            detail.intended
         };
-        if wanted == detail.shown {
+        if wanted != detail.intended {
+            detail.intended = wanted;
+        }
+        // adopt_late invalidates the group even when the camera stands still.
+        if wanted == detail.shown && (wanted == Tier::Near || !detail.is_changed()) {
             continue;
         }
         let Detail { parts, shown, .. } = &mut *detail;
@@ -1074,11 +1193,17 @@ fn switch(
             }
         }
         if wanted != Tier::Near && !library.ready(parts) {
-            continue;
+            if *shown == Tier::Near {
+                continue;
+            }
+            wanted = Tier::Near;
         }
         for part in parts.iter() {
-            if let Ok(mut mesh) = drawn.get_mut(part.entity) {
-                mesh.0 = library.handle(&part.near, wanted).clone();
+            let target = library.handle(&part.near, wanted);
+            if let Ok(mut mesh) = drawn.get_mut(part.entity)
+                && mesh.0 != *target
+            {
+                mesh.0 = target.clone();
             }
         }
         *shown = wanted;
@@ -1087,12 +1212,15 @@ fn switch(
 
 /// Starts wished-for work on the background pool and stores what is finished.
 fn work(mut library: ResMut<Library>, mut meshes: ResMut<Assets<Mesh>>) {
-    if library.wishes.is_empty() && library.jobs.is_empty() {
+    if library.wishes.is_empty() && library.jobs.is_empty() && library.completed.is_empty() {
         return;
     }
     let library = &mut *library;
     let mut started = 0;
-    while (library.blocking || library.jobs.len() < MAX_JOBS && started < START_TRIANGLES)
+    while (library.blocking
+        || library.jobs.len() < MAX_JOBS
+            && library.jobs.len() + library.completed.len() < MAX_COMPLETED_JOBS
+            && started < START_TRIANGLES)
         && let Some((id, wish)) = library.wishes.pop_front()
     {
         let Some(record) = library.records.get_mut(&id) else {
@@ -1123,46 +1251,42 @@ fn work(mut library: ResMut<Library>, mut meshes: ResMut<Assets<Mesh>>) {
         blocking,
         records,
         jobs,
+        completed,
         ..
     } = library;
-    jobs.retain_mut(|(id, job)| match job {
-        Job::Order { source, task } => {
-            let Some(ordered) = finish(task, *blocking) else {
-                return true;
-            };
-            // Only the indices are certain to be as they were. Soft tissue may
-            // have moved the vertices since.
-            let mut settled = ordered.is_none();
-            if let Some(ordered) = ordered
-                && let Some(mesh) = meshes.get(*id)
-                && mesh.try_indices_option().ok() == Some(source.as_ref())
-                && let Some(mut mesh) = meshes.get_mut(*id)
-            {
-                if mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
-                    if let Some(indices) = ordered.indices() {
-                        mesh.insert_indices(indices.clone());
-                    }
-                } else {
-                    *mesh = ordered;
+    jobs.retain_mut(|(id, job)| {
+        let mut result = match job {
+            Job::Order { source, task } => {
+                let Some(ordered) = finish(task, *blocking) else {
+                    return true;
+                };
+                Completed::Order {
+                    source: source.take(),
+                    ordered,
                 }
-                settled = true;
             }
-            if let Some(record) = records.get_mut(id) {
-                record.ordered = settled;
+            Job::Tiers(task) => {
+                let Some(made) = finish(task, *blocking) else {
+                    return true;
+                };
+                Completed::Tiers(made.unwrap_or_default())
             }
-            false
+        };
+        if *blocking {
+            // Captures settle every job in submission order in this frame.
+            result.publish(*id, records, &mut meshes, &mut 0);
+        } else {
+            completed.push_back((*id, result));
         }
-        Job::Tiers(task) => {
-            let Some(made) = finish(task, *blocking) else {
-                return true;
-            };
-            if let Some(record) = records.get_mut(id) {
-                let made = made.unwrap_or_default();
-                record.tiers = Tiers::Ready(made.map(|tier| tier.map(|mesh| meshes.add(mesh))));
-            }
-            false
-        }
+        false
     });
+
+    let mut uploaded = 0;
+    while let Some((id, result)) = completed.front_mut()
+        && result.publish(*id, records, &mut meshes, &mut uploaded)
+    {
+        completed.pop_front();
+    }
 }
 
 fn finish<T>(task: &mut Task<T>, blocking: bool) -> Option<T> {
@@ -1175,10 +1299,24 @@ fn finish<T>(task: &mut Task<T>, blocking: bool) -> Option<T> {
 
 /// Drops the tiers of a mesh that nothing draws any more.
 fn forget(mut events: MessageReader<AssetEvent<Mesh>>, mut library: ResMut<Library>) {
+    let mut removed = false;
     for event in events.read() {
         if let AssetEvent::Removed { id } = event {
-            library.records.remove(id);
+            removed |= library.records.remove(id).is_some();
         }
+    }
+    // A despawn can retire many primitives at once. Scan each queue only once.
+    if removed {
+        let Library {
+            records,
+            wishes,
+            jobs,
+            completed,
+            ..
+        } = &mut *library;
+        wishes.retain(|(id, _)| records.contains_key(id));
+        jobs.retain(|(id, _)| records.contains_key(id));
+        completed.retain(|(id, _)| records.contains_key(id));
     }
 }
 
@@ -1554,6 +1692,339 @@ mod tests {
         app.world().get::<Mesh3d>(entity).unwrap().0.clone()
     }
 
+    /// A single float attribute gives the fixture an exact upload size.
+    fn payload(bytes: u64) -> Mesh {
+        assert!(bytes.is_multiple_of(4));
+        Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(SOFT, vec![0_f32; bytes as usize / 4])
+    }
+
+    fn stage_tiers(app: &mut App, near: &Handle<Mesh>, made: [Option<Mesh>; 2]) {
+        let world = app.world_mut();
+        world.resource_scope(|world, mut library: Mut<Library>| {
+            let mesh = world.resource::<Assets<Mesh>>().get(near).unwrap();
+            library.meet(near.id(), mesh, true);
+            library.records.get_mut(&near.id()).unwrap().tiers = Tiers::Asked;
+            library
+                .completed
+                .push_back((near.id(), Completed::Tiers(made)));
+        });
+    }
+
+    #[test]
+    fn uploads_stop_at_four_mib_and_an_oversized_pair_gets_its_own_frame() {
+        let mut app = stage(false);
+        let [skin, fill, next, large, last] = std::array::from_fn(|_| {
+            app.world_mut()
+                .resource_mut::<Assets<Mesh>>()
+                .add(tube(2, 3, 0))
+        });
+        let source = tube(2, 3, 0);
+        let mut ordered = source.clone();
+        ordered.insert_indices(Indices::U32(vec![0, 1, 2]));
+        let indices = ordered.get_index_buffer_bytes().unwrap().as_ptr();
+        // 12 vertices (position, normal, UV, joints, weights, soft mask),
+        // two morph targets and the replacement u32 indices.
+        let skin_bytes = 12 * 60 + 24 * size_of::<MorphAttributes>() as u64 + 3 * 4;
+        let mut library = app.world_mut().resource_mut::<Library>();
+        library.meet(skin.id(), &source, true);
+        library.completed.push_back((
+            skin.id(),
+            Completed::Order {
+                source: source.indices().cloned(),
+                ordered: Some(ordered),
+            },
+        ));
+        let budget = MAX_UPLOAD_BYTES_PER_FRAME;
+        assert_eq!(budget, 4 * 1024 * 1024);
+        stage_tiers(&mut app, &fill, [Some(payload(budget - skin_bytes)), None]);
+        // Even a four-byte underestimate would let this job through.
+        stage_tiers(&mut app, &next, [Some(payload(4)), None]);
+        stage_tiers(&mut app, &large, [Some(payload(budget)), Some(payload(4))]);
+        stage_tiers(&mut app, &last, [Some(payload(4)), None]);
+        app.update();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        assert_eq!(
+            meshes
+                .get(&skin)
+                .unwrap()
+                .get_index_buffer_bytes()
+                .unwrap()
+                .as_ptr(),
+            indices
+        );
+        assert_eq!(meshes.len(), 6);
+        assert_eq!(app.world().resource::<Library>().completed.len(), 3);
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 7);
+        assert_eq!(app.world().resource::<Library>().completed.len(), 2);
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 9);
+        assert_eq!(app.world().resource::<Library>().completed.len(), 1);
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 10);
+        assert!(app.world().resource::<Library>().completed.is_empty());
+    }
+
+    #[test]
+    fn blocking_captures_finish_even_an_oversized_batch_immediately() {
+        let mut app = stage(true);
+        let sources: [_; MAX_COMPLETED_JOBS + 1] = std::array::from_fn(|_| {
+            app.world_mut()
+                .resource_mut::<Assets<Mesh>>()
+                .add(payload(4))
+        });
+        let mut library = app.world_mut().resource_mut::<Library>();
+        for (i, near) in sources.iter().enumerate() {
+            library.meet(near.id(), &payload(4), true);
+            let bytes = if i == 0 {
+                MAX_UPLOAD_BYTES_PER_FRAME + 4
+            } else {
+                4
+            };
+            let task = AsyncComputeTaskPool::get()
+                .spawn(async move { Some([Some(payload(bytes)), None]) });
+            library.jobs.push((near.id(), Job::Tiers(task)));
+        }
+        app.update();
+        let library = app.world().resource::<Library>();
+        assert!(library.jobs.is_empty() && library.completed.is_empty());
+        for near in &sources {
+            assert_ne!(library.handle(near, Tier::Medium), near);
+        }
+    }
+
+    #[test]
+    fn running_jobs_reserve_slots_and_removal_purges_all_pending_work() {
+        let mut app = stage(false);
+        let sources: [_; MAX_COMPLETED_JOBS + 2] = std::array::from_fn(|_| {
+            app.world_mut()
+                .resource_mut::<Assets<Mesh>>()
+                .add(payload(4))
+        });
+        for near in &sources[..MAX_COMPLETED_JOBS - 1] {
+            stage_tiers(&mut app, near, [Some(payload(4)), None]);
+        }
+        let mut library = app.world_mut().resource_mut::<Library>();
+        for near in &sources[MAX_COMPLETED_JOBS - 1..] {
+            library.meet(near.id(), &payload(4), false);
+        }
+        app.update();
+        // Only one slot was available when work started, even if its task
+        // finished in the same frame.
+        let library = app.world().resource::<Library>();
+        assert_eq!(library.wishes.len(), 2);
+        assert!(library.jobs.len() + library.completed.len() <= MAX_COMPLETED_JOBS);
+        let dead = &sources[0];
+        stage_tiers(&mut app, dead, [Some(payload(4)), None]);
+        let mut library = app.world_mut().resource_mut::<Library>();
+        library.wishes.push_back((dead.id(), Wish::Tiers));
+        library.jobs.push((
+            dead.id(),
+            Job::Tiers(AsyncComputeTaskPool::get().spawn(std::future::pending())),
+        ));
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .remove(dead.id());
+        app.world_mut()
+            .write_message(AssetEvent::Removed { id: dead.id() });
+        let mut purge = IntoSystem::into_system(forget);
+        purge.initialize(app.world_mut());
+        purge.run((), app.world_mut()).unwrap();
+        let library = app.world().resource::<Library>();
+        assert!(!library.records.contains_key(&dead.id()));
+        assert!(library.wishes.iter().all(|(id, _)| *id != dead.id()));
+        assert!(library.jobs.iter().all(|(id, _)| *id != dead.id()));
+        assert!(library.completed.is_empty());
+        assert_eq!(library.wishes.len(), 2);
+    }
+
+    #[test]
+    fn a_removed_source_cannot_publish_before_its_removal_event_arrives() {
+        let mut app = stage(false);
+        let world = app.world_mut();
+        let source = world.resource_mut::<Assets<Mesh>>().add(payload(4));
+        stage_tiers(&mut app, &source, [Some(payload(8)), Some(payload(4))]);
+        let world = app.world_mut();
+        world.resource_mut::<Assets<Mesh>>().remove(source.id());
+        let mut work = IntoSystem::into_system(work);
+        work.initialize(world);
+        work.run((), world).unwrap();
+        assert!(world.resource::<Assets<Mesh>>().is_empty());
+        assert!(world.resource::<Library>().completed.is_empty());
+    }
+
+    #[test]
+    fn late_garment_retries_a_delayed_asset_at_stationary_far_distance() {
+        delayed_garment_at(40., 40., Tier::Far);
+    }
+
+    #[test]
+    fn delayed_garment_preserves_far_at_33_m() {
+        delayed_garment_at(40., 33., Tier::Far);
+    }
+
+    #[test]
+    fn delayed_garment_preserves_medium_at_15_m() {
+        delayed_garment_at(20., 15., Tier::Medium);
+    }
+
+    fn delayed_garment_at(start_m: f32, stationary_m: f32, tier: Tier) {
+        let mut app = stage(true);
+        let (root, [part, hull], near) = body(&mut app, tube(80, 48, 0));
+        stand(&mut app, root, start_m);
+        let coarse = shown(&app, part);
+        assert_ne!(coarse, near);
+        stand(&mut app, root, stationary_m);
+        assert_eq!(shown(&app, part), coarse);
+        assert_eq!(app.world().get::<Detail>(root).unwrap().shown, tier);
+
+        let coat = app.world().resource::<Assets<Mesh>>().reserve_handle();
+        let garment = app
+            .world_mut()
+            .spawn((Mesh3d(coat.clone()), SkinnedMesh::default(), ChildOf(root)))
+            .id();
+        let discarded = app
+            .world_mut()
+            .spawn((Mesh3d(coat.clone()), SkinnedMesh::default(), ChildOf(root)))
+            .id();
+        app.update();
+        assert!(app.world().get::<AwaitingLodMesh>(discarded).is_some());
+        app.world_mut().despawn(discarded);
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(shown(&app, part), coarse);
+            assert_eq!(shown(&app, garment), coat);
+            assert!(app.world().get::<AwaitingLodMesh>(garment).is_some());
+        }
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .insert(coat.id(), tube(60, 48, 0))
+            .unwrap();
+        app.update();
+        // Publication happens after switching. All parts wait together at Near.
+        assert!(app.world().get::<AwaitingLodMesh>(garment).is_none());
+        assert_eq!(shown(&app, part), near);
+        assert_eq!(shown(&app, hull), near);
+        assert_eq!(shown(&app, garment), coat);
+        app.update();
+        assert_eq!(shown(&app, part), coarse);
+        assert_eq!(shown(&app, hull), coarse);
+        assert_eq!(app.world().get::<Detail>(root).unwrap().shown, tier);
+        let library = app.world().resource::<Library>();
+        let Tiers::Ready(tiers) = &library.records[&coat.id()].tiers else {
+            panic!("missing garment tiers");
+        };
+        assert_eq!(Some(shown(&app, garment)), tiers[tier as usize - 1]);
+        assert_ne!(shown(&app, garment), coat);
+        assert_eq!(app.world().get::<Detail>(root).unwrap().parts.len(), 3);
+    }
+
+    #[test]
+    fn late_garment_and_hulls_never_split_a_group_across_upload_frames() {
+        for (distance, tier) in [(20., Tier::Medium), (40., Tier::Far)] {
+            let mut app = stage(false);
+            let (root, [part, hull], near) = body(&mut app, payload(4));
+            stage_tiers(&mut app, &near, [Some(payload(8)), Some(payload(4))]);
+            stand(&mut app, root, distance);
+            let coarse = shown(&app, part);
+            assert_ne!(coarse, near);
+            let attach = |app: &mut App, parent, handle| {
+                app.world_mut()
+                    .spawn((Mesh3d(handle), SkinnedMesh::default(), ChildOf(parent)))
+                    .id()
+            };
+            let ready_hull = attach(&mut app, part, near.clone());
+            let copied_hull = attach(&mut app, part, coarse.clone());
+            app.update();
+            let siblings = [part, hull, ready_hull, copied_hull];
+            assert!(siblings.iter().all(|&e| shown(&app, e) == coarse));
+
+            let [coat, trim] = std::array::from_fn(|_| {
+                app.world_mut()
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(payload(4))
+            });
+            let garment = attach(&mut app, root, coat.clone());
+            let ink = attach(&mut app, garment, coat.clone());
+            let edge = attach(&mut app, root, trim.clone());
+            stage_tiers(
+                &mut app,
+                &coat,
+                [
+                    Some(payload(MAX_UPLOAD_BYTES_PER_FRAME - 4)),
+                    Some(payload(4)),
+                ],
+            );
+            stage_tiers(&mut app, &trim, [Some(payload(8)), Some(payload(4))]);
+            for remaining in [1, 0] {
+                app.update();
+                assert_eq!(app.world().resource::<Library>().completed.len(), remaining);
+                assert!(siblings.iter().all(|&e| shown(&app, e) == near));
+                assert_eq!(shown(&app, garment), coat);
+                assert_eq!(shown(&app, ink), coat);
+                assert_eq!(shown(&app, edge), trim);
+            }
+            app.update();
+            let library = app.world().resource::<Library>();
+            assert!(siblings.iter().all(|&e| shown(&app, e) == coarse));
+            for (e, source) in [(garment, &coat), (ink, &coat), (edge, &trim)] {
+                assert_ne!(shown(&app, e), *source);
+                assert_eq!(shown(&app, e), *library.handle(source, tier));
+            }
+            stand(&mut app, root, 5.);
+            assert!(siblings.iter().all(|&e| shown(&app, e) == near));
+        }
+    }
+
+    #[test]
+    fn idle_work_crossings_and_completed_queue_wrap_do_not_allocate() {
+        let mut app = stage(false);
+        let (root, [part, hull], near) = body(&mut app, payload(4));
+        stage_tiers(&mut app, &near, [Some(payload(8)), Some(payload(4))]);
+        stand(&mut app, root, 5.);
+        let world = app.world_mut();
+        let mut switch = IntoSystem::into_system(switch);
+        let mut work = IntoSystem::into_system(work);
+        switch.initialize(world);
+        work.initialize(world);
+        switch.run((), world).unwrap();
+        work.run((), world).unwrap();
+        for (m, tier) in [
+            (5., Tier::Near),
+            (20., Tier::Medium),
+            (40., Tier::Far),
+            (5., Tier::Near),
+        ] {
+            *world.get_mut::<GlobalTransform>(root).unwrap() =
+                GlobalTransform::from_xyz(0., 0., -m);
+            assert_eq!(
+                crate::heap::allocs(|| {
+                    switch.run((), world).unwrap();
+                    work.run((), world).unwrap();
+                }),
+                0
+            );
+            let expected = world.resource::<Library>().handle(&near, tier);
+            for entity in [part, hull] {
+                assert_eq!(&world.get::<Mesh3d>(entity).unwrap().0, expected);
+            }
+        }
+        let queue = &mut world.resource_mut::<Library>().completed;
+        assert_eq!(
+            crate::heap::allocs(|| {
+                for _ in 0..MAX_COMPLETED_JOBS {
+                    queue.push_back((near.id(), Completed::Tiers([None, None])));
+                }
+                for _ in 0..4 * MAX_COMPLETED_JOBS {
+                    let item = queue.pop_front().unwrap();
+                    queue.push_back(item);
+                }
+            }),
+            0
+        );
+    }
+
     #[test]
     fn a_body_and_its_hull_change_together_and_write_only_on_a_change() {
         let mut app = stage(true);
@@ -1653,7 +2124,12 @@ mod tests {
             }
             let library = playing.world().resource::<Library>();
             assert!(library.jobs.len() <= MAX_JOBS);
-            if left == 0 && library.jobs.is_empty() && library.wishes.is_empty() {
+            assert!(library.jobs.len() + library.completed.len() <= MAX_COMPLETED_JOBS);
+            if left == 0
+                && library.jobs.is_empty()
+                && library.wishes.is_empty()
+                && library.completed.is_empty()
+            {
                 break;
             }
             assert!(

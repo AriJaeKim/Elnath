@@ -128,6 +128,10 @@ const SHADE_DEEP: vec3<f32> = vec3<f32>(0.93, 0.985, 1.06);
 const SHADE_WARM: vec3<f32> = vec3<f32>(1.06, 0.975, 0.96);
 // Most squared GGX alpha that a curved pixel may add.
 const SPREAD_LIMIT: f32 = 0.18;
+// Perceptual roughnesses straddle the former 0.52 skin response.
+const SKIN_SHEEN_ROUGHNESS: f32 = 0.58;
+const SKIN_GLOSS_ROUGHNESS: f32 = 0.44;
+const SKIN_GLOSS_WEIGHT: f32 = 0.30;
 const SUN_SPECULAR_LIMIT: f32 = 1.4;
 const LAMP_SPECULAR_LIMIT: f32 = 1.2;
 // Clean-room derivative-smoothed surface crease/contour lines (Hybrid, Endfield, ZZZ).
@@ -832,7 +836,7 @@ struct Response {
 fn response() -> Response {
     var r = Response(0.74, 0.0, 0.10);
     if silk.kind == FACE || silk.kind == SKIN {
-        r = Response(0.52, 0.0, 0.0);
+        r = Response(SKIN_SHEEN_ROUGHNESS, 0.0, 0.0);
     } else if silk.kind == JEWEL {
         r = Response(0.26, 0.85, 0.0);
     } else if silk.kind == METAL {
@@ -881,9 +885,15 @@ fn ggx(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>, f0: vec3<f32>, alpha: f32
 }
 
 @if(!PREPASS_PIPELINE)
-fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alpha: f32) -> vec3<f32> {
+fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alpha: f32, spread: f32) -> vec3<f32> {
+    var reflection = ggx(n, eye, sun, f0, alpha);
+    if silk.kind == FACE || silk.kind == SKIN {
+        // Share the sun's energy before the shoulder, with the same pixel footprint on both lobes.
+        let gloss = widened(SKIN_GLOSS_ROUGHNESS, spread);
+        reflection = mix(reflection, ggx(n, eye, sun, f0, gloss), SKIN_GLOSS_WEIGHT);
+    }
     // Match the 1.25 lit diffuse gain below, which has pi folded in.
-    let lobe = 3.927 * ggx(n, eye, sun, f0, alpha);
+    let lobe = 3.927 * reflection;
     // A shoulder keeps a flat wet panel from turning into one white patch.
     let limit = SUN_SPECULAR_LIMIT * (0.25 + 0.75 * max(f0, vec3<f32>(0.0)));
     return limit * lobe / max(limit + lobe, vec3<f32>(1e-5));
@@ -1271,7 +1281,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
             let surface = response();
             let f0 = mix(vec3<f32>(0.04), albedo, surface.metallic);
             let alpha = widened(surface.roughness, spread);
-            let specular = sun_specular(n, eye, sun, f0, alpha);
+            let specular = sun_specular(n, eye, sun, f0, alpha, spread);
             if silk.kind == FACE {
                 if silk.style == ENDFIELD {
                     // Soften the painted sweep without losing the nose and cheek split.

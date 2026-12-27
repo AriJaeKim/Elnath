@@ -16,6 +16,35 @@ const WORLD: Handle<Shader> = uuid_handle!("e42ce018-d111-4fb7-8358-6b35bb31997f
 
 const MASK: Handle<Shader> = uuid_handle!("613bb3ac-4003-43a5-88ea-70ac0c279e66");
 
+/// Matches the forward, impostor and shadow cutouts.
+pub(crate) const LEAF_CUT: f32 = 0.42;
+const FIRST_SOLID: usize = (LEAF_CUT * 255.).ceil() as usize;
+
+/// Search the possible RGBA8 cutoffs in one histogram pass. Equal alphas must
+/// move together. On equal error prefer the smallest change to the cutoff.
+pub(crate) fn coverage_scale(reference: f32, alpha: impl ExactSizeIterator<Item = u8>) -> f32 {
+    // UNORM rounding puts the transition between bytes 107 and 108 at 107.5.
+    const EDGE: f32 = FIRST_SOLID as f32 - 0.5;
+    const MAX_SCALE: f32 = 4.;
+    let target = reference * alpha.len() as f32;
+    let mut counts = [0_u32; 257]; // 256 means even opaque texels fail.
+    for a in alpha {
+        counts[a as usize] += 1;
+    }
+    let mut solid = 0;
+    let mut best = (f32::INFINITY, usize::MAX);
+    let mut first = FIRST_SOLID;
+    for cutoff in ((EDGE / MAX_SCALE).ceil() as usize..=256).rev() {
+        solid += counts[cutoff];
+        let score = ((solid as f32 - target).abs(), cutoff.abs_diff(FIRST_SOLID));
+        if score < best {
+            best = score;
+            first = cutoff;
+        }
+    }
+    (EDGE / (first as f32 - 0.5)).min(MAX_SCALE)
+}
+
 // The source sheets are square, power-of-two PNGs. Generate the mip chain
 // once per sheet so oblique roads and distant roofs stay stable.
 pub(crate) fn sheet(bytes: &[u8], srgb: bool) -> Image {
@@ -36,6 +65,28 @@ pub(crate) fn sheet(bytes: &[u8], srgb: bool) -> Image {
             .unwrap()
             .extend_from_slice(level.as_raw());
         image.texture_descriptor.mip_level_count += 1;
+    }
+    image
+}
+
+fn leaf_sheet(bytes: &[u8]) -> Image {
+    // Adjust only the finished chain so each triangle filter sees unscaled
+    // source texels. Leaf RGB is straight, unlike the tree atlas.
+    let mut image = sheet(bytes, true);
+    let base_len = image.width() as usize * image.height() as usize;
+    let pixels = image.data.as_mut().unwrap().as_chunks_mut::<4>().0;
+    let (base, mut rest) = pixels.split_at_mut(base_len);
+    let reference =
+        base.iter().filter(|p| p[3] as usize >= FIRST_SOLID).count() as f32 / base_len as f32;
+    let mut len = base_len;
+    while len > 1 {
+        len /= 4;
+        let (level, tail) = rest.split_at_mut(len);
+        let scale = coverage_scale(reference, level.iter().map(|p| p[3]));
+        for pixel in level {
+            pixel[3] = (pixel[3] as f32 * scale).round() as u8;
+        }
+        rest = tail;
     }
     image
 }
@@ -86,12 +137,12 @@ pub fn register(app: &mut App) {
             include_bytes!("../../../assets/textures/plaster.png").as_slice(),
         ),
     ] {
-        images
-            .insert(
-                paint.texture.id(),
-                sheet(bytes, paint.surface != Paint::WATER.surface),
-            )
-            .unwrap();
+        let image = if paint.surface == Paint::LEAVES.surface {
+            leaf_sheet(bytes)
+        } else {
+            sheet(bytes, paint.surface != Paint::WATER.surface)
+        };
+        images.insert(paint.texture.id(), image).unwrap();
     }
     app.add_plugins(MaterialPlugin::<Paint>::default());
 }
@@ -192,7 +243,7 @@ impl Material for Paint {
 
     fn alpha_mode(&self) -> AlphaMode {
         if self.surface == Self::LEAVES.surface {
-            AlphaMode::Mask(0.42)
+            AlphaMode::Mask(LEAF_CUT)
         } else {
             AlphaMode::Opaque
         }
@@ -218,6 +269,61 @@ impl Material for Paint {
 mod tests {
     use super::*;
     use elnath_sim::{Weather, WorldClock};
+
+    #[test]
+    fn leaf_mips_preserve_cutout_coverage_and_straight_rgb() {
+        let bytes = include_bytes!("../../../assets/textures/leaves.png");
+        let started = std::time::Instant::now();
+        let leaves = leaf_sheet(bytes);
+        println!("leaves baked in {:?}", started.elapsed());
+        assert_eq!(leaves.data, leaf_sheet(bytes).data);
+        let raw = sheet(bytes, true);
+        let mut side = leaves.width() as usize;
+        let mut reference = 0.;
+        let mut offset = 0;
+        let pixels = leaves.data.as_ref().unwrap().as_chunks::<4>().0;
+        let original = raw.data.as_ref().unwrap().as_chunks::<4>().0;
+        assert_eq!(pixels.len(), original.len());
+        while side > 0 {
+            let end = offset + side * side;
+            let level = &pixels[offset..end];
+            let source = &original[offset..end];
+            let share = |data: &[[u8; 4]]| {
+                data.iter().filter(|p| p[3] >= 108).count() as f64 / (side * side) as f64
+            };
+            if offset == 0 {
+                assert_eq!(level, source);
+                reference = share(level);
+            }
+            for (pixel, input) in level.iter().zip(source) {
+                assert_eq!(pixel[..3], input[..3]);
+                if input[3] == 0 {
+                    assert_eq!(pixel[3], 0);
+                }
+            }
+            let before = (share(source) - reference).abs() * 100.;
+            let after = (share(level) - reference).abs() * 100.;
+            println!("leaf {side}px deviation (pp) {before} -> {after}");
+            assert!(after <= before, "{side}px {before} -> {after}");
+            if side >= 8 {
+                assert!(after <= if side == 8 { 5. } else { 2. }, "{side}px {after}");
+            }
+            offset = end;
+            side /= 2;
+        }
+        assert_eq!(offset, pixels.len());
+    }
+
+    #[test]
+    fn coverage_scale_keeps_tied_alphas_together_and_prefers_identity() {
+        let alpha = [0, 80, 80, 255];
+        assert_eq!(coverage_scale(0.5, alpha.into_iter()), 1.);
+        let scale = coverage_scale(0.75, alpha.into_iter());
+        assert_eq!(
+            alpha.map(|a| (a as f32 * scale).round() as u8),
+            [0, 108, 108, 255]
+        );
+    }
 
     fn sky(weather: Weather) -> Shade {
         let clock = WorldClock::at(42, 0);

@@ -389,6 +389,9 @@ const RAIN_OCCLUDE_MARGIN_M: f32 = 0.25;
 pub(crate) const PORCH_HOOD_HALF_W_M: f32 = 0.9;
 pub(crate) const PORCH_HOOD_DEPTH_M: f32 = 0.755;
 const PORCH_HOOD_TOP_M: f32 = 2.46;
+const SHELTER_CELL_M: f32 = 4.;
+const SHELTER_MAX_GRID_DIM: u32 = 64;
+const SHELTER_PAD_M: f32 = 0.001;
 
 /// Precomputed axis-aligned roof and porch shelter volume for one building.
 #[derive(Clone, Copy, Debug)]
@@ -422,6 +425,14 @@ impl RoofFootprint {
         }
     }
 
+    /// Pad the broad phase only. The hood can extend past the front eave.
+    fn shelter_bounds(&self) -> (Vec2, Vec2) {
+        let half = self.half_xz.with_x(self.half_xz.x.max(PORCH_HOOD_HALF_W_M));
+        let mut high = self.center_xz + half;
+        high.y = high.y.max(self.front_wall_z + PORCH_HOOD_DEPTH_M);
+        (self.center_xz - half - SHELTER_PAD_M, high + SHELTER_PAD_M)
+    }
+
     /// True when `point` lies beneath this building's pitched roof, eaves or
     /// front porch hood and should not receive falling rain particles.
     pub(crate) fn occludes(&self, point: Vec3) -> bool {
@@ -448,6 +459,105 @@ impl RoofFootprint {
             && point.z >= self.front_wall_z
             && point.z <= self.front_wall_z + PORCH_HOOD_DEPTH_M
             && point.y <= self.base_y + PORCH_HOOD_TOP_M + RAIN_OCCLUDE_MARGIN_M
+    }
+}
+
+/// Region-local XZ index. Each cell owns one contiguous run of roof IDs.
+/// A point visits just one cell, so it never needs to deduplicate candidates.
+#[derive(Resource, Default)]
+struct ShelterGrid {
+    roofs: Vec<RoofFootprint>,
+    low: Vec2,
+    high: Vec2,
+    inv_cell: Vec2,
+    dims: UVec2,
+    max_occlude_y: f32,
+    offsets: Vec<usize>,
+    ids: Vec<usize>,
+}
+
+impl ShelterGrid {
+    fn bake(roofs: Vec<RoofFootprint>) -> Self {
+        if roofs.is_empty() {
+            return Self::default();
+        }
+        let mut low = Vec2::splat(f32::INFINITY);
+        let mut high = Vec2::splat(f32::NEG_INFINITY);
+        let mut max_occlude_y = f32::NEG_INFINITY;
+        for roof in &roofs {
+            let (min, max) = roof.shelter_bounds();
+            low = low.min(min);
+            high = high.max(max);
+            max_occlude_y = max_occlude_y.max(roof.peak_y + RAIN_OCCLUDE_MARGIN_M);
+        }
+        // Widen cells on long axes instead of clipping distant roofs.
+        let span = high - low;
+        let dims = (span / SHELTER_CELL_M)
+            .ceil()
+            .as_uvec2()
+            .clamp(UVec2::ONE, UVec2::splat(SHELTER_MAX_GRID_DIM));
+        let inv_cell = (span / SHELTER_MAX_GRID_DIM as f32)
+            .max(Vec2::splat(SHELTER_CELL_M))
+            .recip();
+        let mut grid = Self {
+            roofs,
+            low,
+            high,
+            inv_cell,
+            dims,
+            max_occlude_y,
+            ..default()
+        };
+        let cell_count = (dims.x * dims.y) as usize;
+        let mut offsets = vec![0; cell_count + 1];
+        for roof in &grid.roofs {
+            for cell in grid.cells(roof) {
+                offsets[cell] += 1;
+            }
+        }
+        // Prefix sums are exclusive ends. Fill backwards to turn them into
+        // starts in place, retaining input order and the final sentinel.
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut ids = vec![0; offsets[cell_count]];
+        for (id, roof) in grid.roofs.iter().enumerate().rev() {
+            for cell in grid.cells(roof) {
+                offsets[cell] -= 1;
+                ids[offsets[cell]] = id;
+            }
+        }
+        grid.offsets = offsets;
+        grid.ids = ids;
+        grid
+    }
+
+    fn cell(&self, xz: Vec2) -> UVec2 {
+        ((xz - self.low) * self.inv_cell)
+            .as_uvec2()
+            .min(self.dims - UVec2::ONE)
+    }
+
+    fn cells(&self, roof: &RoofFootprint) -> impl Iterator<Item = usize> {
+        let (low, high) = roof.shelter_bounds();
+        let (a, b) = (self.cell(low), self.cell(high));
+        (a.y..=b.y).flat_map(move |z| (a.x..=b.x).map(move |x| (z * self.dims.x + x) as usize))
+    }
+
+    fn candidates(&self, point: Vec3) -> impl Iterator<Item = &RoofFootprint> {
+        let xz = point.xz();
+        let ids = if self.roofs.is_empty()
+            || point.y > self.max_occlude_y
+            || !xz.cmpge(self.low).all()
+            || !xz.cmple(self.high).all()
+        {
+            &[][..]
+        } else {
+            let cell = self.cell(xz);
+            let i = (cell.y * self.dims.x + cell.x) as usize;
+            &self.ids[self.offsets[i]..self.offsets[i + 1]]
+        };
+        ids.iter().map(|&id| &self.roofs[id])
     }
 }
 
@@ -536,7 +646,6 @@ pub(crate) struct Palette {
     cone_mesh: Handle<Mesh>,
     cube: Handle<Mesh>,
     frame: Handle<StandardMaterial>,
-    roofs: Vec<RoofFootprint>,
 }
 
 /// Replacing Valley during a crossing keeps the pool. Removing it ends
@@ -546,6 +655,7 @@ fn clear_pool(mut commands: Commands, particles: Query<Entity, With<Particle>>) 
         commands.entity(entity).despawn();
     }
     commands.remove_resource::<Palette>();
+    commands.remove_resource::<ShelterGrid>();
     commands.remove_resource::<crate::PreviousRegion>();
     commands.remove_resource::<PlazaSvfGi>();
 }
@@ -577,7 +687,6 @@ fn spawn_pool(
         cone_mesh,
         cube: meshes.add(Cuboid::default()),
         frame: materials.add(Color::srgb(0.23, 0.12, 0.15)),
-        roofs: Vec::new(),
     };
     // A fixed pool. Weather changes reuse the same meshes, materials and entities.
     let fleck = meshes.add(Sphere::new(0.5).mesh().ico(0).unwrap());
@@ -612,17 +721,18 @@ pub fn spawn(
     centre: Vec3,
     (pool, cached_svf): (Option<&Palette>, Option<&PlazaSvfGi>),
 ) -> Handle<StandardMaterial> {
-    let mut palette = pool
+    let palette = pool
         .cloned()
         .unwrap_or_else(|| spawn_pool(commands, meshes, materials));
-    palette.roofs = valley
+    let roofs = valley
         .houses
         .iter()
         .map(RoofFootprint::from_building)
-        .collect();
+        .collect::<Vec<_>>();
     let plaza_svf_gi = cached_svf
         .cloned()
-        .unwrap_or_else(|| PlazaSvfGi::from_roofs(&palette.roofs));
+        .unwrap_or_else(|| PlazaSvfGi::from_roofs(&roofs));
+    commands.insert_resource(ShelterGrid::bake(roofs));
     for (foot, lumens) in lamp_sites(valley, centre) {
         let hook = foot.transform_point(HOOK_M);
         let hung = |rest| Sway {
@@ -894,7 +1004,7 @@ fn fade_flecks(
 fn animate(
     shade: Res<Shade>,
     (time, captures): (Res<Time>, Captures),
-    palette: Res<Palette>,
+    (palette, shelter): (Res<Palette>, Res<ShelterGrid>),
     player: Single<&Transform, With<Player>>,
     camera: Single<&Transform, With<Chase>>,
     mut particles: Flecks,
@@ -956,7 +1066,7 @@ fn animate(
         let span = Vec3::new(EXTENT_M, 8., EXTENT_M);
         let low = anchor - Vec3::new(EXTENT_M * 0.5, 1., EXTENT_M * 0.5);
         let point = low + (seed * span + drift - low).rem_euclid(span);
-        if !mote && palette.roofs.iter().any(|roof| roof.occludes(point)) {
+        if !mote && shelter.candidates(point).any(|roof| roof.occludes(point)) {
             visible.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -1508,6 +1618,10 @@ mod tests {
 
     /// The fleck pool, a paved slab and a traveler, without a renderer.
     fn pool_app() -> App {
+        pool_app_with_houses(vec![])
+    }
+
+    fn pool_app_with_houses(mut houses: Vec<Building>) -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
@@ -1516,14 +1630,14 @@ mod tests {
             .init_resource::<Assets<Masonry>>()
             .add_systems(
                 Startup,
-                |mut commands: Commands,
-                 mut meshes: ResMut<Assets<Mesh>>,
-                 mut materials: ResMut<Assets<StandardMaterial>>,
-                 mut cones: ResMut<Assets<GaslampConeUniform>>| {
+                move |mut commands: Commands,
+                      mut meshes: ResMut<Assets<Mesh>>,
+                      mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut cones: ResMut<Assets<GaslampConeUniform>>| {
                     let valley = Valley {
                         id: crate::REGION,
                         ground: bevy_symbios_ground::HeightMap::new(20, 20, 1.),
-                        houses: vec![],
+                        houses: std::mem::take(&mut houses),
                     };
                     let at = Vec3::splat(8.);
                     spawn(
@@ -1818,8 +1932,14 @@ mod tests {
             assert_eq!(pool.rain, palette.rain);
             assert_eq!(pool.rose, palette.rose);
             assert_eq!(pool.gold, palette.gold);
-            assert_eq!(pool.roofs.len(), current.houses.len());
-            for (roof, house) in pool.roofs.iter().zip(&current.houses) {
+            let shelter = world.resource::<ShelterGrid>();
+            assert_eq!(shelter.roofs.len(), current.houses.len());
+            for (roof, house) in shelter.roofs.iter().zip(&current.houses) {
+                assert!(
+                    shelter
+                        .candidates(Vec3::from_array(house.base.metres()))
+                        .any(|r| std::ptr::eq(r, roof))
+                );
                 assert_eq!(
                     roof.center_xz,
                     RoofFootprint::from_building(house).center_xz
@@ -1841,6 +1961,7 @@ mod tests {
         world.run_schedule(Last);
         assert_eq!(pool.iter(world).count(), 0);
         assert!(!world.contains_resource::<Palette>());
+        assert!(!world.contains_resource::<ShelterGrid>());
         assert!(!world.contains_resource::<crate::PreviousRegion>());
         assert!(!world.contains_resource::<PlazaSvfGi>());
     }
@@ -1978,6 +2099,156 @@ mod tests {
                 fleck.pose.translation
             );
         }
+    }
+
+    fn shelter_village() -> Vec<Building> {
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let houses = &region.settlement.buildings;
+        // Place one house directly below the pool_app traveler at (8, 8, 8).
+        (0..24)
+            .map(|i| {
+                let mut house = houses[i % houses.len()].clone();
+                let (x, z) = (i as i32 % 6, i as i32 / 6);
+                house.base.0 = [8_000 + (x - 2) * 12_000, 7_000, 8_000 + (z - 1) * 12_000];
+                house
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shelter_grid_matches_linear_scan_across_100k_samples_and_cuts_roof_tests() {
+        let houses = shelter_village();
+        let grid = ShelterGrid::bake(houses.iter().map(RoofFootprint::from_building).collect());
+        let mut rng = crate::vfx::VfxRng::new(1743);
+        let (mut linear, mut indexed) = (0, 0);
+        for i in 0..100_000 {
+            let batch = i / 20;
+            let roof = grid.roofs[batch % grid.roofs.len()];
+            let Vec2 { x, y: z } = roof.center_xz;
+            let side = if rng.next_f32() < 0.5 { -1. } else { 1. };
+            // Exercise both sides and the exact boundary on every house.
+            let delta = [-0.0005, 0., 0.0005][(batch / grid.roofs.len()) % 3];
+            let y = roof.base_y + 1.;
+            let porch = roof.front_wall_z + PORCH_HOOD_DEPTH_M;
+            let point = match i % 20 {
+                0..=11 => Vec3::new(
+                    rng.range_f32(-22., 50.),
+                    rng.range_f32(7., 15.),
+                    rng.range_f32(-10., 38.),
+                ),
+                12 => Vec3::new(x + side * (roof.half_xz.x + delta), y, z),
+                13 => Vec3::new(x, y, z + side * (roof.half_xz.y + delta)),
+                14 => Vec3::new(x, y, porch + delta),
+                15 => Vec3::new(x + side * (PORCH_HOOD_HALF_W_M + delta), y, porch),
+                16 => Vec3::new(
+                    x + side * (0.62 * roof.half_xz.x + delta),
+                    roof.eave_y + 0.24 * (roof.peak_y - roof.eave_y) + RAIN_OCCLUDE_MARGIN_M,
+                    z,
+                ),
+                17 => Vec3::new(x, roof.peak_y + RAIN_OCCLUDE_MARGIN_M + delta, z),
+                18 => Vec3::new(side * 10_000., y, z),
+                _ => {
+                    let mut point = Vec3::new(x, y, z);
+                    point[batch % 3] =
+                        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][(batch / 3) % 3];
+                    point
+                }
+            };
+            let expected = grid
+                .roofs
+                .iter()
+                .inspect(|_| linear += 1)
+                .any(|r| r.occludes(point));
+            let actual = grid
+                .candidates(point)
+                .inspect(|_| indexed += 1)
+                .any(|r| r.occludes(point));
+            assert_eq!(actual, expected, "sample {i}: {point:?}");
+        }
+        eprintln!("100000 matches, {indexed} indexed vs {linear} linear roof tests");
+        assert!(indexed * 4 <= linear);
+    }
+
+    #[test]
+    fn shelter_grid_animate_zero_alloc_and_exact_visibility_parity_in_24_house_storm() {
+        let houses = shelter_village();
+        let roofs: Vec<_> = houses.iter().map(RoofFootprint::from_building).collect();
+        let mut village = pool_app_with_houses(houses);
+        // Identical unsheltered drops give the reference poses, including
+        // drops that animate hides before writing their transforms.
+        let mut open = pool_app();
+        let warm = |app: &mut App| {
+            app.insert_resource(Shade::from(phase(TimeOfDay::Night, Weather::Storm)));
+            app.update();
+            let mut system = IntoSystem::into_system(animate);
+            system.initialize(app.world_mut());
+            system.run((), app.world_mut()).unwrap();
+            system
+        };
+        let mut indexed = warm(&mut village);
+        let mut reference = warm(&mut open);
+        for _ in 0..10 {
+            for app in [&mut village, &mut open] {
+                app.world_mut().resource_mut::<Time>().advance_by(FRAME);
+            }
+            let allocs = crate::heap::allocs(|| {
+                indexed.run((), village.world_mut()).unwrap();
+            });
+            assert_eq!(allocs, 0);
+            reference.run((), open.world_mut()).unwrap();
+            let mut expected = drawn(&mut open);
+            let exposed = expected.len();
+            expected.retain(|f| !roofs.iter().any(|r| r.occludes(f.pose.translation)));
+            assert!(!expected.is_empty() && expected.len() < exposed);
+            assert_eq!(drawn(&mut village), expected);
+        }
+    }
+
+    #[test]
+    fn shelter_grid_handles_empty_overlapping_and_wide_span_fixtures() {
+        let empty = ShelterGrid::bake(vec![]);
+        assert_eq!(empty.candidates(Vec3::ZERO).count(), 0);
+        let low = RoofFootprint {
+            center_xz: Vec2::ZERO,
+            half_xz: Vec2::splat(3.),
+            base_y: 0.,
+            eave_y: 2.,
+            peak_y: 4.,
+            front_wall_z: 3. - EAVE_M,
+        };
+        let high = RoofFootprint { peak_y: 6., ..low };
+        let grid = ShelterGrid::bake(vec![low, high]);
+        let between = Vec3::Y * 5.;
+        assert_eq!(
+            grid.candidates(between)
+                .map(|r| r.occludes(between))
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(
+            grid.candidates(Vec3::Y * (6. + RAIN_OCCLUDE_MARGIN_M + 0.001))
+                .count(),
+            0
+        );
+        for ids in grid.offsets.windows(2) {
+            assert!(grid.ids[ids[0]..ids[1]].windows(2).all(|w| w[0] < w[1]));
+        }
+
+        let far = RoofFootprint {
+            center_xz: Vec2::splat(10_000.),
+            front_wall_z: 10_000. + low.front_wall_z,
+            ..low
+        };
+        let wide = ShelterGrid::bake(vec![low, far]);
+        assert_eq!(wide.dims, UVec2::splat(SHELTER_MAX_GRID_DIM));
+        assert_eq!(wide.offsets.len(), SHELTER_MAX_GRID_DIM.pow(2) as usize + 1);
+        for point in [
+            Vec3::ZERO,
+            Vec3::new(10_000., 1., far.front_wall_z + PORCH_HOOD_DEPTH_M),
+        ] {
+            assert!(wide.candidates(point).any(|r| r.occludes(point)));
+        }
+        assert_eq!(wide.candidates(Vec3::new(5_000., 1., 5_000.)).count(), 0);
     }
 
     #[test]

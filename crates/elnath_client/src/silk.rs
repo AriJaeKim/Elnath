@@ -2442,6 +2442,116 @@ mod tests {
     }
 
     #[test]
+    fn dual_lobe_sun_is_only_used_on_semi_pbr_faces_and_skin() {
+        let shader = include_str!("silk.wesl");
+        // The existing semi_pbr test pins the full exclusion list, including ZZZ.
+        let (_, style) = shader.split_once("if semi_pbr {").unwrap();
+        let block = style.split_once("\n    }").unwrap().0;
+        assert_eq!(shader.matches("sun_specular(").count(), 2); // definition and sole call
+        assert!(block.contains("let alpha = widened(surface.roughness, spread);"));
+        assert!(block.contains("sun_specular(n, eye, sun, f0, alpha, spread)"));
+
+        let guard = "if silk.kind == FACE || silk.kind == SKIN {";
+        let function = |name| {
+            shader
+                .split_once(name)
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0
+        };
+        let response = function("fn response()");
+        let sun = function("fn sun_specular(");
+        let (single, skin) = sun.split_once(guard).unwrap();
+        assert!(single.contains("var reflection = ggx(n, eye, sun, f0, alpha);"));
+        let (skin, shared) = skin.split_once('}').unwrap();
+        assert!(skin.contains("widened(SKIN_GLOSS_ROUGHNESS, spread)"));
+        assert!(skin.contains("mix(reflection, ggx(n, eye, sun, f0, gloss), SKIN_GLOSS_WEIGHT)"));
+        assert!(shared.contains("let lobe = 3.927 * reflection;"));
+        let (_, skin) = response.split_once(guard).unwrap();
+        assert!(
+            skin.trim_start()
+                .starts_with("r = Response(SKIN_SHEEN_ROUGHNESS, 0.0, 0.0);")
+        );
+        for kind in [FACE, SKIN] {
+            assert_eq!(fabric("skin", kind).y, 0.0);
+        }
+    }
+
+    #[test]
+    fn skin_sun_preserves_integrated_energy_over_32_angles() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let broad = shader_f32("SKIN_SHEEN_ROUGHNESS");
+        let narrow = shader_f32("SKIN_GLOSS_ROUGHNESS");
+        let weight = shader_f32("SKIN_GLOSS_WEIGHT");
+        assert!(narrow < 0.52 && 0.52 < broad && weight > 0. && weight < 0.5);
+        let limit = shader_f32("SUN_SPECULAR_LIMIT") * (0.25 + 0.75 * 0.04);
+        for spread in [0., 0.02, shader_f32("SPREAD_LIMIT")] {
+            let [old, sheen, gloss] = [0.52, broad, narrow].map(|r| widened(r, spread));
+            // x = former single lobe, y = blended lobes. Include the dielectric
+            // Schlick term and apply the sun shoulder once to each response.
+            let sample = |eye: Vec3, light: Vec3| {
+                let lobe = |alpha| ggx(Vec3::Z, eye, light, alpha);
+                let pair = Vec2::new(
+                    lobe(old),
+                    (1. - weight) * lobe(sheen) + weight * lobe(gloss),
+                );
+                let sum = eye + light;
+                let vh = eye.dot(sum / sum.length().max(1e-4)).clamp(0., 1.);
+                let sun = 3.927 * pair * (0.04 + 0.96 * (1. - vh).powi(5));
+                let result = limit * sun / (Vec2::splat(limit) + sun);
+                assert!(
+                    result.is_finite()
+                        && result.min_element() >= 0.
+                        && result.max_element() <= limit
+                );
+                (pair, result)
+            };
+            for eye in [Vec3::Z, Vec3::X] {
+                for light in [Vec3::NEG_X, Vec3::X, Vec3::NEG_Z] {
+                    assert_eq!(sample(eye, light).1, Vec2::ZERO);
+                }
+            }
+            let peak = sample(Vec3::Z, Vec3::Z).1;
+            assert!(peak.y <= peak.x * 1.05);
+
+            // Equal solid angle cells: 32 light elevations x 64 azimuths
+            // at each view from head-on to grazing. GGX already includes N.L.
+            let mut total = Vec2::ZERO;
+            let mut worst = [0_f32; 2];
+            for view in 0..32 {
+                let (x, z) = (FRAC_PI_2 * view as f32 / 31.).sin_cos();
+                let eye = Vec3::new(x, 0., z.max(0.));
+                let mut furnace = Vec2::ZERO;
+                let mut energy = Vec2::ZERO;
+                for row in 0..32 {
+                    let z = (row as f32 + 0.5) / 32.;
+                    let radius = (1. - z * z).sqrt();
+                    for column in 0..64 {
+                        let (sin, cos) = (TAU * (column as f32 + 0.5) / 64.).sin_cos();
+                        let (raw, lit) = sample(eye, Vec3::new(radius * cos, radius * sin, z));
+                        furnace += raw;
+                        energy += lit;
+                    }
+                }
+                let area = TAU / (32. * 64.);
+                for (max_delta, pair) in worst.iter_mut().zip([furnace * area, energy * area]) {
+                    assert!(pair.min_element() > 0. && pair.max_element() <= 1.);
+                    let delta = (pair.y / pair.x - 1.).abs();
+                    assert!(delta <= 0.05, "spread {spread}, view {view}: {pair}");
+                    *max_delta = max_delta.max(delta);
+                }
+                total += energy * area;
+            }
+            eprintln!(
+                "spread {spread}: mean single/dual {}, worst furnace/sun deltas {worst:?}",
+                total / 32.
+            );
+        }
+    }
+
+    #[test]
     fn leather_and_metal_highlights_never_reflect_more_light_than_arrives() {
         let shader = include_str!("silk.wesl");
         assert!(shader.contains("r = Response(0.30, 1.0, 0.0);"));
