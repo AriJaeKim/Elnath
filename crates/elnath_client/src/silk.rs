@@ -2377,6 +2377,445 @@ mod tests {
         }
     }
 
+    fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+        let t = ((x - a) / (b - a)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    fn shader_vec2(name: &str) -> Vec2 {
+        let head = format!("const {name}: vec2<f32> = vec2<f32>(");
+        let (_, rest) = include_str!("silk.wesl").split_once(&head).expect(name);
+        Vec2::from_slice(&numbers(rest.split_once(')').unwrap().0))
+    }
+
+    /// CPU copy of `strand_tangent`.
+    fn strand_tangent(dx: Vec3, dy: Vec3, du: Vec2, dv: Vec2, n: Vec3, bone: Vec3) -> Vec3 {
+        let det = du.x * dv.y - du.y * dv.x;
+        if !det.is_finite() || det.abs() < shader_f32("STRAND_AREA") {
+            return bone;
+        }
+        let edge = (dy * du.x - dx * du.y) / det;
+        let climb = edge - n * n.dot(edge);
+        let size = climb.abs().max_element();
+        if !climb.is_finite() || size <= 1e-20 {
+            return bone;
+        }
+        let along = (climb / size).normalize();
+        let agree = along.dot(bone);
+        let (align, steep) = (shader_vec2("STRAND_ALIGN"), shader_vec2("STRAND_SLOPE"));
+        let sine = shader_vec2("STRAND_SINE");
+        let slope = du.abs().max_element().min(dv.abs().max_element());
+        let trust = smoothstep(align.x, align.y, agree.abs())
+            * smoothstep(steep.x, steep.y, slope)
+            * smoothstep(sine.x, sine.y, det.abs() / du.length() / dv.length());
+        bone.lerp(if agree < 0. { -along } else { along }, trust)
+    }
+
+    /// CPU copy of `strand_specular` without the lock noise, on a flat pixel.
+    fn strand_specular(n: Vec3, up: Vec3, h: Vec3, tone: Vec3, base: Vec3, painted: f32) -> Vec3 {
+        let tangent = up - n * n.dot(up);
+        let near = (tangent + n * 0.12).normalize_or(n).dot(h);
+        let far = (tangent - n * 0.08).normalize_or(n).dot(h);
+        let surface = (1. - near * near).max(0.).powf(70.);
+        let inner = (1. - far * far).max(0.).powf(14.);
+        (0.55 * tone * surface + 0.16 * base * inner) * (0.35 + 0.65 * painted)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct HairLight {
+        eye: Vec3,
+        sun: Vec3,
+        tone: Vec3,
+        base: Vec3,
+        painted: f32,
+        rooted: f32,
+        wet: f32,
+    }
+
+    struct RingTuning {
+        gain: Vec3,
+        width: Vec3,
+        blur: Vec3,
+        follow: Vec3,
+        tint: Vec3,
+        ring_tilt: f32,
+        sheen_tilt: f32,
+    }
+
+    /// Ring constants, parsed from the shader once because the energy grid reads
+    /// them millions of times.
+    fn ring_tuning() -> &'static RingTuning {
+        static TUNING: std::sync::OnceLock<RingTuning> = std::sync::OnceLock::new();
+        TUNING.get_or_init(|| RingTuning {
+            gain: shader_vec3("RING_GAIN"),
+            width: shader_vec3("RING_WIDTH"),
+            blur: shader_vec3("RING_BLUR"),
+            follow: shader_vec3("RING_FOLLOW"),
+            tint: shader_vec3("RING_TINT"),
+            ring_tilt: shader_f32("RING_TILT"),
+            sheen_tilt: shader_f32("SHEEN_TILT"),
+        })
+    }
+
+    /// CPU copy of `hair_ring` on painted hair without the lock noise. `keep` and
+    /// `share` are arguments so the same code gives the look before the trade.
+    fn hair_ring(style: usize, n: Vec3, strand: Vec3, l: HairLight, keep: f32, share: f32) -> Vec3 {
+        let k = ring_tuning();
+        let follow = k.follow[style] * (0.5 + 0.5 * l.eye.dot(l.sun)).clamp(0., 1.);
+        let h = (l.eye + follow * l.sun).normalize_or(l.eye);
+        let t = ring_offset(n, h, k.ring_tilt);
+        let width = k.width[style];
+        let blur = k.blur[style] * (1. - 0.3 * l.wet);
+        let core = ring_coverage(width - blur, width + blur, t, 0.);
+        let halo = 1. - smoothstep(width, 0.20 + width, t.abs());
+        let through = ring_offset(n, h, k.sheen_tilt);
+        let inner = 1. - smoothstep(0., 0.36, through.abs());
+        let locks = 0.45 + 0.55 * smoothstep(0.01, 0.30, l.painted);
+        let crest = smoothstep(0.10, 0.72, l.painted);
+        let seen = smoothstep(0.10, 0.50, n.dot(l.eye)) * smoothstep(0., 0.35, n.dot(h));
+        let lit = 0.70 + 0.30 * smoothstep(-0.35, 0.45, n.dot(l.sun));
+        let glint = l.tone.lerp(l.tone.max_element() * k.tint, 0.7);
+        let crown = 0.12 + 0.88 * smoothstep(-0.02, 0.20, n.y) * l.rooted;
+        let band = 1.70 * glint * core + l.tone * (0.20 * halo + crest * (0.40 + 0.35 * core));
+        let shine = crown * (keep * band) + 0.30 * (1. - crown * (1. - keep)) * l.base * inner;
+        let wet = 1. + 0.25 * l.wet;
+        let ring = k.gain[style] * wet * shine * locks * seen * lit;
+        let strands = share * strand_specular(n, strand, h, l.tone, l.base, l.painted);
+        let given = k.gain[style] * (1. - keep) * (band + 0.30 * l.base * inner) * locks;
+        ring + wet * crown * seen * lit * strands.min(given)
+    }
+
+    /// Screen derivatives of u and v on a sheet that moves `across` per u and
+    /// `along` per v, both in the plane of `n`.
+    fn uv_slopes(dx: Vec3, dy: Vec3, n: Vec3, across: Vec3, along: Vec3) -> (Vec2, Vec2) {
+        let area = across.cross(along).dot(n);
+        let u = |d: Vec3| d.cross(along).dot(n) / area;
+        let v = |d: Vec3| across.cross(d).dot(n) / area;
+        (Vec2::new(u(dx), u(dy)), Vec2::new(v(dx), v(dy)))
+    }
+
+    /// Strand across the surface at `n`, leaning `lean` radians off the bone axis.
+    fn leaning_strand(n: Vec3, lean: f32) -> Vec3 {
+        let bone = Vec3::Y - n * n.y;
+        let Some(rise) = bone.try_normalize() else {
+            return bone;
+        };
+        let (sin, cos) = lean.sin_cos();
+        let along = rise * cos + rise.cross(n) * sin;
+        // A 0.5 mm pixel on a sheet 0.2 m wide whose v spans 0.6 m, root to tip.
+        let (dx, dy) = (rise.cross(n) * 5e-4, rise * 5e-4);
+        let (du, dv) = uv_slopes(dx, dy, n, along.cross(n) * 0.2, along * -0.6);
+        strand_tangent(dx, dy, du, dv, n, bone)
+    }
+
+    /// Highlight that `custom_colors` gives every custom hair, in linear light.
+    const HAIR_TONE: Vec3 = Vec3::new(0.17, 0.13, 0.21);
+
+    #[test]
+    fn hybrid_strand_mirrors_match_the_shader() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for line in [
+            "let det = du.x * dv.y - du.y * dv.x;",
+            "if bitcast<u32>(abs(det)) >= 0x7f800000u || abs(det) < STRAND_AREA {",
+            "let edge = (dy * du.x - dx * du.y) / det;",
+            "let climb = edge - n * dot(n, edge);",
+            "if any(bitcast<vec3<u32>>(abs(climb)) >= vec3<u32>(0x7f800000u)) || size <= 1e-20 {",
+            "let along = normalize(climb / size);",
+            "let trust = smoothstep(STRAND_ALIGN.x, STRAND_ALIGN.y, abs(agree))",
+            "let steep = min(max(abs(du.x), abs(du.y)), max(abs(dv.x), abs(dv.y)));",
+            "* smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, steep)",
+            "* smoothstep(STRAND_SINE.x, STRAND_SINE.y, abs(det) / length(du) / length(dv));",
+            "return mix(bone, select(along, -along, agree < 0.0), trust);",
+            "let axis = safe_normalize(up, vec3<f32>(0.0, 1.0, 0.0));",
+            "let a = dpdx(uv);\n    let b = dpdy(uv);\n    let du = vec2<f32>(a.x, b.x);",
+            "let dv = vec2<f32>(a.y, b.y);",
+            "strand_tangent(dpdx(point), dpdy(point), du, dv, n, axis - n * dot(n, axis));",
+            "let near = dot(safe_normalize(tangent + n * (0.12 + 0.05 * grain), n), h);",
+            "let far = dot(safe_normalize(tangent + n * (0.05 * grain - 0.08), n), h);",
+            "let lobe = calm(70.0, spread);",
+            "let inner = pow(max(1.0 - far * far, 0.0), 14.0);",
+            "let mask = 0.35 + 0.65 * painted;",
+            "return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;",
+            "let band = 1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core));",
+            "crown * (keep * band) + 0.30 * (1.0 - crown * (1.0 - keep)) * base * inner;",
+            "let ring = RING_GAIN[style] * (1.0 + 0.25 * silk.wet) * shine * locks * seen * lit;",
+            "let strands = HYBRID_STRAND_SHARE * strand_specular(n, strand, h, uv, base, spread, painted);",
+            "let given = RING_GAIN[style] * (1.0 - keep) * (band + 0.30 * base * inner) * locks;",
+            "return ring + (1.0 + 0.25 * silk.wet) * crown * seen * lit * min(strands, given);",
+        ] {
+            assert_eq!(shader.matches(line).count(), 1, "{line}");
+        }
+        // The other styles return before the strands and skip the derivatives.
+        assert!(shader.contains("if style != HYBRID {\n        return ring;\n    }"));
+        assert!(
+            shader
+                .contains("if silk.style == HYBRID {\n            strand = strand_axis(in.point,")
+        );
+        assert_eq!(shader.matches(" strand_axis(").count(), 2);
+        // Endfield adds its own full lobes along the bone axis, as before.
+        assert_eq!(shader.matches(" strand_specular(").count(), 3);
+        assert!(shader.contains(
+            "key = wide;\n            accent += strand_specular(n, in.up, halfway, uv, base, spread, hair_sweep);"
+        ));
+        use bevy::render::render_resource::ShaderType;
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            192
+        );
+    }
+
+    #[test]
+    fn hybrid_strand_tangent_survives_singular_and_mirrored_uvs() {
+        let (dx, dy) = (Vec3::X * 5e-4, Vec3::Y * 5e-4);
+        for n in [Vec3::Z, Vec3::new(0.3, 0.5, 0.8).normalize(), Vec3::Y] {
+            let bone = Vec3::Y - n * n.y;
+            let (u, v) = (Vec2::new(0.01, 0.), Vec2::new(0.003, -0.01));
+            let huge = Vec2::splat(f32::MAX);
+            for (dx, dy, du, dv) in [
+                // Constant u under a diagonal v, exact and with float noise in u.
+                (dx, dy, Vec2::ZERO, Vec2::splat(0.01)),
+                (dx, dy, Vec2::new(6e-8, -6e-8), Vec2::splat(0.01)),
+                // Constant v, and u and v that climb the same way or nearly so.
+                (dx, dy, u, Vec2::ZERO),
+                (dx, dy, u, Vec2::new(6e-8, -6e-8)),
+                (dx, dy, v, v * -2.),
+                (dx, dy, v, v + Vec2::new(5e-5, 0.)),
+                (Vec3::ZERO, Vec3::ZERO, u, v),
+                (dx, dy, u, Vec2::new(0.01, f32::NAN)),
+                (dx, dy, Vec2::new(f32::NAN, 0.01), v),
+                (dx, dy, u, Vec2::new(0.01, f32::INFINITY)),
+                (dx * f32::NAN, dy, v, u),
+                (dx * f32::MAX, dy * f32::MAX, huge, huge),
+            ] {
+                assert_eq!(
+                    strand_tangent(dx, dy, du, dv, n, bone),
+                    bone,
+                    "{n} {du} {dv}"
+                );
+            }
+            for exponent in -12..=6 {
+                let scale = 10_f32.powi(exponent);
+                let (du, dv) = (Vec2::new(1., 0.2) * scale, Vec2::new(0.3, -1.) * scale);
+                let strand = strand_tangent(dx, dy, du, dv, n, bone);
+                assert!(strand.is_finite() && strand.length() < 1.0001, "{strand}");
+                assert!(strand.dot(n).abs() < 1e-5, "{strand}");
+                // A sheet with u or v flipped, or a mirrored pixel basis, agrees.
+                let flip = Vec2::new(-1., 1.);
+                for other in [
+                    strand_tangent(dx, dy, -du, dv, n, bone),
+                    strand_tangent(dx, dy, du, -dv, n, bone),
+                    strand_tangent(-dx, dy, du * flip, dv * flip, n, bone),
+                    strand_tangent(dy, dx, du.yx(), dv.yx(), n, bone),
+                ] {
+                    assert!(strand.abs_diff_eq(other, 1e-6), "{strand} {other}");
+                }
+                for h in [Vec3::Z, Vec3::Y, n, -n] {
+                    let lobes = strand_specular(n, strand, h, HAIR_TONE, Vec3::ONE, 1.);
+                    assert!(lobes.is_finite() && lobes.min_element() >= 0., "{lobes}");
+                }
+            }
+        }
+        // A leaning lock keeps its lean on the flat front of the head.
+        let strand = leaning_strand(Vec3::Z, 0.5);
+        assert!((strand.angle_between(Vec3::Y) - 0.5).abs() < 1e-3);
+        // Turning v through a full circle never flips the strand in one step.
+        let at = |degrees: i32| {
+            let dv = Vec2::from_angle((degrees as f32).to_radians()) * 1e-3;
+            strand_tangent(dx, dy, dv.perp(), dv, Vec3::Z, Vec3::Y)
+        };
+        for degrees in 0..360 {
+            let step = at(degrees).distance(at(degrees + 1));
+            assert!(step < 0.12, "{degrees} {step}");
+        }
+    }
+
+    #[test]
+    fn hybrid_strand_tangent_follows_the_strand_through_skewed_uvs() {
+        for n in [Vec3::Z, Vec3::new(0.3, 0.5, 0.8).normalize()] {
+            let bone = Vec3::Y - n * n.y;
+            let rise = bone.normalize();
+            let side = rise.cross(n);
+            // Pixels that are neither square to the strand nor flat on the surface.
+            let dx = (side * 0.9 + rise * 0.2) * 5e-4;
+            let dy = (rise * 1.1 - side * 0.3) * 5e-4;
+            for lean in [-0.6_f32, 0., 0.6] {
+                let along = rise * lean.cos() + side * lean.sin();
+                for skew in [-1.0_f32, -0.5, 0., 0.5, 1.] {
+                    // Moving along u also slides down the strand, so the gradient
+                    // of v leans by `skew` radians while dP/dv does not.
+                    let across = (along.cross(n) * skew.cos() + along * skew.sin()) * 0.2;
+                    let (du, dv) = uv_slopes(dx, dy, n, across, along * -0.6);
+                    let strand = strand_tangent(dx, dy, du, dv, n, bone);
+                    assert!(strand.abs_diff_eq(along, 1e-4), "{lean} {skew} {strand}");
+                    // Shading normals differ from the face; the strand stays tangent.
+                    let bent = (n + side * 0.2).normalize();
+                    let up = Vec3::Y - bent * bent.y;
+                    let strand = strand_tangent(dx, dy, du, dv, bent, up);
+                    let flat = (along - bent * bent.dot(along)).normalize();
+                    assert!(strand.abs_diff_eq(flat, 1e-4), "{lean} {skew} {strand}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hybrid_strand_crest_and_shoulder_follow_the_orbit_without_reversing() {
+        let sun = Vec3::new(0., 0.5, 0.866);
+        let follow = shader_vec3("RING_FOLLOW").x;
+        // Elevations of the peak and half width along the front of the head, in
+        // quarter degrees. Black hair isolates the crest and a black tone the shoulder.
+        let lobe = |yaw: f32, lean: f32, tone: Vec3, base: Vec3| {
+            let eye = Quat::from_rotation_y(yaw.to_radians()) * Vec3::Z;
+            let h = (eye + follow * (0.5 + 0.5 * eye.dot(sun)) * sun).normalize();
+            let profile: Vec<f32> = (-340..=340)
+                .map(|quarter| {
+                    let (y, z) = (quarter as f32 * 0.25).to_radians().sin_cos();
+                    let n = Vec3::new(0., y, z);
+                    strand_specular(n, leaning_strand(n, lean), h, tone, base, 1.).x
+                })
+                .collect();
+            let peak = (0..profile.len())
+                .max_by(|&a, &b| profile[a].total_cmp(&profile[b]))
+                .unwrap();
+            // One crest that only falls away from its peak.
+            let half = 0.5 * profile[peak];
+            let reach = |mut i: usize, step: isize| {
+                while let Some(&next) = profile.get(i.wrapping_add_signed(step)) {
+                    if next < half {
+                        break;
+                    }
+                    assert!(next <= profile[i] + 1e-6, "{yaw} {lean} {i}");
+                    i = i.wrapping_add_signed(step);
+                }
+                i
+            };
+            (peak, reach(peak, 1) - reach(peak, -1))
+        };
+        for (tone, base) in [(Vec3::ONE, Vec3::ZERO), (Vec3::ZERO, Vec3::ONE)] {
+            for lean in [-0.45, 0.45] {
+                let path: Vec<usize> = (-60..=60)
+                    .map(|yaw| lobe(yaw as f32, lean, tone, base).0)
+                    .collect();
+                let rising = path[120] > path[0];
+                for (i, pair) in path.windows(2).enumerate() {
+                    let (a, b) = if rising {
+                        (pair[0], pair[1])
+                    } else {
+                        (pair[1], pair[0])
+                    };
+                    assert!(a <= b, "{lean} yaw {} {pair:?}", i as i32 - 60);
+                    assert!(b - a < 12, "{lean} yaw {} {pair:?}", i as i32 - 60);
+                }
+                let stops = [0, 30, 60, 90, 120].map(|i| path[i]);
+                assert!(
+                    stops
+                        .windows(2)
+                        .all(|p| (p[0] < p[1]) == rising && p[0] != p[1]),
+                    "{lean} {stops:?}"
+                );
+            }
+        }
+        for yaw in [-60., -30., 0., 30., 60.] {
+            let (_, crest) = lobe(yaw, 0.45, Vec3::ONE, Vec3::ZERO);
+            let (_, shoulder) = lobe(yaw, 0.45, Vec3::ZERO, Vec3::ONE);
+            assert!(shoulder * 2 > crest * 3, "{yaw} {crest} {shoulder}");
+        }
+    }
+
+    #[test]
+    fn hybrid_strands_add_no_more_highlight_than_the_ring_gave_up() {
+        let (keep, share) = (shader_vec3("RING_KEEP"), shader_f32("HYBRID_STRAND_SHARE"));
+        assert!(keep.x < 1. && share > 0. && share < 0.5);
+        // At exactly 1 both factors drop out, so these styles keep their bits.
+        assert_eq!((keep.y, keep.z), (1., 1.));
+        let limit = shader_vec2("HAIR_LIMIT");
+        assert_eq!(limit, Vec2::new(0.10, 1.10));
+        const POINTS: usize = 300;
+        let sphere: Vec<Vec3> = (0..POINTS)
+            .map(|i| {
+                let y = 1. - (2 * i + 1) as f32 / POINTS as f32;
+                let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+                let r = (1. - y * y).sqrt();
+                Vec3::new(cos * r, y, sin * r)
+            })
+            .collect();
+        let rise = |degrees: f32| Quat::from_rotation_x(-degrees.to_radians()) * Vec3::Z;
+        // Largest energy and peak over the ring alone, unpainted then painted.
+        let mut worst = [[0_f32; 2]; 2];
+        let mut reviewed = None;
+        for lean in [-0.6, 0., 0.6] {
+            let strands: Vec<Vec3> = sphere.iter().map(|n| leaning_strand(*n, lean)).collect();
+            for case in 0..5 * 5 * 3 * 4 * 2 * 2 {
+                let mut rest = case;
+                let mut pick = |count: usize| {
+                    let i = rest % count;
+                    rest /= count;
+                    i
+                };
+                let camera = [-20_f32, 0., 20., 45., 70.][pick(5)];
+                let turn = pick(5);
+                let yaw = [0_f32, 30., 60., 120., 180.][turn];
+                let pitch = [10_f32, 50., 80.][pick(3)];
+                let shade = [0., 0.03, 0.3, 1.][pick(4)];
+                let (painted, rooted, wet) = (pick(2), pick(2), turn % 2);
+                let light = HairLight {
+                    eye: rise(camera),
+                    sun: Quat::from_rotation_y(yaw.to_radians()) * rise(pitch),
+                    tone: HAIR_TONE,
+                    base: Vec3::splat(shade),
+                    painted: painted as f32,
+                    rooted: rooted as f32,
+                    wet: wet as f32,
+                };
+                let (mut before, mut after, mut kept) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                let (mut before_peak, mut after_peak) = (Vec3::ZERO, Vec3::ZERO);
+                for (&n, &strand) in sphere.iter().zip(&strands) {
+                    // No highlight shows below this facing.
+                    let area = n.dot(light.eye);
+                    if area <= 0.10 {
+                        continue;
+                    }
+                    let old = hair_ring(0, n, strand, light, 1., 0.);
+                    let new = hair_ring(0, n, strand, light, keep.x, share);
+                    assert!(new.is_finite() && new.min_element() >= 0.);
+                    // The cap holds at every pixel, so it holds for any sum of them.
+                    assert!(new.cmple(old * 1.00001 + 1e-7).all(), "{light:?} {n}");
+                    before += old * area;
+                    after += new * area;
+                    kept += hair_ring(0, n, strand, light, keep.x, 0.) * area;
+                    before_peak = before_peak.max(old);
+                    after_peak = after_peak.max(new);
+                    // Even a highlight far past the cap lands on it, sun or shade.
+                    for sunlight in [0., 1.] {
+                        let cap = limit.x + (limit.y - limit.x) * sunlight;
+                        let hot = 40. * new;
+                        let capped = hot * (cap / hot.max_element().max(0.001)).min(1.);
+                        assert!(capped.max_element() <= cap * 1.00001);
+                    }
+                }
+                // Black hair can lose its ring entirely, which leaves no ratio.
+                if before.min_element() < 1e-4 {
+                    assert!(after.max_element() < 1.1e-4, "{light:?} {after}");
+                    continue;
+                }
+                let energy = (after / before).max_element();
+                let peak = (after_peak / before_peak).max_element();
+                worst[painted] = [worst[painted][0].max(energy), worst[painted][1].max(peak)];
+                if (camera, yaw, pitch, shade, lean) == (45., 0., 50., 0.03, 0.6)
+                    && (painted, rooted) == (0, 1)
+                {
+                    // The strands still show where they once added 1.92x and 2.52x.
+                    assert!(after.cmpgt(kept * 1.02).all(), "{after} {kept}");
+                    reviewed = Some([energy, peak]);
+                }
+            }
+        }
+        let reviewed = reviewed.expect("the reviewed case is in the grid");
+        println!("hybrid hair [energy, peak] of the ring alone: unpainted and painted {worst:.4?}");
+        println!("45 degree camera, 50 degree sun, dark unpainted hair: {reviewed:.4?}");
+        assert!(worst.iter().flatten().all(|r| *r <= 1.00001), "{worst:?}");
+    }
+
     /// CPU copy of `charlie`.
     fn charlie(nh: f32, nv: f32, nl: f32, alpha: f32) -> f32 {
         let power = 1. / alpha.max(0.05);
