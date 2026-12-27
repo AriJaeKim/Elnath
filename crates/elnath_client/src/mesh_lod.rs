@@ -91,7 +91,7 @@ enum Tier {
 impl Tier {
     const ALL: [Self; 3] = [Self::Near, Self::Medium, Self::Far];
 
-    /// The tier for a distance, given the one now shown.
+    /// The tier for a distance, given the previous distance decision.
     fn at(self, distance_m: f32) -> Self {
         if !distance_m.is_finite() {
             return self;
@@ -978,6 +978,8 @@ struct Part {
 struct Detail {
     parts: Vec<Part>,
     radius_m: f32,
+    // A temporary Near mesh during publication must not reset hysteresis.
+    intended: Tier,
     shown: Tier,
 }
 
@@ -1058,6 +1060,7 @@ fn adopt_avatars(
         commands.entity(root).try_insert(Detail {
             parts,
             radius_m: 0.,
+            intended: Tier::Near,
             shown: Tier::Near,
         });
     }
@@ -1138,6 +1141,7 @@ fn adopt_props(
                     near: mesh.0.clone(),
                 }],
                 radius_m: record.radius_m,
+                intended: Tier::Near,
                 shown: Tier::Near,
             });
         }
@@ -1168,10 +1172,13 @@ fn switch(
             let reach_m = detail.radius_m * at.scale().abs().max_element();
             let distance_m =
                 (eye.translation().distance(at.translation()) - reach_m).max(0.) * zoom;
-            detail.shown.at(distance_m)
+            detail.intended.at(distance_m)
         } else {
-            detail.shown
+            detail.intended
         };
+        if wanted != detail.intended {
+            detail.intended = wanted;
+        }
         // adopt_late invalidates the group even when the camera stands still.
         if wanted == detail.shown && (wanted == Tier::Near || !detail.is_changed()) {
             continue;
@@ -1849,11 +1856,28 @@ mod tests {
 
     #[test]
     fn late_garment_retries_a_delayed_asset_at_stationary_far_distance() {
+        delayed_garment_at(40., 40., Tier::Far);
+    }
+
+    #[test]
+    fn delayed_garment_preserves_far_at_33_m() {
+        delayed_garment_at(40., 33., Tier::Far);
+    }
+
+    #[test]
+    fn delayed_garment_preserves_medium_at_15_m() {
+        delayed_garment_at(20., 15., Tier::Medium);
+    }
+
+    fn delayed_garment_at(start_m: f32, stationary_m: f32, tier: Tier) {
         let mut app = stage(true);
         let (root, [part, hull], near) = body(&mut app, tube(80, 48, 0));
-        stand(&mut app, root, 40.);
-        let far = shown(&app, part);
-        assert_ne!(far, near);
+        stand(&mut app, root, start_m);
+        let coarse = shown(&app, part);
+        assert_ne!(coarse, near);
+        stand(&mut app, root, stationary_m);
+        assert_eq!(shown(&app, part), coarse);
+        assert_eq!(app.world().get::<Detail>(root).unwrap().shown, tier);
 
         let coat = app.world().resource::<Assets<Mesh>>().reserve_handle();
         let garment = app
@@ -1869,7 +1893,7 @@ mod tests {
         app.world_mut().despawn(discarded);
         for _ in 0..2 {
             app.update();
-            assert_eq!(shown(&app, part), far);
+            assert_eq!(shown(&app, part), coarse);
             assert_eq!(shown(&app, garment), coat);
             assert!(app.world().get::<AwaitingLodMesh>(garment).is_some());
         }
@@ -1884,13 +1908,14 @@ mod tests {
         assert_eq!(shown(&app, hull), near);
         assert_eq!(shown(&app, garment), coat);
         app.update();
-        assert_eq!(shown(&app, part), far);
-        assert_eq!(shown(&app, hull), far);
+        assert_eq!(shown(&app, part), coarse);
+        assert_eq!(shown(&app, hull), coarse);
+        assert_eq!(app.world().get::<Detail>(root).unwrap().shown, tier);
         let library = app.world().resource::<Library>();
-        let Tiers::Ready([_, Some(coat_far)]) = &library.records[&coat.id()].tiers else {
-            panic!("missing Far garment");
+        let Tiers::Ready(tiers) = &library.records[&coat.id()].tiers else {
+            panic!("missing garment tiers");
         };
-        assert_eq!(shown(&app, garment), *coat_far);
+        assert_eq!(Some(shown(&app, garment)), tiers[tier as usize - 1]);
         assert_ne!(shown(&app, garment), coat);
         assert_eq!(app.world().get::<Detail>(root).unwrap().parts.len(), 3);
     }

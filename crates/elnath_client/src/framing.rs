@@ -1054,10 +1054,13 @@ impl PhotoCameraRig {
 
         let look_target =
             tether_origin + Vec3::Y * self.vertical_offset_m + right_xz * self.lateral_offset_m;
-        let mut transform = if eye.distance_squared(look_target) > 1e-6 {
+        let mut transform = if (eye - look_target).xz().length_squared() > 1e-6 {
             Transform::from_translation(eye).looking_at(look_target, Vec3::Y)
         } else {
-            Transform::from_translation(eye).with_rotation(yaw_rot)
+            // A vertical sightline has no heading. Positive pitch lifts the
+            // eye above the subject, so the camera's -Z axis tilts down.
+            Transform::from_translation(eye)
+                .with_rotation(yaw_rot * Quat::from_rotation_x(-self.pitch))
         };
         let roll_rad = self.effective_roll_rad();
         if roll_rad.abs() > 1e-6 {
@@ -2068,8 +2071,39 @@ mod tests {
 
     #[test]
     fn photo_entry_teleport_and_recovery_keep_yaw_at_zero_reach() {
+        photo_wall_recovery(None);
+    }
+
+    #[test]
+    fn photo_page_up_preserves_yaw_and_pitch_at_the_wall_and_on_recovery() {
+        photo_wall_recovery(Some(PageUp));
+    }
+
+    #[test]
+    fn photo_page_down_preserves_yaw_and_pitch_at_the_wall_and_on_recovery() {
+        photo_wall_recovery(Some(PageDown));
+    }
+
+    fn photo_wall_recovery(tilt: Option<KeyCode>) {
         let (mut app, traveler) = wall_camera(10, 0.);
         press(&mut app, F10);
+        if let Some(key) = tilt {
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            press(&mut app, key);
+        }
+        let pitch = match tilt {
+            Some(PageUp) => 1.,
+            Some(PageDown) => -1.,
+            _ => 0.,
+        } * PHOTO_TURN_RAD_PER_S
+            * FRAME_MS as f32
+            / 1000.;
+        let yaw = Quat::from_rotation_y(PHOTO_ENTRY_YAW_RAD);
+        let expected = yaw * Quat::from_rotation_x(-pitch);
+        let full = PHOTO_DEFAULT_REACH_M * pitch.cos();
         let mut step = |x| {
             app.world_mut()
                 .get_mut::<Transform>(traveler)
@@ -2085,21 +2119,25 @@ mod tests {
                 .reset_all();
             assert!(photo_active(&app));
             let pose = camera(&mut app);
-            let expected = Quat::from_rotation_y(PHOTO_ENTRY_YAW_RAD);
-            assert!(pose.rotation.dot(expected).abs() > 0.99999, "{pose:?}");
-            pose.translation.xz().distance(Vec2::new(x, 0.))
+            let reach = pose.translation.xz().distance(Vec2::new(x, 0.));
+            // The spring changes elevation during recovery, but never heading.
+            assert!(pose.right().dot(yaw * Vec3::X) > 0.99999, "{pose:?}");
+            if pitch == 0. || reach == 0. || (reach - full).abs() < 1e-5 {
+                assert!(pose.rotation.dot(expected).abs() > 0.99999, "{pose:?}");
+            }
+            reach
         };
         // First enter against the wall, then teleport back to it from
         // full reach. Both recoveries must retain the original heading.
         for _ in 0..2 {
             assert_eq!(step(0.), 0.);
             let first = step(5.);
-            assert!(first > 0. && first < PHOTO_DEFAULT_REACH_M);
+            assert!(first > 0. && first < full);
             let mut reach = first;
             for _ in 0..300 {
                 reach = step(5.);
             }
-            assert!((reach - PHOTO_DEFAULT_REACH_M).abs() < 1e-5);
+            assert!((reach - full).abs() < 1e-5);
         }
     }
 
