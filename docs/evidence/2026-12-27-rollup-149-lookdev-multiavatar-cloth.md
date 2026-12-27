@@ -12,7 +12,25 @@
 
 All eight input commits were applied in order and folded into the integration commit with the four index updates. The initial Clippy run caught a test helper added on the newer base that still referred to the removed `ASTER` constant. `register_test_aster` now uses `TRAVELER.file` for `dressed_aster_keeps_the_same_journal_across_presentation_clocks`, which passed. This was the only source adjustment beyond the three slices. The shader block from `fn ring_coverage` through the closing brace of `hair_ring` matches the hair tip byte for byte (SHA-256 `c23cc0eb11324c417e2d801fa0a5bf127655b50c58678a8f62cb4d8edf7d9fcb`).
 
-## Verification
+## Scalp coverage follow-up
+
+Commit `8fab4615a6bf6414e4301c676492e447d71237b0` fixes clothing and hosiery counted as scalp cover. The following commit updates only this evidence. Hosted CI runs Clippy and tests for headless crates only.
+
+On the same synthetic cap, `garment.hair`, `Hair_SheerTights`, `sleeve.hair`, `cape.hair` and `VH.Suit.hair` all returned `Role::Other` with zero coverage. `M_Headgear Gold` and `headgear.boot` retained full coverage. A separate local Rust comparison against `0852102f57764222d4687dd690bc1139dc778075` found identical shader kind, outline and scalp role for all 82 bundled materials (41 Yura, 26 layered Traveler, 15 plain Traveler).
+
+| Local check on the fix | Result |
+|---|---|
+| `cargo fmt --all -- --check` | Clean |
+| `cargo clippy -p elnath_client --all-targets -- -D warnings` | Passed, no warnings |
+| `cargo test -p elnath_client -- silk avatar cloth` | 117 passed, 0 failed, 2 ignored, 900 filtered out |
+| `python -I -B tools/generate_architecture_map.py --check` | Current after regeneration |
+| `python -I -B tools/audit_shaders.py` | 11 shaders, 0 errors, 0 warnings |
+| `python -I -B tools/audit_privacy.py` | 0 findings |
+| `git diff --check` and `git diff --check 54fbdcf6 HEAD` | Clean |
+
+The focused run includes the expanded `clothing_near_a_bald_head_does_not_count_as_cover` test. The release benchmark and Vulkan capture remained ignored. Combined test output SHA-256 was `6ba93595e9b4eaf1d05f4d8876658b3ead205a550693d382eacce636e1486653`. The full workspace run below applies to the original integration commit only.
+
+## Original integration verification
 
 Windows, Rust 1.100.1, unoptimized profiles. Cargo commands ran sequentially with two build jobs, one test thread and dev/test debug info disabled. The CPU guard interrupted an early build and the first workspace run. Counts below come from completed runs only. Another build stopped when Windows dropped the empty wrapper setting. The completed checks used an explicit empty `RUSTC_WRAPPER` in the child environment and reused compiled dependencies. The focused run enabled `RUST_TEST_NOCAPTURE=1` to retain measurements.
 
