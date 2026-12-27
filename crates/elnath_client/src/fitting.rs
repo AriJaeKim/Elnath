@@ -220,14 +220,39 @@ pub fn pack_profile_cosmetics(profile: &CharacterProfile) -> PackedCosmetics {
     }
 }
 
-fn layer(name: &str, l: WardrobeLayers) -> Option<bool> {
-    match name {
-        "jacket" | "outerwear" => Some(l.jacket),
-        "scarf" | "accessories" => Some(l.scarf),
-        "headgear" => Some(l.headgear),
-        _ => None,
+/// The first layer token wins, even after an exporter or avatar prefix.
+/// Studio advertises exactly the same switches that fit applies.
+pub(crate) enum Layer {
+    Jacket,
+    Scarf,
+    Headgear,
+}
+
+impl Layer {
+    pub(crate) fn from_material(name: &str) -> Option<Self> {
+        silk::material_tokens(name).find_map(|word| {
+            if word.eq_ignore_ascii_case("jacket") || word.eq_ignore_ascii_case("outerwear") {
+                Some(Self::Jacket)
+            } else if word.eq_ignore_ascii_case("scarf") || word.eq_ignore_ascii_case("accessories")
+            {
+                Some(Self::Scarf)
+            } else if word.eq_ignore_ascii_case("headgear") {
+                Some(Self::Headgear)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn visible(self, layers: WardrobeLayers) -> bool {
+        match self {
+            Self::Jacket => layers.jacket,
+            Self::Scarf => layers.scarf,
+            Self::Headgear => layers.headgear,
+        }
     }
 }
+
 fn morph(name: &str, b: Proportions) -> Option<f32> {
     Some(match name {
         "shoulders" => b.shoulders,
@@ -343,12 +368,11 @@ fn fit(
                 }
             }
             let name = part.name.map_or("", |n| n.0.as_str());
-            let group = name.split_once('.').map_or(name, |(group, _)| group);
             let paint = silk::paint_name(name);
-            if let (Some(mut visibility), Some(show)) =
-                (part.visibility, layer(group, profile.layers))
+            if let (Some(mut visibility), Some(layer)) =
+                (part.visibility, Layer::from_material(name))
             {
-                *visibility = if show {
+                *visibility = if layer.visible(profile.layers) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -580,6 +604,10 @@ mod tests {
             ("CS.nail.skin", true),
             ("CS.face", true),
             ("CS.face.001", true),
+            ("Seraphina_Face.001", true),
+            ("M_Skin_Body_001", true),
+            ("M-Skin/Body", true),
+            ("Seraphina Hair Back", false),
             ("CS.lock3.hair", false),
             ("VH.Suit.wool", false),
         ] {
@@ -685,6 +713,23 @@ mod tests {
         assert_eq!(
             app.world().get::<Visibility>(part),
             Some(&Visibility::Inherited)
+        );
+
+        let world = app.world_mut();
+        world
+            .entity_mut(part)
+            .insert(GltfMaterialName("Seraphina-Jacket/Primary_001".into()));
+        let profile = &mut world.resource_mut::<Studio>().profile;
+        profile.palette.primary = [47, 90, 210];
+        profile.layers.jacket = false;
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<Visibility>(part), Some(&Visibility::Hidden));
+        let instance = world.get::<MeshMaterial3d<MToonMaterial>>(part).unwrap();
+        let materials = world.resource::<Assets<MToonMaterial>>();
+        assert_eq!(
+            materials.get(&instance.0).unwrap().base_color.to_linear(),
+            base
         );
     }
 

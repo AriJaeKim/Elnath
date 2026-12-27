@@ -10,27 +10,35 @@ use elnath_net::Who;
 use std::path::{Path, PathBuf};
 
 const PUBLIC_DIR: &str = "assets/avatars";
-/// Residents and other players wear this rig. It is also the player's fallback.
-const ASTER: &str = "traveler-layered.vrm";
-/// The player's rig when `--avatar` is absent.
-const YURA: &str = "yura.vrm";
+/// Stable identity, independent of the file path and the rig's shading model.
+/// Only a canonical match against the registry may give a rig this component.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[require(Shipped)]
+pub(crate) struct ShippedId(pub(crate) &'static str);
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShippedAvatar {
+    pub id: ShippedId,
+    pub file: &'static str,
+}
+
+pub(crate) const YURA: ShippedAvatar = ShippedAvatar {
+    id: ShippedId("yura"),
+    file: "yura.vrm",
+};
+/// Residents, other players and the fallback player use the painted fixture.
+const TRAVELER: ShippedAvatar = ShippedAvatar {
+    id: ShippedId("traveler"),
+    file: "traveler-layered.vrm",
+};
+pub(crate) const SHIPPED_AVATARS: &[ShippedAvatar] = &[YURA, TRAVELER];
+
 /// Rigs without their own clip play this idle loop.
 const IDLE: &str = "traveler.vrma";
 
-/// Which shading and privacy rules a rig needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// Painted fixture. Silk supplies its blink, mouth and body fit.
-    Aster,
-    /// Shipped VRM with its own materials and morphs.
-    Yura,
-    /// Private file. Reports redact its node names.
-    Local,
-}
-
 #[derive(Clone)]
 struct Model {
-    kind: Kind,
+    shipped: Option<ShippedId>,
     file: PathBuf,
     path: AssetPath<'static>,
     clip: Option<AssetPath<'static>>,
@@ -51,7 +59,7 @@ impl Model {
             .is_file()
             .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
         Some(Self {
-            kind: Kind::Local,
+            shipped: None,
             file: path.to_owned(),
             path: AssetPath::from(file).with_source(source),
             clip,
@@ -59,7 +67,8 @@ impl Model {
     }
 
     /// `folder` must already back the `public` asset source.
-    fn shipped(folder: &Path, name: &'static str, kind: Kind) -> Option<Self> {
+    fn shipped(folder: &Path, avatar: ShippedAvatar) -> Option<Self> {
+        let name = avatar.file;
         // Reports print this path. Keep one separator on every platform.
         let file = PathBuf::from(format!("{}/{name}", folder.to_str()?));
         if !file.is_file() {
@@ -67,19 +76,10 @@ impl Model {
             return None;
         }
         Some(Self {
-            kind,
+            shipped: Some(avatar.id),
             file,
             path: AssetPath::from(name).with_source("public"),
             clip: Some(AssetPath::from(IDLE).with_source("public")),
-        })
-    }
-
-    /// An explicit path to a shipped rig keeps that rig's own shading rules.
-    fn named_by(&self, path: &Path) -> Option<Self> {
-        let same = path.canonicalize().ok()? == self.file.canonicalize().ok()?;
-        same.then(|| Self {
-            file: path.to_owned(),
-            ..self.clone()
         })
     }
 }
@@ -109,16 +109,37 @@ fn register_from(app: &mut App, public: &Path, custom: Option<&Path>, overlay: O
     {
         app.register_asset_source("public", AssetSourceBuilder::platform_default(folder, None));
     }
-    let aster = Model::shipped(public, ASTER, Kind::Aster);
-    let yura = Model::shipped(public, YURA, Kind::Yura);
+    let shipped: Vec<_> = SHIPPED_AVATARS
+        .iter()
+        .filter_map(|&avatar| Model::shipped(public, avatar))
+        .collect();
+    let lookup = |id| {
+        shipped
+            .iter()
+            .find(|model| model.shipped == Some(id))
+            .cloned()
+    };
+    let aster = lookup(TRAVELER.id);
     let requested = custom.and_then(|path| {
-        [&aster, &yura]
-            .into_iter()
-            .flatten()
-            .find_map(|model| model.named_by(path))
-            .or_else(|| Model::register(app, "local", path))
+        // Preserve the requested spelling for QA, but resolve identity by file.
+        if let Ok(canonical) = path.canonicalize()
+            && let Some(model) = shipped.iter().find(|model| {
+                model
+                    .file
+                    .canonicalize()
+                    .is_ok_and(|file| file == canonical)
+            })
+        {
+            return Some(Model {
+                file: path.to_owned(),
+                ..model.clone()
+            });
+        }
+        Model::register(app, "local", path)
     });
-    let mut player = requested.or(yura).or_else(|| aster.clone());
+    let mut player = requested
+        .or_else(|| lookup(YURA.id))
+        .or_else(|| aster.clone());
     if let Some(player) = &mut player
         && player.clip.is_none()
     {
@@ -139,7 +160,7 @@ fn register_from(app: &mut App, public: &Path, custom: Option<&Path>, overlay: O
 pub struct Waiting;
 
 /// The rig ships with the repository, so reports may name its nodes.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub(crate) struct Shipped;
 
 /// Immutable presentation seed shared by the chest and the face's initial RNG.
@@ -173,7 +194,9 @@ impl Timing {
 impl Wardrobe {
     /// Only Aster has the close-up portrait check in the smoke run.
     pub fn player_is_aster(&self) -> bool {
-        self.player.as_ref().is_some_and(|m| m.kind == Kind::Aster)
+        self.player
+            .as_ref()
+            .is_some_and(|m| m.shipped == Some(TRAVELER.id))
     }
 
     pub fn player_path(&self) -> Option<&Path> {
@@ -222,10 +245,10 @@ impl DressingRoom<'_> {
         if slot.is_none() {
             commands.entity(root).insert(PlayerRig);
         }
-        if model.kind != Kind::Local {
-            commands.entity(root).insert(Shipped);
+        if let Some(id) = model.shipped {
+            commands.entity(root).insert(id);
         }
-        if model.kind != Kind::Aster {
+        if model.shipped != Some(TRAVELER.id) {
             // The importer supplies this rig's expression settings and morph binds.
             commands.entity(root).insert(crate::silk::CustomAvatar);
         }
@@ -256,7 +279,7 @@ impl Model {
             crate::secondary::Response::default(),
         ));
         root.observe(crate::secondary::bind::inspect);
-        if self.kind == Kind::Aster {
+        if self.shipped == Some(TRAVELER.id) {
             // The painted fixture has no glTF morphs. Supply the empty bind
             // table so VRM resolves its weights for the Silk shader.
             root.insert((
@@ -515,7 +538,7 @@ const SHIPPED: &str = "../../assets/avatars";
 #[cfg(test)]
 pub(crate) fn register_test_aster(app: &mut App) {
     let public = Path::new(SHIPPED);
-    register_from(app, public, Some(&public.join(ASTER)), None);
+    register_from(app, public, Some(&public.join(TRAVELER.file)), None);
     app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_asset::<Gltf>()
         .init_asset::<VrmaAsset>();
@@ -646,13 +669,34 @@ mod selection_tests {
         app.world_mut().remove_resource().unwrap()
     }
 
-    fn player(wardrobe: &Wardrobe) -> (Kind, String, String) {
+    fn player(wardrobe: &Wardrobe) -> (Option<ShippedId>, String, String) {
         let model = wardrobe.player.as_ref().unwrap();
         (
-            model.kind,
+            model.shipped,
             model.path.to_string(),
             model.clip.as_ref().unwrap().to_string(),
         )
+    }
+
+    #[test]
+    fn registry_paths_resolve_to_unique_shipped_ids_only_in_the_public_folder() {
+        let public = Path::new(SHIPPED);
+        let mut ids = std::collections::HashSet::new();
+        for avatar in SHIPPED_AVATARS {
+            assert!(ids.insert(avatar.id));
+            let path = public.join(avatar.file);
+            let selected = wardrobe(public, Some(&path));
+            assert_eq!(player(&selected).0, Some(avatar.id));
+            assert_eq!(selected.player_path(), Some(path.as_path()));
+        }
+        let dir = std::env::temp_dir().join(format!("elnath-local-avatar-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let local = dir.join(YURA.file);
+        std::fs::write(&local, []).unwrap();
+        let selected = wardrobe(public, Some(&local));
+        std::fs::remove_file(&local).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(player(&selected).0, None);
     }
 
     #[test]
@@ -660,14 +704,14 @@ mod selection_tests {
         let public = Path::new(SHIPPED);
         let default = wardrobe(public, None);
         let yura = (
-            Kind::Yura,
+            Some(YURA.id),
             "public://yura.vrm".into(),
             "public://traveler.vrma".into(),
         );
         assert_eq!(player(&default), yura);
-        assert_eq!(default.player_path(), Some(&*public.join(YURA)));
+        assert_eq!(default.player_path(), Some(&*public.join(YURA.file)));
         assert!(!default.player_is_aster());
-        assert_eq!(default.aster.as_ref().unwrap().kind, Kind::Aster);
+        assert_eq!(default.aster.as_ref().unwrap().shipped, Some(TRAVELER.id));
         // A missing override never hides the default.
         let absent = wardrobe(public, Some(Path::new("absent.vrm")));
         assert_eq!(player(&absent), yura);
@@ -678,7 +722,7 @@ mod selection_tests {
     fn an_explicit_path_overrides_yura() {
         let public = Path::new(SHIPPED);
         // Spell the shipped path another way. It is still the shipped file.
-        let layered = Path::new("../elnath_client/../../assets/avatars").join(ASTER);
+        let layered = Path::new("../elnath_client/../../assets/avatars").join(TRAVELER.file);
         let aster = wardrobe(public, Some(&layered));
         assert!(aster.player_is_aster());
         assert_eq!(aster.player_path(), Some(&*layered));
@@ -687,7 +731,7 @@ mod selection_tests {
         assert_eq!(
             player(&local),
             (
-                Kind::Local,
+                None,
                 "local://traveler.vrm".into(),
                 "local://traveler.vrma".into()
             )
@@ -700,7 +744,7 @@ mod selection_tests {
         let dir = std::env::temp_dir().join(format!("elnath-wardrobe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let empty = wardrobe(&dir, None);
-        std::fs::write(dir.join(ASTER), []).unwrap();
+        std::fs::write(dir.join(TRAVELER.file), []).unwrap();
         let aster = wardrobe(&dir, None);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(empty.player.is_none() && empty.aster.is_none());
@@ -713,7 +757,7 @@ mod selection_tests {
         for (custom, slot, aster, shipped) in [
             (None, None, false, true),
             (None, Some(0), true, true),
-            (Some(ASTER), None, true, true),
+            (Some(TRAVELER.file), None, true, true),
             (Some("traveler.vrm"), None, false, false),
         ] {
             let mut app = App::new();
@@ -738,6 +782,8 @@ mod selection_tests {
             assert_eq!(rig.contains::<crate::silk::Aster>(), aster);
             assert_eq!(rig.contains::<crate::silk::CustomAvatar>(), !aster);
             assert_eq!(rig.contains::<Shipped>(), shipped);
+            let expected = if aster { TRAVELER.id } else { YURA.id };
+            assert_eq!(rig.get::<ShippedId>().copied(), shipped.then_some(expected));
             assert_eq!(rig.contains::<PlayerRig>(), slot.is_none());
         }
     }

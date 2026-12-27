@@ -23,7 +23,7 @@ use bevy_vrm1::prelude::{
 };
 use elnath_core::AnimePalette;
 
-use crate::secondary::soft_tissue;
+use crate::{avatar::ShippedId, secondary::soft_tissue};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
@@ -230,7 +230,7 @@ pub struct Silk {
     #[uniform(0)]
     pub kind: u32,
     #[uniform(0)]
-    pub custom: u32,
+    pub custom: u32, // 0 = Aster, 1 = imported, CUSTOM_YURA = imported with bundled Yura UVs
     /// Bit flags for the optional `sweep` texture (`SWEEP_PRESENT`,
     /// `SWEEP_FACE_AUX_BA`). Packed in the existing 4-byte slot so `Silk`
     /// stays strictly `192 B`.
@@ -283,7 +283,9 @@ const LACE: u32 = 13;
 const METAL: u32 = 14;
 /// Shades like the default kind but takes its sun shadow with the head.
 const DETAIL: u32 = 15;
-// Bit flags packed into `Silk.has_sweep`; keep in sync with `silk.wesl`.
+// Keep these values in sync with silk.wesl. All imported rigs have nonzero custom.
+const CUSTOM_YURA: u32 = 2;
+// Bit flags packed into Silk.has_sweep.
 const SWEEP_PRESENT: u32 = 1;
 const SWEEP_FACE_AUX_BA: u32 = 1 << 1;
 
@@ -540,39 +542,75 @@ pub(crate) fn bake_hull_normals(mesh: &mut Mesh) -> bool {
     .is_ok()
 }
 
-/// Which parts motion QA reads as the head, head-weighted body skin, and hair
-/// or headgear. `name` is the glTF material name. Only the bare hair paints,
-/// numbered locks such as `CS.lock3.hair` and the `hair.` and `headgear.`
-/// layers cover the scalp. A hair paint on clothing does not. `concha` shades as
-/// skin but paints ears, which may show.
+/// VRM exporters use several separators. Blender appends numeric copy indices.
+pub(crate) fn material_tokens(name: &str) -> impl DoubleEndedIterator<Item = &str> {
+    name.split(['.', '_', '-', ' ', '/'])
+        .filter(|word| !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Hair and headgear cover the scalp. Clothing borrowing a hair paint and
+/// alpha-tested layers with unknown holes must not mask a bald patch in QA.
 pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::scalp::Role {
-    use crate::motion_qa::scalp::Role;
-    let name = name.to_ascii_lowercase();
-    let lock = name
-        .strip_suffix(".hair")
-        .and_then(|rest| rest.rsplit('.').next()?.strip_prefix("lock"))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let covers = lock
-        || matches!(name.as_str(), "hair" | "lilac")
-        || name.starts_with("hair.")
-        || name.starts_with("headgear.");
+    use crate::{fitting::Layer, motion_qa::scalp::Role};
     match kind {
-        Some(FACE) => Role::Head,
-        Some(SKIN) if name.split('.').any(|word| word == "concha") => Role::Other,
-        Some(SKIN) => Role::Skin,
-        // Alpha-tested custom layers stay MToon. Their holes are unknown here.
-        None | Some(IRIS | LASH | SCLERA | DETAIL | HULL) => Role::Other,
-        Some(_) if covers => Role::Cover,
-        // Clothing, boots and unknown paints must not hide a bald patch.
-        Some(_) => Role::Other,
+        Some(FACE) => return Role::Head,
+        Some(SKIN) if material_tokens(name).any(|word| word.eq_ignore_ascii_case("concha")) => {
+            return Role::Other;
+        }
+        Some(SKIN) => return Role::Skin,
+        None | Some(IRIS | LASH | SCLERA | DETAIL | HULL | TIGHTS) => return Role::Other,
+        _ => {}
     }
+    let mut tokens = material_tokens(name);
+    let headgear = match Layer::from_material(name) {
+        Some(Layer::Jacket | Layer::Scarf) => return Role::Other,
+        Some(Layer::Headgear) => {
+            // A bare label has no covering part. Check later layer names too.
+            tokens.find(|word| word.eq_ignore_ascii_case("headgear"));
+            let mut parts = tokens.peekable();
+            if parts.peek().is_none()
+                || parts.any(|part| {
+                    matches!(
+                        Layer::from_material(part),
+                        Some(Layer::Jacket | Layer::Scarf)
+                    )
+                })
+            {
+                return Role::Other;
+            }
+            true
+        }
+        None => {
+            let hair_part = tokens
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("hair"))
+                && tokens.next().is_some();
+            if kind != Some(HAIR) && !hair_part {
+                return Role::Other;
+            }
+            false
+        }
+    };
+    let clothing = material_tokens(name).any(|word| {
+        // Aster uses boot as a leather paint on headgear.
+        (word.eq_ignore_ascii_case("boot") && !(headgear && kind == Some(LEATHER)))
+            || [
+                "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts", "garment", "suit",
+                "sleeve", "sleeves", "cape", "vest", "apron", "collar", "glove", "gloves", "sock",
+                "socks",
+            ]
+            .iter()
+            .any(|item| word.eq_ignore_ascii_case(item))
+            || paint_token(word).is_some_and(|paint| paint.kind == TIGHTS)
+            || word
+                .get(.."padlock".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("padlock"))
+    });
+    if clothing { Role::Other } else { Role::Cover }
 }
 
 pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
-    let has = |word: &str| {
-        name.split('.')
-            .any(|token| token.eq_ignore_ascii_case(word))
-    };
+    let has = |word: &str| material_tokens(name).any(|token| token.eq_ignore_ascii_case(word));
     match kind {
         TIGHTS => Vec4::new(30., 0.35, 0.6, 220.),
         SATIN => Vec4::new(0., 0.25, 0.9, 180.),
@@ -711,70 +749,116 @@ fn linear_hdmf(images: &mut Assets<Image>, handle: &Handle<Image>) -> Option<Han
     Some(images.add(linear))
 }
 
-fn hosiery(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.contains("tights") || name.contains("hosiery")
+/// One vocabulary for the shader, fitting and Studio. Return the canonical
+/// spelling so palette lookup stays case-insensitive without per-token strings.
+#[derive(Clone, Copy)]
+struct Paint {
+    name: &'static str,
+    kind: u32,
+    outline: bool,
 }
 
-// Check owner tokens before stripping the prefix. Ivory alone is a legacy eye paint.
-fn named_surface(name: &str) -> Option<(u32, bool)> {
-    if name
-        .split('.')
-        .any(|token| token.eq_ignore_ascii_case("teeth"))
-    {
-        return Some((DETAIL, false));
+fn paint_token(word: &str) -> Option<Paint> {
+    const GROUPS: &[(&[&str], u32, bool)] = &[
+        (&["face", "porcelain"], FACE, true),
+        (&["skin", "bodyskin", "concha"], SKIN, true),
+        (&["hair", "lilac"], HAIR, true),
+        (&["iris", "tide", "steel"], IRIS, false),
+        (&["lash", "brow"], LASH, false),
+        (&["ivory", "sclera"], SCLERA, false),
+        (&["teeth", "lip", "catchlight"], DETAIL, false),
+        (&["highlight"], DETAIL, true),
+        (&["gold", "jade", "jewel"], JEWEL, false),
+        (&["sole"], JEWEL, true),
+        (&["ink"], LEATHER, false),
+        (&["boot", "leather"], LEATHER, true),
+        (&["tights", "hosiery"], TIGHTS, true),
+        (&["satin", "silk"], SATIN, true),
+        (&["lace"], LACE, true),
+        (&["metal", "silver"], METAL, true),
+        (
+            &["wool", "cotton", "velvet", "carbon", "cloth", "fabric"],
+            CLOTH,
+            true,
+        ),
+        (
+            &["garment", "jacket", "shirt", "blouse", "shorts"],
+            CLOTH,
+            true,
+        ),
+        (
+            &["pants", "skirt", "dress", "scarf", "primary", "secondary"],
+            CLOTH,
+            true,
+        ),
+        (&["ice", "rose"], 0, false),
+        (&["teal", "cream"], 0, true),
+    ];
+    GROUPS.iter().find_map(|&(names, kind, outline)| {
+        let &name = names.iter().find(|name| {
+            word.eq_ignore_ascii_case(name)
+                // Some exporters join the fabric to a color or style (SheerTights).
+                || (kind == TIGHTS && word.as_bytes().windows(name.len())
+                    .any(|part| part.eq_ignore_ascii_case(name.as_bytes())))
+        })?;
+        Some(Paint {
+            name,
+            kind,
+            outline,
+        })
+    })
+}
+
+/// Owner tokens override misleading paints (notably CS.Teeth.ivory).
+/// Otherwise the last recognized token wins, ignoring side and part suffixes.
+fn named_surface(name: &str) -> Option<Paint> {
+    let mut last = None;
+    let mut hosiery = None;
+    let mut sole = false;
+    let mut jewel = None;
+    for paint in material_tokens(name).filter_map(paint_token) {
+        match paint.name {
+            "teeth" => return Some(paint),
+            "tights" | "hosiery" => hosiery = Some(paint),
+            "sole" => sole = true,
+            "jewel" | "gold" => jewel = Some(paint),
+            _ => {}
+        }
+        last = Some(paint);
     }
-    hosiery(name).then_some((TIGHTS, true))
+    if hosiery.is_some() {
+        return hosiery;
+    }
+    if sole {
+        // Aster's bare sole and jacket.sole are legacy gem paints.
+        let mut words = material_tokens(name).rev();
+        let legacy = words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("sole"))
+            && words
+                .next()
+                .is_none_or(|word| word.eq_ignore_ascii_case("jacket") && words.next().is_none());
+        if !legacy {
+            return jewel.or_else(|| paint_token("leather"));
+        }
+    }
+    last
 }
 
-pub(crate) fn surface(name: &str) -> (u32, bool) {
-    named_surface(name).unwrap_or_else(|| paint_surface(name.rsplit('.').next().unwrap_or(name)))
-}
-
-fn paint_surface(name: &str) -> (u32, bool) {
-    let kind = match name {
-        "face" | "porcelain" => FACE,
-        "skin" | "bodyskin" | "concha" => SKIN,
-        "hair" | "lilac" => HAIR,
-        "iris" | "tide" | "steel" => IRIS,
-        "gold" | "jade" | "sole" => JEWEL,
-        "lash" | "brow" => LASH,
-        "ivory" | "sclera" => SCLERA,
-        "ink" | "boot" | "leather" => LEATHER,
-        "wool" | "cotton" => CLOTH,
-        "satin" => SATIN,
-        "lace" => LACE,
-        "metal" => METAL,
-        _ => 0,
-    };
-    let outline = !matches!(kind, IRIS | LASH | SCLERA) && !matches!(name, "gold" | "jade" | "ink");
-    (kind, outline)
-}
-
-/// The last word of a dotted material name. Blender appends numeric suffixes to
-/// duplicated materials, so skip those.
 pub(crate) fn paint_name(name: &str) -> &str {
-    name.rsplit('.')
-        .find(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or("")
+    named_surface(name).map_or("", |paint| paint.name)
+}
+
+/// Aster uses generic outlined paint for its scarf and jacket colors.
+pub(crate) fn surface(name: &str) -> (u32, bool) {
+    match named_surface(name) {
+        Some(paint) if !matches!(paint.name, "rose" | "carbon") => (paint.kind, paint.outline),
+        _ => (0, true),
+    }
 }
 
 fn custom_surface(name: &str) -> (u32, bool) {
-    if let Some(surface) = named_surface(name) {
-        return surface;
-    }
-    let paint = paint_name(name).to_ascii_lowercase();
-    match paint.as_str() {
-        "lip" | "catchlight" => (DETAIL, false),
-        // Palette controls treat this paint as a hair highlight.
-        "highlight" => (DETAIL, true),
-        "ice" | "rose" => (0, false),
-        "silver" => (METAL, true),
-        "velvet" => (CLOTH, true),
-        "carbon" | "cloth" | "fabric" | "garment" | "jacket" | "shirt" | "shorts" | "pants"
-        | "skirt" | "dress" | "scarf" | "primary" | "secondary" => (CLOTH, true),
-        _ => paint_surface(&paint),
-    }
+    named_surface(name).map_or((0, true), |paint| (paint.kind, paint.outline))
 }
 
 fn custom_outline(source: &MToonMaterial) -> bool {
@@ -827,7 +911,7 @@ pub(crate) fn skin_tint<'a>(
 type Outfits<'w, 's> = Query<
     'w,
     's,
-    (Has<CustomAvatar>, Has<crate::avatar::Shipped>),
+    (Has<CustomAvatar>, Option<&'static ShippedId>),
     Or<(With<Aster>, With<CustomAvatar>)>,
 >;
 
@@ -912,9 +996,10 @@ pub(crate) fn dress(
         } else {
             (source.base_color.to_linear(), default(), default())
         };
-        // DressingRoom gives only Yura both markers. Local overrides and the
-        // bundled Aster must keep their own UV conventions.
-        let sweep = if custom && shipped && source.shading_shift_texture.is_none() {
+        // Shipping a rig grants no assumptions about its UVs or packed maps.
+        let is_yura = custom && shipped == Some(&crate::avatar::YURA.id);
+        let custom_mode = if is_yura { CUSTOM_YURA } else { custom.into() };
+        let sweep = if is_yura && source.shading_shift_texture.is_none() {
             yura.get(&mut images, kind)
         } else if custom && kind == IRIS {
             source.shading_shift_texture.as_ref().and_then(|handle| {
@@ -940,8 +1025,7 @@ pub(crate) fn dress(
             })
         });
         let crease_params = crease(kind).sanitized();
-        let authored_face_aux_ba = custom
-            && shipped
+        let authored_face_aux_ba = is_yura
             && kind == FACE
             && sweep
                 .as_ref()
@@ -951,7 +1035,7 @@ pub(crate) fn dress(
             color,
             shade,
             highlight,
-            custom: custom.into(),
+            custom: custom_mode,
             kind,
             style: *mode as u32,
             rim_fill: rim.fill,
@@ -979,7 +1063,8 @@ pub(crate) fn dress(
                 .or_else(|| {
                     part.primitive_name
                         .and_then(|name| EyeSide::from_name(name.as_str()))
-                });
+                })
+                .or_else(|| EyeSide::from_name(name));
             commands.entity(part.entity).insert(Portrait { root, side });
         }
         if outline && (!custom || custom_outline(source)) {
@@ -998,7 +1083,7 @@ pub(crate) fn dress(
             let ink = materials.add(Silk {
                 kind: HULL,
                 style: *mode as u32,
-                custom: custom.into(),
+                custom: custom_mode,
                 outline_width_m,
                 color: if kind == FACE {
                     LinearRgba::rgb(0.14, 0.031, 0.05)
@@ -1042,7 +1127,7 @@ impl EyeSide {
     // Only a name with no side at all returns None and lets the next name decide.
     fn from_name(name: &str) -> Option<Self> {
         let has = |short: &str, long: &str| {
-            name.split(['_', '.', '-', ' ', '/'])
+            material_tokens(name)
                 .any(|token| token.eq_ignore_ascii_case(short) || token.eq_ignore_ascii_case(long))
         };
         match (has("L", "Left"), has("R", "Right")) {
@@ -1581,7 +1666,7 @@ mod tests {
         let root = world
             .spawn((
                 CustomAvatar,
-                crate::avatar::Shipped,
+                crate::avatar::YURA.id,
                 EffectiveExpressionWeights::default(),
             ))
             .id();
@@ -1902,6 +1987,154 @@ mod tests {
     }
 
     #[test]
+    fn exported_materials_resolve_surface_outline_fabric_and_scalp() {
+        use crate::motion_qa::scalp::Role;
+        let cotton = Vec4::new(0., 0.75, 0.35, 160.);
+        let sole = Vec4::new(0., 0.62, 0., 90.);
+        let tights = Vec4::new(30., 0.35, 0.6, 220.);
+        for (name, expected, outline, weave) in [
+            ("Seraphina_Face", FACE, true, Vec4::ZERO),
+            ("Seraphina_Face.001", FACE, true, Vec4::ZERO),
+            ("M_Skin_Body", SKIN, true, Vec4::ZERO),
+            ("Mat_Iris_L", IRIS, false, Vec4::ZERO),
+            ("Eyes-Sclera Right_001", SCLERA, false, Vec4::ZERO),
+            ("M/Lash Lower", LASH, false, Vec4::ZERO),
+            ("Mat Brow-R", LASH, false, Vec4::ZERO),
+            ("Seraphina_Hair_Back", HAIR, true, Vec4::ZERO),
+            ("Dress_Silk", SATIN, true, Vec4::new(0., 0.25, 0.9, 180.)),
+            ("M-Blouse_001", CLOTH, true, cotton),
+            ("Silhouette/Skirt", CLOTH, true, cotton),
+            ("M Jacket Wool", CLOTH, true, Vec4::new(0., 0.9, 0.85, 0.)),
+            ("Dress-Velvet", CLOTH, true, Vec4::new(0., 0.8, 1., 0.)),
+            ("Boot_Sole", LEATHER, true, sole),
+            ("Sole-Boot_001", LEATHER, true, sole),
+            ("Sole_Gold", JEWEL, false, Vec4::ZERO),
+            ("Jewel-Sole", JEWEL, false, Vec4::ZERO),
+            ("Teeth_Upper", DETAIL, false, Vec4::ZERO),
+            ("Tights/Teeth Ivory", DETAIL, false, Vec4::ZERO),
+            ("SheerTights/Teeth", DETAIL, false, Vec4::ZERO),
+            ("M_Hosiery-Skin", TIGHTS, true, tights),
+            ("SheerTights", TIGHTS, true, tights),
+            ("BlackHosiery_01", TIGHTS, true, tights),
+            ("Chair_Faceless", 0, true, Vec4::ZERO),
+        ] {
+            assert_eq!(custom_surface(name), (expected, outline), "{name}");
+            assert_eq!(fabric(name, expected), weave, "{name}");
+        }
+        assert_eq!(scalp_role("Seraphina_Hair_Back", Some(HAIR)), Role::Cover);
+        for (name, expected) in [
+            ("Seraphina_Face.001", "face"),
+            ("M_Skin_Body_001", "skin"),
+            ("Mat_Iris_L", "iris"),
+            ("Seraphina_Hair_Back", "hair"),
+            ("Seraphina-Jacket/Primary_001", "primary"),
+        ] {
+            assert_eq!(paint_name(name), expected);
+        }
+        assert_eq!(scalp_role("Fringe", Some(HAIR)), Role::Cover);
+        assert_eq!(scalp_role("Hair_Back", Some(TIGHTS)), Role::Other);
+        assert_eq!(scalp_role("SheerTights.hair", Some(HAIR)), Role::Other);
+        assert_eq!(scalp_role("Hair_BlackHosiery", Some(HAIR)), Role::Other);
+        assert_eq!(scalp_role("Fringe", None), Role::Other);
+        assert_eq!(scalp_role("M_Concha_001", Some(SKIN)), Role::Other);
+    }
+
+    #[test]
+    fn yura_tip_tint_and_maps_are_exclusive_to_the_bundled_identity() {
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let roots = [
+            world.spawn((CustomAvatar, crate::avatar::YURA.id)).id(),
+            world.spawn((CustomAvatar, ShippedId("future"))).id(),
+            world.spawn(CustomAvatar).id(),
+            world.spawn(Aster).id(),
+        ];
+        let parts = roots.map(|root| {
+            ["hair", "face", "Mat_Iris_R.001"].map(|name| {
+                world
+                    .spawn((
+                        ChildOf(root),
+                        GltfMaterialName(name.into()),
+                        GltfMeshName("Eyes".into()),
+                        Name::new("Primitive"),
+                        Mesh3d::default(),
+                        SkinnedMesh::default(),
+                        MeshMaterial3d(source.clone()),
+                    ))
+                    .id()
+            })
+        });
+        app.update();
+        for ([hair, face, iris], mode) in parts.into_iter().zip([CUSTOM_YURA, 1, 1, 0]) {
+            assert_eq!(dressed(&app, hair).custom, mode);
+            assert_eq!(dressed(&app, hair).kind, HAIR);
+            for entity in [face, iris] {
+                assert_eq!(dressed(&app, entity).sweep.is_some(), mode == CUSTOM_YURA);
+            }
+            assert_eq!(
+                app.world().get::<Portrait>(iris).unwrap().side,
+                Some(EyeSide::Right)
+            );
+        }
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains(&format!("const CUSTOM_YURA: u32 = {CUSTOM_YURA}u;")));
+        let tint = "vec3<f32>(1.9, 1.14, 1.65)";
+        assert_eq!(shader.matches(tint).count(), 1);
+        let (_, gated) = shader
+            .split_once("if silk.custom == CUSTOM_YURA {")
+            .unwrap();
+        assert!(gated.split_once('}').unwrap().0.contains(tint));
+    }
+
+    #[test]
+    fn traveler_materials_keep_original_surface_outline_and_fabric() {
+        use bevy::gltf::gltf::Gltf;
+        for (file, count) in [("traveler-layered.vrm", 26), ("traveler.vrm", 15)] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/avatars")
+                .join(file);
+            let vrm = Gltf::open(path).unwrap();
+            assert_eq!(vrm.materials().count(), count);
+            for material in vrm.materials() {
+                let name = material.name().unwrap();
+                let paint = name.rsplit('.').next().unwrap();
+                let expected = match paint {
+                    "skin" => (SKIN, true),
+                    "face" => (FACE, true),
+                    "hair" | "lilac" => (HAIR, true),
+                    "iris" => (IRIS, false),
+                    "ivory" => (SCLERA, false),
+                    "lash" => (LASH, false),
+                    "boot" => (LEATHER, true),
+                    "ink" => (LEATHER, false),
+                    "gold" | "jade" => (JEWEL, false),
+                    "sole" => (JEWEL, true),
+                    "cream" | "teal" | "rose" => (0, true),
+                    _ => panic!("unaccounted traveler paint {name}"),
+                };
+                assert_eq!(surface(name), expected, "{name}");
+                assert_eq!(paint_name(name), paint, "{name}");
+                let weave = if expected.0 == LEATHER {
+                    Vec4::new(0., 0.38, 0., 90.)
+                } else {
+                    Vec4::ZERO
+                };
+                assert_eq!(fabric(name, expected.0), weave, "{name}");
+                // The plain traveler also loads through the local VRM path.
+                let local = if paint == "rose" {
+                    (0, false)
+                } else {
+                    expected
+                };
+                assert_eq!(custom_surface(name), local, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn custom_materials_match_aliases_and_blender_suffixes() {
         for (names, kind, outline) in [
             ("Face PORCELAIN", FACE, true),
@@ -2053,11 +2286,34 @@ mod tests {
 
     #[test]
     fn every_yura_material_has_its_own_named_surface() {
-        let names: std::collections::HashSet<_> = YURA.iter().map(|(name, _)| name).collect();
+        let names: std::collections::HashSet<_> = YURA.iter().map(|&(name, _)| name).collect();
         assert_eq!(names.len(), 41);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/avatars/yura.vrm");
+        let vrm = bevy::gltf::gltf::Gltf::open(path).unwrap();
+        assert_eq!(vrm.materials().count(), names.len());
+        assert_eq!(
+            vrm.materials()
+                .map(|m| m.name().unwrap())
+                .collect::<std::collections::HashSet<_>>(),
+            names
+        );
         for (name, kind) in YURA {
             assert_ne!(kind, 0, "{name}");
-            assert_eq!(custom_surface(name).0, kind, "{name}");
+            let outline = !matches!(kind, IRIS | SCLERA | LASH | DETAIL | JEWEL);
+            assert_eq!(custom_surface(name), (kind, outline), "{name}");
+            let expected = match kind {
+                TIGHTS => Vec4::new(30., 0.35, 0.6, 220.),
+                SATIN => Vec4::new(0., 0.25, 0.9, 180.),
+                LACE => Vec4::new(0., 0.8, 0.35, 28.),
+                METAL => Vec4::new(0., 0.3, 0.7, 140.),
+                LEATHER if name == "VH.Sole.leather" => Vec4::new(0., 0.62, 0., 90.),
+                LEATHER => Vec4::new(0., 0.38, 0., 90.),
+                CLOTH if name.ends_with(".wool") => Vec4::new(0., 0.9, 0.85, 0.),
+                CLOTH => Vec4::new(0., 0.75, 0.35, 160.),
+                _ => Vec4::ZERO,
+            };
+            assert_eq!(fabric(name, kind), expected, "{name}");
             // Blender numbers a duplicated material.
             assert_eq!(custom_surface(&format!("{name}.001")).0, kind, "{name}");
             let fabric = fabric(name, kind);
@@ -2240,6 +2496,174 @@ mod tests {
         assert!(peak(0.75 * dry[0]) > peak(dry[0]));
     }
 
+    /// CPU mirror of the signed box integral in `ring_coverage`.
+    fn ring_coverage(a: f32, b: f32, offset: f32, footprint: f32) -> f32 {
+        fn integral(t: f32) -> f32 {
+            let u = t.clamp(0., 1.);
+            u * u * u * (1. - 0.5 * u) + (t - 1.).max(0.)
+        }
+        if ![a, b, offset, footprint].into_iter().all(f32::is_finite) {
+            return 0.;
+        }
+        let x = offset.abs();
+        let span = b - a;
+        let radius = 0.5 * footprint;
+        if span <= 0. {
+            if radius <= 0. {
+                return f32::from(x < a);
+            }
+            return ((2. * a).min((a - x) + radius) / footprint).clamp(0., 1.);
+        }
+        if footprint <= 0.005 * span {
+            let t = ((x - a) / span).clamp(0., 1.);
+            return 1. - t * t * (3. - 2. * t);
+        }
+        if x + radius <= a {
+            return 1.;
+        }
+        if radius >= x + b {
+            return ((a + b) / footprint).clamp(0., 1.);
+        }
+        let d = b - x;
+        let area = integral((d + radius) / span)
+            - integral((d - radius) / span)
+            - integral((radius - x - a) / span);
+        (area * (span / footprint)).clamp(0., 1.)
+    }
+
+    fn ring_edges() -> impl Iterator<Item = (f32, f32)> {
+        let widths = shader_vec3("RING_WIDTH");
+        let blurs = shader_vec3("RING_BLUR");
+        (0..3).flat_map(move |style| {
+            [0., 1.].map(move |wet| {
+                let blur = blurs[style] * (1. - 0.3 * wet);
+                (widths[style] - blur, widths[style] + blur)
+            })
+        })
+    }
+
+    #[test]
+    fn angel_ring_matches_512_midpoint_samples() {
+        fn numerical(a: f64, b: f64, x: f64, width: f64) -> f64 {
+            let point = |s: f64| {
+                let t = ((s.abs() - a) / (b - a)).clamp(0., 1.);
+                1. - t * t * (3. - 2. * t)
+            };
+            if width == 0. {
+                return point(x);
+            }
+            // Skip known zero tails so even a huge pixel resolves the band.
+            // Normalize by the full pixel, including both empty tails.
+            let lo = (x - width / 2.).max(-b);
+            let hi = (x + width / 2.).min(b);
+            if hi <= lo {
+                return 0.;
+            }
+            let step = (hi - lo) / 512.;
+            (0..512)
+                .map(|i| point(lo + (i as f64 + 0.5) * step))
+                .sum::<f64>()
+                * step
+                / width
+        }
+
+        let mut cases = 0;
+        let mut max_error = 0_f64;
+        for (a, b) in ring_edges() {
+            let span = b - a;
+            for width in [
+                0.,
+                1e-8,
+                0.005 * span,
+                0.006 * span,
+                0.1 * span,
+                span,
+                b,
+                2. * b,
+                4. * b,
+                1.,
+                1e6,
+            ] {
+                for i in -64..=64 {
+                    let x = b * i as f32 / 32.;
+                    let actual = ring_coverage(a, b, x, width);
+                    let expected = numerical(a.into(), b.into(), x.into(), width.into());
+                    let error = (actual as f64 - expected).abs();
+                    assert!(error <= 1e-4, "{a} {b} {x} {width}: {actual} vs {expected}");
+                    max_error = max_error.max(error);
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases >= 2_000);
+        println!("{cases} ring boxes, max absolute error {max_error:.9}");
+    }
+
+    #[test]
+    fn angel_ring_preserves_energy_and_converges_to_the_authored_crest() {
+        for (a, b) in ring_edges() {
+            let mut peak = 1.;
+            for width in [0., 1e-8, b - a, b, 2. * b, 4. * b, 1.] {
+                let at = |x| ring_coverage(a, b, x, width);
+                assert!(at(0.) <= peak);
+                peak = at(0.);
+                let step = (b + 0.5 * width) / 1024.;
+                let mut previous = peak;
+                let mut energy = 0.;
+                for i in 0..1024 {
+                    let x = (i as f32 + 0.5) * step;
+                    let value = at(x);
+                    assert!((0. ..=1.).contains(&value) && value <= previous + 1e-6);
+                    assert_eq!(value, at(-x));
+                    previous = value;
+                    energy += 2. * step * value;
+                }
+                assert!((energy - (a + b)).abs() < 1e-5, "{a} {b} {width} {energy}");
+            }
+            for i in 0..=128 {
+                let x = a + (b - a) * i as f32 / 128.;
+                let t = ((x - a) / (b - a)).clamp(0., 1.);
+                let point = 1. - t * t * (3. - 2. * t);
+                for width in [0., f32::MIN_POSITIVE, 1e-10, 1e-7] {
+                    assert_eq!(ring_coverage(a, b, x, width), point);
+                }
+            }
+            assert_eq!(ring_coverage(a, b, 0., f32::MAX), (a + b) / f32::MAX);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(ring_coverage(a, b, 0., bad), 0.);
+                assert_eq!(ring_coverage(a, b, bad, b), 0.);
+            }
+        }
+        assert_eq!(ring_coverage(0.1, 0.1, 0., 0.), 1.);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 0.), 0.);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 0.1), 0.5);
+        assert_eq!(ring_coverage(0.1, 0.1, 0.1, 1e-10), 0.5);
+        assert_eq!(ring_coverage(0.1, 0.1, 0., 0.4), 0.5);
+    }
+
+    #[test]
+    fn angel_ring_reduces_variance_during_subpixel_motion() {
+        for (a, b) in ring_edges() {
+            let pixel = 3. * b;
+            let variance = |width| {
+                // Move the crest across one distant pixel in 256 equal steps.
+                let samples = std::array::from_fn::<_, 256, _>(|i| {
+                    let x = ((i as f32 + 0.5) / 256. - 0.5) * pixel;
+                    ring_coverage(a, b, x, width)
+                });
+                let mean = samples.iter().sum::<f32>() / 256.;
+                samples.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 256.
+            };
+            let point = variance(0.);
+            let filtered = variance(pixel);
+            assert!(point > 0. && filtered <= 0.7 * point, "{point} {filtered}");
+            println!(
+                "ring {a}..{b}: variance reduction {:.3}%",
+                100. * (1. - filtered / point)
+            );
+        }
+    }
+
     #[test]
     fn specular_widening_is_finite_and_only_softens() {
         let shader = include_str!("silk.wesl");
@@ -2247,7 +2671,12 @@ mod tests {
         assert!(shader.contains("return sqrt(saturate(alpha * alpha + spread));"));
         assert!(shader.contains("let widen = 1.0 / max(1.0 + safe_exp * max(spread, 0.0), 1e-5);"));
         assert!(shader.contains("return vec2<f32>(safe_exp * widen, sqrt(max(widen, 0.0)));"));
-        assert!(shader.contains("clamp(0.55 * fwidth(t), 0.004, 0.16)"));
+        assert!(shader.contains("let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet);"));
+        assert!(
+            shader.contains("let core = ring_coverage(width - blur, width + blur, t, fwidth(t));")
+        );
+        assert!(shader.contains("u * u * u * (1.0 - 0.5 * u) + max(t - 1.0, 0.0)"));
+        assert!(shader.contains("- ring_integral((radius - x - edge0) / span);"));
         // Hair, leather, metal and lace all take it.
         for user in [
             "strand_specular(n, in.up, halfway, uv, base, spread, hair_sweep)",
@@ -2516,7 +2945,7 @@ mod tests {
                     SkinnedMesh::default(),
                     MeshMaterial3d(handle),
                 ));
-                if hosiery(name) {
+                if custom_surface(name).0 == TIGHTS {
                     tights = Some(part.id());
                 }
             }
@@ -3503,7 +3932,7 @@ mod tests {
             let rgba_handle = world.resource_mut::<Assets<Image>>().add(authored_rgba);
 
             let ext_root = world.spawn(CustomAvatar).id();
-            let yura_root = world.spawn((CustomAvatar, crate::avatar::Shipped)).id();
+            let yura_root = world.spawn((CustomAvatar, crate::avatar::YURA.id)).id();
             let spawn_face = |world: &mut World, root: Entity, tex: Option<Handle<Image>>| {
                 let handle = world
                     .resource_mut::<Assets<MToonMaterial>>()
@@ -3521,6 +3950,8 @@ mod tests {
                     ))
                     .id()
             };
+            let other_root = world.spawn((CustomAvatar, ShippedId("future"))).id();
+            let other_rgba = spawn_face(world, other_root, Some(rgba_handle.clone()));
             let ext_rgb = spawn_face(world, ext_root, Some(rgb_handle.clone()));
             let ext_rgba = spawn_face(world, ext_root, Some(rgba_handle.clone()));
             let yura_rgb = spawn_face(world, yura_root, Some(rgb_handle));
@@ -3540,6 +3971,7 @@ mod tests {
                     .unwrap()
                     .has_sweep
             };
+            assert_eq!(sweep_flag_of(other_rgba), SWEEP_PRESENT);
             assert_eq!(sweep_flag_of(ext_rgb), SWEEP_PRESENT);
             assert_eq!(sweep_flag_of(ext_rgba), SWEEP_PRESENT);
             assert_eq!(sweep_flag_of(yura_rgb), SWEEP_PRESENT);

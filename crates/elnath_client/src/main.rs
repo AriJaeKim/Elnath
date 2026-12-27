@@ -831,6 +831,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn avatar_paths_stay_literal_for_registry_and_local_files() {
+        for path in avatar::SHIPPED_AVATARS
+            .iter()
+            .map(|entry| format!("assets/avatars/{}", entry.file))
+            .chain(["local rigs/Seraphina.VRM".to_owned()])
+        {
+            let options = Options::parse(
+                ["--avatar", &path]
+                    .into_iter()
+                    .map(std::ffi::OsString::from),
+            )
+            .unwrap();
+            assert_eq!(options.avatar, Some(std::path::PathBuf::from(path)));
+        }
+        assert!(help::cli_help().contains(avatar::YURA.file));
+    }
+
+    #[test]
     fn connect_token_cli_accepts_only_a_standalone_loopback_token_file() {
         let file = std::env::temp_dir().join(format!("elnath-connect-{}.hex", std::process::id()));
         let path = file.to_str().unwrap();
