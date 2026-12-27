@@ -70,6 +70,7 @@ fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
     app.cleanup();
     app.update();
     let initial = fs::read(&path).unwrap();
+    let initial_seats = fs::read(common::seat_file(&path)).unwrap();
     for _ in 0..299 {
         app.update();
     }
@@ -100,6 +101,33 @@ fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
     assert!(atlas.tick() > resumed.tick());
     assert_ne!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read(&path).unwrap(), atlas.save().unwrap());
+
+    drop(app);
+
+    // The library alone must not enable persistence for a rolled-back pair,
+    // even when the operator also lost the local mark.
+    fs::write(&path, &initial).unwrap();
+    fs::write(common::seat_file(&path), initial_seats).unwrap();
+    let start = || {
+        let (atlas, save) = load_zone(&path, 8, 1)?;
+        let mut app = server(atlas, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, None);
+        enable_zone_saves(&mut app, save);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    assert!(
+        start()
+            .unwrap_err()
+            .to_string()
+            .contains("--restore-backup")
+    );
+    fs::remove_file(common::mark_file(&path)).unwrap();
+    assert!(
+        start()
+            .unwrap_err()
+            .to_string()
+            .contains("--min-generation")
+    );
+    assert!(!common::mark_file(&path).exists());
 
     fs::write(&path, b"damaged").unwrap();
     assert!(load_atlas(Some(&path), 42, 1).is_err());

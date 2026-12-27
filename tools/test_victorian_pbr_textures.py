@@ -243,8 +243,14 @@ class Generator(unittest.TestCase):
             self.assertEqual(zlib.decompress(packed, -15), data)
 
     def test_no_pillow_dependency_is_loaded(self):
-        self.assertNotIn("PIL", sys.modules)
-        self.assertNotIn("PIL.Image", sys.modules)
+        # Other texture tests import Pillow during discovery. Exercise this
+        # generator from a fresh import with Pillow unavailable throughout.
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            generator = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(generator)
+            pixels = generator.render("brick")["albedo"]
+            _, decoded = decode(generator.png(pixels, srgb=True))
+            self.assertEqual(decoded, pixels)
 
 
 def _assert_normals_unit_and_outward(case, pixels):

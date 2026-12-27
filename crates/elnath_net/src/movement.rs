@@ -14,9 +14,14 @@ const HISTORY: usize = 120;
 const REMOTE_SAMPLES: usize = 16;
 const MAX_FRAME_TICKS: f64 = 15.;
 
+fn saturate(mm: i64) -> i32 {
+    mm.clamp(i32::MIN.into(), i32::MAX.into()) as i32
+}
+
 fn lerp(a: PositionMm, b: PositionMm, fraction: f32) -> PositionMm {
     PositionMm(std::array::from_fn(|i| {
-        a.0[i] + ((b.0[i] - a.0[i]) as f32 * fraction).round() as i32
+        let (from, to) = (i64::from(a.0[i]), i64::from(b.0[i]));
+        saturate(from + ((to - from) as f32 * fraction).round() as i64)
     }))
 }
 
@@ -106,7 +111,7 @@ impl Prediction {
     fn preserve_position(&mut self, previous: PositionMm) {
         let corrected = self.sample();
         for (i, error) in self.error_mm.iter_mut().enumerate() {
-            *error += (previous.0[i] - corrected.0[i]) as f32;
+            *error += (i64::from(previous.0[i]) - i64::from(corrected.0[i])) as f32;
         }
         if self.error_mm.iter().map(|x| x * x).sum::<f32>() > SNAP_MM * SNAP_MM {
             self.error_mm = [0.; 3];
@@ -134,7 +139,7 @@ impl Prediction {
         let decay = (-elapsed.as_secs_f32() / CORRECTION_SECONDS).exp();
         for (axis, error) in at.0.iter_mut().zip(&mut self.error_mm) {
             *error *= decay;
-            *axis += error.round() as i32;
+            *axis = saturate(i64::from(*axis) + error.round() as i64);
         }
         at
     }
@@ -245,14 +250,43 @@ mod tests {
             rejected: None,
             mastery: Default::default(),
             board: Default::default(),
+            world_id: Default::default(),
+            world_generation: 0,
             help: None,
         };
         (bundle, owner)
     }
 
     #[test]
+    fn the_widest_positions_neither_overflow_nor_leave_the_i32_range() {
+        let low = PositionMm([i32::MIN, 0, i32::MIN]);
+        let high = PositionMm([i32::MAX, 0, i32::MAX]);
+        for (from, to) in [(low, high), (high, low)] {
+            assert_eq!(lerp(from, to, 0.), from);
+            assert_eq!(lerp(from, to, 1.), to);
+            let middle = lerp(from, to, 0.5);
+            assert!(middle.0[0].abs() <= 1, "{middle:?}");
+        }
+        let (bundle, mut owner) = fixture();
+        let mut prediction = Prediction::new(&bundle.region, &owner).unwrap();
+        for (seq, position) in [(1, low), (2, high), (3, low)] {
+            // The body the server would send, with only its position replaced.
+            let mut body = serde_json::to_value(owner.body).unwrap();
+            body["position"] = serde_json::to_value(position).unwrap();
+            owner.body = serde_json::from_value(body).unwrap();
+            owner.seq = seq;
+            prediction.frame(Duration::ZERO, &owner);
+            assert_eq!(prediction.error_mm, [0.; 3]);
+        }
+        // A correction at the edge of the range saturates instead of wrapping.
+        prediction.error_mm = [-400., 0., -400.];
+        let at = prediction.frame(Duration::ZERO, &owner);
+        assert_eq!([at.0[0], at.0[2]], [i32::MIN; 2]);
+    }
+
+    #[test]
     fn owner_prefix_without_the_help_trailer_works_in_both_directions() {
-        use crate::{HelpLine, HelpReply, Rejection};
+        use crate::{HelpLine, HelpReply, Rejection, WorldInstanceId};
         use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
         use elnath_core::{Disciplines, Inventory, Skills};
         use elnath_sim::{Body, Boosts, Commission, OwnerMastery, RegionBoard, Task};
@@ -274,7 +308,13 @@ mod tests {
             [u16; 2],
             Vec<u16>,
             Option<(Task, u16)>,
-            (Option<Rejection>, OwnerMastery, RegionBoard),
+            (
+                Option<Rejection>,
+                OwnerMastery,
+                RegionBoard,
+                WorldInstanceId,
+                u64,
+            ),
         );
         let (_, mut owner) = fixture();
         let mut bytes = [0; 1024];

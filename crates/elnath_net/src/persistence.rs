@@ -1,17 +1,19 @@
 //! Shared file boundary for the solo journal and the authoritative server.
 pub mod commit_worker;
+mod generation_mark;
 mod migrate;
 pub mod pg_store;
 pub(crate) mod repair_commits;
 pub(crate) mod seat_numbers;
 pub mod tx_store;
 
-use crate::ZoneServer;
+use crate::{WorldFence, ZoneServer};
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
 use elnath_sim::Atlas;
 use elnath_worldgen::generate;
+use generation_mark::GenerationMark;
 use seat_numbers::{SeatFile, SeatNumbers};
 use std::{
     ffi::{OsStr, OsString},
@@ -68,6 +70,7 @@ pub struct ZoneSave {
 
 /// `load_atlas` for a server. Only a new world starts at zero without
 /// `<path>.seats`. An existing atlas requires a matching seat checkpoint.
+/// A pair older than the commits counted in `<path>.mark` is refused.
 /// Restore the pair together, or prepare a solo save offline with
 /// `elnath_server --import-solo --save <path>` ([`ZoneSave::import_solo`]).
 pub fn load_zone(
@@ -75,19 +78,32 @@ pub fn load_zone(
     seed: u64,
     actors: usize,
 ) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
+    load_zone_with_fence(path, seed, actors, WorldFence::default())
+}
+
+/// Apply an explicit operator fence before the save can be enabled. Only a
+/// confirmed minimum permits opening a schema 2 pair whose mark is missing.
+pub fn load_zone_with_fence(
+    path: &Path,
+    seed: u64,
+    actors: usize,
+    fence: WorldFence,
+) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
+    let mark = GenerationMark::read(path).map_err(|error| error.to_string())?;
     let bytes = read_save(path)?;
     let atlas = open_atlas(bytes.as_deref(), seed, actors)?;
-    let (file, numbers) = SeatFile::open(path, bytes.as_deref(), atlas.seed(), atlas.actors())
+    let (seed, seats) = (atlas.seed(), atlas.actors());
+    let (file, numbers) = SeatFile::open(path, mark, bytes.as_deref(), seed, seats)
         .map_err(|error| error.to_string())?;
     let path = path.to_owned();
-    Ok((
-        atlas,
-        ZoneSave {
-            path,
-            file,
-            numbers,
-        },
-    ))
+    let mut save = ZoneSave {
+        path,
+        file,
+        numbers,
+    };
+    save.check_fence(fence)?;
+    save.finish_pending()?;
+    Ok((atlas, save))
 }
 
 /// Open the PostgreSQL world at `ELNATH_DATABASE_URL`, apply outstanding
@@ -236,9 +252,9 @@ pub fn enable_saves<T: Resource + AsRef<Atlas>>(app: &mut App, path: PathBuf) {
 /// Give the seats their numbers back, then checkpoint a server like a solo
 /// journal, including on Ctrl+C. `app` must serve the atlas loaded with `save`.
 pub fn enable_zone_saves(app: &mut App, save: ZoneSave) {
-    app.world_mut()
-        .resource_mut::<ZoneServer>()
-        .restore_seat_numbers(&save.numbers);
+    let mut zone = app.world_mut().resource_mut::<ZoneServer>();
+    zone.restore_seat_numbers(&save.numbers);
+    zone.restore_revision(save.revision());
     schedule(
         app,
         save.path,
@@ -282,7 +298,7 @@ fn schedule<T: Resource>(
                     }
                     ReplaceError::CommittedButNotSynced(e) => {
                         eprintln!(
-                            "Replaced {} but directory sync failed: {e}",
+                            "Replaced {}, but the commit did not finish: {e}",
                             saves.path.display()
                         )
                     }

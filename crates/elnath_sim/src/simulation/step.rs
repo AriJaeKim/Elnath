@@ -653,7 +653,7 @@ impl Simulation {
                     [0; 3]
                 }
                 Some(TendPlot { plot, action }) => {
-                    if plots::apply(&mut living.plots, i, plot, action, clock.day) {
+                    if plots::apply(&mut living.plots, crafter, i, plot, action, clock.day) {
                         self.encoded.living.clear();
                     }
                     [0; 3]

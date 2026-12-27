@@ -1,13 +1,15 @@
 //! The authority. Nothing outside this module steps the zone's `Atlas`.
 use crate::persistence::{
-    Checkpoint, checkpoint_turn, commit_worker::CommitWorker, repair_commits::RepairCommits,
-    seat_numbers::SeatNumbers,
+    Checkpoint, checkpoint_turn,
+    commit_worker::CommitWorker,
+    repair_commits::RepairCommits,
+    seat_numbers::{SeatNumbers, saved_revision},
 };
 use crate::{
     CommitStats, DrainConfig, DrainController, DrainOutcome, DrainPhase, DrainStatus, Key, Ordered,
     OwnerLedgerDelta, OwnerState, OwnerTickAck, PROTOCOL_ID, Pose, Refusal, Rejection,
-    RevocationList, SeatKey, SeatKeyRing, SeatToken, Submit, TICK, UnreliableTick, Who, ZoneStamp,
-    cell, in_interest, ledger_dirty, protocol,
+    RevocationList, SeatKey, SeatKeyRing, SeatToken, Submit, TICK, UnreliableTick, Who,
+    WorldInstanceId, WorldRevision, ZoneStamp, cell, in_interest, ledger_dirty, protocol,
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, PostUpdate, Update};
 use bevy_ecs::prelude::*;
@@ -30,6 +32,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
+
+/// The world every owner state in the tests below belongs to.
+#[cfg(test)]
+const REVISION: WorldRevision = WorldRevision {
+    world_id: WorldInstanceId::from_bytes([9; 16]),
+    generation: 4,
+};
 
 /// How long an exiting server waits for the store. Covers one connection
 /// attempt and one statement of `PgStore`, 5 s each.
@@ -347,8 +356,8 @@ impl Seat {
         sim: &Simulation,
         slot: usize,
         (at_region, at): (RegionCoord, PositionMm),
-        orders: &[Option<Commission>],
-        now_board: &RegionBoard,
+        (orders, now_board): (&[Option<Commission>], &RegionBoard),
+        revision: WorldRevision,
     ) -> Option<OwnerUpdate<'_>> {
         /// Assign `now` and report whether that changed anything.
         fn set<T: PartialEq>(field: &mut T, now: T) -> bool {
@@ -418,6 +427,8 @@ impl Seat {
             rejected: None,
             mastery: OwnerMastery::default(),
             board: RegionBoard::default(),
+            world_id: revision.world_id,
+            world_generation: revision.generation,
             help: None,
         });
         // No `..`, so a new field does not compile until it is kept fresh here.
@@ -440,6 +451,9 @@ impl Seat {
             rejected,
             mastery,
             board,
+            // As of the initial sync. `ZoneStamp` carries every later commit.
+            world_id: _,
+            world_generation: _,
             help,
         } = &mut *state;
 
@@ -628,7 +642,7 @@ impl Seat {
         None
     }
 
-    /// `update_owner` with the board read from `sim`.
+    /// `update_owner` with the board read from `sim`, in the world `REVISION`.
     #[cfg(test)]
     fn refresh_update(
         &mut self,
@@ -638,7 +652,8 @@ impl Seat {
         whereabouts: (RegionCoord, PositionMm),
         orders: &[Option<Commission>],
     ) -> Option<OwnerUpdate<'_>> {
-        self.update_owner(atlas, sim, slot, whereabouts, orders, &sim.region_board())
+        let public = (orders, &sim.region_board());
+        self.update_owner(atlas, sim, slot, whereabouts, public, REVISION)
     }
 
     /// Bring `sent` up to date in place. Returns it if the client needs an
@@ -817,7 +832,11 @@ pub struct ZoneServer {
     seats: Vec<Seat>,
     residents: BTreeMap<RegionCoord, Vec<Body>>,
     stamp: Entity,
-    stamped: Option<u64>,
+    /// The tick and revision the stamp shows. A checkpoint moves only the latter.
+    stamped: Option<(u64, WorldRevision)>,
+    /// The save's world and last durable generation. Without a save, an ID for
+    /// this process and generation 0.
+    revision: WorldRevision,
     cached_digest: Option<String>,
     cached_digest_tick: Option<u64>,
     digest_interval: u64,
@@ -865,6 +884,21 @@ impl ZoneServer {
         for (seat, saved) in self.seats.iter_mut().zip(numbers) {
             (seat.seq, seat.started) = (saved.seq, saved.started);
         }
+    }
+
+    /// Serve the world of a loaded save. Call before any link is seated.
+    pub(crate) fn restore_revision(&mut self, revision: WorldRevision) {
+        self.revision = revision;
+    }
+
+    /// The persistent world this zone serves.
+    pub fn world_id(&self) -> WorldInstanceId {
+        self.revision.world_id
+    }
+
+    /// The last durable checkpoint that clients were told of.
+    pub fn world_generation(&self) -> u64 {
+        self.revision.generation
     }
 
     pub fn metrics(&self) -> crate::ServerMetrics {
@@ -1212,13 +1246,14 @@ impl ZoneServer {
         let PeerId::Netcode(client_id) = peer else {
             return Err(Refusal::WrongClient);
         };
-        let (token, client_rules_digest) =
-            SeatToken::from_user_data_with_rules(user_data.ok_or(Refusal::Missing)?)?;
+        let (token, client_rules_digest, fence) =
+            SeatToken::from_user_data_with_fence(user_data.ok_or(Refusal::Missing)?)?;
         SeatKeyRing::verify(&self.seat_keys, &token, client_id, crate::unix_now())?;
         self.revocations.check_token(&token)?;
         if client_rules_digest != self.atlas.rules_digest() {
             return Err(Refusal::RulesDigestMismatch);
         }
+        fence.check(self.revision)?;
         let slot = match token.seat {
             Some(seat) => usize::from(seat),
             None => self
@@ -1395,12 +1430,16 @@ impl ZoneServer {
     /// Copy the simulation into the replicated world and the owner channel.
     fn publish(&mut self, world: &mut World) {
         let tick = self.atlas.tick();
+        if let Some(saved) = saved_revision(world) {
+            self.revision = saved;
+        }
+        let shown = Some((tick, self.revision));
         let needs_recompute = self.cached_digest.is_none()
             || self.digest_dirty
             || tick == 0
             || tick.is_multiple_of(self.digest_interval);
         let refresh_digest = needs_recompute && self.cached_digest_tick != Some(tick);
-        if self.stamped != Some(tick) || refresh_digest {
+        if self.stamped != shown || refresh_digest {
             let digest = if refresh_digest {
                 match self.atlas.digest() {
                     Ok(digest) => {
@@ -1425,8 +1464,10 @@ impl ZoneServer {
                     digest,
                     bridge: self.atlas.bridge(),
                     rules_digest: self.atlas.rules_digest(),
+                    world_id: self.revision.world_id,
+                    world_generation: self.revision.generation,
                 });
-                self.stamped = Some(tick);
+                self.stamped = shown;
             }
         }
         let Self {
@@ -1435,8 +1476,10 @@ impl ZoneServer {
             residents,
             cells,
             scratch,
+            revision,
             ..
         } = self;
+        let world_revision = *revision;
         cells.recycle(world);
         // Resident indices are local. Retire bodies when the last actor leaves.
         residents.retain(|region, bodies| {
@@ -1503,8 +1546,8 @@ impl ZoneServer {
                     .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
                 scratch.board = sim.region_board();
             }
-            let (orders, board) = (&scratch.commissions, &scratch.board);
-            match seat.update_owner(atlas, sim, slot, (region, at), orders, board) {
+            let public = (scratch.commissions.as_slice(), &scratch.board);
+            match seat.update_owner(atlas, sim, slot, (region, at), public, world_revision) {
                 Some(OwnerUpdate::Full(state)) => {
                     let cloned = state.clone();
                     if let Some(mut sender) = world.get_mut::<MessageSender<OwnerState>>(link) {
@@ -1827,6 +1870,10 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         residents: BTreeMap::new(),
         stamp,
         stamped: None,
+        revision: WorldRevision {
+            world_id: WorldInstanceId::fresh().expect("the system has a random source"),
+            generation: 0,
+        },
         cached_digest: None,
         cached_digest_tick: None,
         digest_interval: 1,
@@ -1868,6 +1915,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WorldFence;
 
     #[test]
     fn duplicate_and_stale_submissions_cannot_change_a_hold_or_undo_release() {
@@ -2119,6 +2167,8 @@ mod tests {
             rejected: seat.rejected.clone(),
             mastery: sim.owner_mastery(slot).unwrap(),
             board: sim.region_board(),
+            world_id: REVISION.world_id,
+            world_generation: REVISION.generation,
             help: seat.help,
         }
     }
@@ -2358,6 +2408,9 @@ mod tests {
             rejected: _,
             mastery: _,
             board: _,
+            // Fixed for the link, as `update_owner` says.
+            world_id: _,
+            world_generation: _,
             help: _,
         } = &now;
         // The dirty mask each stale field must produce. 0 is a tick ack.
@@ -3178,6 +3231,8 @@ mod tests {
         let live_atlas = Atlas::new(42, 2, elnath_worldgen::generate).unwrap();
         let rules = live_atlas.rules_digest();
         let mut srv = server(live_atlas, TEST_KEYS.0, TEST_KEYS.1, None);
+        let mut live_zone = srv.world_mut().resource_mut::<ZoneServer>();
+        live_zone.restore_revision(REVISION);
         srv.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
         srv.finish();
         srv.cleanup();
@@ -3451,22 +3506,52 @@ mod tests {
     }
 
     #[test]
-    fn protocol_11_token_and_handshake_are_refused_by_protocol_12_server() {
-        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000C);
+    fn a_zone_refuses_links_fenced_to_another_world_or_a_later_generation() {
+        let (mut app, mut zone) = zone(2);
+        let world = app.world_mut();
+        assert!(!zone.world_id().is_unbound());
+        zone.restore_revision(REVISION);
+        let rules = zone.atlas().rules_digest();
+        let now = crate::unix_now();
+        let mut join = |client: u64, fence| {
+            let token = SeatToken::issue(&TEST_KEYS.1, None, client, now, 60).unwrap();
+            let link = world.spawn_empty().id();
+            let data = token.user_data_with_fence(rules, fence);
+            zone.seat(world, link, PeerId::Netcode(client), Some(&data))
+        };
+        let exact = WorldFence::at_least(REVISION);
+        let later = WorldFence {
+            min_generation: REVISION.generation + 1,
+            ..exact
+        };
+        let other = WorldFence {
+            world_id: WorldInstanceId::from_bytes([8; 16]),
+            min_generation: 0,
+        };
+        assert_eq!(join(1, later), Err(Refusal::StaleWorld));
+        assert_eq!(join(1, other), Err(Refusal::WrongWorld));
+        // Neither refusal took a seat from the two that fit.
+        assert_eq!(join(1, exact), Ok(0));
+        assert_eq!(join(2, WorldFence::default()), Ok(1));
+    }
+
+    #[test]
+    fn protocol_12_token_and_handshake_are_refused_by_protocol_13_server() {
+        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000D);
         let (mut app, mut zone) = zone(2);
         let world = app.world_mut();
         let now = crate::unix_now();
-        // A token that claims Protocol 11 fails the MAC, which covers the protocol.
-        let p11_bytes = {
+        // A token that claims Protocol 12 fails the MAC, which covers the protocol.
+        let p12_bytes = {
             let mut b = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600)
                 .unwrap()
                 .to_bytes();
-            b[..8].copy_from_slice(&0x454C_4E41_5448_000Bu64.to_le_bytes());
+            b[..8].copy_from_slice(&0x454C_4E41_5448_000Cu64.to_le_bytes());
             b
         };
-        let p11_tampered = SeatToken::from_bytes(&p11_bytes).unwrap();
+        let p12_tampered = SeatToken::from_bytes(&p12_bytes).unwrap();
         assert_eq!(
-            p11_tampered.verify(&TEST_KEYS.1, 91, now),
+            p12_tampered.verify(&TEST_KEYS.1, 91, now),
             Err(Refusal::Forged)
         );
         // The handshake refuses it too, before any seat is taken.
@@ -3477,20 +3562,20 @@ mod tests {
                 world,
                 refused,
                 PeerId::Netcode(91),
-                Some(&p11_tampered.user_data_with_rules(rules))
+                Some(&p12_tampered.user_data_with_rules(rules))
             ),
             Err(Refusal::Forged)
         );
         assert!(zone.seats.iter().all(|seat| seat.owner.is_none()));
-        // Validly signed Protocol 12 token admits cleanly.
-        let p12 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
+        // Validly signed Protocol 13 token admits cleanly.
+        let p13 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
         let link = world.spawn_empty().id();
         assert_eq!(
             zone.seat(
                 world,
                 link,
                 PeerId::Netcode(91),
-                Some(&p12.user_data_with_rules(rules))
+                Some(&p13.user_data_with_rules(rules))
             ),
             Ok(0)
         );

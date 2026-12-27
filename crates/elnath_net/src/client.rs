@@ -1,8 +1,8 @@
 //! A client holds no simulation. It submits intents and reads what the server
 //! replicates to it.
 use crate::{
-    Ordered, OwnerLedgerDelta, OwnerState, OwnerTickAck, Pose, Submit, TICK, Who, ZoneServer,
-    ZoneStamp, newer, newer_tick, protocol,
+    Ordered, OwnerLedgerDelta, OwnerState, OwnerTickAck, Pose, Submit, TICK, Who, WorldInstanceId,
+    ZoneServer, ZoneStamp, newer, newer_tick, protocol,
 };
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
@@ -27,9 +27,13 @@ enum Server {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RetryTarget {
     seed: Option<u64>,
+    world_id: WorldInstanceId,
     actor: PeerId,
     slot: u16,
 }
+
+/// The newest world generation a client knew when it sent a submission.
+type SentAt = u64;
 
 /// This client's connection and the latest owner-only state from the server.
 #[derive(Resource, Default)]
@@ -45,7 +49,9 @@ pub struct Owner {
     /// message sets both.
     seat: Option<(RetryTarget, u32)>,
     /// The latest submission outlives its link only on the same server.
-    last: Option<(RetryTarget, Submit)>,
+    last: Option<(RetryTarget, SentAt, Submit)>,
+    /// Newest generation of the world that this link has reported.
+    generation: u64,
     /// Movement can beat the ordered crossing. Never apply its coordinates
     /// until the ledger establishes the next region's frame.
     pending_ack: Option<OwnerTickAck>,
@@ -153,6 +159,7 @@ fn receive(
     mut owner: ResMut<Owner>,
     mut inboxes: Query<OwnerInboxes<'_>>,
     ended: Query<(), With<Disconnected>>,
+    stamps: Query<&ZoneStamp, With<Remote>>,
 ) {
     let Some(link) = owner.link else {
         return;
@@ -171,12 +178,14 @@ fn receive(
     {
         let target = RetryTarget {
             seed: state.region.map(|id| id.seed),
+            world_id: state.world_id,
             actor: netcode.id(),
             slot: state.slot,
         };
         if owner.seat.is_none_or(|(previous, _)| previous != target) {
             owner.seat = Some((target, state.seq));
         }
+        owner.generation = state.world_generation;
         owner.state = Some(state);
         owner.last_ack = None;
         owner.pending_ack = None;
@@ -190,6 +199,15 @@ fn receive(
     if let Some(mut ack_inbox) = ack_inbox {
         for ack in ack_inbox.receive() {
             owner.apply_tick_ack(ack);
+        }
+    }
+    // Checkpoints move the generation on after the first message.
+    if let Some((target, _)) = owner.seat {
+        let same = stamps.iter().filter(|s| s.world_id == target.world_id);
+        if let Some(newest) = same.map(|s| s.world_generation).max()
+            && newest > owner.generation
+        {
+            owner.generation = newest;
         }
     }
 }
@@ -282,16 +300,19 @@ pub fn submit(client: &mut App, intent: RegionIntent, ticks: u16) -> Option<u32>
 /// Repeat the latest submission under its old number after a reconnect whose
 /// reply was lost. The server ignores it if it already ran. Returns `None`
 /// before the server's first message, without a submission, or if the server,
-/// world seed, authenticated actor or seat differs. UDP has no persistent
-/// world ID beyond endpoint and seed. Use a fresh client if reusing both.
+/// persistent world, authenticated actor or seat differs. It also returns
+/// `None` if the world is older than when the submission was sent, because an
+/// undetected backup would run it a second time.
 ///
 /// This holds across a restart of a server that saves its zone. One that
 /// crashed goes back to its last checkpoint, and runs the submission again only
 /// if that checkpoint does not contain it.
 pub fn resend(client: &mut App) -> Option<u32> {
     let owner = client.world().resource::<Owner>();
-    let ((target, _), (sent_to, submit)) = (owner.seat?, owner.last?);
-    if target.seed.is_none() || target != sent_to {
+    let ((target, _), (sent_to, sent_at, submit)) = (owner.seat?, owner.last?);
+    // The first message of this link, not a stamp that an older one left behind.
+    let rejoined_at = owner.state.as_ref()?.world_generation;
+    if target.seed.is_none() || target != sent_to || rejoined_at < sent_at {
         return None;
     }
     send(client, submit)
@@ -312,7 +333,7 @@ fn send(client: &mut App, submit: Submit) -> Option<u32> {
     if newer(submit.seq, newest) {
         owner.seat = Some((target, submit.seq));
     }
-    owner.last = Some((target, submit));
+    owner.last = Some((target, owner.generation, submit));
     Some(submit.seq)
 }
 
@@ -370,6 +391,7 @@ mod tests {
 
     const TARGET: RetryTarget = RetryTarget {
         seed: Some(8),
+        world_id: WorldInstanceId::from_bytes([1; 16]),
         actor: PeerId::Netcode(1),
         slot: 0,
     };
@@ -402,21 +424,31 @@ mod tests {
         let ticks = 1;
         let last = Some((
             TARGET,
+            3,
             Submit {
                 seq: 5,
                 intent,
                 ticks,
             },
         ));
-        let mut rejoin = |seat| {
+        let state = paused_owner().state.unwrap();
+        let mut rejoin_at = |generation, seat: Option<(RetryTarget, u32)>| {
             app.insert_resource(Owner {
                 link: Some(link),
                 last,
                 seat,
+                state: seat.map(|_| OwnerState {
+                    world_generation: generation,
+                    ..state.clone()
+                }),
                 ..Default::default()
             });
             [resend(&mut app), submit(&mut app, intent, ticks)]
         };
+        // Checkpoints since the submission are expected. An older world is not.
+        assert_eq!(rejoin_at(9, Some((TARGET, 5))), [Some(5), Some(6)]);
+        assert_eq!(rejoin_at(2, Some((TARGET, 5))), [None, Some(6)]);
+        let mut rejoin = |seat| rejoin_at(3, seat);
         assert_eq!(rejoin(None), [None, None]);
         // The server had started it, or never saw it. Either way six is next.
         assert_eq!(rejoin(Some((TARGET, 5))), [Some(5), Some(6)]);
@@ -429,6 +461,10 @@ mod tests {
             },
             RetryTarget {
                 seed: Some(9),
+                ..TARGET
+            },
+            RetryTarget {
+                world_id: WorldInstanceId::from_bytes([2; 16]),
                 ..TARGET
             },
             RetryTarget {
@@ -465,6 +501,8 @@ mod tests {
             rejected: None,
             mastery: Default::default(),
             board: Default::default(),
+            world_id: Default::default(),
+            world_generation: 0,
             help: None,
         };
         Owner {

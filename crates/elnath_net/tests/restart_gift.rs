@@ -6,7 +6,7 @@ mod common;
 mod gift;
 
 use bevy_app::{App, AppExit};
-use common::{KEY, SEATS, manual, seat_file, token};
+use common::{KEY, SEATS, manual, mark_file, seat_file, token};
 use elnath_net::*;
 use elnath_sim::{NpcId, RegionIntent::Gift, TICKS_PER_SECOND};
 use gift::{beside_a_resident, gifts, items};
@@ -157,7 +157,9 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
     let first = net.give_unseen();
     // Re-importing a matching atlas must never reset its submission history.
     assert_eq!(
-        net.restart(|path| ZoneSave::import_solo(path).unwrap()),
+        net.restart(|path| {
+            ZoneSave::import_solo(path).unwrap();
+        }),
         first,
         "the seat remembers the gift"
     );
@@ -182,15 +184,18 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
     net.resend(third);
     assert_eq!(net.count(), (2, 3));
 
-    // A crash after the seat numbers were replaced and before the atlas was.
+    // A crash before the next checkpoint starts leaves all three old files.
     // The gift is lost with the newer atlas, so the resent one must run.
     assert_eq!(net.restart(|_| ()), third);
-    let older = fs::read(&path).unwrap();
+    let older = [path.clone(), seat_file(&path), mark_file(&path)]
+        .map(|file| (fs::read(&file).unwrap(), file));
     let fourth = net.give_unseen();
     assert_eq!(net.count(), (1, 4));
     let seq = net.restart(|path| {
-        assert_ne!(fs::read(path).unwrap(), older);
-        fs::write(path, &older).unwrap();
+        assert_ne!(fs::read(path).unwrap(), older[0].0);
+        for (bytes, file) in &older {
+            fs::write(file, bytes).unwrap();
+        }
     });
     assert_eq!((seq, net.count()), (third, (2, 3)));
     net.resend(fourth);

@@ -241,6 +241,7 @@ fn item_kind_tag(kind: ItemKind) -> u8 {
         ItemKind::Blade => 5,
         ItemKind::HerbalTonic => 6,
         ItemKind::WayfarerRation => 7,
+        ItemKind::TeaLeaf => 8,
     }
 }
 

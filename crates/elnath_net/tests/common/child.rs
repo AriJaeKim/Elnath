@@ -82,9 +82,13 @@ pub fn lines_within(
 pub fn lines_until(
     stream: impl Read + Send + 'static,
     limit: Duration,
-    mut last: impl FnMut(&str) -> bool,
+    last: impl FnMut(&str) -> bool,
 ) -> Vec<String> {
-    let deadline = Instant::now() + limit;
+    receive_until(&lines_of(stream), limit, last)
+}
+
+/// Every line of a child's output as it comes, read on another thread.
+pub fn lines_of(stream: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     let (sender, lines) = mpsc::channel();
     // Ends when the child's output does.
     thread::spawn(move || {
@@ -92,6 +96,17 @@ pub fn lines_until(
             let _ = sender.send(line);
         }
     });
+    lines
+}
+
+/// The next lines up to the first that is `last`, or fewer if the output closes
+/// or the limit passes first.
+pub fn receive_until(
+    lines: &mpsc::Receiver<String>,
+    limit: Duration,
+    mut last: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    let deadline = Instant::now() + limit;
     let mut seen = Vec::new();
     while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         let end = last(&line);

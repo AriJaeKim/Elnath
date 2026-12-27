@@ -11,6 +11,7 @@ mod persistence;
 mod revocations;
 mod server;
 mod token;
+mod world_id;
 pub use drain::{
     DRAIN_BUDGET_TICKS, DrainConfig, DrainController, DrainOutcome, DrainPhase, DrainStatus,
 };
@@ -27,8 +28,8 @@ pub use login_service::{
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{
-    ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone, open_pg_world,
-    pg_store, repair_commits::CommitStats, tx_store,
+    ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone,
+    load_zone_with_fence, open_pg_world, pg_store, repair_commits::CommitStats, tx_store,
 };
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
@@ -41,8 +42,9 @@ pub use token::{
     DEFAULT_TOKEN_TTL_SECS, HANDSHAKE_RULES_DIGEST_BYTES, ISSUE_SKEW_SECS, LOOPBACK_SEAT_KEY,
     MAX_ACCEPTED_SEAT_KEYS, MAX_REVOCATION_ENTRIES, NETCODE_TOKEN_EXPIRE_SECS, Refusal,
     RevocationList, SEAT_TOKEN_BYTES, SeatKey, SeatKeyRing, SeatToken, credentials,
-    credentials_with_rules, loopback_token, parse_seat_key, unix_now,
+    credentials_with_fence, credentials_with_rules, loopback_token, parse_seat_key, unix_now,
 };
+pub use world_id::{WORLD_ID_BYTES, WorldFence, WorldInstanceId, WorldRevision};
 
 use bevy_app::App;
 use bevy_ecs::component::Component;
@@ -59,7 +61,11 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
-/// Version 12 adds the living-world views `mastery` and `board` to `OwnerState`
+/// Version 13 names the persistent world. The handshake appends the expected
+/// `WorldInstanceId` and minimum generation to its user data, `ZoneStamp` and
+/// `OwnerState` carry the zone's own, and `ItemKind::TeaLeaf` joins the item
+/// encoding at discriminant 7.
+/// Version 12 added the living-world views `mastery` and `board` to `OwnerState`
 /// and `OwnerLedgerDelta` (dirty bits 14 and 15), and `Who::Wildlife`. The tick
 /// ack, the channels and the handshake layout are those of version 11.
 /// Version 11 split 60 Hz owner egress into the compact `<= 24 B`
@@ -75,7 +81,7 @@ pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND
 /// one tick per sequence.
 /// Version 9 paid for a market piece with three slots instead of one.
 /// Version 8 numbered submissions per seat instead of per link.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000C;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000D;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -136,6 +142,20 @@ pub struct ZoneStamp {
     pub digest: String,
     /// Canonical BLAKE3 digest of the zone's active rules registry.
     pub rules_digest: RulesDigest,
+    /// The persistent world this zone serves.
+    pub world_id: WorldInstanceId,
+    /// Its last committed checkpoint, or 0 before the first.
+    pub world_generation: u64,
+}
+
+impl ZoneStamp {
+    /// What a client gives [`WorldFence::at_least`] to refuse an older copy.
+    pub fn revision(&self) -> WorldRevision {
+        WorldRevision {
+            world_id: self.world_id,
+            generation: self.world_generation,
+        }
+    }
 }
 
 /// Apply `intent` on each of the next `ticks` server ticks. A later submission
@@ -192,6 +212,10 @@ pub struct OwnerState {
     pub mastery: OwnerMastery,
     /// Public living-world state of the owner's region.
     pub board: RegionBoard,
+    /// The persistent world and its committed generation when this snapshot was
+    /// built. `OwnerLedgerDelta` leaves both alone, and `ZoneStamp` stays current.
+    pub world_id: WorldInstanceId,
+    pub world_generation: u64,
     /// Only for a completed Help with this sequence. Lightyear
     /// messages are individually framed. A postcard reader without it consumes
     /// just the prefix, and a sender without it omits this trailer.
@@ -392,9 +416,10 @@ impl OwnerTickAck {
     pub fn apply(&self, state: &mut OwnerState) {
         let from = state.body.position;
         let to = self.body.position;
-        let dx = i64::from(to.0[0] - from.0[0]);
-        let dz = i64::from(to.0[2] - from.0[2]);
-        let covered = (dx * dx + dz * dz).isqrt() as u32;
+        // The largest i32 span squared twice overflows i64.
+        let dx = u128::from(to.0[0].abs_diff(from.0[0]));
+        let dz = u128::from(to.0[2].abs_diff(from.0[2]));
+        let covered = u32::try_from((dx * dx + dz * dz).isqrt()).unwrap_or(u32::MAX);
         if covered > 0 {
             let mut next_skills = state.skills;
             next_skills.travel(covered);
@@ -527,8 +552,8 @@ struct UnreliableTick;
 
 /// Registered identically on both sides. Lightyear's `ProtocolCheckPlugin`
 /// hashes the exact channel, component, and message sets on connect, so
-/// `PROTOCOL_ID` (Version 12) cleanly separates builds whose owner messages
-/// carry the living-world views from Protocol 11.
+/// `PROTOCOL_ID` (Version 13) cleanly separates builds whose stamp and owner
+/// messages name the persistent world from Protocol 12.
 fn protocol(app: &mut App) {
     app.component::<Who>().replicate();
     app.component::<Pose>().replicate();
@@ -571,6 +596,64 @@ mod tests {
         assert!(in_interest([1, 1], [2, 0]));
         assert!(!in_interest([1, 1], [3, 1]));
         assert!(!in_interest([1, 1], [1, -1]));
+    }
+
+    #[test]
+    fn owner_tick_ack_across_the_whole_i32_range_does_not_panic() {
+        let body = |x: i32, z: i32| -> elnath_sim::Body {
+            serde_json::from_value(serde_json::json!({
+                "position": [x, 0, z], "vertical_qmm": 0, "grounded": true,
+            }))
+            .unwrap()
+        };
+        let mut owner = owner_state(body(i32::MAX, i32::MAX));
+        for (x, z) in [
+            (i32::MIN, i32::MIN),
+            (i32::MAX, i32::MIN),
+            (0, 0),
+            (i32::MIN, i32::MIN),
+        ] {
+            let before = owner.skills;
+            let ack = OwnerTickAck::new(1, 1, 0, body(x, z), None, None, 0);
+            ack.apply(&mut owner);
+            assert_eq!(owner.body, ack.body);
+            // Such a jump would grant experience, which only the server may do.
+            assert_eq!(owner.skills, before);
+        }
+        // An ordinary step still advances the stride.
+        let before = owner.skills;
+        let ack = OwnerTickAck::new(2, 1, 0, body(i32::MIN + 3, i32::MIN + 4), None, None, 0);
+        ack.apply(&mut owner);
+        let mut walked = before;
+        walked.travel(5);
+        assert_eq!(owner.skills, walked);
+        assert_ne!(owner.skills, before);
+    }
+
+    fn owner_state(body: elnath_sim::Body) -> OwnerState {
+        OwnerState {
+            slot: 0,
+            body,
+            seq: 0,
+            remaining: 0,
+            region: None,
+            inventory: Default::default(),
+            expedition: None,
+            skills: Default::default(),
+            disciplines: Default::default(),
+            boosts: Default::default(),
+            commissions: vec![],
+            material: ItemKind::Clay,
+            work_ticks: [60, 120],
+            met: vec![],
+            task: None,
+            rejected: None,
+            mastery: Default::default(),
+            board: Default::default(),
+            world_id: Default::default(),
+            world_generation: 0,
+            help: None,
+        }
     }
 
     #[test]

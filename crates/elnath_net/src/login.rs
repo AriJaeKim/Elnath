@@ -1,7 +1,10 @@
 //! Login token issuer. Only the issuer and zone need the long-lived keys.
 //! `login_service` puts it behind HTTP.
 use crate::token::{build_connect_token, hex, unhex};
-use crate::{ConnectToken, Key, LOOPBACK_KEY, PROTOCOL_ID, SeatKey, SeatToken, unix_now};
+use crate::{
+    ConnectToken, Key, LOOPBACK_KEY, PROTOCOL_ID, SeatKey, SeatToken, WorldFence, unix_now,
+};
+use elnath_core::builtin_rules_digest;
 use lightyear::netcode::{CONNECT_TOKEN_BYTES, NETCODE_VERSION};
 use std::io::Read;
 use std::net::{SocketAddr, SocketAddrV4};
@@ -51,6 +54,7 @@ pub fn load_caller_key_file(path: &Path) -> Result<crate::CallerKey, String> {
 pub struct LoginIssuer {
     netcode_key: Key,
     seat_key: SeatKey,
+    fence: WorldFence,
 }
 
 impl std::fmt::Debug for LoginIssuer {
@@ -78,7 +82,13 @@ impl LoginIssuer {
         Self {
             netcode_key,
             seat_key,
+            fence: WorldFence::default(),
         }
+    }
+
+    /// Issue connect tokens that only a zone satisfying `fence` will seat.
+    pub fn with_fence(self, fence: WorldFence) -> Self {
+        Self { fence, ..self }
     }
 
     /// Whether `key` is one of the two token keys.
@@ -109,6 +119,8 @@ impl LoginIssuer {
             self.netcode_key,
             &seat_token,
             netcode_expire_secs,
+            builtin_rules_digest(),
+            self.fence,
         )?;
         Ok(IssuedConnectToken {
             seat_token,

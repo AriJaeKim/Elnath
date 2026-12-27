@@ -20,5 +20,7 @@ plots-site-none = #{ $slot }  --  NO SITE
 plots-slot-empty = #{ $slot }  ({ $x }m, { $z }m)  FLOW { $flow }  { $reach }  EMPTY
 plots-slot-planted = #{ $slot }  OWN #{ $owner }  { $cultivar }  { $stage } { $maturity }%  { $reach }
 plots-slot-metrics = H2O { $moisture }%  MULCH { $mulch }%  SHADE { $shade }% ({ $shade_state })  FLOW { $flow }
+plots-leaves = { $item } { $count }
+plots-leaves-grade = { $item } { $count }  PICK { $purity }%
 plots-actions-select = [1-4] SLOT   [Q] SEED   [5] PLANT
 plots-actions-tend = [6] WATER  [7] MULCH  [8] SHADE  [9] PRUNE  [0] HARVEST

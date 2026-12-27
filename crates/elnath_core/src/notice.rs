@@ -735,6 +735,7 @@ mod tests {
             ItemKind::Blade,
             ItemKind::HerbalTonic,
             ItemKind::WayfarerRation,
+            ItemKind::TeaLeaf,
         ])
     }
 

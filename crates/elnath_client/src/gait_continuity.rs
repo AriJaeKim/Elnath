@@ -1924,6 +1924,8 @@ fn guarding_snapshot() -> crate::online::Snapshot {
         rejected: None,
         mastery: default(),
         board: default(),
+        world_id: default(),
+        world_generation: 0,
         help: None,
     };
     owner.mastery.fighter.action = CombatActionState::Guard {

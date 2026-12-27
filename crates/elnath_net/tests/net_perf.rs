@@ -72,6 +72,7 @@ const LOT: LotId = LotId {
     slot: 1,
 };
 const NPC: NpcId = NpcId::Resident(LOT);
+const WORLD: WorldInstanceId = WorldInstanceId::from_bytes([0xA5; 16]);
 
 fn intents() -> Vec<RegionIntent> {
     use RegionIntent::*;
@@ -158,6 +159,8 @@ fn owner_state() -> OwnerState {
         }),
         mastery: sim.owner_mastery(0).unwrap(),
         board: sim.region_board(),
+        world_id: WORLD,
+        world_generation: 1 << 40,
         help: None,
     };
     assert!(!state.inventory.items().is_empty());
@@ -236,7 +239,7 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000C);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000D);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
@@ -255,6 +258,8 @@ fn message_bytes_are_pinned() {
         tick: 1 << 20,
         digest: atlas.digest().unwrap(),
         rules_digest: atlas.rules_digest(),
+        world_id: WORLD,
+        world_generation: 1 << 40,
     };
     world.extend(wire(&stamp));
     world.extend(wire(&Pose(PositionMm([-1, 900, 127_999]), [-3, 70_000])));
@@ -431,7 +436,15 @@ fn replicated_state_and_saved_files_are_pinned() {
             net.clients(frame);
             net.server.update();
             for (client, last) in net.clients.iter_mut().zip(&mut last) {
-                let view = ZoneView::read(client);
+                let mut view = ZoneView::read(client);
+                // Every world draws its own id, so the pins hash it as zeros.
+                let world = net.server.world().resource::<ZoneServer>().world_id();
+                if let Some(stamp) = &mut view.stamp {
+                    assert_eq!(std::mem::take(&mut stamp.world_id), world);
+                }
+                if let Some(owner) = &mut view.owner {
+                    assert_eq!(std::mem::take(&mut owner.world_id), world);
+                }
                 if view.owner != *last {
                     states += 1;
                     last.clone_from(&view.owner);
@@ -452,7 +465,15 @@ fn replicated_state_and_saved_files_are_pinned() {
             net.server.world_mut().write_message(AppExit::Success);
             net.server.update();
             for path in [&save, &seat_file(&save)] {
-                let bytes = fs::read(path).unwrap();
+                let mut bytes = fs::read(path).unwrap();
+                if *path == seat_file(&save) {
+                    // The seal covers the id, so both are pinned as zeros.
+                    let text = String::from_utf8(bytes).unwrap();
+                    let world = net.zone().world_id().to_string();
+                    assert_eq!(text.matches(&world).count(), 1);
+                    bytes = text.replace(&world, &"0".repeat(world.len())).into_bytes();
+                    bytes[2..66].fill(b'0');
+                }
                 pins.push((bytes.len(), hash(&bytes)));
             }
             assert!(remove_zone_save(&save));
@@ -469,31 +490,33 @@ fn replicated_state_and_saved_files_are_pinned() {
 /// Bytes and BLAKE3 of `Submit`, then `ZoneStamp`, `Pose` and `Who`, then `OwnerState`.
 /// `Submit` reflects S0's +4 B additions to stubbed `CraftAction`/`AdvanceClass`/`SetFocus`
 /// ahead of `N0`'s `PROTOCOL_ID` bump. Protocol 12 added `mastery` (with 1B preview/progress/window
-/// fields) and `board` (with 2C `PlotsView::owners`) to `OwnerState` only, so the first two pins
-/// are unchanged from Protocol 11.
+/// fields) and `board` (with 2C `PlotsView::owners`) to `OwnerState` only. Protocol 13 added
+/// `world_id` (16 B) and `world_generation` (6 B here) to `ZoneStamp` and `OwnerState`, so only
+/// the `Submit` pin is unchanged from Protocol 11.
 const MESSAGES: [(usize, &str); 3] = [
     (
         147,
         "3e454e1a4e97998637d10f538b46cba3e745c0a555fc834080a136cf0429e892",
     ),
     (
-        120,
-        "a0305a7abd44e6da022eb8313e6159bdfbcaf32d31cd9f102617dde989ff1c87",
+        142,
+        "9cf4f04a166bc0a4fe7b3fddd2cf27315cc7a2e9043fb433a451dfa959e57118",
     ),
     (
-        1384,
-        "38ff4a28f60ad06836ae414a5ccaefc2d513fc91e5dbd034735f869207c86066",
+        1560,
+        "5823f26e178d62c0faaa1aa70cdceb940f699d54bb5110d57054114d908a8872",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file (Protocol 12).
+/// Token user data with fingerprints, then a revocation file (Protocol 13). The
+/// signed bytes hold the protocol, so every fingerprint moves with it.
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "825e65b3c9b101dd88e12118b082222b06ba267b071f5e997fff7a3b03ab5696",
+        "d868a7f3d593bf842af7c0549c52b42cc375163b7cd5fcd2377e59f3f1c4a558",
     ),
     (
         27374,
-        "b1a94b16c66f107fd46a818234d61116174e230919676db777da89026443f663",
+        "ba67f824eec5d5ccd1edfb8aa68352f9df0835926446df9dc55ada540fb97c67",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.
@@ -502,24 +525,25 @@ const STORE: (usize, &str) = (
     "2116ec2135a395af9697ef2b1aa97a2eddef1793b826d9b1291ebe0f205ef112",
 );
 /// Owner states received and everything the clients saw, for each zone. Then the
-/// atlas and seat number files of the generated one. Protocol 12 changed the first
-/// two, which hash the owner state. The files are unchanged since Protocol 10.
+/// atlas and seat number files of the generated one. Protocol 13 changed the first
+/// two, which hash the owner state and the stamp, and seat file schema 2 the last.
+/// The atlas file is unchanged since Protocol 10.
 const ZONES: [(usize, &str); 4] = [
     (
         969,
-        "4c8eecd93581548d0fe5d86cd0b572e2a8735b573ae9da27962a3a7189e37a37",
+        "3baf2e81920c727c747fe6ab8556e248debb500dcd6a4113c3251039c541fc2d",
     ),
     (
         559,
-        "49d730491ff492bbdc8186a3aa36197fa8157818d4127e9539d7af2dcdd95c01",
+        "e9283c44b5771c6f5e9559650456927a894cf49ef5c36c8ca028e149d481f091",
     ),
     (
         3980,
         "1d4e9917e2342c78dfa88a1432d09b7c7ec7be8afb8947824490c349b0d12915",
     ),
     (
-        464,
-        "85e78bdfa9012ad96bb93bd9de98b704ec527a58ceb336c4a5a82c0f704befcd",
+        540,
+        "0dc32c27432aa449fa83d411dfbcc4be64934232c623a919dbf7d489ce88564b",
     ),
 ];
 
@@ -688,6 +712,8 @@ fn profile_net() {
             tick: 100_000,
             digest: atlas.digest().unwrap(),
             rules_digest: atlas.rules_digest(),
+            world_id: WORLD,
+            world_generation: 1 << 40,
         },
     );
     codec("OwnerState", &owner_state());

@@ -5,7 +5,7 @@
 //!
 //! The MAC is BLAKE3 in keyed mode over a domain tag and the 34 field bytes.
 //! Wall-clock time is read only to admit a link, never by the simulation.
-use crate::PROTOCOL_ID;
+use crate::{PROTOCOL_ID, WORLD_ID_BYTES, WorldFence, WorldInstanceId};
 use elnath_core::{RulesDigest, ZERO_RULES_DIGEST, builtin_rules_digest};
 use lightyear::netcode::{ConnectToken, Key, USER_DATA_BYTES};
 use lightyear::prelude::Authentication;
@@ -21,9 +21,13 @@ pub type SeatKey = [u8; 32];
 pub const LOOPBACK_SEAT_KEY: SeatKey = *b"elnath loopback seat key fixture";
 /// Encoded size: protocol, seat, client id, issue and expiry times, then the MAC.
 pub const SEAT_TOKEN_BYTES: usize = FIELD_BYTES + MAC_BYTES;
-/// Canonical BLAKE3 rules digest carried beside the seat token in Protocol 10 user data.
+/// Canonical BLAKE3 rules digest carried beside the seat token in the netcode user data.
 pub const HANDSHAKE_RULES_DIGEST_BYTES: usize = 32;
-const HANDSHAKE_USER_DATA_BYTES: usize = SEAT_TOKEN_BYTES + HANDSHAKE_RULES_DIGEST_BYTES;
+// User data layout: seat token, rules digest, expected world ID, minimum world
+// generation (little endian), then zeros.
+const RULES_END: usize = SEAT_TOKEN_BYTES + HANDSHAKE_RULES_DIGEST_BYTES;
+const WORLD_ID_END: usize = RULES_END + WORLD_ID_BYTES;
+const HANDSHAKE_USER_DATA_BYTES: usize = WORLD_ID_END + size_of::<u64>();
 /// Lifetime of tokens issued by the development helpers.
 pub const DEFAULT_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 /// Tolerated issuer clock lead over the zone's clock.
@@ -52,6 +56,10 @@ pub enum Refusal {
     WrongProtocol,
     /// Client rules digest does not match the zone's authoritative rules registry.
     RulesDigestMismatch,
+    /// The client expects another persistent world.
+    WrongWorld,
+    /// The zone's world is older than the client accepts, such as a restored backup.
+    StaleWorld,
     /// Signed for another netcode client id.
     WrongClient,
     NotYetValid,
@@ -73,6 +81,8 @@ impl std::fmt::Display for Refusal {
             Self::Forged => "seat token signature does not match this zone's seat key",
             Self::WrongProtocol => "seat token issued for another protocol",
             Self::RulesDigestMismatch => "rules digest does not match this zone",
+            Self::WrongWorld => "zone serves another world than the client expects",
+            Self::StaleWorld => "zone's world is older than the client accepts",
             Self::WrongClient => "seat token issued to another client id",
             Self::NotYetValid => "seat token issued in the future",
             Self::Expired => "seat token expired",
@@ -246,23 +256,42 @@ impl SeatToken {
     }
 
     /// Netcode user data: the 66-byte seat token, the built-in 32-byte rules
-    /// digest, then zeros.
+    /// digest and no world expectation.
     pub fn user_data(&self) -> [u8; USER_DATA_BYTES] {
         self.user_data_with_rules(builtin_rules_digest())
     }
 
     /// Netcode user data carrying an explicit 32-byte `rules_digest` beside the seat token.
     pub fn user_data_with_rules(&self, rules_digest: RulesDigest) -> [u8; USER_DATA_BYTES] {
+        self.user_data_with_fence(rules_digest, WorldFence::default())
+    }
+
+    /// Netcode user data that also names the world the client expects.
+    pub fn user_data_with_fence(
+        &self,
+        rules_digest: RulesDigest,
+        fence: WorldFence,
+    ) -> [u8; USER_DATA_BYTES] {
         let mut out = [0; USER_DATA_BYTES];
         out[..SEAT_TOKEN_BYTES].copy_from_slice(&self.to_bytes());
-        out[SEAT_TOKEN_BYTES..HANDSHAKE_USER_DATA_BYTES].copy_from_slice(&rules_digest);
+        out[SEAT_TOKEN_BYTES..RULES_END].copy_from_slice(&rules_digest);
+        out[RULES_END..WORLD_ID_END].copy_from_slice(&fence.world_id.to_bytes());
+        out[WORLD_ID_END..HANDSHAKE_USER_DATA_BYTES]
+            .copy_from_slice(&fence.min_generation.to_le_bytes());
         out
     }
 
-    /// Decode the seat token and Protocol 10 rules digest from netcode user data.
+    /// Decode the seat token and rules digest from netcode user data.
     pub fn from_user_data_with_rules(
         data: &[u8; USER_DATA_BYTES],
     ) -> Result<(Self, RulesDigest), Refusal> {
+        Self::from_user_data_with_fence(data).map(|(token, digest, _)| (token, digest))
+    }
+
+    /// Decode everything the handshake carries.
+    pub fn from_user_data_with_fence(
+        data: &[u8; USER_DATA_BYTES],
+    ) -> Result<(Self, RulesDigest, WorldFence), Refusal> {
         if data.iter().all(|&b| b == 0) {
             return Err(Refusal::Missing);
         }
@@ -271,11 +300,19 @@ impl SeatToken {
         }
         let token = Self::from_bytes(&data[..SEAT_TOKEN_BYTES])?;
         let mut rules_digest = ZERO_RULES_DIGEST;
-        rules_digest.copy_from_slice(&data[SEAT_TOKEN_BYTES..HANDSHAKE_USER_DATA_BYTES]);
+        rules_digest.copy_from_slice(&data[SEAT_TOKEN_BYTES..RULES_END]);
         if rules_digest == ZERO_RULES_DIGEST {
             return Err(Refusal::RulesDigestMismatch);
         }
-        Ok((token, rules_digest))
+        let mut world_id = [0; WORLD_ID_BYTES];
+        world_id.copy_from_slice(&data[RULES_END..WORLD_ID_END]);
+        let mut min_generation = [0; size_of::<u64>()];
+        min_generation.copy_from_slice(&data[WORLD_ID_END..HANDSHAKE_USER_DATA_BYTES]);
+        let fence = WorldFence {
+            world_id: WorldInstanceId::from_bytes(world_id),
+            min_generation: u64::from_le_bytes(min_generation),
+        };
+        Ok((token, rules_digest, fence))
     }
 
     pub fn from_user_data(data: &[u8; USER_DATA_BYTES]) -> Result<Self, Refusal> {
@@ -602,19 +639,32 @@ pub fn credentials(
     credentials_with_rules(server_addr, netcode_key, token, builtin_rules_digest())
 }
 
-/// Netcode credentials carrying an explicit `rules_digest` in the Protocol 10 handshake.
+/// Netcode credentials carrying an explicit `rules_digest` in the handshake.
 pub fn credentials_with_rules(
     server_addr: SocketAddr,
     netcode_key: Key,
     token: &SeatToken,
     rules_digest: RulesDigest,
 ) -> Result<Authentication, String> {
-    build_connect_token_with_rules(
+    let fence = WorldFence::default();
+    credentials_with_fence(server_addr, netcode_key, token, rules_digest, fence)
+}
+
+/// Netcode credentials that the zone refuses unless its world satisfies `fence`.
+pub fn credentials_with_fence(
+    server_addr: SocketAddr,
+    netcode_key: Key,
+    token: &SeatToken,
+    rules_digest: RulesDigest,
+    fence: WorldFence,
+) -> Result<Authentication, String> {
+    build_connect_token(
         server_addr,
         netcode_key,
         token,
         NETCODE_TOKEN_EXPIRE_SECS,
         rules_digest,
+        fence,
     )
     .map(Authentication::Token)
 }
@@ -624,27 +674,13 @@ pub(crate) fn build_connect_token(
     netcode_key: Key,
     token: &SeatToken,
     expire_secs: i32,
-) -> Result<ConnectToken, String> {
-    build_connect_token_with_rules(
-        server_addr,
-        netcode_key,
-        token,
-        expire_secs,
-        builtin_rules_digest(),
-    )
-}
-
-pub(crate) fn build_connect_token_with_rules(
-    server_addr: SocketAddr,
-    netcode_key: Key,
-    token: &SeatToken,
-    expire_secs: i32,
     rules_digest: RulesDigest,
+    fence: WorldFence,
 ) -> Result<ConnectToken, String> {
     ConnectToken::build(server_addr, PROTOCOL_ID, token.client_id, netcode_key)
         .timeout_seconds(NETCODE_TIMEOUT_SECS)
         .expire_seconds(expire_secs)
-        .user_data(token.user_data_with_rules(rules_digest))
+        .user_data(token.user_data_with_fence(rules_digest, fence))
         .generate()
         .map_err(|error| format!("Connect token not built: {error}"))
 }
@@ -750,13 +786,16 @@ mod tests {
         assert_eq!(old.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
         // Protocol 6 had no market, protocol 7 numbered submissions per link,
         // protocol 8 paid one slot for a piece, protocol 9 lacked rules_digest,
-        // and protocol 10 lacked split owner egress channels/messages.
+        // protocol 10 lacked split owner egress channels/messages, protocol 11
+        // lacked the living-world views, and protocol 12 named no world.
         for version in [
             0x454C_4E41_5448_0006,
             0x454C_4E41_5448_0007,
             0x454C_4E41_5448_0008,
             0x454C_4E41_5448_0009,
             0x454C_4E41_5448_000A,
+            0x454C_4E41_5448_000B,
+            0x454C_4E41_5448_000C,
         ] {
             let shipped = SeatToken::sign(&KEY, version, Some(5), 42, NOW, NOW + 10);
             assert_eq!(shipped.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));
@@ -782,6 +821,38 @@ mod tests {
             SeatToken::from_user_data_with_rules(&zero_data),
             Err(Refusal::RulesDigestMismatch)
         );
+    }
+
+    #[test]
+    fn the_world_fence_follows_an_unchanged_prefix() {
+        let token = token();
+        let digest = builtin_rules_digest();
+        let fence = WorldFence {
+            world_id: WorldInstanceId::from_bytes(std::array::from_fn(|i| i as u8 + 1)),
+            min_generation: 0x0102_0304_0506_0708,
+        };
+        let data = token.user_data_with_fence(digest, fence);
+        assert_eq!(data[..66], token.to_bytes());
+        assert_eq!(data[66..98], digest);
+        assert_eq!(data[98..114], fence.world_id.to_bytes());
+        assert_eq!(data[114..122], [8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(data[122..], [0; 134]);
+        assert_eq!(
+            SeatToken::from_user_data_with_fence(&data),
+            Ok((token, digest, fence))
+        );
+        // Credentials without an expectation leave both fields zero.
+        assert_eq!(token.user_data()[..98], data[..98]);
+        assert_eq!(token.user_data()[98..], [0; 158]);
+        for reserved in 122..USER_DATA_BYTES {
+            let mut trailing = data;
+            trailing[reserved] = 1;
+            assert_eq!(
+                SeatToken::from_user_data_with_fence(&trailing),
+                Err(Refusal::Malformed),
+                "byte {reserved}"
+            );
+        }
     }
 
     #[test]

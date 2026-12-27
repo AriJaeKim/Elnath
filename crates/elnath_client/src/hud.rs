@@ -906,7 +906,8 @@ struct HudState {
     clock: ClockKey,
     event: EventKey,
     pack_count: usize,
-    materials: [usize; 3],
+    /// Reed, clay, ore and tea leaf.
+    materials: [usize; 4],
     products: [(usize, Option<u8>); 4],
     skills: [u8; 6],
     gather: ItemKind,
@@ -978,6 +979,24 @@ type HudFieldQuery<'w, 's> = Query<
     ),
 >;
 type HudFieldSet<'w, 's> = (Query<'w, 's, (), Added<Field>>, HudFieldQuery<'w, 's>);
+
+/// The material counts, in the order of `HudState::materials`.
+fn materials_label(s: &Speech, counts: [usize; 4]) -> String {
+    let [reed, clay, ore, tea] = counts.map(|n| format!("{n:02}"));
+    // Four counts only fit the row closed up, so tea joins once held.
+    if counts[3] == 0 {
+        tr!(s, "materials", reed = reed, clay = clay, ore = ore)
+    } else {
+        tr!(
+            s,
+            "materials-tea",
+            reed = reed,
+            clay = clay,
+            ore = ore,
+            tea = tea
+        )
+    }
+}
 
 pub fn refresh(
     journal: Option<Res<RegionJournal>>,
@@ -1058,13 +1077,14 @@ pub fn refresh(
         None => journal.as_ref().unwrap().sim().boosts(0).unwrap(),
     };
     let items = pack.items();
-    let mut materials = [0_usize; 3];
+    let mut materials = [0_usize; 4];
     let mut products = [(0_usize, None); 4];
     for item in items {
         match item.kind {
             ItemKind::Reed => materials[0] += 1,
             ItemKind::Clay => materials[1] += 1,
             ItemKind::Ore => materials[2] += 1,
+            ItemKind::TeaLeaf => materials[3] += 1,
             kind => {
                 if let Some(slot) = product_slot(kind) {
                     products[slot].0 += 1;
@@ -1191,13 +1211,7 @@ pub fn refresh(
                 count = format!("{:02}", state.pack_count),
                 slots = INVENTORY_SLOTS.to_string()
             ),
-            (Field::Materials, _) => tr!(
-                s,
-                "materials",
-                reed = format!("{:02}", state.materials[0]),
-                clay = format!("{:02}", state.materials[1]),
-                ore = format!("{:02}", state.materials[2])
-            ),
+            (Field::Materials, _) => materials_label(&s, state.materials),
             (Field::Product(kind), _) => {
                 let (count, latest) = product_slot(*kind).map_or_else(
                     || {
@@ -1436,6 +1450,27 @@ pub(crate) mod tests {
             },
         });
         assert!(memories(&Speech::default(), &routine, &[]).contains("Sold a Pot to you"));
+    }
+
+    #[test]
+    fn material_counts_name_tea_only_once_some_is_held() {
+        for (tag, tea) in [("en-US", "Tea 02"), ("ja-JP", "Cha 02")] {
+            let s = Speech::new(tag);
+            let without = materials_label(&s, [1, 0, 16, 0]);
+            let with = materials_label(&s, [1, 0, 16, 2]);
+            for label in [&without, &with] {
+                for (kind, count) in [
+                    (ItemKind::Reed, "01"),
+                    (ItemKind::Clay, "00"),
+                    (ItemKind::Ore, "16"),
+                ] {
+                    let expected = format!("{} {count}", s.item(kind));
+                    assert!(label.contains(&expected), "{label}");
+                }
+            }
+            assert!(with.ends_with(tea), "{with}");
+            assert!(!without.contains(&tea[..3]), "{without}");
+        }
     }
 
     #[test]
@@ -1735,7 +1770,17 @@ pub(crate) mod tests {
         ];
         let options: Vec<String> = match field {
             Field::Pack => vec![tr!(s, "pack", count = "16", slots = "16")],
-            Field::Materials => vec![tr!(s, "materials", reed = "16", clay = "16", ore = "16")],
+            Field::Materials => vec![
+                tr!(s, "materials", reed = "16", clay = "16", ore = "16"),
+                tr!(
+                    s,
+                    "materials-tea",
+                    reed = "16",
+                    clay = "16",
+                    ore = "16",
+                    tea = "16"
+                ),
+            ],
             Field::Product(kind) => {
                 let item = match kind {
                     ItemKind::HerbalTonic => s.label("short-tonic"),

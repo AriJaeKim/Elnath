@@ -333,6 +333,11 @@ fn invalid_barters_leave_the_whole_frame_untouched_and_full_packs_swap_two_for_o
             payment: [0, 1],
             wanted: Blade,
         },
+        // Tea carries its plot's grade, which the stall cannot vouch for.
+        Barter {
+            payment: [0, 1],
+            wanted: TeaLeaf,
+        },
         Buy {
             payment: [0, 1, 2],
             listing: ListingId {

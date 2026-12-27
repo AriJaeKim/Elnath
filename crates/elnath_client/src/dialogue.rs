@@ -142,6 +142,7 @@ impl Speech {
             ItemKind::Pot => "item-pot",
             ItemKind::HerbalTonic => "item-tonic",
             ItemKind::WayfarerRation => "item-ration",
+            ItemKind::TeaLeaf => "item-tea-leaf",
         })
     }
 
@@ -200,6 +201,7 @@ impl Speech {
                     ItemKind::Reed => "reed",
                     ItemKind::Clay => "clay",
                     ItemKind::Ore => "ore",
+                    ItemKind::TeaLeaf => "tea-leaf",
                 };
                 args.set("item", self.format(item, &args));
                 args.set("quality", minimum_quality);
@@ -724,6 +726,7 @@ mod tests {
                 ItemKind::Pot,
                 ItemKind::HerbalTonic,
                 ItemKind::WayfarerRation,
+                ItemKind::TeaLeaf,
             ] {
                 assert!(!speech.item(kind).is_empty());
                 assert!(

@@ -234,6 +234,7 @@ class ForbiddenFileTests(SyntheticRepoMixin, unittest.TestCase):
             "assets/debug.pdb",
             "assets/solo.save",
             "assets/world.seats",
+            "assets/world.mark",
         ]
         for rel in cases:
             with self.subTest(rel=rel):

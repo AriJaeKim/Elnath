@@ -1273,6 +1273,37 @@ impl ServerCli {
     }
 }
 
+/// Opening a store migrates it, so a start that any other check refuses must
+/// never reach the database.
+#[test]
+fn a_start_refused_for_its_save_or_keys_never_connects_to_postgres() {
+    let database = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    database.set_nonblocking(true).unwrap();
+    let url = format!("postgres://user:pass@{}/db", database.local_addr().unwrap());
+    let key = std::env::temp_dir().join(format!("elnath-pg-{}-bad-key", process::id()));
+    fs::write(&key, "not a key").unwrap();
+    for (args, reason) in [
+        (&["--min-generation", "99"][..], "generation 99 or later"),
+        (&["--seed", "9"], "incompatible with server options"),
+        (
+            &["--netcode-key-file", key.to_str().unwrap()],
+            "netcode key must be 64 hex digits",
+        ),
+    ] {
+        let mut cli = ServerCli::new("refused", WORLD, Some(&url));
+        fs::write(&cli.save, load_atlas(None, 8, 2).unwrap().save().unwrap()).unwrap();
+        elnath_net::ZoneSave::import_solo(&cli.save).unwrap();
+        let (status, output, error) = output_within(cli.command.args(args), SERVER_LIMIT);
+        assert!(remove_zone_save(&cli.save));
+        assert_eq!(status.and_then(|s| s.code()), Some(1), "{output}{error}");
+        assert!(output.is_empty(), "{output}");
+        assert!(error.contains(reason), "{error}");
+        let accepted = database.accept().map_err(|error| error.kind());
+        assert_eq!(accepted.unwrap_err(), io::ErrorKind::WouldBlock, "{args:?}");
+    }
+    fs::remove_file(key).unwrap();
+}
+
 #[test]
 fn server_rejects_a_bad_pg_schema_or_database_url_without_leaking_it() {
     let port = hang_up_server();
