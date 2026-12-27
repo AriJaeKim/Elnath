@@ -198,7 +198,7 @@ fn arc(from: Vec3, to: Vec3, axis: Vec3) -> Quat {
 }
 
 /// At most `limit_rad` of the shortest way round.
-fn bounded(turn: Quat, limit_rad: f32) -> Quat {
+pub(crate) fn bounded(turn: Quat, limit_rad: f32) -> Quat {
     let half = turn.xyz().length().atan2(turn.w.abs());
     if half * 2. <= limit_rad {
         turn
@@ -304,16 +304,54 @@ pub(crate) fn foot_ground_target_ik(foot: &FootGround, target_xz: Vec2) -> Optio
         max_angle_rad: KNEE_FLEX_RAD[1],
         weight,
     };
-    let full = solve_two_bone_ik(&limb)?;
-    let leg = posed(
-        &limb,
-        bounded(full.root_delta, MAX_JOINT_TURN_RAD),
-        bounded(full.mid_delta, MAX_JOINT_TURN_RAD),
-    )?;
     Some(FootPose {
         pelvis_drop_m: drop,
-        leg,
+        leg: solve_leg(&limb)?,
         foot_delta: Quat::IDENTITY.slerp(slope, weight),
+    })
+}
+
+fn solve_leg(limb: &TwoBone) -> Option<TwoBonePose> {
+    let full = solve_two_bone_ik(limb)?;
+    posed(
+        limb,
+        bounded(full.root_delta, MAX_JOINT_TURN_RAD),
+        bounded(full.mid_delta, MAX_JOINT_TURN_RAD),
+    )
+}
+
+/// Restore swing clearance after the other leg lowered the pelvis. Transport
+/// the knee's offset from the old hip-ankle axis with the axis itself. Using
+/// the thigh as a pole would reverse the hinge as the new axis passes it.
+pub(crate) fn compensate_pelvis_drop(
+    root: Vec3,
+    leg: TwoBonePose,
+    lift_m: f32,
+    forward: Vec3,
+) -> Option<TwoBonePose> {
+    let target = leg.tip + Vec3::Y * lift_m;
+    let old = (leg.tip - root).try_normalize()?;
+    let aim = (target - root).try_normalize()?;
+    let mut pole = across(leg.mid - root, old)
+        .map(|side| arc(old, aim, side) * side)
+        .unwrap_or(forward);
+    // Reflect only the backward component in the plane normal to the new
+    // leg axis. Reversing the whole pole would swap sides at the boundary.
+    if pole.dot(forward) < 0.
+        && let Some(front) = across(forward, aim)
+    {
+        pole = pole.reflect(front);
+    }
+    solve_leg(&TwoBone {
+        root,
+        mid: leg.mid,
+        tip: leg.tip,
+        target,
+        pole,
+        soften: 1.,
+        min_angle_rad: KNEE_FLEX_RAD[0],
+        max_angle_rad: KNEE_FLEX_RAD[1],
+        weight: 1.,
     })
 }
 
@@ -700,6 +738,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn downhill_compensation_keeps_aster_knee_forward() {
+        // Aster's 356/374 mm leg, relative to the lowered hip. The new axis
+        // crosses the thigh between 64 and 65 mm of downhill compensation.
+        let bone = |length: f32, angle: f32| Quat::from_rotation_x(-angle) * Vec3::NEG_Y * length;
+        let mid = bone(0.356, 0.42);
+        let leg = TwoBonePose {
+            mid,
+            tip: mid + bone(0.374, 0.35),
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+        };
+        let mut previous = None::<Vec3>;
+        for mm in 61..=67 {
+            let lift = mm as f32 * 0.001;
+            let pose = compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap();
+            let bend = pose.mid.reject_from_normalized(pose.tip.normalize());
+            println!("{mm} mm lift, knee forward {:.3} mm", pose.mid.z * 1000.);
+            assert!(bend.z > 0.);
+            if let Some(last) = previous {
+                assert!(pose.mid.distance(last) < 0.002);
+            }
+            assert!(pose.tip.distance(leg.tip + Vec3::Y * lift) < ACCURACY_M);
+            for turn in [pose.root_delta, pose.mid_delta] {
+                assert!(turn.angle_between(Quat::IDENTITY) <= MAX_JOINT_TURN_RAD + 1e-3);
+            }
+            previous = Some(pose.mid);
+        }
+    }
+
+    #[test]
+    fn oblique_lift_crosses_the_forward_boundary_without_switching_sides() {
+        let leg = TwoBonePose {
+            mid: Vec3::new(35.048_83, -397.434_15, 125.897_21) * 0.001,
+            tip: Vec3::new(60., -790., 250.) * 0.001,
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+        };
+        let lifts = [0.064, 0.065];
+        let poses =
+            lifts.map(|lift| compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap());
+        let travel = poses[0].mid.distance(poses[1].mid);
+        let errors = [0, 1].map(|i| poses[i].tip.distance(leg.tip + Vec3::Y * lifts[i]));
+        println!("knee travel {travel} m, ankle errors {errors:?} m");
+        assert!(travel < 0.002);
+        assert!(errors.into_iter().all(|error| error < ACCURACY_M));
+        for pose in poses {
+            let bend = pose.mid.reject_from_normalized(pose.tip.normalize());
+            assert!(bend.x > 0. && bend.z >= -f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn compensation_keeps_the_oblique_bend_plane_without_allocating() {
+        let side = Vec3::new(0.6, 0., 0.8);
+        let leg = TwoBonePose {
+            mid: Vec3::NEG_Y * 0.35 + side * 0.04,
+            tip: Vec3::NEG_Y * 0.72,
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+        };
+        let allocs = crate::heap::allocs(|| {
+            let pose = compensate_pelvis_drop(Vec3::ZERO, leg, 0.08, Vec3::Z).unwrap();
+            let bend = pose.mid.reject_from_normalized(pose.tip.normalize());
+            assert!(bend.normalize().distance(side) < 1e-4);
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn straight_leg_compensation_uses_forward_and_limits_the_knee() {
+        let leg = TwoBonePose {
+            mid: Vec3::NEG_Y * 0.356,
+            tip: Vec3::NEG_Y * 0.730,
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+        };
+        let pose = compensate_pelvis_drop(Vec3::ZERO, leg, MAX_PELVIS_DROP_M, Vec3::X).unwrap();
+        assert!(pose.mid.x > 0. && pose.mid.z.abs() < ACCURACY_M);
+        let turn = pose.mid_delta.angle_between(Quat::IDENTITY);
+        assert!((turn - MAX_JOINT_TURN_RAD).abs() < 1e-3);
     }
 
     #[test]
