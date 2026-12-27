@@ -3,7 +3,7 @@ use crate::{
     Player, RegionJournal,
     live::tests::{client, connect, frame, hold, press, sim},
     locomotion::{
-        self, Joint,
+        self, Joint, STEP_S, Take, WALK_MPS,
         hand_pose::{Action, Hands},
         test_rig,
     },
@@ -13,9 +13,19 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy_vrm1::prelude::{LeftHandBoneEntity, RightHandBoneEntity};
 use elnath_core::{Item, ItemKind, Maker, Skill};
 
-// The traveler's dimensions, with a real hierarchy so propagation, roll,
-// wrist flexion and clip restoration can all be observed independently.
-fn traveler(world: &mut World) -> Entity {
+// Model-space upper arm, elbow and wrist from the two public VRM bind poses.
+const ASTER: [Vec3; 3] = [
+    Vec3::new(0.165, 1.26, 0.),
+    Vec3::new(0.426, 1.26, 0.),
+    Vec3::new(0.658, 1.26, 0.),
+];
+const YURA: [Vec3; 3] = [
+    Vec3::new(0.11539, 1.30085, -0.02919),
+    Vec3::new(0.33525, 1.30085, -0.02919),
+    Vec3::new(0.55416, 1.30185, -0.02929),
+];
+
+fn traveler(world: &mut World, [upper, elbow, wrist]: [Vec3; 3]) -> Entity {
     let player = world
         .query_filtered::<Entity, With<Player>>()
         .single(world)
@@ -23,9 +33,11 @@ fn traveler(world: &mut World) -> Entity {
     let [root, ..] = test_rig(world, player);
     let mut rig = world.entity_mut(root).take::<Skeleton>().unwrap();
     for (side, sign) in rig.sides.iter_mut().zip([1., -1.]) {
-        let mut bind = |entity: Entity, parent: Entity, x: f32, parent_x: f32, y: f32| {
-            let model = Transform::from_xyz(sign * x, 1.26, 0.);
-            let rest = Transform::from_xyz(sign * (x - parent_x), y, 0.);
+        let hand = world.spawn_empty().id();
+        let mirror = Vec3::new(sign, 1., 1.);
+        let mut bind = |entity: Entity, parent: Entity, at: Vec3, origin: Vec3| {
+            let model = Transform::from_translation(mirror * at);
+            let rest = Transform::from_translation(mirror * (at - origin));
             world.entity_mut(entity).insert((ChildOf(parent), rest));
             Joint {
                 entity,
@@ -33,18 +45,9 @@ fn traveler(world: &mut World) -> Entity {
                 rest,
             }
         };
-        side.arm = bind(side.arm.entity, root, 0.165, 0., 1.26);
-        side.elbow = bind(side.elbow.entity, side.arm.entity, 0.426, 0.165, 0.);
-        let wrist = world.spawn_empty().id();
-        let rest = Transform::from_xyz(sign * 0.232, 0., 0.);
-        world
-            .entity_mut(wrist)
-            .insert((ChildOf(side.elbow.entity), rest));
-        side.wrist = Some(Joint {
-            entity: wrist,
-            model: Transform::from_xyz(sign * 0.658, 1.26, 0.),
-            rest,
-        });
+        side.arm = bind(side.arm.entity, root, upper, Vec3::ZERO);
+        side.elbow = bind(side.elbow.entity, side.arm.entity, elbow, upper);
+        side.wrist = Some(bind(hand, side.elbow.entity, wrist, elbow));
     }
     let wrists = rig.sides.map(|s| s.wrist.unwrap());
     world.entity_mut(root).insert((
@@ -59,7 +62,7 @@ fn traveler(world: &mut World) -> Entity {
     root
 }
 
-fn scene() -> (App, Entity) {
+fn scene(arm: [Vec3; 3]) -> (App, Entity) {
     let mut app = App::new();
     app.add_plugins(TransformPlugin)
         .init_resource::<Assets<Mesh>>()
@@ -73,7 +76,7 @@ fn scene() -> (App, Entity) {
     locomotion::register(&mut app);
     app.world_mut()
         .spawn((Player, Transform::from_xyz(4., 0., 4.)));
-    let root = traveler(app.world_mut());
+    let root = traveler(app.world_mut(), arm);
     app.update();
     (app, root)
 }
@@ -85,6 +88,15 @@ fn pickup(world: &mut World, root: Entity, held: Held) {
         .gait
         .hands
         .carry(held);
+}
+
+fn advance_hands(world: &mut World, root: Entity, dt: f32) {
+    world
+        .get_mut::<Response>(root)
+        .unwrap()
+        .gait
+        .hands
+        .advance(&default(), dt);
 }
 
 fn visible(world: &mut World) -> Option<Held> {
@@ -102,7 +114,7 @@ fn visible(world: &mut World) -> Option<Held> {
 
 #[test]
 fn sockets_match_an_independent_rotated_parent_and_flexed_wrist_within_point_one_mm() {
-    let (app, root) = scene();
+    let (app, root) = scene(ASTER);
     let mut rig = app.world().get::<Skeleton>(root).unwrap().without_hands();
     for (i, sign) in [1., -1.].into_iter().enumerate() {
         let mut wrist = rig.sides[i].wrist.unwrap();
@@ -150,10 +162,11 @@ fn sockets_match_an_independent_rotated_parent_and_flexed_wrist_within_point_one
 
 #[test]
 fn only_the_tool_survives_loss_of_the_left_wrist() {
-    let (mut app, root) = scene();
+    let (mut app, root) = scene(ASTER);
     app.world_mut().get_mut::<Skeleton>(root).unwrap().sides[0].wrist = None;
     for (held, expected) in [(Held::Bundle, None), (Held::Tool, Some(Held::Tool))] {
         pickup(app.world_mut(), root, held);
+        advance_hands(app.world_mut(), root, 0.4);
         app.update();
         assert_eq!(visible(app.world_mut()), expected);
     }
@@ -174,13 +187,150 @@ fn only_the_tool_survives_loss_of_the_left_wrist() {
     app.update();
     assert_eq!(visible(app.world_mut()), None);
     pickup(app.world_mut(), root, Held::Bundle);
+    advance_hands(app.world_mut(), root, 0.4);
     app.update();
     assert_eq!(visible(app.world_mut()), None);
 }
 
 #[test]
+fn bundle_requires_two_successful_solves_on_this_frame() {
+    for index in 0..2 {
+        let (mut app, root) = scene(YURA);
+        pickup(app.world_mut(), root, Held::Bundle);
+        advance_hands(app.world_mut(), root, 0.4);
+        app.update();
+        assert_eq!(visible(app.world_mut()), Some(Held::Bundle));
+        // Leave both wrist sockets intact but collapse one upper arm.
+        let world = app.world_mut();
+        let mut rig = world.get_mut::<Skeleton>(root).unwrap();
+        let side = &mut rig.sides[index];
+        side.elbow.model.translation = side.arm.model.translation;
+        app.update();
+        assert_eq!(visible(app.world_mut()), None);
+        let world = app.world();
+        let other = world.get::<Skeleton>(root).unwrap().sides[1 - index];
+        assert_eq!(
+            world.get::<Transform>(other.elbow.entity).unwrap().rotation,
+            Quat::IDENTITY
+        );
+    }
+}
+
+#[test]
+fn bundle_pickup_interruption_resume_and_release_are_continuous() {
+    for (name, arm) in [("Yura", YURA), ("Aster", ASTER)] {
+        let (mut app, root) = scene(arm);
+        let sides = app.world().get::<Skeleton>(root).unwrap().sides;
+        // Start from hanging arms, like the bundled idle clip.
+        app.world_mut()
+            .run_system_once(locomotion::restore_clip)
+            .unwrap();
+        for (side, sign) in sides.iter().zip([1., -1.]) {
+            app.world_mut()
+                .get_mut::<Transform>(side.arm.entity)
+                .unwrap()
+                .rotation = Quat::from_rotation_z(-sign * 1.3);
+        }
+        app.update();
+        let sample = |world: &World| {
+            sides.map(|side| {
+                let wrist = side.wrist.unwrap();
+                let rotations = [side.arm, side.elbow, wrist]
+                    .map(|j| world.get::<Transform>(j.entity).unwrap().rotation);
+                let point = world
+                    .get::<GlobalTransform>(wrist.entity)
+                    .unwrap()
+                    .translation();
+                (rotations, point)
+            })
+        };
+        let mut previous = sample(app.world());
+        let rest = previous;
+        let mut peak_deg = 0_f32;
+        let mut peak_m = 0_f32;
+        pickup(app.world_mut(), root, Held::Bundle);
+        for tick in 0..125 {
+            if tick > 0 {
+                let action = Action {
+                    walk: f32::from(tick < 75),
+                    striking: (25..50).contains(&tick),
+                    ..default()
+                };
+                app.world_mut()
+                    .get_mut::<Response>(root)
+                    .unwrap()
+                    .gait
+                    .hands
+                    .advance(&action, STEP_S);
+            }
+            app.update();
+            let current = sample(app.world());
+            for ((before, from), (after, to)) in previous.into_iter().zip(current) {
+                for (a, b) in before.into_iter().zip(after) {
+                    peak_deg = peak_deg.max(a.angle_between(b).to_degrees());
+                }
+                peak_m = peak_m.max(from.distance(to));
+            }
+            previous = current;
+            match tick {
+                0 | 25 | 50 | 124 => assert_eq!(visible(app.world_mut()), None),
+                24 | 74 => assert_eq!(visible(app.world_mut()), Some(Held::Bundle)),
+                _ => {}
+            }
+            if matches!(tick, 49 | 124) {
+                for ((turns, wrist), (initial, origin)) in current.into_iter().zip(rest) {
+                    assert!(wrist.distance(origin) < 0.0001);
+                    for i in 0..2 {
+                        assert!(turns[i].angle_between(initial[i]) < 0.001);
+                    }
+                }
+            }
+        }
+        eprintln!("{name} peak per tick: {peak_deg:.2} deg, {peak_m:.4} m");
+        assert!(
+            peak_deg < 12. && peak_m < 0.065,
+            "{name}: {peak_deg} deg, {peak_m} m"
+        );
+    }
+}
+
+#[test]
+fn walking_out_of_a_wave_hides_both_props_until_the_arm_is_free() {
+    for held in [Held::Bundle, Held::Tool] {
+        let (mut app, root) = scene(YURA);
+        pickup(app.world_mut(), root, held);
+        let mut fading = 0;
+        for tick in 0..90 {
+            let mut response = app.world_mut().get_mut::<Response>(root).unwrap();
+            let gait = &mut response.gait;
+            if tick == 0 {
+                gait.gestures.ask(Take::Wave);
+            }
+            let walking = tick >= 30;
+            let velocity = if walking {
+                Vec3::Z * WALK_MPS
+            } else {
+                Vec3::ZERO
+            };
+            gait.advance(velocity, Vec3::ZERO, 0., 0., None);
+            let overlay = gait.gestures.sample(default());
+            if walking && overlay.is_some() {
+                assert!(gait.gestures.playing().is_none());
+                fading += 1;
+            }
+            app.update();
+            if !walking || overlay.is_some() {
+                assert_eq!(visible(app.world_mut()), None, "{held:?}, tick {tick}");
+            }
+        }
+        assert!(fading > 10);
+        assert_eq!(visible(app.world_mut()), Some(held));
+    }
+}
+
+#[test]
 fn bundle_rests_across_both_upturned_palms_and_restores_the_clip() {
-    let (mut app, root) = scene();
+    let (mut app, root) = scene(ASTER);
     let sides = app.world().get::<Skeleton>(root).unwrap().sides;
     let clip = Quat::from_rotation_x(0.13);
     // Restore first, then supply an unkeyed clip sample.
@@ -196,12 +346,7 @@ fn bundle_rests_across_both_upturned_palms_and_restores_the_clip() {
         }
     }
     pickup(app.world_mut(), root, Held::Bundle);
-    app.world_mut()
-        .get_mut::<Response>(root)
-        .unwrap()
-        .gait
-        .hands
-        .advance(&default(), 0.4);
+    advance_hands(app.world_mut(), root, 0.4);
     app.update();
     assert_eq!(visible(app.world_mut()), Some(Held::Bundle));
     let world = app.world_mut();
@@ -219,6 +364,11 @@ fn bundle_rests_across_both_upturned_palms_and_restores_the_clip() {
             })
             .unwrap();
         assert!((frame.rotation * Vec3::Y).y > 0.85);
+        // Flexion alone (12 degrees around Z) cannot supply this axial roll.
+        let wrist = world
+            .get::<Transform>(sides[i].wrist.unwrap().entity)
+            .unwrap();
+        assert!(wrist.rotation.x.abs() > 0.1);
         let point = pose.rotation.inverse() * (frame.position - pose.translation);
         assert!((0.04..0.19).contains(&(point.x * out)), "{point}");
         assert!(point.yz().length() < 0.0001);
@@ -238,7 +388,7 @@ fn bundle_rests_across_both_upturned_palms_and_restores_the_clip() {
 
 #[test]
 fn warmed_pose_ik_and_attachment_allocate_nothing_and_keep_two_roots() {
-    let (mut app, root) = scene();
+    let (mut app, root) = scene(ASTER);
     let world = app.world_mut();
     let mut restore = IntoSystem::into_system(locomotion::restore_clip);
     let mut pose = IntoSystem::into_system(locomotion::pose);
@@ -266,10 +416,12 @@ fn warmed_pose_ik_and_attachment_allocate_nothing_and_keep_two_roots() {
     assert_eq!(initial[0].2, initial[1].2);
     assert_eq!(visible(world), None);
     pickup(world, root, Held::Bundle);
+    advance_hands(world, root, 0.4);
     for _ in 0..8 {
         step(world);
     }
     assert_eq!(visible(world), Some(Held::Bundle));
+    let start = std::time::Instant::now();
     assert_eq!(
         crate::heap::allocs(|| {
             for _ in 0..10_000 {
@@ -278,17 +430,14 @@ fn warmed_pose_ik_and_attachment_allocate_nothing_and_keep_two_roots() {
         }),
         0
     );
+    eprintln!("10,000 warmed steps: {:?}", start.elapsed());
     for i in 0..1_000 {
         let held = [Held::Tool, Held::Bundle][i % 2];
         pickup(world, root, held);
+        advance_hands(world, root, 0.4);
         step(world);
         assert_eq!(visible(world), Some(held));
-        world
-            .get_mut::<Response>(root)
-            .unwrap()
-            .gait
-            .hands
-            .advance(&Action::default(), 1.25);
+        advance_hands(world, root, 1.25);
         step(world);
         assert_eq!(visible(world), None);
         assert_eq!(roots(world), initial);
@@ -300,7 +449,7 @@ fn equip(app: &mut App) -> Entity {
     app.add_plugins(TransformPlugin);
     crate::secondary::register(app);
     app.world_mut().run_system_once(unpack).unwrap();
-    traveler(app.world_mut())
+    traveler(app.world_mut(), ASTER)
 }
 
 #[test]
@@ -330,6 +479,10 @@ fn solo_gather_and_craft_change_only_presentation() {
     ] {
         for app in [&mut plain, &mut posed] {
             hold(app, key, quarters);
+            if key == KeyF {
+                // Allow the two-handed reach to settle after confirmation.
+                frame(app, 150);
+            }
         }
         if key == KeyF || key == KeyC {
             assert_eq!(
@@ -364,7 +517,13 @@ fn connected_owner_confirmations_ignore_duplicates_rejections_and_orders() {
     let (mut app, _server) = connect(atlas, "en-US");
     let root = equip(&mut app);
     frame(&mut app, 0);
-    // Deliver owner changes through online::receive while the server is paused.
+    // The server is paused. Let each received result pass the full reach so
+    // even an erroneous pickup from a duplicate would become visible.
+    let receive = |app: &mut App| {
+        frame(app, 17);
+        advance_hands(app.world_mut(), root, 0.4);
+        frame(app, 0);
+    };
     deliver(&mut app, |owner| {
         owner.rejected = Some(elnath_net::Rejection {
             seq: 1,
@@ -372,14 +531,14 @@ fn connected_owner_confirmations_ignore_duplicates_rejections_and_orders() {
             reason: "missing materials".into(),
         });
     });
-    frame(&mut app, 17);
+    receive(&mut app);
     assert!(app.world().resource::<Snapshot>().owner.rejected.is_some());
     assert_eq!(visible(app.world_mut()), None);
     deliver(&mut app, |owner| {
         owner.rejected = None;
         owner.skills.practise(Skill::Smithing); // An order leaves no new item.
     });
-    frame(&mut app, 17);
+    receive(&mut app);
     assert!(
         app.world()
             .resource::<Snapshot>()
@@ -401,20 +560,15 @@ fn connected_owner_confirmations_ignore_duplicates_rejections_and_orders() {
             owner.skills.practise(skill);
             owner.inventory.add(item).unwrap();
         });
-        frame(&mut app, 17);
+        receive(&mut app);
         assert_eq!(visible(app.world_mut()), Some(held));
-        app.world_mut()
-            .get_mut::<Response>(root)
-            .unwrap()
-            .gait
-            .hands
-            .advance(&default(), 1.25);
+        advance_hands(app.world_mut(), root, 1.25);
         deliver(&mut app, |_| {});
-        frame(&mut app, 17);
+        receive(&mut app);
         assert_eq!(visible(app.world_mut()), None);
         // Different acknowledgement with an identical work ledger.
         deliver(&mut app, |owner| owner.seq += 1);
-        frame(&mut app, 17);
+        receive(&mut app);
         assert_eq!(visible(app.world_mut()), None);
     }
 }
@@ -430,10 +584,11 @@ fn tea_claims_the_hands_even_between_fixed_ticks() {
     assert_eq!(ware.len(), 2);
     for held in [Held::Bundle, Held::Tool] {
         pickup(app.world_mut(), root, held);
+        advance_hands(app.world_mut(), root, 0.32);
         frame(&mut app, 0);
         assert_eq!(visible(app.world_mut()), Some(held));
         press(&mut app, KeyCode::KeyT);
-        for ms in [0, 17, 50, 250, 0, 100] {
+        for ms in [0, 17, 50, 150, 0] {
             frame(&mut app, ms);
             assert_eq!(visible(app.world_mut()), None);
             let sipping = app.world().resource::<TeaBreak>().weight() > 0.;
@@ -450,13 +605,15 @@ fn tea_claims_the_hands_even_between_fixed_ticks() {
             .reset_all();
         press(&mut app, KeyCode::KeyT);
         frame(&mut app, 0);
-        assert_eq!(visible(app.world_mut()), Some(held));
+        assert_eq!(visible(app.world_mut()), None);
         for &e in &ware {
             assert_eq!(
                 *app.world().get::<Visibility>(e).unwrap(),
                 Visibility::Hidden
             );
         }
+        frame(&mut app, 250);
+        assert_eq!(visible(app.world_mut()), Some(held));
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();

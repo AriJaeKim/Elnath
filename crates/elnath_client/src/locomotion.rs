@@ -1256,6 +1256,7 @@ impl Gait {
             work,
             work_s: self.work_s,
             social: self.social(),
+            arms_busy: self.tea || self.gestures.owns_arms(),
             dodging: self.dodging,
             striking,
             guarding: self.combat.weights[2] > 0.01,
@@ -2201,7 +2202,7 @@ fn pose(
         Option<Res<crate::secondary::render::Metrics>>,
         Option<Res<crate::tea::TeaBreak>>,
     ),
-    props: Option<Res<carried_props::Enabled>>,
+    mut props: Option<ResMut<carried_props::BundleSupport>>,
     (journal, time): (Option<Res<crate::RegionJournal>>, Option<Res<Time>>),
     mut rigs: Query<(
         Entity,
@@ -2213,6 +2214,9 @@ fn pose(
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
 ) {
+    if let Some(support) = props.as_deref_mut() {
+        support.0 = None;
+    }
     let Some(valley) = valley else { return };
     let pin_dt = time.as_deref().map_or(STEP_S, |t| {
         let dt = t.delta_secs();
@@ -2489,7 +2493,7 @@ fn pose(
         let bundle = props
             .as_ref()
             .filter(|_| player)
-            .and_then(|_| carried_props::support(&rig, gait, tea.as_deref()));
+            .and_then(|_| carried_props::support(&rig, gait.hands.bundle_weight(), &bones));
         // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
             let weight = tea.weight()
@@ -2827,7 +2831,12 @@ fn pose(
             });
         });
         let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
-        rig.hands.blend_hands(&gait.hands, wrists, tea, repose);
+        let bundle = bundle.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        rig.hands
+            .blend_hands(&gait.hands, bundle, wrists, tea, repose);
+        if let (Some(support), Some(_)) = (props.as_deref_mut(), bundle) {
+            support.0 = Some(entity);
+        }
     }
 }
 

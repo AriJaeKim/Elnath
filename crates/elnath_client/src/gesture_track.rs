@@ -169,6 +169,13 @@ impl Gestures {
         }
     }
 
+    /// A cancelled take still owns its arms until the release has drained.
+    pub(super) fn owns_arms(&self) -> bool {
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.cue.arms() != [false; 2])
+    }
+
     pub(super) fn sample(&self, legs: Legs) -> Option<Overlay> {
         let act = self.act.as_ref()?;
         let pose = sample_gesture(&GestureState { legs, ..act.state });

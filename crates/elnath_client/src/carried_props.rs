@@ -1,6 +1,6 @@
 //! Owner-only display of confirmed work. The hand layer owns all timing.
 use super::{
-    Gait, GripFrame, Side, Skeleton, frame_rotation,
+    GripFrame, Side, Skeleton, frame_rotation,
     hand_pose::{Contact, Held},
 };
 use crate::{
@@ -20,8 +20,9 @@ const BUNDLE_GRIP_M: Vec2 = Vec2::new(0.068, 0.02);
 #[derive(Component)]
 struct CarriedProp(Held);
 
-#[derive(Resource)]
-pub(super) struct Enabled;
+/// Written by pose and consumed after propagation, for this frame only.
+#[derive(Resource, Default)]
+pub(super) struct BundleSupport(pub(super) Option<Entity>);
 
 pub(super) fn register(app: &mut App) {
     let world = app.world();
@@ -32,7 +33,7 @@ pub(super) fn register(app: &mut App) {
     {
         return;
     }
-    app.insert_resource(Enabled)
+    app.init_resource::<BundleSupport>()
         .add_systems(Startup, unpack)
         .add_systems(
             PostUpdate,
@@ -42,26 +43,26 @@ pub(super) fn register(app: &mut App) {
         );
 }
 
-fn contact(gait: &Gait, tea: Option<&TeaBreak>) -> Option<Contact> {
-    // Tea claims the hands even on the first frame, before its weight rises.
-    if gait.tea || tea.is_some_and(|t| t.weight() > 0.) || gait.gestures.playing().is_some() {
-        return None;
-    }
-    gait.hands.contact()
-}
-
 pub(super) fn support(
     rig: &Skeleton,
-    gait: &Gait,
-    tea: Option<&TeaBreak>,
-) -> Option<(f32, [[Quat; 2]; 2])> {
-    let Contact {
-        held: Held::Bundle,
-        weight,
-    } = contact(gait, tea)?
-    else {
+    weight: f32,
+    bones: &Query<&mut Transform>,
+) -> Option<(f32, [[Quat; 3]; 2])> {
+    if weight <= 0. {
         return None;
-    };
+    }
+    // Reject the pair before writing either arm. A surviving wrist socket
+    // alone is no proof its shoulder and elbow can take the solved pose.
+    for side in &rig.sides {
+        for joint in [side.arm, side.elbow, side.wrist?] {
+            if !bones.get(joint.entity).ok()?.rotation.is_normalized()
+                || !joint.rest.rotation.is_normalized()
+                || !joint.model.rotation.is_normalized()
+            {
+                return None;
+            }
+        }
+    }
     let centre = (rig.sides[0].arm.model.translation + rig.sides[1].arm.model.translation) * 0.5;
     Some((
         weight,
@@ -75,7 +76,7 @@ pub(super) fn support(
 /// Model-space turns relative to each joint's parent. Let the solver place
 /// the elbow, then use a minimal shoulder swing so a slight bind bend cannot
 /// introduce a half turn of upper-arm roll.
-fn arm(side: &Side, centre: Vec3, out: f32) -> Option<[Quat; 2]> {
+fn arm(side: &Side, centre: Vec3, out: f32) -> Option<[Quat; 3]> {
     let root = side.arm.model.translation;
     let mid = side.elbow.model.translation;
     let tip = side.wrist?.model.translation;
@@ -96,16 +97,18 @@ fn arm(side: &Side, centre: Vec3, out: f32) -> Option<[Quat; 2]> {
         (pose.mid - root).try_normalize()?,
     );
     let fore = (pose.tip - pose.mid).try_normalize()?;
-    let swing = Quat::from_rotation_arc(shoulder * (tip - mid).try_normalize()?, fore);
-    // Supinate around the solved forearm, never the wrist. Projecting both
-    // normals first keeps the twist from changing the solved endpoint.
+    let lower = (tip - mid).try_normalize()?;
+    let swing = Quat::from_rotation_arc(shoulder * lower, fore);
+    // Project both normals first. As for tea, split the axial turn equally
+    // across forearm and wrist without displacing the solved endpoint.
     let across = |v: Vec3| (v - fore * fore.dot(v)).try_normalize();
     let palm = across(swing * shoulder * Vec3::NEG_Y)?;
     let up = across(Vec3::Y)?;
     let angle = fore.dot(palm.cross(up)).atan2(palm.dot(up));
-    let twist = Quat::from_axis_angle(fore, angle);
-    let elbow = (shoulder.inverse() * twist * swing * shoulder).normalize();
-    (shoulder.is_normalized() && elbow.is_normalized()).then_some([shoulder, elbow])
+    let twist = Quat::from_axis_angle(lower, angle * 0.5);
+    let elbow = (shoulder.inverse() * swing * shoulder * twist).normalize();
+    let turns = [shoulder, elbow, twist];
+    turns.iter().all(|q| q.is_normalized()).then_some(turns)
 }
 
 // A tied sheaf with a flat underside at the two palm contacts.
@@ -203,6 +206,7 @@ fn placement(
 
 fn attach(
     tea: Option<Res<TeaBreak>>,
+    support: Res<BundleSupport>,
     rigs: Query<(Entity, &Skeleton, &Response), With<PlayerRig>>,
     globals: Query<&GlobalTransform, Without<CarriedProp>>,
     mut props: Query<(
@@ -213,7 +217,15 @@ fn attach(
     )>,
 ) {
     let held = rigs.single().ok().and_then(|(root, rig, response)| {
-        let contact = contact(&response.gait, tea.as_deref())?;
+        let gait = &response.gait;
+        // Tea can claim the hands between fixed ticks, before its weight rises.
+        if gait.tea || tea.as_deref().is_some_and(|t| t.weight() > 0.) {
+            return None;
+        }
+        let contact = gait.hands.contact()?;
+        if contact.held == Held::Bundle && support.0 != Some(root) {
+            return None;
+        }
         let pose = placement(rig, root, contact, |e| globals.get(e).ok().copied())?;
         Some((contact.held, pose))
     });
