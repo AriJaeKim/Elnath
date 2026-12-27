@@ -2,8 +2,8 @@
 use super::*;
 use elnath_core::craft_session::{
     BP_SCALE, Catalyst, CraftSession, CraftSessionConfig, CulinaryFocus, DisciplineProcess,
-    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SMITH_MARTENSITE_FINISH_DC,
-    SMITH_QUENCH_START_MIN_DC, SessionStatus, StepOption, StepOutcome, TemperColor,
+    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SMITH_QUENCH_START_MIN_DC, SessionStatus,
+    StepOption, StepOutcome, TemperColor,
 };
 use elnath_core::{INVENTORY_SLOTS, MAX_RECIPE_INPUTS, Maker, RECIPE_BLADE, RECIPE_POT};
 
@@ -57,12 +57,7 @@ impl MasteryView {
                 self.temp_dc >= SMITH_QUENCH_START_MIN_DC
             }
             (Some(RECIPE_BLADE), CraftStep::Temper, StepOption::TargetTempDc(_)) => {
-                // The quench tag also covers active cooling before martensite forms.
-                // At the finish temperature only a hardened blade keeps that tag.
-                self.temp_dc < SMITH_QUENCH_START_MIN_DC
-                    && (self.window == WINDOW_TEMPER
-                        || (self.window == WINDOW_QUENCH
-                            && self.temp_dc <= SMITH_MARTENSITE_FINISH_DC))
+                self.temp_dc < SMITH_QUENCH_START_MIN_DC && self.window == WINDOW_TEMPER
             }
             (Some(RECIPE_POT), CraftStep::Work, StepOption::TargetTempDc(_)) => {
                 // A centered, unfired pot reports heat before the first firing step.
@@ -109,10 +104,15 @@ impl MasteryView {
 
     /// Whether the current physical window is a sweet-spot mastery band.
     pub fn is_sweet_window(&self) -> bool {
+        if self.window == WINDOW_TEMPER {
+            return matches!(
+                TemperColor::for_temp_dc(self.temp_dc),
+                TemperColor::PaleStraw | TemperColor::Purple | TemperColor::SpringBlue
+            );
+        }
         matches!(
             self.window,
             WINDOW_AUSTENITE
-                | WINDOW_TEMPER
                 | WINDOW_CONE10
                 | WINDOW_EXTRACT
                 | WINDOW_SEALED
@@ -165,12 +165,8 @@ fn classify_window(session: &CraftSession) -> u8 {
                 WINDOW_OVERHEAT
             } else if (7_800..=9_200).contains(&session.temp_dc) {
                 WINDOW_AUSTENITE
-            } else if s.martensite_bp > 0
-                && matches!(
-                    s.temper_color,
-                    TemperColor::PaleStraw | TemperColor::Purple | TemperColor::SpringBlue
-                )
-            {
+            } else if s.martensite_bp > 0 && session.temp_dc < SMITH_QUENCH_START_MIN_DC {
+                // Reheating is available before the first oxide color appears.
                 WINDOW_TEMPER
             } else if s.martensite_bp > 0 {
                 WINDOW_QUENCH

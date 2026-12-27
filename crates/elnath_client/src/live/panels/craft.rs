@@ -1221,36 +1221,28 @@ pub(in crate::live) mod tests {
         choose(&mut app, "Default"); // Still quenching without martensite.
 
         blade.tick(100);
-        show(&mut app, &blade);
-        choose(&mut app, "840 C");
-        choose(&mut app, "Reheat to 255 C");
-        let cold = blade.temp_dc;
-        apply(
-            &mut app,
-            &mut blade,
-            Temper,
-            StepOption::TargetTempDc(2_550),
-        );
-        assert_eq!(blade.temp_dc, cold + 600);
+        assert_eq!(blade.temp_dc, 839);
         let DisciplineProcess::Smithing(cooled) = blade.process else {
             unreachable!()
         };
         assert!(!cooled.quenching && cooled.martensite_bp > 0);
 
-        // In the temper color band the final pulse must stop at the chosen target.
-        blade
-            .apply_step(Work, StepOption::TargetTempDc(2_100), rules)
-            .unwrap();
-        blade.tick(1);
+        // Select once and refresh the owner view after every targeted pulse.
         show(&mut app, &blade);
-        assert!(lines(&mut app).contains("Reheat to 255 C"));
-        apply(
-            &mut app,
-            &mut blade,
-            Temper,
-            StepOption::TargetTempDc(2_550),
-        );
-        assert_eq!(blade.temp_dc, 2_550);
+        choose(&mut app, "840 C");
+        choose(&mut app, "Reheat to 255 C");
+        for (expected_dc, sweet) in [(1_439, false), (2_039, true), (2_550, true)] {
+            apply(
+                &mut app,
+                &mut blade,
+                Temper,
+                StepOption::TargetTempDc(2_550),
+            );
+            assert_eq!(blade.temp_dc, expected_dc);
+            show(&mut app, &blade);
+            assert!(lines(&mut app).contains("Reheat to 255 C"));
+            assert_eq!(MasteryView::from(&blade).is_sweet_window(), sweet);
+        }
 
         let mut pot = craft_session(RECIPE_POT);
         show(&mut app, &pot);
