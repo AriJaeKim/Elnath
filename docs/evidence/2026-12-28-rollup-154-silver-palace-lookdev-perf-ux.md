@@ -44,6 +44,15 @@ The build used `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, empty `RUSTC_WRAPPER
 
 The client total spans 4 target summaries. The main binary passed 1,106 tests and ignored 9. `motion_qa` passed 3 and ignored 8. `qa_suite` and `render_qa` ignored all 3 and 4 tests respectively. Ignored tests include opt-in profiling, audio device tests and desktop Vulkan captures. The focused parity check is included in the full run. Raw client test output SHA-256 is `5d35f0dbeb150905048881852b0be6d9e8a0afbf18a9027b831ae4b1d173318c`. Strict shader audit output SHA-256 is `820c35b59dc6891aaf35f35ff218e9897e26729e82647a941749e3a8d7d7f5f8`.
 
+## Review fixes and Python verification
+
+On `982224ccdbd12e80c8a1ac465e008e7acb477991`, the locale test expects 225 keys across eight panels per locale, including 64 Civics keys (P1). The two previously failing assertions now pass. The backlog, feature catalog and systems list restore UTF-8 punctuation and symbols (P2). The catalog also distinguishes desktop `Update` from server ticks (P3). A settled, unchanged horizon that needs no redraw returns before `drain` and `request`.
+
+- The CI loop ran `python -I -B -m unittest discover -s tools -p "<filename>"` separately for all 24 standard-library `tools/test_*.py` files. **431 passed, 0 failed, 0 skipped**. Only `tools/test_textures.py` was excluded because it requires Pillow. Combined output SHA-256 including file names is `89588c4793bef512571aa01eb3ff1ade49fcf21c570da2020eb9aa8fa39b9d70`.
+- The architecture map check, locale audit, privacy audit and `git diff --check` against the base passed. Added lines contained no Windows hostnames or user paths. The documentation scan found no remaining corrupted symbols.
+- `python -I -B tools/audit_provenance.py --check` rejected the unsupported flag (exit 2). The documented command `python -I -B tools/audit_provenance.py` passed with the dependency graph checked and no errors.
+- The delta from `656a97f0` contains only documentation and the Python locale test. The Rust and shader results above come from that implementation commit. No Cargo build ran during this follow-up.
+
 ## Wave C1 CPU measurements
 
 Two attempts to link the timing probe into the full client test binary hit the free-space guard. A temporary library test target (source SHA-256 `e7a9f1102d801f25f7c86c2fb2fd201f77e59daa57c162497a16d4663af18fc3`) isolated the original SakugaPool methods and Bevy systems with the same workspace dependencies. It compiled the base and implementation methods into the same test binary, removing test-only visit counters on both paths. `cargo test -p elnath_client --lib rollup_timing -- --nocapture` ran two probes. Each used one warm-up and 11 measured paired rounds, reversing order each round. Figures are median CPU-side elapsed time from `Instant`. No GPU or frame-time inference follows from these debug measurements.
