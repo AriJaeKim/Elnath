@@ -121,6 +121,14 @@ const SCATTER_TINT: vec3<f32> = vec3<f32>(1.12, 0.96, 0.90);
 const RING_TILT: f32 = 0.25;
 const SHEEN_TILT: f32 = -0.12;
 const RING_TINT: vec3<f32> = vec3<f32>(1.0, 0.92, 0.76);
+// Share of the ring and sheen each style keeps on the crown. Hybrid trades the rest
+// for a share of the strand lobes, which add no more than it gave up.
+const RING_KEEP: vec3<f32> = vec3<f32>(0.75, 1.0, 1.0);
+const HYBRID_STRAND_SHARE: f32 = 0.25;
+// Alignment with the bone axis over which the UV strand direction takes over.
+const STRAND_ALIGN: vec2<f32> = vec2<f32>(0.10, 0.45);
+// Change of v per pixel below which its direction is interpolation noise.
+const STRAND_SLOPE: vec2<f32> = vec2<f32>(1e-6, 8e-6);
 // Brightest channel of the hair highlight in cast shade and in open sun.
 const HAIR_LIMIT: vec2<f32> = vec2<f32>(0.10, 1.10);
 // Skin shade: slate where no sun reaches, rose next to the terminator.
@@ -645,10 +653,36 @@ fn ring_coverage(edge0: f32, edge1: f32, offset: f32, footprint: f32) -> f32 {
     return saturate(area * (span / footprint));
 }
 
+// Direction of a strand on the surface, from how v climbs across the pixel. The
+// surface gradient of v ignores u, so mirrored islands agree across their seam.
+// Either sign is a strand; take the one nearer the bone axis. Fade to that axis
+// (already projected, so shorter near the pole) as the two turn perpendicular,
+// where the sign would flip, and wherever v is flat, collapsed or not finite.
+fn strand_tangent(dx: vec3<f32>, dy: vec3<f32>, slope: vec2<f32>, n: vec3<f32>, bone: vec3<f32>) -> vec3<f32> {
+    let climb = cross(dy, n) * slope.x + cross(n, dx) * slope.y;
+    let size = max(abs(climb.x), max(abs(climb.y), abs(climb.z)));
+    if any(bitcast<vec3<u32>>(abs(climb)) >= vec3<u32>(0x7f800000u)) || size <= 1e-20 {
+        return bone;
+    }
+    // Scale first. Metres times v per pixel is too small to square safely.
+    let along = normalize(climb / size);
+    let agree = dot(along, bone);
+    let trust = smoothstep(STRAND_ALIGN.x, STRAND_ALIGN.y, abs(agree))
+        * smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, max(abs(slope.x), abs(slope.y)));
+    return mix(bone, select(along, -along, agree < 0.0), trust);
+}
+
+fn strand_axis(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let axis = safe_normalize(up, vec3<f32>(0.0, 1.0, 0.0));
+    let slope = vec2<f32>(dpdx(uv.y), dpdy(uv.y));
+    return strand_tangent(dpdx(point), dpdy(point), slope, n, axis - n * dot(n, axis));
+}
+
 // Two hair lobes after Marschner. A crisp white-gold ring slides with the camera
 // and, less, with the sun. A wider one below it takes the hair's own color from
 // passing through the strands. Its locks shift separately from the ring's.
-fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, root_m: f32, painted: f32) -> vec3<f32> {
+// Hybrid gives part of the crest to Kajiya-Kay lobes that run along `strand`.
+fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32, root_m: f32, painted: f32) -> vec3<f32> {
     let style = min(silk.style, ZZZ);
     // Backlight would drag the ring over the crown, so let it go there.
     let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
@@ -681,9 +715,16 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: ve
     // on the crown and leave the lengths to the tinted sheen.
     let rooted = select(1.0, 1.0 - smoothstep(0.12, 0.28, root_m), sheet && silk.custom != 0u);
     let crown = mix(0.12, 1.0, smoothstep(-0.02, 0.20, dot(n, up)) * rooted);
-    let shine = crown * (1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core)))
-        + 0.30 * base * inner;
-    return RING_GAIN[style] * (1.0 + 0.25 * silk.wet) * shine * locks * seen * lit;
+    let keep = RING_KEEP[style];
+    let shine = crown * (keep * (1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core))))
+        + 0.30 * (1.0 - crown * (1.0 - keep)) * base * inner;
+    let ring = RING_GAIN[style] * (1.0 + 0.25 * silk.wet) * shine * locks * seen * lit;
+    if style != HYBRID {
+        return ring;
+    }
+    // The strands share the ring's half vector, crown, root fade and wetness.
+    let strands = strand_specular(n, strand, h, uv, base, spread, painted);
+    return ring + HYBRID_STRAND_SHARE * (1.0 + 0.25 * silk.wet) * crown * seen * lit * strands;
 }
 
 // Fade procedural detail out before its period reaches two pixels.
@@ -1301,7 +1342,11 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         if silk.has_sweep != 0u {
             hair_sweep = textureSample(sweep, field_sampler, uv).r;
         }
-        accent = hair_ring(n, in.up, eye, sun, uv, base, root_distance_m(in.point, uv), hair_sweep);
+        var strand = in.up;
+        if silk.style == HYBRID {
+            strand = strand_axis(in.point, uv, n, in.up);
+        }
+        accent = hair_ring(n, in.up, strand, eye, sun, uv, base, spread, root_distance_m(in.point, uv), hair_sweep);
     } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.
