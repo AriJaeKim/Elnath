@@ -109,10 +109,8 @@ struct Connection {
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
-    /// What was sent that spends items and has no answer yet.
+    /// What was sent that changes the crafts in the pack and has no answer yet.
     spending: Spending,
-    /// The last tick at which `spending` was empty.
-    settled_tick: u64,
 }
 
 impl Drop for Connection {
@@ -200,7 +198,6 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
         sent_tick: 0,
         seq: 0,
         spending: default(),
-        settled_tick: 0,
     });
 }
 
@@ -321,12 +318,13 @@ fn receive(
     if net::Owner::disconnected(&link.client) {
         error!("Lost the zone server");
         exit.write(AppExit::error());
-        controls.set_view_usable(false);
+        // The app closes now, so there is no one to tell about a lost G.
+        let _ = controls.set_view_usable(false);
         return;
     }
     let next = Snapshot::read(&mut link.client);
     // An unchanged view stays usable: a paused world sends nothing new.
-    controls.set_view_usable(next.as_ref().is_some_and(|next| {
+    let press = controls.set_view_usable(next.as_ref().is_some_and(|next| {
         next.tick >= snapshot.tick
             && next.region == valley.id
             && next.owner.world_id == snapshot.owner.world_id
@@ -391,6 +389,10 @@ fn receive(
         }
         *snapshot = next;
     }
+    // Last, so no other line of this frame hides it.
+    if let Err(reason) = press {
+        conversation.rejection(snapshot.tick, reason);
+    }
 }
 
 fn send(
@@ -401,19 +403,7 @@ fn send(
     valley: Res<Valley>,
     mut conversation: Conversation,
 ) {
-    if (link.seq != snapshot.owner.seq || snapshot.owner.remaining != 0)
-        && !matches!(
-            link.sent,
-            RegionIntent::Move([_, 0, _]) | RegionIntent::Gather | RegionIntent::Craft(_)
-        )
-    {
-        return;
-    }
-    if link.spending.is_empty() {
-        link.settled_tick = snapshot.tick;
-    }
-    let waited = snapshot.tick.saturating_sub(link.settled_tick);
-    link.spending.expire(snapshot.owner.seq, waited);
+    link.spending.expire(&snapshot.owner, snapshot.tick);
     let nearest = snapshot.nearest(&valley);
     let nearby = nearest
         .filter(|(_, d, _)| *d <= REACH_SQ_MM)
@@ -425,6 +415,19 @@ fn send(
         offer: snapshot.offer(&valley, nearest, controls.view_usable()),
         settling: !link.spending.is_empty(),
     };
+    // Every frame, also while an earlier action is on its way. A refused G does
+    // not interrupt held work.
+    if let Err(reason) = controls.review_gift(&input) {
+        conversation.rejection(snapshot.tick, reason);
+    }
+    if (link.seq != snapshot.owner.seq || snapshot.owner.remaining != 0)
+        && !matches!(
+            link.sent,
+            RegionIntent::Move([_, 0, _]) | RegionIntent::Gather | RegionIntent::Craft(_)
+        )
+    {
+        return;
+    }
     let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
         conversation.rejection(snapshot.tick, reason);
         controls.end_work();

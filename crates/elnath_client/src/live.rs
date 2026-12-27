@@ -4,11 +4,11 @@ use crate::scaffold::{OnboardingScaffold, PlayerAction};
 use crate::{Chase, Resident, Valley, follow, hud, paint, scenery};
 use bevy::{ecs::system::SystemParam, light::SimulationLightSystems, prelude::*};
 use elnath_core::{
-    Background, Inventory, Item, ItemKind, Maker, NpcId, RegionId, Skill, VerifiedBundle,
+    Background, CraftStep, Inventory, Item, ItemKind, Maker, NpcId, RegionId, Skill, VerifiedBundle,
 };
 use elnath_net::{OwnerState, WorldInstanceId};
 use elnath_sim::{
-    Atlas, Commission, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND,
+    Atlas, Commission, MM_PER_TICK, PositionMm, RegionIntent, Simulation, TICKS_PER_SECOND, Task,
 };
 
 pub(crate) mod input_owner;
@@ -291,6 +291,7 @@ impl GiftView {
 // These match `reason-gift-*` in en-US.ftl, which translates them.
 const GIFT_CHANGED: &str = "Check the gift row, then press G again";
 const GIFT_UNKNOWN: &str = "Order unknown. Wait, then press G";
+const GIFT_TOO_FAR: &str = "Move within 2 m of a resident";
 
 /// Reed and clay that cover either recipe this resident may ask for today, or
 /// `None` on a day when a shortage cannot change the order.
@@ -466,7 +467,7 @@ pub(crate) struct InputState<'a> {
     pub nearby: Option<(NpcId, RegionIntent)>,
     /// What G would give now.
     pub offer: GiftView,
-    /// An earlier submission may still take items out of the pack. G waits.
+    /// An earlier submission may still change the pack. G is refused.
     pub settling: bool,
 }
 
@@ -493,13 +494,41 @@ impl Controls {
         !self.view_lost
     }
 
-    /// Whether the server's view is whole. Losing it forgets a pending G.
-    pub fn set_view_usable(&mut self, usable: bool) {
+    /// Whether the server's view is whole. Losing it spends a pending G, and
+    /// the error is what to tell the player.
+    pub fn set_view_usable(&mut self, usable: bool) -> Result<(), &'static str> {
         self.view_lost = !usable;
-        if !usable {
-            self.drop_gift();
-            self.gift_shown = None;
+        if usable {
+            return Ok(());
         }
+        let pending = self.gift;
+        self.drop_gift();
+        self.gift_shown = None;
+        if pending { Err(GIFT_UNKNOWN) } else { Ok(()) }
+    }
+
+    /// Spend a pending G as soon as it could no longer give what it was pressed
+    /// for. Call this on every step, also while other actions go first, so that
+    /// a press never outlives a change that is later undone.
+    pub fn review_gift(&mut self, state: &InputState) -> Result<(), &'static str> {
+        if !self.gift {
+            return Ok(());
+        }
+        let verdict = if self.view_lost {
+            Err(GIFT_UNKNOWN)
+        } else if state.settling {
+            Err(GIFT_CHANGED)
+        } else if state.offer.gift.is_none() {
+            Err("Craft an item first")
+        } else if state.offer.target.is_none() {
+            Err(GIFT_TOO_FAR)
+        } else {
+            state.offer.agrees(self.gift_seen)
+        };
+        if verdict.is_err() {
+            self.drop_gift();
+        }
+        verdict
     }
 
     pub fn intent(
@@ -513,6 +542,7 @@ impl Controls {
     }
 
     fn choose(&mut self, state: InputState, valley: &Valley) -> Result<RegionIntent, &'static str> {
+        self.review_gift(&state)?;
         if let Some(queued) = self.queued {
             // Connected play takes an action equal to the last one for a
             // repeat and drops it. An idle step between them keeps both.
@@ -527,14 +557,12 @@ impl Controls {
                 .map(RegionIntent::UseItem)
                 .ok_or("Craft a tonic or ration first");
         }
-        if self.gift && !state.settling {
-            let seen = self.gift_seen;
-            // The press is spent here whatever happens. It never waits for a
-            // later order or item.
+        if self.gift
+            && let Some((slot, _)) = state.offer.gift
+        {
+            // Reviewed above. The press is spent whatever happens.
             self.drop_gift();
-            let (slot, _) = state.offer.gift.ok_or("Craft an item first")?;
-            let (id, _) = state.nearby.ok_or("Move within 2 m of a resident")?;
-            state.offer.agrees(seen)?;
+            let (id, _) = state.nearby.ok_or(GIFT_TOO_FAR)?;
             return Ok(RegionIntent::Gift(id, slot));
         }
         if std::mem::take(&mut self.interact)
@@ -639,79 +667,145 @@ fn items_spent(old: &OwnerState, new: &OwnerState) -> usize {
     missing - practised.saturating_sub(made).min(missing / 2)
 }
 
-/// One submission that takes items out of the pack or is refused.
-struct Spend {
-    seq: u32,
-    /// How many fewer items the pack holds afterwards.
-    items: usize,
-    gift: bool,
+/// Whether `owner` acknowledges submission `seq` and it no longer runs.
+fn answered(owner: &OwnerState, seq: u32) -> bool {
+    reached(owner.seq, seq) && (owner.seq != seq || owner.remaining == 0)
 }
 
-/// Submissions that spend items, oldest first, until the server's answer to
-/// each is known. Packs and refusals arrive in order, but an acknowledgement
-/// can overtake them. So a missing item always belongs to the oldest one here,
-/// never to a gift sent after it.
+/// One submission that changes the crafts in the pack or is refused.
+struct Spend {
+    seq: u32,
+    /// How many fewer items the pack holds afterwards. For a craft, how many
+    /// products it adds.
+    items: usize,
+    gift: bool,
+    /// The tick on which its answer was first seen.
+    answered: Option<u64>,
+}
+
+/// Submissions that change the crafts in the pack, oldest first, until the
+/// server's answer to each is known. Packs and refusals arrive in order, but an
+/// acknowledgement can overtake them. So a missing item always belongs to the
+/// oldest spend here, never to a gift sent after it.
 #[derive(Default)]
-pub(crate) struct Spending(Vec<Spend>);
+pub(crate) struct Spending {
+    spends: Vec<Spend>,
+    /// Kept apart: `items_spent` does not count what a craft uses up, so crafts
+    /// must not take part in crediting gifts.
+    crafts: Vec<Spend>,
+}
 
 impl Spending {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.spends.is_empty() && self.crafts.is_empty()
     }
 
-    /// Forget submissions whose answer came `waited` ticks ago without the
-    /// pack changes it needs. `items_spent` can count low, and G must not wait
-    /// forever for the rest. This confirms no gift.
-    pub fn expire(&mut self, answered: u32, waited: u64) {
+    /// Forget submissions that were all answered over 5 seconds before `tick`
+    /// without the pack changes they need. `items_spent` can count low, and G
+    /// must not be refused forever. This confirms no gift. The newest answer
+    /// sets the time, and all go together: a late item of a forgotten spend
+    /// would otherwise credit the next gift. Call this on every step.
+    pub fn expire(&mut self, owner: &OwnerState, tick: u64) {
         const PATIENCE_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
-        let done = |sent: &Spend| reached(answered, sent.seq);
-        if waited > PATIENCE_TICKS && self.0.iter().all(done) {
-            self.0.clear();
+        let mut newest = 0;
+        for sent in self.spends.iter_mut().chain(&mut self.crafts) {
+            if sent.answered.is_none() && answered(owner, sent.seq) {
+                sent.answered = Some(tick);
+            }
+            // One without an answer keeps them all.
+            newest = newest.max(sent.answered.unwrap_or(tick));
+        }
+        if tick.saturating_sub(newest) > PATIENCE_TICKS {
+            self.spends.clear();
+            self.crafts.clear();
         }
     }
 
     pub fn submitted(&mut self, seq: u32, intent: RegionIntent) {
-        let items = match intent {
-            RegionIntent::Gift(..) | RegionIntent::UseItem(_) => 1,
+        let (list, items) = match intent {
+            RegionIntent::Gift(..) | RegionIntent::UseItem(_) => (&mut self.spends, 1),
             // Both hand over one item for the payment.
-            RegionIntent::Barter { payment, .. } => payment.len() - 1,
-            RegionIntent::Buy { payment, .. } => payment.len() - 1,
+            RegionIntent::Barter { payment, .. } => (&mut self.spends, payment.len() - 1),
+            RegionIntent::Buy { payment, .. } => (&mut self.spends, payment.len() - 1),
+            RegionIntent::Craft(_) => (&mut self.crafts, 1),
+            // Only the last step touches the pack.
+            RegionIntent::CraftAction { step, .. } => {
+                (&mut self.crafts, usize::from(step == CraftStep::Finish))
+            }
             _ => return,
         };
-        let gift = matches!(intent, RegionIntent::Gift(..));
-        self.0.push(Spend { seq, items, gift });
+        list.push(Spend {
+            seq,
+            items,
+            gift: matches!(intent, RegionIntent::Gift(..)),
+            answered: None,
+        });
+    }
+
+    /// Settle crafts by what arrives in order with the pack: a product, the end
+    /// of the task, or a refusal. An acknowledgement alone proves only that a
+    /// step without a product is over.
+    fn settle_crafts(&mut self, old: &OwnerState, new: &OwnerState) {
+        if self.crafts.is_empty() {
+            return;
+        }
+        // The pack that comes with a refusal has every earlier change.
+        if let Some(refused) = &new.rejected {
+            self.crafts.retain(|sent| !reached(refused.seq, sent.seq));
+        }
+        let held = old.inventory.items();
+        let own = Maker::Actor(usize::from(new.slot));
+        let made = (new.inventory.items().iter())
+            .filter(|item| item.provenance.is_some_and(|stamp| stamp.maker_id == own))
+            .filter(|item| !held.contains(item))
+            .count();
+        // Finished, let go or started over. Progress only counts up.
+        let stopped = old.task.is_some_and(|(was, before)| {
+            matches!(was, Task::Craft(_))
+                && new
+                    .task
+                    .is_none_or(|(now, progress)| now != was || progress < before)
+        });
+        let mut ended = made.max(usize::from(stopped));
+        self.crafts.retain(|sent| {
+            if !answered(new, sent.seq) || sent.items > ended {
+                return true;
+            }
+            ended -= sent.items;
+            false
+        });
     }
 
     /// Settle what the step from `old` to `new` answers. Returns whether it
     /// confirms a gift. Anything uncertain confirms none.
     pub fn settle(&mut self, old: &OwnerState, new: &OwnerState) -> bool {
-        if self.0.is_empty() {
+        self.settle_crafts(old, new);
+        if self.spends.is_empty() {
             return false;
         }
         let mut spent = items_spent(old, new);
         if let Some(refused) = new.rejected.as_ref().map(|r| r.seq) {
-            self.0.retain(|sent| sent.seq != refused);
+            self.spends.retain(|sent| sent.seq != refused);
             // This refusal may have replaced an earlier one. Unless every
             // submission left is paid for, which one failed is unknown.
-            let owed: usize = self.0.iter().map(|sent| sent.items).sum();
+            let owed: usize = self.spends.iter().map(|sent| sent.items).sum();
             let older = |sent: &Spend| reached(refused, sent.seq);
-            if spent < owed && self.0.iter().any(older) {
-                self.0.retain(|sent| !older(sent));
+            if spent < owed && self.spends.iter().any(older) {
+                self.spends.retain(|sent| !older(sent));
                 return false;
             }
         }
         let mut settled = 0;
         let mut gifted = false;
-        for sent in &self.0 {
-            let running = new.seq == sent.seq && new.remaining != 0;
-            if !reached(new.seq, sent.seq) || running || spent < sent.items {
+        for sent in &self.spends {
+            if !answered(new, sent.seq) || spent < sent.items {
                 break;
             }
             spent -= sent.items;
             gifted |= sent.gift;
             settled += 1;
         }
-        self.0.drain(..settled);
+        self.spends.drain(..settled);
         gifted
     }
 }
@@ -4601,9 +4695,9 @@ pub(crate) mod tests {
         refused.rejected = refusal(seq);
         let mut spending = gift();
         assert!(!spending.settle(&sent, &acked));
-        assert_eq!(spending.0.len(), 1);
+        assert_eq!(spending.spends.len(), 1);
         assert!(!spending.settle(&acked, &refused));
-        assert!(spending.0.is_empty());
+        assert!(spending.is_empty());
         // Accepted, with the answer after the next acknowledgement.
         acked.seq = seq.wrapping_add(1);
         let mut gone = acked.clone();
@@ -4624,7 +4718,7 @@ pub(crate) mod tests {
         let mut spending = gift();
         spending.submitted(seq.wrapping_add(1), RegionIntent::UseItem(0));
         assert!(spending.settle(&sent, &gone));
-        assert!(spending.0.is_empty());
+        assert!(spending.is_empty());
     }
 
     /// Every run of four actions, with every choice of which answers are late.
@@ -5213,6 +5307,8 @@ pub(crate) mod tests {
             frame(&mut app, 17);
             let controls = app.world().resource::<Controls>();
             assert!(!controls.view_usable() && !controls.gift);
+            // The player learns why G did nothing.
+            assert!(lines(&mut app).contains(GIFT_UNKNOWN), "waiting {waiting}");
             release(&mut app, G);
             deliver(&mut app, |owner| owner.region = Some(region));
             play(&mut app, &mut server, 30);
@@ -5385,22 +5481,287 @@ pub(crate) mod tests {
             assert_eq!(run(&mut world), 0);
             assert_eq!(rows(&mut world).map(|(text, _)| text), texts);
         }
-        world.resource_mut::<Controls>().set_view_usable(false);
+        let lost = world.resource_mut::<Controls>().set_view_usable(false);
+        assert_eq!(lost, Ok(()), "no press was waiting");
         assert_eq!(run(&mut world), 0);
         let texts = rows(&mut world).map(|(text, _)| text);
         assert_eq!(texts, ["Order unknown", "Gift Tonic / order unknown / 2 m"]);
     }
 
+    const PATIENCE: u64 = 5 * TICKS_PER_SECOND as u64;
+
+    fn craft_step(step: CraftStep) -> RegionIntent {
+        RegionIntent::CraftAction {
+            recipe: elnath_core::RECIPE_POT,
+            step,
+            option: elnath_core::craft_session::StepOption::None,
+            catalyst: elnath_core::craft_session::Catalyst::None,
+        }
+    }
+
     #[test]
     fn an_answered_spend_does_not_hold_gifts_forever() {
-        let patience = 5 * u64::from(TICKS_PER_SECOND);
+        let mut owner = network_snapshot().owner;
         let mut spending = Spending::default();
         spending.submitted(7, RegionIntent::UseItem(0));
-        spending.expire(6, patience + 1);
+        owner.seq = 6;
+        spending.expire(&owner, 0);
+        spending.expire(&owner, 10 * PATIENCE);
         assert!(!spending.is_empty(), "not answered yet");
-        spending.expire(7, patience);
+        (owner.seq, owner.remaining) = (7, 1);
+        spending.expire(&owner, 20 * PATIENCE);
+        assert!(!spending.is_empty(), "still running");
+        owner.remaining = 0;
+        let answer = 30 * PATIENCE;
+        spending.expire(&owner, answer);
+        spending.expire(&owner, answer + PATIENCE);
         assert!(!spending.is_empty(), "the pack can still follow");
-        spending.expire(7, patience + 1);
+        spending.expire(&owner, answer + PATIENCE + 1);
         assert!(spending.is_empty());
+    }
+
+    /// A spend that never settles must not use up the wait of a later one.
+    #[test]
+    fn a_late_answer_starts_its_own_wait() {
+        for later in [
+            RegionIntent::UseItem(0),
+            RegionIntent::Craft(ItemKind::Pot),
+            craft_step(CraftStep::Finish),
+        ] {
+            let mut owner = network_snapshot().owner;
+            let mut spending = Spending::default();
+            // Submission numbers wrap.
+            spending.submitted(u32::MAX, RegionIntent::UseItem(0));
+            owner.seq = u32::MAX;
+            spending.expire(&owner, 0);
+            spending.submitted(0, later);
+            spending.expire(&owner, PATIENCE - 1);
+            // The first has waited long enough when the second is answered.
+            owner.seq = 0;
+            let answer = PATIENCE + 1;
+            for tick in [answer, answer + 1, answer + PATIENCE] {
+                spending.expire(&owner, tick);
+                assert_eq!(spending.spends.len() + spending.crafts.len(), 2, "{tick}");
+            }
+            spending.expire(&owner, answer + PATIENCE + 1);
+            assert!(spending.is_empty(), "{later:?}");
+        }
+    }
+
+    #[test]
+    fn a_craft_is_pending_until_its_pack_arrives() {
+        use elnath_net::Rejection;
+        const POT: RegionIntent = RegionIntent::Craft(ItemKind::Pot);
+        let mut old = network_snapshot().owner;
+        old.seq = 4;
+        old.inventory = pack_of(&[Item::raw(ItemKind::Clay), Item::raw(ItemKind::Clay)]);
+        let mut acked = old.clone();
+        acked.seq = 5;
+        let product = |slot: u16| {
+            let maker = Maker::Actor(slot.into());
+            pack_of(&[Item::crafted(ItemKind::Pot, maker, 9, 0, 0)])
+        };
+        let pending = |intent| {
+            let mut spending = Spending::default();
+            spending.submitted(5, intent);
+            assert!(!spending.is_empty(), "{intent:?}");
+            spending
+        };
+        for intent in [POT, craft_step(CraftStep::Finish)] {
+            let mut spending = pending(intent);
+            assert!(!spending.settle(&old, &acked));
+            assert!(!spending.is_empty(), "{intent:?}: only acknowledged");
+            // An item someone else made proves nothing.
+            let mut bought = acked.clone();
+            bought.inventory = product(acked.slot + 1);
+            assert!(!spending.settle(&acked, &bought));
+            assert!(!spending.is_empty(), "{intent:?}: bought");
+            let mut made = acked.clone();
+            made.inventory = product(acked.slot);
+            assert!(!spending.settle(&acked, &made), "a craft is no gift");
+            assert!(spending.is_empty(), "{intent:?}: made");
+            // Its own refusal or a later one ends it, an earlier one does not.
+            for (seq, ends) in [(4, false), (5, true), (6, true)] {
+                let mut refused = acked.clone();
+                refused.rejected = Some(Rejection {
+                    seq,
+                    tick: 0,
+                    reason: "no".into(),
+                });
+                let mut spending = pending(intent);
+                spending.settle(&acked, &refused);
+                assert_eq!(spending.is_empty(), ends, "{intent:?}: refused {seq}");
+            }
+        }
+        // Acknowledged as let go while the last word on the task is older.
+        let mut working = acked.clone();
+        (working.remaining, working.task) = (50, Some((Task::Craft(ItemKind::Pot), 70)));
+        let mut let_go = working.clone();
+        (let_go.seq, let_go.remaining) = (6, 0);
+        let mut spending = pending(POT);
+        spending.settle(&old, &working);
+        spending.settle(&working, &let_go);
+        assert!(!spending.is_empty(), "the product may be on its way");
+        let mut again = let_go.clone();
+        again.task = Some((Task::Craft(ItemKind::Pot), 71));
+        spending.settle(&let_go, &again);
+        assert!(!spending.is_empty(), "progress is not an end");
+        for task in [
+            None,
+            Some((Task::Gather, 72)),
+            Some((Task::Craft(ItemKind::Pot), 1)),
+        ] {
+            let mut stopped = again.clone();
+            stopped.task = task;
+            let mut spending = pending(POT);
+            spending.settle(&again, &stopped);
+            assert!(spending.is_empty(), "{task:?}");
+        }
+        // The other steps leave the pack alone, so the answer is enough.
+        for step in [CraftStep::Start, CraftStep::Work, CraftStep::Cancel] {
+            let mut spending = pending(craft_step(step));
+            spending.settle(&old, &acked);
+            assert!(spending.is_empty(), "{step:?}");
+        }
+    }
+
+    /// The order changes and changes back while an earlier spend is open.
+    #[test]
+    fn a_press_never_outlives_a_change_or_an_open_spend() {
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let valley = Valley::new(&bundle.region);
+        let pack = pack_of(&[Item::crafted(
+            ItemKind::HerbalTonic,
+            Maker::Actor(0),
+            10,
+            0,
+            0,
+        )]);
+        let [first, second, ..] = requests();
+        let state = |request, settling| InputState {
+            at: PositionMm([0; 3]),
+            pack: &pack,
+            nearby: Some((NpcId::Potter, RegionIntent::Greet(NpcId::Potter))),
+            offer: gift_view(0, NpcId::Potter, request, &pack),
+            settling,
+        };
+        for (request, settling, reason) in [
+            (first, true, GIFT_CHANGED),
+            (second, true, GIFT_CHANGED),
+            (second, false, GIFT_CHANGED),
+            (Request::Unknown, false, GIFT_UNKNOWN),
+        ] {
+            let mut controls = Controls {
+                gift: true,
+                gift_seen: Some(state(first, false).offer),
+                ..default()
+            };
+            // A queued action does not hide the change.
+            controls.queued = Some(RegionIntent::Gather);
+            let refused = controls.intent(state(request, settling), &valley);
+            assert_eq!(refused, Err(reason));
+            let next = controls.intent(state(first, false), &valley);
+            assert_eq!(next, Ok(RegionIntent::Gather));
+            // The first order is back and nothing is open. Only a new press gives.
+            let idle = controls.intent(state(first, false), &valley);
+            assert_eq!(idle, Ok(RegionIntent::Move([0; 3])));
+            controls.gift = true;
+            controls.gift_seen = Some(state(first, false).offer);
+            let gift = controls.intent(state(first, false), &valley);
+            assert_eq!(gift, Ok(RegionIntent::Gift(NpcId::Potter, 0)));
+        }
+    }
+
+    /// Items the server's first seat holds.
+    fn seat_items(server: &App) -> usize {
+        let zone = server.world().resource::<elnath_net::ZoneServer>();
+        zone.sim(0).unwrap().inventory(0).unwrap().items().len()
+    }
+
+    #[test]
+    fn a_connected_craft_blocks_g_until_the_server_settles_it() {
+        use crate::online::{Snapshot, deliver};
+        const G: KeyCode = KeyCode::KeyG;
+        let solo = tonic_at_the_plaza();
+        // There is no workshop here, so the server refuses both.
+        for craft in [
+            RegionIntent::Craft(ItemKind::Pot),
+            craft_step(CraftStep::Finish),
+        ] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            let play = |app: &mut App, server: &mut App, frames| {
+                for _ in 0..frames {
+                    frame(app, 17);
+                    server.update();
+                }
+            };
+            play(&mut app, &mut server, 20);
+            app.world_mut().resource_mut::<QueuedIntent>().0 = Some(craft);
+            // Acknowledged, with the refusal held back.
+            let mut refusal = None;
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+                deliver(&mut app, |owner| {
+                    refusal = refusal.take().or(owner.rejected.take());
+                });
+                if refusal.is_some() {
+                    break;
+                }
+            }
+            assert!(refusal.is_some(), "the server refused {craft:?}");
+            frame(&mut app, 17);
+            press(&mut app, G);
+            play(&mut app, &mut server, 30);
+            assert!(lines(&mut app).contains(GIFT_CHANGED), "{craft:?}");
+            assert_eq!(seat_items(&server), 1, "{craft:?}");
+            release(&mut app, G);
+            deliver(&mut app, |owner| owner.rejected = refusal);
+            play(&mut app, &mut server, 30);
+            assert_eq!(seat_items(&server), 1, "nothing follows by itself");
+            press(&mut app, G);
+            play(&mut app, &mut server, 30);
+            assert_eq!(seat_items(&server), 0, "{craft:?}");
+            assert!(app.world().resource::<Snapshot>().owner.met.len() == 1);
+        }
+    }
+
+    /// G goes down while a greeting is on its way to the server.
+    #[test]
+    fn a_connected_press_is_spent_when_the_order_changes_under_it() {
+        use crate::online::{Snapshot, deliver};
+        const G: KeyCode = KeyCode::KeyG;
+        let solo = tonic_at_the_plaza();
+        for changes in [false, true] {
+            let (mut app, mut server) = connect(handover(&solo), "en-US");
+            for _ in 0..20 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            let (slot, _, greet) = {
+                let valley = app.world().resource::<Valley>();
+                let snapshot = app.world().resource::<Snapshot>();
+                snapshot.nearest(valley).unwrap()
+            };
+            app.world_mut().resource_mut::<QueuedIntent>().0 = Some(greet);
+            frame(&mut app, 17);
+            press(&mut app, G);
+            frame(&mut app, 17);
+            assert!(app.world().resource::<Controls>().gift, "waits its turn");
+            if changes {
+                let mut order = None;
+                deliver(&mut app, |owner| order = owner.commissions[slot].take());
+                assert!(order.is_some(), "an open order");
+                frame(&mut app, 17);
+                assert!(!app.world().resource::<Controls>().gift);
+                assert!(lines(&mut app).contains(GIFT_CHANGED));
+                deliver(&mut app, |owner| owner.commissions[slot] = order);
+            }
+            for _ in 0..30 {
+                frame(&mut app, 17);
+                server.update();
+            }
+            assert_eq!(seat_items(&server), usize::from(changes));
+        }
     }
 }
