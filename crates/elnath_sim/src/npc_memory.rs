@@ -19,6 +19,9 @@ pub const MAX_MEMORIES_PER_RESIDENT: usize = 16;
 pub const MAX_GOSSIP_HOPS: u8 = 2;
 /// Default hearing radius for resident-to-resident gossip, in millimetres (6.0 m).
 pub const GOSSIP_HEARING_RADIUS_MM: i64 = 6_000;
+const GOSSIP_BUFFER_MM: i64 = 2_000;
+const GOSSIP_CANDIDATE_RADIUS_MM: i64 = GOSSIP_HEARING_RADIUS_MM + GOSSIP_BUFFER_MM;
+const GOSSIP_REBUILD_MM: i128 = (GOSSIP_BUFFER_MM / 2) as i128;
 /// Fixed-tick cadence for spatial gossip propagation (5 seconds at 60 Hz).
 pub const GOSSIP_INTERVAL_TICKS: u64 = TICKS_PER_SECOND as u64 * 5;
 /// Hyperbolic integer half-life for memory sentiment decay (1 in-game day = 14,400 ticks).
@@ -260,14 +263,21 @@ pub const fn attenuate_sentiment(sentiment: i32) -> i32 {
 
 /// Integer-only 3D Euclidean hearing radius check (`dx^2 + dy^2 + dz^2 <= radius^2`).
 pub fn within_hearing_radius(a: PositionMm, b: PositionMm, radius_mm: i64) -> bool {
-    if radius_mm < 0 {
-        return false;
-    }
+    radius_mm >= 0 && distance_squared_mm(a, b) <= i128::from(radius_mm).pow(2)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DISTANCE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn distance_squared_mm(a: PositionMm, b: PositionMm) -> i128 {
+    #[cfg(test)]
+    DISTANCE_CHECKS.with(|count| count.set(count.get() + 1));
     let dx = i128::from(a.0[0]) - i128::from(b.0[0]);
     let dy = i128::from(a.0[1]) - i128::from(b.0[1]);
     let dz = i128::from(a.0[2]) - i128::from(b.0[2]);
-    let r = i128::from(radius_mm);
-    dx * dx + dy * dy + dz * dz <= r * r
+    dx * dx + dy * dy + dz * dz
 }
 
 /// Fixed-capacity, zero-allocation ring buffer of at most [`MAX_MEMORIES_PER_RESIDENT`]
@@ -486,6 +496,95 @@ struct GossipTransfer {
     memory: EpisodicMemory,
 }
 
+/// Buffered neighbor list (JAX-MD pattern). Until either endpoint moves half
+/// the buffer, a pair outside the candidate radius cannot come within earshot.
+#[derive(Clone, Debug, Default)]
+struct GossipNeighborCache {
+    current: Vec<PositionMm>,
+    reference: Vec<PositionMm>,
+    by_x: Vec<usize>,
+    adjacency: Vec<u64>,
+}
+
+fn reserve_total<T>(buffer: &mut Vec<T>, total: usize) {
+    buffer.reserve(total.saturating_sub(buffer.len()));
+}
+
+impl GossipNeighborCache {
+    const WORD_BITS: usize = u64::BITS as usize;
+
+    fn preallocate(&mut self, count: usize) {
+        reserve_total(&mut self.current, count);
+        reserve_total(&mut self.reference, count);
+        reserve_total(&mut self.by_x, count);
+        reserve_total(&mut self.adjacency, count * count.div_ceil(Self::WORD_BITS));
+    }
+
+    fn update(&mut self, count: usize, position_of: impl Fn(usize) -> PositionMm) {
+        self.current.clear();
+        self.current.extend((0..count).map(position_of));
+        if self.reference.len() != count
+            || self
+                .current
+                .iter()
+                .zip(&self.reference)
+                .any(|(&now, &then)| distance_squared_mm(now, then) >= GOSSIP_REBUILD_MM.pow(2))
+        {
+            self.rebuild();
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.reference.clone_from(&self.current);
+        let count = self.current.len();
+        let stride = count.div_ceil(Self::WORD_BITS);
+        self.adjacency.clear();
+        self.adjacency.resize(count * stride, 0);
+        self.by_x.clear();
+        self.by_x.extend(0..count);
+        self.by_x
+            .sort_unstable_by_key(|&slot| (self.current[slot].0[0], slot));
+        for (index, &a) in self.by_x.iter().enumerate() {
+            let p = self.current[a];
+            for &b in &self.by_x[index + 1..] {
+                let q = self.current[b];
+                if i64::from(q.0[0]) - i64::from(p.0[0]) > GOSSIP_CANDIDATE_RADIUS_MM {
+                    break;
+                }
+                if i64::from(p.0[1].abs_diff(q.0[1])) > GOSSIP_CANDIDATE_RADIUS_MM
+                    || i64::from(p.0[2].abs_diff(q.0[2])) > GOSSIP_CANDIDATE_RADIUS_MM
+                    || !within_hearing_radius(p, q, GOSSIP_CANDIDATE_RADIUS_MM)
+                {
+                    continue;
+                }
+                for (row, col) in [(a, b), (b, a)] {
+                    self.adjacency[row * stride + col / Self::WORD_BITS] |=
+                        1_u64 << (col % Self::WORD_BITS);
+                }
+            }
+        }
+    }
+
+    fn listeners(&self, speaker: usize) -> impl Iterator<Item = usize> + '_ {
+        let stride = self.current.len().div_ceil(Self::WORD_BITS);
+        let start = speaker * stride;
+        self.adjacency[start..start + stride]
+            .iter()
+            .copied()
+            .enumerate()
+            .flat_map(|(word, mut bits)| {
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(word * Self::WORD_BITS + bit)
+                })
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BankSnapshot<'a> {
@@ -503,6 +602,8 @@ pub struct ResidentMemoryBank {
     /// Reusable buffer for two-phase simultaneous gossip propagation. Never serialized.
     #[serde(skip)]
     gossip_scratch: Vec<GossipTransfer>,
+    #[serde(skip)]
+    neighbors: GossipNeighborCache,
 }
 
 impl PartialEq for ResidentMemoryBank {
@@ -579,8 +680,8 @@ impl ResidentMemoryBank {
         )
     }
 
-    /// Zero-allocation two-phase deterministic gossip propagation using a position lookup
-    /// closure over `0..resident_count`.
+    /// Two-phase deterministic gossip propagation using a position lookup over
+    /// `0..resident_count`. Preallocate all resident slots for allocation-free ticks.
     ///
     /// Phase 1 reads all current rings and collects at most one highest-salience shareable
     /// memory per `(speaker, listener)` pair within `hearing_radius_mm`.
@@ -595,23 +696,60 @@ impl ResidentMemoryBank {
         tick: u64,
         hearing_radius_mm: i64,
     ) -> usize {
+        if self.neighbors.reference.len() != resident_count {
+            // Even a skipped tick (e.g. one remaining resident) breaks continuity.
+            self.neighbors.reference.clear();
+        }
         if resident_count < 2 || hearing_radius_mm < 0 || self.residents.is_empty() {
             return 0;
         }
-        self.gossip_scratch.clear();
-        for (&speaker, ring) in &self.residents {
+        if hearing_radius_mm == GOSSIP_HEARING_RADIUS_MM {
+            self.neighbors.update(resident_count, position_of);
+            Self::propagate_pairs(
+                &mut self.residents,
+                &mut self.gossip_scratch,
+                resident_count,
+                |slot| self.neighbors.current[slot],
+                |speaker| self.neighbors.listeners(speaker),
+                tick,
+                hearing_radius_mm,
+            )
+        } else {
+            Self::propagate_pairs(
+                &mut self.residents,
+                &mut self.gossip_scratch,
+                resident_count,
+                position_of,
+                |_| 0..resident_count,
+                tick,
+                hearing_radius_mm,
+            )
+        }
+    }
+
+    fn propagate_pairs<I: Iterator<Item = usize>>(
+        residents: &mut BTreeMap<usize, ResidentMemoryRing>,
+        scratch: &mut Vec<GossipTransfer>,
+        resident_count: usize,
+        position_of: impl Fn(usize) -> PositionMm,
+        listeners_of: impl Fn(usize) -> I,
+        tick: u64,
+        hearing_radius_mm: i64,
+    ) -> usize {
+        scratch.clear();
+        for (&speaker, ring) in residents.iter() {
             if speaker >= resident_count || ring.is_empty() {
                 continue;
             }
             let speaker_pos = position_of(speaker);
-            for listener in 0..resident_count {
+            for listener in listeners_of(speaker) {
                 if listener == speaker {
                     continue;
                 }
                 if !within_hearing_radius(speaker_pos, position_of(listener), hearing_radius_mm) {
                     continue;
                 }
-                let listener_ring = self.residents.get(&listener);
+                let listener_ring = residents.get(&listener);
                 let mut best: Option<(u32, EpisodicMemory, i32)> = None;
                 for &entry in ring.iter() {
                     if entry.hops >= MAX_GOSSIP_HOPS
@@ -651,7 +789,7 @@ impl ResidentMemoryBank {
                     }
                 }
                 if let Some((priority_abs, chosen, next_initial)) = best {
-                    self.gossip_scratch.push(GossipTransfer {
+                    scratch.push(GossipTransfer {
                         listener,
                         speaker,
                         priority_abs,
@@ -670,17 +808,15 @@ impl ResidentMemoryBank {
         }
         // Canonical application order: listener ascending, stronger sentiment first,
         // then earlier speaker slot so simultaneous speakers resolve deterministically.
-        self.gossip_scratch.sort_unstable_by(|a, b| {
+        scratch.sort_unstable_by(|a, b| {
             a.listener
                 .cmp(&b.listener)
                 .then_with(|| b.priority_abs.cmp(&a.priority_abs))
                 .then_with(|| a.speaker.cmp(&b.speaker))
         });
         let mut delivered = 0usize;
-        for idx in 0..self.gossip_scratch.len() {
-            let transfer = self.gossip_scratch[idx];
-            if self
-                .residents
+        for transfer in scratch.drain(..) {
+            if residents
                 .entry(transfer.listener)
                 .or_default()
                 .record(transfer.memory)
@@ -689,7 +825,6 @@ impl ResidentMemoryBank {
                 delivered += 1;
             }
         }
-        self.gossip_scratch.clear();
         delivered
     }
 
@@ -699,10 +834,8 @@ impl ResidentMemoryBank {
             self.residents.entry(slot).or_default();
         }
         let pair_cap = resident_count.saturating_mul(resident_count.saturating_sub(1));
-        if self.gossip_scratch.capacity() < pair_cap {
-            self.gossip_scratch
-                .reserve(pair_cap - self.gossip_scratch.capacity());
-        }
+        reserve_total(&mut self.gossip_scratch, pair_cap);
+        self.neighbors.preallocate(resident_count);
     }
 
     pub fn valid(&self) -> bool {
@@ -749,7 +882,7 @@ impl ResidentMemoryBank {
         }
         let bank = Self {
             residents: snapshot.residents.into_owned(),
-            gossip_scratch: Vec::new(),
+            ..Self::default()
         };
         if !bank.valid() {
             return Err("Invalid NPC memory invariants");
@@ -764,6 +897,179 @@ mod tests {
 
     fn pos(x_mm: i32, z_mm: i32) -> PositionMm {
         PositionMm([x_mm, 0, z_mm])
+    }
+
+    // Exercise the original exhaustive listener range with the same transfer rules.
+    fn compare_tick(
+        bank: &mut ResidentMemoryBank,
+        oracle: &mut ResidentMemoryBank,
+        positions: &[PositionMm],
+        tick: u64,
+        radius: i64,
+    ) -> (usize, usize) {
+        let count = positions.len();
+        DISTANCE_CHECKS.set(0);
+        let delivered = bank.propagate_gossip(positions, tick, radius);
+        let buffered_checks = DISTANCE_CHECKS.replace(0);
+        let expected = ResidentMemoryBank::propagate_pairs(
+            &mut oracle.residents,
+            &mut oracle.gossip_scratch,
+            count,
+            |slot| positions[slot],
+            |_| 0..count,
+            tick,
+            radius,
+        );
+        let exhaustive_checks = DISTANCE_CHECKS.replace(0);
+        assert_eq!(delivered, expected, "tick {tick}");
+        assert_eq!(bank.residents, oracle.residents, "tick {tick}");
+        assert_eq!(
+            serde_json::to_vec(bank).unwrap(),
+            serde_json::to_vec(oracle).unwrap()
+        );
+        assert_eq!(bank.save().unwrap(), oracle.save().unwrap());
+        assert_eq!(bank.digest().unwrap(), oracle.digest().unwrap());
+        (buffered_checks, exhaustive_checks)
+    }
+
+    fn seed(bank: &mut ResidentMemoryBank, slot: usize, tick: u64) {
+        assert_eq!(
+            bank.record_firsthand(
+                slot,
+                tick,
+                MemorySubject::Actor(slot),
+                MemoryEvent::HelpedTask,
+                1_000
+            ),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn buffered_gossip_matches_exhaustive_across_boundaries_and_restore() {
+        let mut bank = ResidentMemoryBank::new();
+        let mut oracle = ResidentMemoryBank::new();
+        let mut positions = [
+            pos(0, 0),
+            pos(5_999, 0),
+            pos(6_000, 0),
+            pos(6_001, 0),
+            pos(7_999, 0),
+            pos(8_000, 0),
+            pos(8_001, 0),
+            PositionMm([0, 6_000, 0]),
+            PositionMm([0, 6_001, 0]),
+            pos(3_600, 4_800),
+            pos(3_601, 4_800),
+            pos(6_000, 6_000),
+        ];
+        let radius = GOSSIP_HEARING_RADIUS_MM;
+        seed(&mut bank, 0, 1);
+        seed(&mut oracle, 0, 1);
+        compare_tick(&mut bank, &mut oracle, &positions, 1, radius);
+        assert_eq!(
+            bank.neighbors.listeners(0).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 7, 8, 9, 10]
+        );
+        assert_eq!(
+            bank.residents.keys().copied().collect::<Vec<_>>(),
+            [0, 1, 2, 7, 9]
+        );
+        for slot in 1..positions.len() {
+            assert_eq!(
+                bank.neighbors.listeners(slot).any(|other| other == 0),
+                bank.neighbors.listeners(0).any(|other| other == slot)
+            );
+        }
+
+        // Two endpoints approach by 999 mm each. A previously inaudible pair
+        // comes into range without rebuilding, while others move out of range.
+        let initial = positions;
+        positions[0] = pos(999, 0);
+        positions[4] = pos(7_000, 0);
+        positions[3] = pos(5_002, 0);
+        seed(&mut bank, 0, 2);
+        seed(&mut oracle, 0, 2);
+        compare_tick(&mut bank, &mut oracle, &positions, 2, radius);
+        assert_eq!(bank.neighbors.reference, initial);
+        assert!(
+            bank.ring(3)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.origin_tick == 2)
+        );
+
+        // Cumulative displacement is measured from the build, including Y.
+        for (tick, movement) in [
+            (3, pos(1_000, 0)),
+            (4, PositionMm([1_000, 1_001, 0])),
+            (5, PositionMm([1_000, 1_601, 800])),
+            (6, PositionMm([i32::MIN, i32::MAX, i32::MIN])),
+            (7, PositionMm([i32::MAX, i32::MIN, i32::MAX])),
+        ] {
+            positions[0] = movement;
+            seed(&mut bank, 0, tick);
+            seed(&mut oracle, 0, tick);
+            compare_tick(&mut bank, &mut oracle, &positions, tick, radius);
+            assert_eq!(bank.neighbors.reference, positions);
+        }
+
+        for (tick, count) in [(8, 3), (9, 1), (10, 3), (11, positions.len())] {
+            compare_tick(&mut bank, &mut oracle, &positions[..count], tick, radius);
+            if count >= 2 {
+                assert_eq!(bank.neighbors.reference, positions[..count]);
+            }
+        }
+        let saved = bank.save().unwrap();
+        bank = ResidentMemoryBank::restore(&saved).unwrap();
+        assert!(bank.neighbors.reference.is_empty());
+        positions[1] = positions[2];
+        for (tick, hearing) in [
+            (12, -1),
+            (13, 0),
+            (14, 5_999),
+            (15, 8_001),
+            (16, i64::MAX),
+            (17, radius),
+        ] {
+            seed(&mut bank, 1, tick);
+            seed(&mut oracle, 1, tick);
+            compare_tick(&mut bank, &mut oracle, &positions, tick, hearing);
+            assert_eq!(bank.neighbors.reference.is_empty(), hearing != radius);
+        }
+    }
+
+    #[test]
+    fn sparse_gossip_reduces_total_distance_checks() {
+        // 128 pairs, separated from the next pair by 15 m. Pair partners
+        // straddle bitset words, and every resident has something to share.
+        let mut positions: Vec<_> = (0..256)
+            .map(|slot| pos((slot % 128) * 20_000 + (slot / 128) * 5_000, 0))
+            .collect();
+        let mut bank = ResidentMemoryBank::new();
+        let mut oracle = ResidentMemoryBank::new();
+        let mut buffered = 0;
+        let mut exhaustive = 0;
+        for (tick, elevation) in [(1, 0), (2, 999), (3, 1_000)] {
+            positions[255].0[1] = elevation;
+            for slot in 0..positions.len() {
+                seed(&mut bank, slot, tick);
+                seed(&mut oracle, slot, tick);
+            }
+            let (actual, baseline) = compare_tick(
+                &mut bank,
+                &mut oracle,
+                &positions,
+                tick,
+                GOSSIP_HEARING_RADIUS_MM,
+            );
+            buffered += actual;
+            exhaustive += baseline;
+        }
+        assert_eq!(exhaustive, 3 * 256 * 255);
+        assert_eq!(buffered, 2 * 128 + 2 * 256 + 3 * 256);
+        eprintln!("3D distance checks: {buffered} buffered, {exhaustive} exhaustive");
+        assert!(buffered * 5 <= exhaustive);
     }
 
     #[test]

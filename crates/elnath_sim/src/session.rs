@@ -21,8 +21,8 @@ use crate::{
     Atlas, Crossing, RegionCoord, RegionId, RegionIntent, RulesDigest, Simulation, WorldBundle,
 };
 use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
 };
 use std::{
     fmt,
@@ -40,11 +40,79 @@ const MAX_ACTORS: usize = 16;
 const MAX_TICKS: u64 = 36_000;
 const MAX_ACTOR_TICKS: u64 = 144_000;
 
-#[derive(PartialEq, Serialize, Deserialize)]
+/// Schema 1 shape. Serialization borrows the frame, decoding owns one at a time.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+struct Entry<T> {
     tick: u64,
-    inputs: Vec<RegionIntent>,
+    inputs: T,
+}
+
+#[derive(PartialEq)]
+struct Frame {
+    tick: u64,
+    offset: usize,
+}
+
+/// A frame ends at the next offset or the end of the shared buffer. Equal
+/// offsets preserve empty frames, which release every previously held input.
+#[derive(Default, PartialEq)]
+struct Entries {
+    frames: Vec<Frame>,
+    values: Vec<RegionIntent>,
+}
+
+impl Entries {
+    fn push(&mut self, tick: u64, inputs: &[RegionIntent]) {
+        self.frames.push(Frame {
+            tick,
+            offset: self.values.len(),
+        });
+        self.values.extend_from_slice(inputs);
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = Entry<&[RegionIntent]>> {
+        self.frames.iter().enumerate().map(|(i, frame)| {
+            let end = self
+                .frames
+                .get(i + 1)
+                .map_or(self.values.len(), |next| next.offset);
+            Entry {
+                tick: frame.tick,
+                inputs: &self.values[frame.offset..end],
+            }
+        })
+    }
+}
+
+impl Serialize for Entries {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Entries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor;
+        impl<'de> Visitor<'de> for EntriesVisitor {
+            type Value = Entries;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a sequence")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Entries, A::Error> {
+                let mut entries = Entries::default();
+                while let Some(Object(entry)) =
+                    seq.next_element::<Object<Entry<Vec<RegionIntent>>>>()?
+                {
+                    entries.push(entry.tick, &entry.inputs);
+                }
+                Ok(entries)
+            }
+        }
+        deserializer.deserialize_seq(EntriesVisitor)
+    }
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -66,8 +134,7 @@ struct Recording {
     initial_region: RegionCoord,
     actors: usize,
     final_tick: u64,
-    #[serde(deserialize_with = "entry_objects")]
-    entries: Vec<Entry>,
+    entries: Entries,
     #[serde(
         default = "elnath_core::builtin_rules_digest",
         skip_serializing_if = "elnath_core::is_builtin_rules_digest",
@@ -110,11 +177,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-fn entry_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
-    let entries = Vec::<Object<Entry>>::deserialize(deserializer)?;
-    Ok(entries.into_iter().map(|Object(entry)| entry).collect())
-}
-
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -147,10 +209,10 @@ impl Recording {
         if matches!(self.mode, Mode::Atlas) && self.initial_region != [0, 0] {
             return Err(invalid("Atlas must start at the origin"));
         }
-        if self.entries.len() > MAX_ENTRIES {
+        if self.entries.frames.len() > MAX_ENTRIES {
             return Err(invalid("Too many session entries"));
         }
-        if self.entries.first().map(|e| e.tick) != (self.final_tick > 0).then_some(0) {
+        if self.entries.frames.first().map(|e| e.tick) != (self.final_tick > 0).then_some(0) {
             return Err(invalid("Session must cover tick zero"));
         }
         let mut end = self.final_tick;
@@ -166,8 +228,9 @@ impl Recording {
         // Replay merges equal neighbors, which would hide the edit from the digest.
         if self
             .entries
-            .windows(2)
-            .any(|window| window[0].inputs == window[1].inputs)
+            .iter()
+            .zip(self.entries.iter().skip(1))
+            .any(|(left, right)| left.inputs == right.inputs)
         {
             return Err(invalid("Redundant session entry"));
         }
@@ -234,7 +297,7 @@ impl SessionJournal {
                 initial_region,
                 actors,
                 final_tick: 0,
-                entries: Vec::new(),
+                entries: Entries::default(),
                 rules_digest: elnath_core::builtin_rules_digest(),
                 living_rev: 0,
                 living_since: 0,
@@ -298,8 +361,12 @@ impl SessionJournal {
     pub fn step(&mut self, inputs: &[RegionIntent]) -> io::Result<Vec<Crossing>> {
         let log = &mut self.recording;
         check_limits(log.actors, log.final_tick + 1)?;
-        let changed = log.entries.last().is_none_or(|last| last.inputs != inputs);
-        if changed && log.entries.len() == MAX_ENTRIES {
+        let changed = log
+            .entries
+            .iter()
+            .next_back()
+            .is_none_or(|last| last.inputs != inputs);
+        if changed && log.entries.frames.len() == MAX_ENTRIES {
             return Err(invalid("Too many session entries"));
         }
         let crossings = match &mut self.world {
@@ -310,10 +377,7 @@ impl SessionJournal {
             World::Atlas(atlas) => atlas.step(inputs).map_err(invalid)?,
         };
         if changed {
-            log.entries.push(Entry {
-                tick: log.final_tick,
-                inputs: inputs.to_vec(),
-            });
+            log.entries.push(log.final_tick, inputs);
         }
         log.final_tick += 1;
         Ok(crossings)
@@ -389,7 +453,7 @@ impl SessionJournal {
                     replay.enable_living();
                 }
                 replay
-                    .step(&entry.inputs)
+                    .step(entry.inputs)
                     .map_err(|error| invalid_step(tick, error))?;
             }
         }
@@ -410,4 +474,22 @@ impl SessionJournal {
 
 fn invalid_step(tick: u64, error: io::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("Tick {tick}: {error}"))
+}
+
+#[test]
+fn changed_frames_use_only_reserved_storage() {
+    let full = [RegionIntent::Gather; MAX_ACTORS];
+    let frames = [&full[..], &[], &full[..1], &full[..4]];
+    let mut entries = Entries::default();
+    entries.frames.reserve(frames.len());
+    entries
+        .values
+        .reserve(frames.iter().map(|frame| frame.len()).sum());
+    let (_, heap) = crate::heap::allocated(|| {
+        for (tick, inputs) in frames.iter().enumerate() {
+            entries.push(tick as u64, inputs);
+        }
+    });
+    assert_eq!(heap.calls, 0);
+    assert!(entries.iter().map(|entry| entry.inputs).eq(frames));
 }

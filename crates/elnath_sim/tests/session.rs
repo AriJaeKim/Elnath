@@ -9,6 +9,97 @@ fn path(name: &str) -> PathBuf {
 }
 
 #[test]
+fn schema_one_session_bytes_and_digests() {
+    let file = path("schema-one");
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    // Recorded with the original per-entry vectors on 54fbdcf6.
+    for (actors, expected_digest) in [
+        (
+            1,
+            "93a90eb9b2fb1a952c4a4d07001dc69721b4e86219298ebc8dc690cc58dfebaf",
+        ),
+        (
+            4,
+            "35b461ab5dd1ca4113a3dfd5bfa340b470949c7046856944e8edfcd437ff6b39",
+        ),
+        (
+            16,
+            "57d3e05768d87d17fb57ef6ea5ebeb884b03f9c2be02200e83fcc9374556adfa",
+        ),
+    ] {
+        let mut journal = SessionJournal::new_region(&bundle, actors).unwrap();
+        let frame: Vec<_> = (0..actors).map(|i| Move([i as i16 + 1, 0, 0])).collect();
+        journal.step(&[]).unwrap();
+        journal.step(&frame).unwrap();
+        let before = journal.digest().unwrap();
+        assert!(journal.step(&[Move([76, 0, 0])]).is_err());
+        assert_eq!(journal.digest().unwrap(), before);
+        journal.enable_living();
+        journal.step(&frame).unwrap();
+        journal.step(&[]).unwrap();
+        journal.step(&[Gather]).unwrap();
+        journal.step(&[Gather]).unwrap();
+        journal.save(&file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let inputs = serde_json::to_string(&frame).unwrap();
+        let expected = format!(
+            r#"{{"session":{{"schema":1,"mode":"Region","seed":8,"initial_region":[0,0],"actors":{actors},"final_tick":6,"entries":[{{"tick":0,"inputs":[]}},{{"tick":1,"inputs":{inputs}}},{{"tick":3,"inputs":[]}},{{"tick":4,"inputs":["Gather"]}}],"living_rev":1,"living_since":2}},"expected_digest":"{expected_digest}"}}"#
+        );
+        assert_eq!(bytes, expected.as_bytes());
+        let replay = SessionJournal::load_verified(&file, generate).unwrap();
+        assert_eq!(replay.digest().unwrap(), expected_digest);
+        replay.save(&file).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+#[ignore = "steps through the full Schema 1 entry limit"]
+fn full_recording_accepts_holds_and_rejects_changes() {
+    const LIMIT: u64 = 16_384;
+    let file = path("full-session");
+    let bundle = generate(RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut journal = SessionJournal::new_region(&bundle, 1).unwrap();
+    for _ in 0..LIMIT / 2 {
+        journal.step(&[]).unwrap();
+        journal.step(&[Gather]).unwrap();
+    }
+    let before = journal.digest().unwrap();
+    assert_eq!(
+        journal.step(&[]).unwrap_err().to_string(),
+        "Too many session entries"
+    );
+    assert_eq!(journal.digest().unwrap(), before);
+    journal.step(&[Gather]).unwrap();
+    assert_eq!(journal.tick(), LIMIT + 1);
+    journal.save(&file).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    assert_eq!(
+        journal.digest().unwrap(),
+        "0ab886295b77b85e0eada8d1fd8d94a6e11a70e5e6cdb3c508b396b8ea18bf19"
+    );
+    assert_eq!(
+        elnath_core::digest(&bytes).unwrap(),
+        "9e47b0bd4671c06b66d232476cddefb99a866a9d2a6fd06397dfb9a1cff3d831"
+    );
+    let replay = SessionJournal::load_verified(&file, generate).unwrap();
+    replay.save(&file).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn region_preserves_slot_order_and_checkpoint_bytes() {
     let file = path("region");
     let bundle = generate(RegionId {

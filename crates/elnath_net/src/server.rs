@@ -13,6 +13,7 @@ use crate::{
 };
 use bevy_app::{App, AppExit, FixedUpdate, Last, PostUpdate, Update};
 use bevy_ecs::prelude::*;
+use bevy_replicon::prelude::AppVisibilityExt;
 use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
 use elnath_sim::{
     Atlas, Boosts, Commission, FighterView, MasteryView, OwnerMastery, RegionBoard, RegionCoord,
@@ -674,9 +675,20 @@ impl Seat {
     }
 
     /// Take the body out of the world and forget the link.
-    fn vacate(&mut self, world: &mut World, tick: u64, seq: u64) {
+    fn vacate(&mut self, world: &mut World, cells: &mut Cells, tick: u64, seq: u64) {
         if let Some(body) = self.body.take() {
-            world.despawn(body.entity);
+            cells.despawn(world, body);
+        }
+        if let Some(view) = self.view {
+            // The link may already be gone, or may outlive Connected.
+            if let Some(link) = self.link
+                && let Ok(mut entity) = world.get_entity_mut(link)
+            {
+                entity.remove::<Rooms>();
+            }
+            for address in view_cells(view, None) {
+                cells.leave(address, Member::Viewer);
+            }
         }
         self.disconnect(tick, seq);
     }
@@ -727,24 +739,93 @@ struct Body {
     at: PositionMm,
 }
 
-/// The Lightyear rooms behind area-of-interest cells.
+/// The stamp's permanent everyone room never participates in recycling.
+struct RoomEntry {
+    id: RoomId,
+    bodies: usize,
+    viewers: usize,
+    queued: bool,
+}
+
+enum Member {
+    Body,
+    Viewer,
+}
+
+impl RoomEntry {
+    fn count(&mut self, member: Member) -> &mut usize {
+        match member {
+            Member::Body => &mut self.bodies,
+            Member::Viewer => &mut self.viewers,
+        }
+    }
+}
+
+/// Cells in one view that are outside the other. Equal local coordinates
+/// in different regions never overlap.
+fn view_cells((region, [x, z]): Address, except: Option<Address>) -> impl Iterator<Item = Address> {
+    let r = crate::AOI_RADIUS_CELLS;
+    (-r..=r)
+        .flat_map(move |dx| (-r..=r).map(move |dz| (region, [x + dx, z + dz])))
+        .filter(move |&(_, at)| {
+            !except.is_some_and(|(other, from)| region == other && in_interest(from, at))
+        })
+}
+
+/// Body positions and seat views are the forward memberships. These counts
+/// let us reclaim an empty cell without querying the world.
 struct Cells {
     everyone: RoomId,
-    rooms: HashMap<Address, RoomId>,
+    rooms: HashMap<Address, RoomEntry>,
     free_rooms: Vec<RoomId>,
+    retiring: Vec<(Address, RoomId)>,
 }
 
 impl Cells {
-    fn room(&mut self, world: &mut World, cell: Address) -> RoomId {
-        *self.rooms.entry(cell).or_insert_with(|| {
-            self.free_rooms
+    fn enter(&mut self, world: &mut World, address: Address, member: Member) -> RoomId {
+        let entry = self.rooms.entry(address).or_insert_with(|| RoomEntry {
+            id: self
+                .free_rooms
                 .pop()
-                .unwrap_or_else(|| world.resource_mut::<RoomAllocator>().allocate())
-        })
+                .unwrap_or_else(|| world.resource_mut::<RoomAllocator>().allocate()),
+            bodies: 0,
+            viewers: 0,
+            queued: false,
+        });
+        *entry.count(member) += 1;
+        entry.id
+    }
+
+    fn leave(&mut self, address: Address, member: Member) -> RoomId {
+        let entry = self.rooms.get_mut(&address).expect("occupied AOI cell");
+        *entry.count(member) -= 1;
+        if entry.bodies == 0 && entry.viewers == 0 && !entry.queued {
+            entry.queued = true;
+            self.retiring.push((address, entry.id));
+        }
+        entry.id
+    }
+
+    /// Wait until all component edits have run. A later mover in this
+    /// batch can reclaim a candidate, even multiple times, under the same ID.
+    fn recycle(&mut self) {
+        for (address, id) in self.retiring.drain(..) {
+            if let std::collections::hash_map::Entry::Occupied(mut slot) = self.rooms.entry(address)
+                && slot.get().id == id
+            {
+                let entry = slot.get_mut();
+                if entry.bodies == 0 && entry.viewers == 0 {
+                    slot.remove();
+                    self.free_rooms.push(id);
+                } else {
+                    entry.queued = false;
+                }
+            }
+        }
     }
 
     fn spawn(&mut self, world: &mut World, who: Who, region: RegionCoord, at: PositionMm) -> Body {
-        let room = self.room(world, (region, cell(at)));
+        let room = self.enter(world, (region, cell(at)), Member::Body);
         let entity = world
             .spawn((
                 who,
@@ -756,60 +837,77 @@ impl Cells {
         Body { entity, region, at }
     }
 
+    fn despawn(&mut self, world: &mut World, body: Body) {
+        world.despawn(body.entity);
+        self.leave((body.region, cell(body.at)), Member::Body);
+    }
+
     /// Write a body's pose if it moved, and refile it when it crosses a cell
     /// boundary.
     fn place(&mut self, world: &mut World, body: &mut Body, region: RegionCoord, at: PositionMm) {
-        let was = std::mem::replace(
-            body,
-            Body {
-                region,
-                at,
-                ..*body
-            },
-        );
-        if (was.region, was.at) == (region, at) {
+        if (body.region, body.at) == (region, at) {
             return;
         }
+        let old = (body.region, cell(body.at));
+        let now = (region, cell(at));
+        (body.region, body.at) = (region, at);
         if let Some(mut pose) = world.get_mut::<Pose>(body.entity) {
             *pose = Pose(at, region);
         }
-        let now = (region, cell(at));
-        if (was.region, cell(was.at)) != now {
-            let room = self.room(world, now);
-            world.entity_mut(body.entity).insert(Rooms::single(room));
+        if old != now {
+            let from = self.leave(old, Member::Body);
+            let to = self.enter(world, now, Member::Body);
+            world
+                .entity_mut(body.entity)
+                .modify_component(|rooms: &mut Rooms| {
+                    rooms.remove_room(from);
+                    rooms.add_room(to);
+                })
+                .expect("replicated body has rooms");
         }
     }
 
-    /// Subscribe a link to the cells around its body.
-    fn watch(&mut self, world: &mut World, link: Entity, (region, from): Address) {
-        let reach = crate::AOI_RADIUS_CELLS;
-        let mut rooms = Rooms::single(self.everyone);
-        for x in -reach..=reach {
-            for z in -reach..=reach {
-                rooms.add_room(self.room(world, (region, [from[0] + x, from[1] + z])));
-            }
-        }
-        world.entity_mut(link).insert(rooms);
-    }
-
-    /// Lightyear uses u16 room IDs. Recycle only after all links and bodies
-    /// have left a room, so distant walks cannot exhaust the pool.
-    fn recycle(&mut self, world: &mut World) {
-        if self.rooms.len() <= 4096 || !self.free_rooms.is_empty() {
+    fn watch(
+        &mut self,
+        world: &mut World,
+        link: Entity,
+        view: &mut Option<Address>,
+        next: Address,
+    ) {
+        // PreUpdate can despawn the link before links() runs in Update.
+        // Keep the old subscriptions intact for Seat::vacate in that case.
+        if *view == Some(next) || world.get_entity(link).is_err() {
             return;
         }
-        let used: std::collections::HashSet<_> = world
-            .query::<&Rooms>()
-            .iter(world)
-            .flat_map(Rooms::rooms)
-            .collect();
-        self.rooms.retain(|_, room| {
-            if used.contains(room) {
-                return true;
+        let Some(old) = view.replace(next) else {
+            let mut rooms = Rooms::single(self.everyone);
+            for address in view_cells(next, None) {
+                rooms.add_room(self.enter(world, address, Member::Viewer));
             }
-            self.free_rooms.push(*room);
-            false
-        });
+            world.entity_mut(link).insert(rooms);
+            return;
+        };
+
+        // Resolve IDs before borrowing the link. Modify the immutable filter
+        // once so Replicon sees the final view and the bitset keeps its storage.
+        const WIDTH: usize = (2 * crate::AOI_RADIUS_CELLS + 1) as usize;
+        let mut added = [self.everyone; WIDTH * WIDTH];
+        let mut len = 0;
+        for address in view_cells(next, Some(old)) {
+            added[len] = self.enter(world, address, Member::Viewer);
+            len += 1;
+        }
+        world
+            .entity_mut(link)
+            .modify_component(|rooms: &mut Rooms| {
+                for address in view_cells(old, Some(next)) {
+                    rooms.remove_room(self.leave(address, Member::Viewer));
+                }
+                for &id in &added[..len] {
+                    rooms.add_room(id);
+                }
+            })
+            .expect("seated link has rooms");
     }
 }
 
@@ -1128,7 +1226,7 @@ impl ZoneServer {
             }
             self.disconnect_seq = self.disconnect_seq.wrapping_add(1);
             let seq = self.disconnect_seq;
-            seat.vacate(world, tick, seq);
+            seat.vacate(world, &mut self.cells, tick, seq);
             if let Some(peer) = seat.owner {
                 let slot = slot as u16;
                 log_recent(&mut self.closures, Closure { slot, peer, tick });
@@ -1296,7 +1394,8 @@ impl ZoneServer {
                 Some(self.cells.spawn(world, Who::Actor(slot as u16), region, at));
         }
         world.entity_mut(link).insert(ReplicationSender);
-        self.cells.watch(world, link, (region, cell(at)));
+        let mut view = None;
+        self.cells.watch(world, link, &mut view, (region, cell(at)));
         // A peer that once named this seat keeps it for good.
         let seat = &mut self.seats[slot];
         let named = seat.owner == Some(peer) && !seat.open_claim;
@@ -1307,7 +1406,7 @@ impl ZoneServer {
             link: Some(link),
             token: Some(token),
             body: seat.body,
-            view: Some((region, cell(at))),
+            view,
             seq: seat.seq,
             started: seat.started,
             left: seat.left,
@@ -1480,14 +1579,13 @@ impl ZoneServer {
             ..
         } = self;
         let world_revision = *revision;
-        cells.recycle(world);
         // Resident indices are local. Retire bodies when the last actor leaves.
         residents.retain(|region, bodies| {
             if atlas.status(*region) == Some(elnath_sim::RegionStatus::Active) {
                 return true;
             }
-            for body in bodies {
-                world.despawn(body.entity);
+            for &body in bodies.iter() {
+                cells.despawn(world, body);
             }
             false
         });
@@ -1523,11 +1621,7 @@ impl ZoneServer {
             let Some(link) = seat.link else {
                 continue;
             };
-            let view = Some((region, cell(at)));
-            if seat.view != view {
-                cells.watch(world, link, (region, cell(at)));
-                seat.view = view;
-            }
+            cells.watch(world, link, &mut seat.view, (region, cell(at)));
             // Without all owner senders nothing is sent, so nothing may count as sent.
             let has_senders = world.get::<MessageSender<OwnerState>>(link).is_some()
                 && world.get::<MessageSender<OwnerTickAck>>(link).is_some()
@@ -1572,6 +1666,7 @@ impl ZoneServer {
                 None => {}
             }
         }
+        cells.recycle();
     }
     fn commit_drain_snapshot(&self) -> (usize, u64, bool) {
         match &self.commits {
@@ -1608,9 +1703,10 @@ impl ZoneServer {
             }
             self.disconnect_seq = self.disconnect_seq.wrapping_add(1);
             let seq = self.disconnect_seq;
-            seat.vacate(world, tick, seq);
+            seat.vacate(world, &mut self.cells, tick, seq);
             self.drain.record_client_disconnected();
         }
+        self.cells.recycle();
     }
 
     /// Advance the deterministic drain state machine by one tick.
@@ -1712,6 +1808,7 @@ pub(crate) fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>
         let tick = zone.atlas.tick();
         let ZoneServer {
             seats,
+            cells,
             disconnect_seq,
             ..
         } = &mut *zone;
@@ -1721,10 +1818,11 @@ pub(crate) fn links(world: &mut World, joining: &mut QueryState<Joining, Unseen>
                 .is_some_and(|link| world.get::<Connected>(link).is_none())
             {
                 *disconnect_seq = disconnect_seq.wrapping_add(1);
-                seat.vacate(world, tick, *disconnect_seq);
+                seat.vacate(world, cells, tick, *disconnect_seq);
             }
         }
         zone.close_revoked(world);
+        zone.cells.recycle();
         let joining: Vec<(Entity, PeerId, Option<[u8; USER_DATA_BYTES]>)> = joining
             .iter(world)
             .map(|(link, remote, data)| (link, remote.0, data.map(|d| d.0)))
@@ -1836,7 +1934,11 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
         .add_plugins(ServerPlugins {
             tick_duration: TICK,
         })
-        .add_plugins(RoomPlugin);
+        // Flat entities only. RoomPlugin also clones every bitset on insert
+        // for ReplicateLike hierarchies. Replicon 0.45.11 backfills this same
+        // Lightyear filter on ClientVisibility insertion, in either join order.
+        .init_resource::<RoomAllocator>()
+        .add_visibility_filter::<Rooms>();
     protocol(&mut app);
     let world = app.world_mut();
     let everyone = world.resource_mut::<RoomAllocator>().allocate();
@@ -1884,6 +1986,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
             everyone,
             rooms: HashMap::new(),
             free_rooms: Vec::new(),
+            retiring: Vec::new(),
         },
         scratch: Scratch::default(),
         frames: Frames::default(),
@@ -1916,6 +2019,281 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
 mod tests {
     use super::*;
     use crate::WorldFence;
+
+    #[test]
+    fn aoi_roaming_matches_full_visibility_in_both_join_orders() {
+        use bevy_replicon::server::visibility::{
+            client_visibility::ClientVisibility, registry::FilterRegistry,
+        };
+        let (mut app, mut zone) = zone(2);
+        let world = app.world_mut();
+        let bit = world
+            .resource::<FilterRegistry>()
+            .get_bit::<Rooms>()
+            .unwrap();
+        let cells = &mut zone.cells;
+        let origin = ([10, 0], [0, 0]);
+        let mut bodies = [
+            Who::Actor(0),
+            Who::Actor(1),
+            Who::Resident(0),
+            Who::Resident(1),
+        ]
+        .map(|who| cells.spawn(world, who, origin.0, PositionMm([0; 3])));
+        let links = [
+            world.spawn(ClientVisibility::default()).id(),
+            world.spawn_empty().id(),
+        ];
+        let mut views = [None; 2];
+        for (link, view) in links.into_iter().zip(&mut views) {
+            cells.watch(world, link, view, origin);
+        }
+        world
+            .entity_mut(links[1])
+            .insert(ClientVisibility::default());
+
+        for tick in 0..192 {
+            for (i, body) in bodies.iter_mut().enumerate() {
+                let step = tick * (i as i32 + 1);
+                let region = [10 + (step / 19) % 2, 0];
+                let at = PositionMm([
+                    (step % 9 - 4) * crate::AOI_CELL_MM - 1,
+                    0,
+                    (step / 3 % 5 - 2) * crate::AOI_CELL_MM,
+                ]);
+                cells.place(world, body, region, at);
+                if i < links.len() {
+                    cells.watch(world, links[i], &mut views[i], (region, cell(at)));
+                }
+            }
+            cells.recycle();
+            for (link, viewer) in links.into_iter().zip(bodies) {
+                let visible = world.get::<ClientVisibility>(link).unwrap();
+                let rooms = world.get::<Rooms>(link).unwrap();
+                assert_eq!(rooms.rooms().count(), 10);
+                assert!(rooms.contains_room(cells.everyone));
+                assert!(!visible.get(zone.stamp).contains(bit));
+                for body in bodies {
+                    let expected =
+                        viewer.region == body.region && in_interest(cell(viewer.at), cell(body.at));
+                    assert_eq!(
+                        !visible.get(body.entity).contains(bit),
+                        expected,
+                        "tick {tick}"
+                    );
+                }
+            }
+            for (&(region, at), entry) in &cells.rooms {
+                if region[0] < 10 {
+                    continue; // The fixture's original residents.
+                }
+                assert_eq!(
+                    entry.bodies,
+                    bodies
+                        .iter()
+                        .filter(|b| (b.region, cell(b.at)) == (region, at))
+                        .count()
+                );
+                assert_eq!(
+                    entry.viewers,
+                    bodies[..2]
+                        .iter()
+                        .filter(|b| b.region == region && in_interest(cell(b.at), at))
+                        .count()
+                );
+                assert!(!entry.queued && entry.bodies + entry.viewers > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn aoi_ids_stay_bounded_across_2048_region_and_cell_crossings() {
+        let (mut app, mut zone) = zone(1);
+        let world = app.world_mut();
+        let cells = &mut zone.cells;
+        let resident_rooms = cells.rooms.len();
+        let link = world.spawn_empty().id();
+        let mut view = None;
+        let mut body = cells.spawn(world, Who::Actor(0), [1, 0], PositionMm([0; 3]));
+        cells.watch(world, link, &mut view, ([1, 0], [0, 0]));
+        let mut max_id = 0;
+        for i in 1..=2_048 {
+            // Alternate an adjacent step (six shared cells) and a new region.
+            let region = [1 + i / 2, 0];
+            let at = PositionMm([i * crate::AOI_CELL_MM, 0, 0]);
+            cells.place(world, &mut body, region, at);
+            cells.watch(world, link, &mut view, (region, cell(at)));
+            let delta = if i % 2 == 1 { 3 } else { 9 };
+            assert_eq!(cells.retiring.len(), delta);
+            assert_eq!(cells.rooms.len(), resident_rooms + 9 + delta);
+            cells.recycle();
+            assert_eq!(cells.rooms.len(), resident_rooms + 9);
+            assert!(cells.rooms.len() + cells.free_rooms.len() <= resident_rooms + 18);
+            let rooms = world.get::<Rooms>(link).unwrap();
+            for address in view_cells(view.unwrap(), None) {
+                let entry = &cells.rooms[&address];
+                assert!(rooms.contains_room(entry.id));
+                assert_eq!(entry.viewers, 1);
+                assert_eq!(entry.bodies, usize::from(address == view.unwrap()));
+                max_id = max_id.max(entry.id.as_usize());
+            }
+        }
+        // ID zero belongs to everyone. At most two disjoint views coexist.
+        assert_eq!(max_id, resident_rooms + 18);
+        eprintln!(
+            "AOI resident rooms {resident_rooms}, peak ID {max_id}, live rooms {}",
+            cells.rooms.len()
+        );
+    }
+
+    #[test]
+    fn aoi_reoccupied_candidate_keeps_its_id_until_the_last_body_leaves() {
+        let (mut app, mut zone) = zone(1);
+        let world = app.world_mut();
+        let cells = &mut zone.cells;
+        let address = ([2, 0], [0, 0]);
+        let spawn = |cells: &mut Cells, world: &mut World| {
+            cells.spawn(world, Who::Resident(0), address.0, PositionMm([0; 3]))
+        };
+        let body = spawn(cells, world);
+        let id = cells.rooms[&address].id;
+        cells.despawn(world, body);
+        let replacement = spawn(cells, world);
+        cells.recycle();
+        assert_eq!(cells.rooms[&address].id, id);
+        assert!(!cells.free_rooms.contains(&id));
+        // Publishing drops the last resident in an inactive region.
+        zone.residents.insert(address.0, vec![replacement]);
+        zone.publish(world);
+        assert!(world.get_entity(replacement.entity).is_err());
+        assert!(!zone.cells.rooms.contains_key(&address));
+        assert_eq!(zone.cells.free_rooms, [id]);
+    }
+
+    fn room_counts(cells: &Cells) -> BTreeMap<Address, (usize, usize)> {
+        cells
+            .rooms
+            .iter()
+            .map(|(&address, entry)| (address, (entry.bodies, entry.viewers)))
+            .collect()
+    }
+
+    #[test]
+    fn aoi_despawn_during_cell_crossing_preserves_view_until_vacate() {
+        let (mut app, mut zone) = zone(1);
+        let world = app.world_mut();
+        let link = world.spawn_empty().id();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        assert_eq!(
+            zone.seat(world, link, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        let view = zone.seats[0].view.unwrap();
+        world.despawn(link);
+        for _ in 0..120 {
+            zone.atlas.step(&[RegionIntent::Move([-75, 0, 0])]).unwrap();
+            if cell(zone.atlas.whereabouts(0).unwrap().1) != view.1 {
+                break;
+            }
+        }
+        let (region, at) = zone.atlas.whereabouts(0).unwrap();
+        assert_eq!(region, view.0);
+        assert_ne!(cell(at), view.1);
+
+        zone.publish(world);
+        assert_eq!(zone.seats[0].view, Some(view));
+        for address in view_cells(view, None) {
+            assert_eq!(zone.cells.rooms[&address].viewers, 1);
+        }
+        let mut joining = world.query_filtered::<Joining, Unseen>();
+        world.insert_resource(zone);
+        links(world, &mut joining);
+        let zone = world.resource::<ZoneServer>();
+        assert!(!zone.connected(0));
+        // Residents can also change cells during the walk.
+        let mut residents = BTreeMap::new();
+        for resident in zone.atlas.region(region).unwrap().residents() {
+            let address = (region, cell(resident.position()));
+            residents.entry(address).or_insert((0, 0)).0 += 1;
+        }
+        assert_eq!(room_counts(&zone.cells), residents);
+        assert!(zone.cells.retiring.is_empty());
+    }
+
+    #[test]
+    fn aoi_disconnect_and_rejoin_restore_only_resident_memberships() {
+        let (mut app, mut zone) = zone(1);
+        let world = app.world_mut();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        let residents = room_counts(&zone.cells);
+        let mut joining = world.query_filtered::<Joining, Unseen>();
+        for already_despawned in [true, false] {
+            let link = world.spawn_empty().id();
+            assert_eq!(
+                zone.seat(world, link, PeerId::Netcode(5), Some(&token)),
+                Ok(0)
+            );
+            let body = zone.seats[0].body.unwrap().entity;
+            assert_eq!(
+                zone.cells.rooms.values().map(|r| r.viewers).sum::<usize>(),
+                9
+            );
+            if already_despawned {
+                world.despawn(link);
+            }
+            world.insert_resource(zone);
+            links(world, &mut joining);
+            zone = world.remove_resource::<ZoneServer>().unwrap();
+            assert!(world.get::<Rooms>(link).is_none());
+            assert!(world.get_entity(body).is_err());
+            assert!(!zone.connected(0));
+            assert_eq!(room_counts(&zone.cells), residents);
+            assert!(zone.cells.retiring.is_empty());
+        }
+    }
+
+    #[test]
+    fn aoi_warmed_ticks_and_crossings() {
+        use bevy_replicon::server::visibility::client_visibility::ClientVisibility;
+        use std::{hint::black_box, time::Instant};
+
+        const TICKS: i32 = 10_000;
+        let (mut app, mut zone) = zone(1);
+        let world = app.world_mut();
+        let cells = &mut zone.cells;
+        let region = [0, 0];
+        let link = world.spawn(ClientVisibility::default()).id();
+        let mut body = cells.spawn(world, Who::Actor(0), region, PositionMm([0; 3]));
+        let mut view = None;
+        cells.watch(world, link, &mut view, (region, [0, 0]));
+        for stride in [1, crate::AOI_CELL_MM] {
+            let mut tick = |i: i32| {
+                let at = PositionMm([(i % 2) * stride, 0, 0]);
+                cells.place(world, &mut body, region, at);
+                cells.watch(world, link, &mut view, (region, cell(at)));
+                cells.recycle();
+                black_box(world.get::<Rooms>(link));
+            };
+            for i in 0..256 {
+                tick(i);
+            }
+            let start = Instant::now();
+            let allocations = crate::tx_store::count_allocations(|| {
+                for i in 0..TICKS {
+                    tick(black_box(i));
+                }
+            });
+            assert_eq!(allocations, 0, "stride {stride} mm");
+            eprintln!(
+                "AOI stride {stride} mm: {:.3} us/tick",
+                start.elapsed().as_secs_f64() * 1e6 / f64::from(TICKS)
+            );
+        }
+    }
 
     #[test]
     fn duplicate_and_stale_submissions_cannot_change_a_hold_or_undo_release() {
@@ -2077,7 +2455,7 @@ mod tests {
         assert_eq!(zone.seats[0].link, Some(link));
         assert_eq!(zone.seats[1].owner, None);
         // Once that link is gone, the named seat replaces the open claim.
-        zone.seats[0].vacate(world, 0, 1);
+        zone.seats[0].vacate(world, &mut zone.cells, 0, 1);
         assert_eq!(zone.seat(world, rival, peer, Some(&token)), Ok(1));
         assert_eq!(
             (zone.seats[0].owner, zone.seats[0].open_claim),

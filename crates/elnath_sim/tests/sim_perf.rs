@@ -39,6 +39,41 @@ fn home(seed: u64) -> WorldBundle {
     generate(RegionId { seed, x: 0, z: 0 }).unwrap()
 }
 
+#[test]
+#[ignore = "profiles 10,000 ticks with and without recording"]
+fn alternating_session_storage_allocations() {
+    const FRAMES: usize = 10_000;
+    let bundle = home(8);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    let mut journal = SessionJournal::new_region(&bundle, 1).unwrap();
+    // Measure the same authority without recording to isolate journal storage.
+    let measure = |step: &mut dyn FnMut(&[RegionIntent])| {
+        let mut calls = vec![0; FRAMES];
+        let start = Instant::now();
+        for (tick, sample) in calls.iter_mut().enumerate() {
+            let frame = [Move([if tick % 2 == 0 { 1 } else { -1 }, 0, 0])];
+            *sample = allocated(|| step(&frame)).1.calls;
+        }
+        (calls, start.elapsed())
+    };
+    let (plain, sim_time) = measure(&mut |frame| sim.step(frame).unwrap());
+    let (recorded, journal_time) = measure(&mut |frame| {
+        journal.step(frame).unwrap();
+    });
+    let storage = recorded.iter().sum::<usize>() - plain.iter().sum::<usize>();
+    println!(
+        "{FRAMES} frames: storage={storage}, simulation={sim_time:?}, journal={journal_time:?}"
+    );
+    // The former layout allocated at least once per changed nonempty frame.
+    assert!(storage <= FRAMES / 20, "{storage} storage allocations");
+    // Both vectors grew past 8,192 slots. Every remaining append must be free.
+    assert_eq!(&recorded[8193..], &plain[8193..]);
+    assert_eq!(
+        journal.region([0, 0]).unwrap().digest().unwrap(),
+        sim.digest().unwrap()
+    );
+}
+
 /// The home region of seed 42 with its lots replaced by a dense grid of small
 /// workshops, so that every trade has many members and streets are narrow.
 fn crowd() -> WorldBundle {
