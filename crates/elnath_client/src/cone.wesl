@@ -16,6 +16,15 @@ const CONE_MIN_CORE_RADIUS_M: f32 = 0.001;
 const CONE_MAX_ANISOTROPY_G: f32 = 0.95;
 const CONE_RAY_EPS: f32 = 0.000001;
 const CONE_INV_FOUR_PI: f32 = 0.07957747;
+// Lamp shape. cone.rs says what each value stands for.
+const CONE_CORE_PEAK_GAIN: f32 = 0.87782;
+const CONE_UPWARD_WEIGHT: f32 = 0.45;
+const CONE_CAP_FADE_M: f32 = 0.30;
+const CONE_GLASS_HALF_M: f32 = 0.22;
+const CONE_SHAFT_FULL_M: f32 = 0.60;
+const CONE_SHAFT_GAIN: f32 = 1.0;
+const CONE_SHAFT_HALF_WIDTH_M: f32 = 0.16;
+const CONE_SHAFT_SPREAD: f32 = 0.35;
 
 // Matches GaslampConeUniform in cone.rs (48 bytes, 16-byte aligned).
 struct GaslampConeUniform {
@@ -46,6 +55,24 @@ fn vertex(input: Vertex) -> ConeVertexOutput {
     out.world_position = world_position;
     out.lamp_center_m = lamp_center_m;
     return out;
+}
+
+// How much of the round glow the lamp lets out along one view ray: 1 through the flame, less above
+// it behind the iron cap, more below the glass in rain. Reads the closest approach only, never
+// max_dist_m, so an opaque surface can still only take light away.
+fn aperture_weight(perp: vec3<f32>, d: vec3<f32>, rain: f32) -> f32 {
+    let cap = smoothstep(0.0, CONE_CAP_FADE_M, perp.y);
+    let halo = 1.0 - (1.0 - CONE_UPWARD_WEIGHT) * cap;
+    let drop_m = max(-perp.y, 0.0);
+    // Squared distance between the ray and the vertical axis through the flame. A ray along that
+    // axis has no "below", so level_sq also fades the shaft out there.
+    let level_sq = d.x * d.x + d.z * d.z;
+    let side = perp.z * d.x - perp.x * d.z;
+    let side_sq = side * side / max(level_sq, CONE_RAY_EPS);
+    let half_width = CONE_SHAFT_HALF_WIDTH_M + CONE_SHAFT_SPREAD * drop_m;
+    let across = 1.0 / (1.0 + side_sq / (half_width * half_width));
+    let along = smoothstep(CONE_GLASS_HALF_M, CONE_SHAFT_FULL_M, drop_m);
+    return halo + CONE_SHAFT_GAIN * clamp(rain, 0.0, 1.0) * level_sq * along * across;
 }
 
 // Closed-form Pegoraro-Parker single-scattering air-light integral over the ray-sphere chord.
@@ -97,9 +124,10 @@ fn evaluate_analytic_cone(
     let s1 = t_exit - t_closest;
     let air_integral = max(atan(s1 / a) - atan(s0 / a), 0.0) / a;
 
-    // Smooth C^1 radial window vanishing with zero gradient at the 1.1 m boundary.
+    // Smooth C^2 radial window vanishing with zero gradient and curvature at the 1.1 m boundary.
     let edge = clamp(disc / r_sq, 0.0, 1.0);
-    let edge_window = edge * edge;
+    let edge_window = edge * edge * edge;
+    let shape = CONE_CORE_PEAK_GAIN * aperture_weight(perp, d, cone.scatter_params.z);
 
     // Henyey-Greenstein phase at the chord midpoint, an approximation. Seen from outside, s_mid = 0
     // and g has no directional effect. The midpoint ignores max_dist_m: if it moved with the scene
@@ -111,7 +139,10 @@ fn evaluate_analytic_cone(
     let phase = CONE_INV_FOUR_PI * (1.0 - g * g) / (hg_denom * sqrt(hg_denom));
 
     let color = max(cone.color_intensity.rgb, vec3<f32>(0.0));
-    return max(color * (intensity * sigma_s * phase * air_integral * edge_window), vec3<f32>(0.0));
+    return max(
+        color * (intensity * sigma_s * phase * air_integral * edge_window * shape),
+        vec3<f32>(0.0),
+    );
 }
 
 // Distance along the view ray to the nearer of the volume's back face and the opaque scene.

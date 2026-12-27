@@ -20,6 +20,10 @@
 //! phase does not depend on the view direction. Forward scattering only shows with
 //! the camera inside. The midpoint ignores opaque surfaces, so that a surface can
 //! only take light away; a wall behind the flame must not brighten the glow.
+//!
+//! The lamp's shape is one more factor per ray, [`aperture_weight`]: the iron cap dims the
+//! halo above the flame and rain adds a shaft below the glass. It reads only the closest
+//! approach, never the scene depth, so the same occlusion rule holds.
 
 use crate::{
     atmosphere::{GASLAMP_COLOR, STREET_LUMENS},
@@ -43,7 +47,9 @@ const SHADER: Handle<Shader> = uuid_handle!("6e2e2d48-7b5d-4a93-9b8f-2e57c04d81c
 /// Outer gaslamp air-glow radius in metres (matches `detail::GLOW_M`).
 pub(crate) const CONE_RADIUS_M: f32 = GLOW_M;
 /// Default regularized flame core radius in metres preventing inverse-square singularity.
-pub(crate) const CONE_CORE_RADIUS_M: f32 = 0.18;
+///
+/// Small enough that the half-peak disk ends near the edge of the `0.46 m` iron cap.
+pub(crate) const CONE_CORE_RADIUS_M: f32 = 0.16;
 /// Minimum flame core radius in metres (keep in sync with `cone.wesl`).
 #[cfg_attr(
     not(test),
@@ -66,6 +72,55 @@ pub(crate) const CONE_RAY_EPS: f32 = 0.000_001;
     expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
 )]
 pub(crate) const CONE_INV_FOUR_PI: f32 = 1.0 / (4.0 * PI);
+/// Keeps the peak through the flame at the level of the former `0.18 m` core:
+/// `(atan(R / 0.18) / 0.18) / (atan(R / 0.16) / 0.16)` with `R = 1.1` (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_CORE_PEAK_GAIN: f32 = 0.877_82;
+/// Share of the glow left above the flame, where the iron cap blocks the glass (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_UPWARD_WEIGHT: f32 = 0.45;
+/// Height in metres above the flame where [`CONE_UPWARD_WEIGHT`] is reached (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_CAP_FADE_M: f32 = 0.30;
+/// Half the height of the lit glass in metres; the rain shaft starts below it (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_GLASS_HALF_M: f32 = 0.22;
+/// Drop in metres below the flame where the rain shaft reaches full weight (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_SHAFT_FULL_M: f32 = 0.60;
+/// Extra weight on the shaft axis in full rain (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_SHAFT_GAIN: f32 = 1.0;
+/// Half-width of the shaft in metres at the flame (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_SHAFT_HALF_WIDTH_M: f32 = 0.16;
+/// Growth of the shaft half-width per metre of drop (keep in sync with `cone.wesl`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "CPU reference constant mirrored in cone.wesl")
+)]
+pub(crate) const CONE_SHAFT_SPREAD: f32 = 0.35;
 /// Cone intensity per lamp lumen, matching the magnitude of `detail::mist`.
 ///
 /// `FogVolume` lights its air with `lumens / (4 * pi)` candela times its
@@ -285,6 +340,47 @@ pub(crate) fn scene_limit_m(
     back_face_dist_m.min(scene_m.distance(camera_m))
 }
 
+/// CPU reference for `cone.wesl::aperture_weight`: how much of the round glow the lamp
+/// lets out along one view ray. `1` through the flame, less above it, more below in rain.
+///
+/// `perp` runs from the flame to the closest point of the ray and `d` is the unit ray.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "CPU reference for cone.wesl verified in unit tests"
+    )
+)]
+#[inline]
+pub(crate) fn aperture_weight(perp: Vec3, d: Vec3, rain: f32) -> f32 {
+    let cap = smoothstep(0.0, CONE_CAP_FADE_M, perp.y);
+    let halo = 1.0 - (1.0 - CONE_UPWARD_WEIGHT) * cap;
+    let drop_m = (-perp.y).max(0.0);
+    // Squared distance between the ray and the vertical axis through the flame. A ray along
+    // that axis has no "below", so `level_sq` also fades the shaft out there.
+    let level_sq = d.x * d.x + d.z * d.z;
+    let side = perp.z * d.x - perp.x * d.z;
+    let side_sq = side * side / level_sq.max(CONE_RAY_EPS);
+    let half_width = CONE_SHAFT_HALF_WIDTH_M + CONE_SHAFT_SPREAD * drop_m;
+    let across = 1.0 / (1.0 + side_sq / (half_width * half_width));
+    let along = smoothstep(CONE_GLASS_HALF_M, CONE_SHAFT_FULL_M, drop_m);
+    halo + CONE_SHAFT_GAIN * rain.clamp(0.0, 1.0) * level_sq * along * across
+}
+
+/// WGSL `smoothstep` for `low < high`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "CPU reference for cone.wesl verified in unit tests"
+    )
+)]
+#[inline]
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// CPU reference evaluator matching `cone.wesl::evaluate_analytic_cone`.
 ///
 /// Returns scene-referred radiance; `cone.wesl::fragment` then applies `view.exposure`.
@@ -358,7 +454,8 @@ pub(crate) fn evaluate_analytic_cone(
     let air_integral = ((s1 / a).atan() - (s0 / a).atan()).max(0.0) / a;
 
     let edge = (disc / r_sq).clamp(0.0, 1.0);
-    let edge_window = edge * edge;
+    let edge_window = edge * edge * edge;
+    let shape = CONE_CORE_PEAK_GAIN * aperture_weight(perp, d, uniform.scatter_params.z);
 
     let g = uniform
         .scatter_params
@@ -370,7 +467,7 @@ pub(crate) fn evaluate_analytic_cone(
     let phase = CONE_INV_FOUR_PI * (1.0 - g * g) / (hg_denom * hg_denom.sqrt());
 
     let color = uniform.color_intensity.truncate().max(Vec3::ZERO);
-    let radiance = color * (intensity * sigma_s * phase * air_integral * edge_window);
+    let radiance = color * (intensity * sigma_s * phase * air_integral * edge_window * shape);
     if radiance.is_finite() {
         radiance.max(Vec3::ZERO)
     } else {
@@ -640,7 +737,10 @@ mod tests {
         let hg_denom = 1.0 + g * g - 2.0 * g * cos_theta;
         let phase = CONE_INV_FOUR_PI * (1.0 - g * g) / (hg_denom * hg_denom.sqrt());
         let numerical = uniform.color_intensity.truncate()
-            * (uniform.color_intensity.w * uniform.scatter_params.x * phase * quad * edge * edge);
+            * (uniform.color_intensity.w * uniform.scatter_params.x * phase * quad)
+            * edge.powi(3)
+            * CONE_CORE_PEAK_GAIN
+            * aperture_weight(perp, dir, uniform.scatter_params.z);
 
         let rel_err = (analytic - numerical).length() / numerical.length().max(1e-6);
         assert!(
@@ -664,7 +764,7 @@ mod tests {
             "fn evaluate_analytic_cone(",
             "let perp = u + d * t_closest;",
             "atan(s1 / a) - atan(s0 / a)",
-            "let edge_window = edge * edge;",
+            "let edge_window = edge * edge * edge;",
             "let s_mid = 0.5 * (s0 + half_chord);",
         ] {
             assert!(
@@ -812,6 +912,281 @@ mod tests {
         }
     }
 
+    /// Red radiance seen level through the point `(x, y)` metres from the flame.
+    fn seen_at(uniform: &GaslampConeUniform, x: f32, y: f32) -> f32 {
+        evaluate_analytic_cone(Vec3::new(x, y, 4.0), Vec3::NEG_Z, 10.0, uniform).x
+    }
+
+    /// The glow before the lamp shaping: a round `0.18 m` core with a squared edge.
+    fn round_glow_at(uniform: &GaslampConeUniform, x: f32, y: f32) -> f32 {
+        let d_sq = x * x + y * y;
+        let half = (CONE_RADIUS_M * CONE_RADIUS_M - d_sq).max(0.0).sqrt();
+        let a = (d_sq + 0.18 * 0.18).sqrt();
+        let edge = half * half / (CONE_RADIUS_M * CONE_RADIUS_M);
+        let g = CONE_ANISOTROPY_G;
+        let phase = CONE_INV_FOUR_PI * (1.0 - g * g) / (1.0 + g * g).powf(1.5);
+        let [red, sigma_s] = [uniform.color_intensity.x, uniform.scatter_params.x];
+        red * uniform.color_intensity.w * sigma_s * phase * 2.0 * (half / a).atan() / a
+            * edge
+            * edge
+    }
+
+    /// Sums `value(x, y, radius)` over a centred 1 cm grid across the glow.
+    fn over_disk(value: impl Fn(f32, f32, f32) -> f32) -> f32 {
+        let mut sum = 0.0;
+        for i in -110..110 {
+            for j in -110..110 {
+                let [x, y] = [i, j].map(|n| (n as f32 + 0.5) * 0.01);
+                sum += value(x, y, x.hypot(y));
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn glow_below_the_glass_outweighs_the_halo_above_in_matched_annuli() {
+        for rain in [0.0, 0.5, 1.0] {
+            let uniform = GaslampConeUniform::instanced(CONE_DEFAULT_INTENSITY, rain);
+            for inner in [0.1, 0.22, 0.4, 0.6, 0.8] {
+                let half_ring = |side: f32| {
+                    over_disk(|x, y, r| {
+                        if y * side > 0.0 && (inner..inner + 0.2).contains(&r) {
+                            seen_at(&uniform, x, y)
+                        } else {
+                            0.0
+                        }
+                    })
+                };
+                let [below, above] = [half_ring(-1.0), half_ring(1.0)];
+                assert!(
+                    below > 1.1 * above,
+                    "rain {rain}, ring {inner}: {below} {above}"
+                );
+                assert!(
+                    above > 0.2 * below,
+                    "the upward halo stays: {above} {below}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn core_peak_holds_while_the_bright_disk_uncovers_the_ironwork() {
+        for rain in [0.0, 1.0] {
+            let uniform = GaslampConeUniform::instanced(CONE_DEFAULT_INTENSITY, rain);
+            let peak = seen_at(&uniform, 0.0, 0.0);
+            let old_peak = round_glow_at(&uniform, 0.0, 0.0);
+            assert!((peak / old_peak - 1.0).abs() < 1e-3, "{peak} {old_peak}");
+
+            // Area brighter than a share of the peak, against the former round glow.
+            for share in [0.4, 0.5, 0.6] {
+                let level = share * old_peak;
+                let area = over_disk(|x, y, _| f32::from(seen_at(&uniform, x, y) > level));
+                let old = over_disk(|x, y, _| f32::from(round_glow_at(&uniform, x, y) > level));
+                let drop = 1.0 - area / old;
+                println!("rain {rain}: area above {share} of peak drops {drop:.3}");
+                assert!(
+                    (0.25..=0.40).contains(&drop),
+                    "rain {rain}, {share}: {drop}"
+                );
+            }
+        }
+
+        // Light laid over the cap and base plates in dry air.
+        let dry = GaslampConeUniform::instanced(CONE_DEFAULT_INTENSITY, 0.0);
+        let ring = |r: f32| f32::from((0.23..0.35).contains(&r));
+        let now = over_disk(|x, y, r| ring(r) * seen_at(&dry, x, y));
+        let old = over_disk(|x, y, r| ring(r) * round_glow_at(&dry, x, y));
+        let drop = 1.0 - now / old;
+        println!("ironwork ring light drops {drop:.3}");
+        assert!((0.25..=0.40).contains(&drop), "{drop}");
+    }
+
+    #[test]
+    fn rain_steadily_grows_a_narrow_shaft_below_the_glass() {
+        let below = Vec3::NEG_Y * 0.6;
+        let weight = |perp, rain| aperture_weight(perp, Vec3::NEG_Z, rain);
+        assert_eq!(weight(below, 0.0), 1.0);
+        for step in 1..=20 {
+            let [last, rain] = [step - 1, step].map(|n| n as f32 / 20.0);
+            assert!(weight(below, rain) > weight(below, last), "rain {rain}");
+            // Nothing is added through the flame, beside it or above it.
+            for perp in [Vec3::ZERO, Vec3::X * 0.5, Vec3::Y * 0.5] {
+                assert_eq!(weight(perp, rain), weight(perp, 0.0));
+            }
+        }
+        assert!(weight(below + Vec3::X * 0.5, 1.0) < weight(below, 1.0) - 0.4);
+
+        // The shaft fades down from the flame without a second bright spot.
+        let storm = GaslampConeUniform::instanced(CONE_DEFAULT_INTENSITY, 1.0);
+        for cm in 1..=110 {
+            let [upper, lower] = [cm - 1, cm].map(|n| seen_at(&storm, 0.0, n as f32 * -0.01));
+            assert!(lower <= upper, "{cm} cm: {lower} {upper}");
+        }
+
+        // Straight down the shaft there is no side, and turning there never jumps.
+        let mut last = aperture_weight(below, Vec3::Y, 1.0);
+        assert_eq!(last, 1.0);
+        for step in 1..=900 {
+            let (sin, cos) = (step as f32 / 900.0 * PI / 2.0).sin_cos();
+            let d = Vec3::new(0.0, cos, -sin);
+            let next = aperture_weight(below - d * below.dot(d), d, 1.0);
+            assert!((next - last).abs() < 0.02, "step {step}: {next} {last}");
+            last = next;
+        }
+    }
+
+    #[test]
+    fn occluded_interior_and_near_plane_views_stay_finite() {
+        let lamp = PAPER_M;
+        let uniform = GaslampConeUniform::for_gaslamp(lamp, CONE_DEFAULT_INTENSITY, 1.0);
+        let projection = PerspectiveProjection::default();
+        let near = projection.near;
+        let directions = [
+            Vec3::NEG_Z,
+            Vec3::Z,
+            Vec3::X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::new(0.3, -0.8, -0.5),
+        ]
+        .map(Vec3::normalize);
+
+        // Walk through the whole volume, so its back faces and the flame cross the near plane.
+        for step in -30..=30 {
+            for offset in [Vec3::ZERO, Vec3::NEG_Y * 0.5, Vec3::Y * 0.3] {
+                let camera = lamp + offset + Vec3::Z * (step as f32 * 0.05);
+                for d in directions {
+                    let up = if d.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+                    let view = Transform::from_translation(camera).looking_to(d, up);
+                    let clip_from_world =
+                        projection.get_clip_from_view() * view.to_matrix().inverse();
+                    let world_from_clip = clip_from_world.inverse();
+                    let mut last = Vec3::ZERO;
+                    for depth_m in [near, near * 1.01, 0.5, 1.0, 2.0, 4.0] {
+                        let ndc = clip_from_world.project_point3(camera + d * depth_m);
+                        let limit = scene_limit_m(world_from_clip, camera, ndc, 3.0);
+                        assert!((limit - depth_m.min(3.0)).abs() < 1e-2, "{limit} {depth_m}");
+                        let glow = evaluate_analytic_cone(camera, d, limit, &uniform);
+                        assert!(glow.is_finite() && glow.min_element() >= 0.0);
+                        assert!(glow.x >= last.x, "a farther surface dimmed the glow");
+                        last = glow;
+                    }
+                }
+            }
+        }
+
+        // From outside, a wall in front hides the halo, the core and the shaft alike.
+        for y in [-0.8, -0.5, 0.0, 0.3, 0.8] {
+            let camera = lamp + Vec3::new(0.0, y, 4.0);
+            for wall_m in [near, 1.0, 2.8] {
+                assert_eq!(
+                    evaluate_analytic_cone(camera, Vec3::NEG_Z, wall_m, &uniform),
+                    Vec3::ZERO
+                );
+            }
+            assert!(evaluate_analytic_cone(camera, Vec3::NEG_Z, 8.0, &uniform).x > 0.0);
+        }
+    }
+
+    #[test]
+    fn cpu_and_shader_share_constants_clipping_and_shape() {
+        let shader = include_str!("cone.wesl").replace("\r\n", "\n");
+        let source = include_str!("cone.rs").replace("\r\n", "\n");
+        let (source, _) = source.split_once("#[cfg(test)]\nmod tests").unwrap();
+        for (name, value) in [
+            ("CONE_MIN_CORE_RADIUS_M", CONE_MIN_CORE_RADIUS_M),
+            ("CONE_MAX_ANISOTROPY_G", CONE_MAX_ANISOTROPY_G),
+            ("CONE_RAY_EPS", CONE_RAY_EPS),
+            ("CONE_INV_FOUR_PI", CONE_INV_FOUR_PI),
+            ("CONE_CORE_PEAK_GAIN", CONE_CORE_PEAK_GAIN),
+            ("CONE_UPWARD_WEIGHT", CONE_UPWARD_WEIGHT),
+            ("CONE_CAP_FADE_M", CONE_CAP_FADE_M),
+            ("CONE_GLASS_HALF_M", CONE_GLASS_HALF_M),
+            ("CONE_SHAFT_FULL_M", CONE_SHAFT_FULL_M),
+            ("CONE_SHAFT_GAIN", CONE_SHAFT_GAIN),
+            ("CONE_SHAFT_HALF_WIDTH_M", CONE_SHAFT_HALF_WIDTH_M),
+            ("CONE_SHAFT_SPREAD", CONE_SHAFT_SPREAD),
+        ] {
+            let (_, rest) = shader.split_once(&format!("const {name}: f32 = ")).unwrap();
+            let in_shader: f32 = rest.split_once(';').unwrap().0.parse().unwrap();
+            assert!(
+                (in_shader - value).abs() <= 1e-7,
+                "{name}: {in_shader} {value}"
+            );
+        }
+        for (cpu, gpu) in [
+            (
+                "let t_enter = (t_closest - half_chord).max(0.0);",
+                "let t_enter = max(t_closest - half_chord, 0.0);",
+            ),
+            (
+                "let t_exit = (t_closest + half_chord).min(max_t);",
+                "let t_exit = min(t_closest + half_chord, max_t);",
+            ),
+            ("if t_exit <= t_enter {", "if t_exit <= t_enter {"),
+            (
+                "back_face_dist_m.min(scene_m.distance(camera_m))",
+                "return min(back_face_dist_m, distance(scene_m, view.world_position));",
+            ),
+            (
+                "let cap = smoothstep(0.0, CONE_CAP_FADE_M, perp.y);",
+                "let cap = smoothstep(0.0, CONE_CAP_FADE_M, perp.y);",
+            ),
+            (
+                "let halo = 1.0 - (1.0 - CONE_UPWARD_WEIGHT) * cap;",
+                "let halo = 1.0 - (1.0 - CONE_UPWARD_WEIGHT) * cap;",
+            ),
+            (
+                "let drop_m = (-perp.y).max(0.0);",
+                "let drop_m = max(-perp.y, 0.0);",
+            ),
+            (
+                "let level_sq = d.x * d.x + d.z * d.z;",
+                "let level_sq = d.x * d.x + d.z * d.z;",
+            ),
+            (
+                "let side = perp.z * d.x - perp.x * d.z;",
+                "let side = perp.z * d.x - perp.x * d.z;",
+            ),
+            (
+                "let side_sq = side * side / level_sq.max(CONE_RAY_EPS);",
+                "let side_sq = side * side / max(level_sq, CONE_RAY_EPS);",
+            ),
+            (
+                "let half_width = CONE_SHAFT_HALF_WIDTH_M + CONE_SHAFT_SPREAD * drop_m;",
+                "let half_width = CONE_SHAFT_HALF_WIDTH_M + CONE_SHAFT_SPREAD * drop_m;",
+            ),
+            (
+                "let across = 1.0 / (1.0 + side_sq / (half_width * half_width));",
+                "let across = 1.0 / (1.0 + side_sq / (half_width * half_width));",
+            ),
+            (
+                "let along = smoothstep(CONE_GLASS_HALF_M, CONE_SHAFT_FULL_M, drop_m);",
+                "let along = smoothstep(CONE_GLASS_HALF_M, CONE_SHAFT_FULL_M, drop_m);",
+            ),
+            (
+                "halo + CONE_SHAFT_GAIN * rain.clamp(0.0, 1.0) * level_sq * along * across",
+                "return halo + CONE_SHAFT_GAIN * clamp(rain, 0.0, 1.0) * level_sq * along * across;",
+            ),
+            (
+                "let edge_window = edge * edge * edge;",
+                "let edge_window = edge * edge * edge;",
+            ),
+            (
+                "CONE_CORE_PEAK_GAIN * aperture_weight(perp, d, uniform.scatter_params.z);",
+                "CONE_CORE_PEAK_GAIN * aperture_weight(perp, d, cone.scatter_params.z);",
+            ),
+            (
+                "phase * air_integral * edge_window * shape);",
+                "phase * air_integral * edge_window * shape),",
+            ),
+        ] {
+            assert_eq!(source.matches(cpu).count(), 1, "cone.rs: {cpu}");
+            assert_eq!(shader.matches(gpu).count(), 1, "cone.wesl: {gpu}");
+        }
+    }
+
     #[test]
     fn analytic_cone_eval_is_zero_alloc() {
         let uniform =
@@ -827,7 +1202,7 @@ mod tests {
             for i in 0..1024_u32 {
                 let offset = (i % 16) as f32 * 0.07;
                 sum += evaluate_analytic_cone(
-                    black_box(Vec3::new(offset, 2.66, 5.0)),
+                    black_box(Vec3::new(offset, 2.66 - offset, 5.0)),
                     black_box(Vec3::NEG_Z),
                     black_box(12.0),
                     black_box(&uniform),
