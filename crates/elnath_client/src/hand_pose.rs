@@ -198,15 +198,18 @@ const PICKUP_GRIP: &[Key] = &[
     Key(148, -5, [75, 60, 60, 60, 75]),
     Key(190, 0, [60; DIGITS]),
 ];
+const RELEASE_START: u16 = 185;
+const RELEASE_END: u16 = 217;
+const CARRY_FRAMES: u16 = 263;
 const CARRY_HOLD: &[Key] = &[
     Key(0, 0, [100; DIGITS]),
     Key(65, -12, [100; DIGITS]),
     Key(131, -12, [100; DIGITS]),
     Key(142, -12, [100, 100, 100, 100, 45]),
     Key(158, -12, [100; DIGITS]),
-    Key(185, -12, [100; DIGITS]),
-    Key(217, 0, [0; DIGITS]),
-    Key(263, 0, [0; DIGITS]),
+    Key(RELEASE_START, -12, [100; DIGITS]),
+    Key(RELEASE_END, 0, [0; DIGITS]),
+    Key(CARRY_FRAMES, 0, [0; DIGITS]),
 ];
 const GIFT_OFFER: &[Key] = &[
     Key(0, 5, [100; DIGITS]),
@@ -271,7 +274,7 @@ impl Pose {
 
 const CARRY_S: f32 = 1.25;
 /// The load is up and settled here. A walk keeps the take at this point.
-const CARRY_KEPT_S: f32 = CARRY_S * 131. / 263.;
+const CARRY_KEPT_S: f32 = CARRY_S * 131. / CARRY_FRAMES as f32;
 /// Walk blend that counts as carrying something along.
 const CARRY_WALK: f32 = 0.3;
 /// A long walk still puts the load away after this long.
@@ -315,6 +318,13 @@ struct Carry {
     age_s: f32,
 }
 
+/// Read-only view of the same contact interval sampled by the fingers.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Contact {
+    pub(super) held: Held,
+    pub(super) weight: f32,
+}
+
 #[derive(Debug)]
 struct Track {
     pose: Pose,
@@ -334,12 +344,24 @@ impl Default for Track {
 #[derive(Default, Debug)]
 pub(super) struct Layer {
     carry: Option<Carry>,
+    interrupted: bool,
     sprint: bool,
     // Left, right. Each hand fades on its own.
     tracks: [Track; 2],
 }
 
 impl Layer {
+    pub(super) fn contact(&self) -> Option<Contact> {
+        let carry = self.carry?;
+        let frame = carry.take_s / CARRY_S * f32::from(CARRY_FRAMES);
+        let release = (frame - f32::from(RELEASE_START)) / f32::from(RELEASE_END - RELEASE_START);
+        let weight = 1. - smooth(release);
+        (!self.interrupted && weight > 0.).then_some(Contact {
+            held: carry.held,
+            weight,
+        })
+    }
+
     pub(super) fn carry(&mut self, held: Held) {
         self.carry = Some(Carry {
             held,
@@ -401,6 +423,8 @@ impl Layer {
     }
 
     pub(super) fn advance(&mut self, action: &Action, dt: f32) {
+        // A strike or wave borrows the hand without resetting the carry clock.
+        self.interrupted = action.striking || action.social.is_some();
         let gift = action.social.is_some_and(|s| s.offer);
         let busy = action.dodging || action.guarding || action.work.is_some() || gift;
         self.carry = self.carry.filter(|_| !busy).and_then(|mut carry| {
@@ -1067,6 +1091,53 @@ mod tests {
         assert!(left.pose.digits[1][1] > 60., "the carried item stays held");
         assert!(right.pose.gap(&Preset::OpenWave.pose()) < 1.);
         assert!(layer.carry.is_some());
+    }
+
+    #[test]
+    fn contact_uses_the_take_release_and_yields_without_restarting() {
+        for held in [Held::Bundle, Held::Tool] {
+            let mut layer = Layer::default();
+            layer.carry(held);
+            layer.advance(
+                &Action {
+                    walk: 1.,
+                    ..default()
+                },
+                7.9,
+            );
+            assert_eq!(layer.carry.unwrap().take_s, CARRY_KEPT_S);
+            assert_eq!(layer.contact().unwrap().weight, 1.);
+            for interruption in [
+                Action {
+                    striking: true,
+                    ..default()
+                },
+                Action {
+                    social: Some(GREET),
+                    ..default()
+                },
+            ] {
+                layer.advance(&interruption, 0.);
+                assert!(layer.contact().is_none());
+            }
+            layer.advance(
+                &Action {
+                    walk: 1.,
+                    ..default()
+                },
+                0.11,
+            );
+            assert!(layer.carry.unwrap().take_s > CARRY_KEPT_S);
+            for (frame, weight) in [(185., 1.), (201., 0.5), (217., 0.)] {
+                let dt = CARRY_S * frame / 263. - layer.carry.unwrap().take_s;
+                layer.advance(&default(), dt);
+                let shown = layer.contact().map_or(0., |c| c.weight);
+                assert!((shown - weight).abs() < 1e-5);
+            }
+            assert!(layer.contact().is_none() && layer.carry.is_some());
+            layer.advance(&default(), CARRY_S * 46. / 263. + 1e-6);
+            assert!(layer.carry.is_none());
+        }
     }
 
     #[test]
