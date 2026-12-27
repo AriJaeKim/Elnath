@@ -811,6 +811,16 @@ pub(super) fn midnight(_wilds: &mut Wilds, _day: u64) -> bool {
     false
 }
 
+/// `ecology` after one midnight under `pressure`. Midnight and its preview share this.
+fn after_one_day(
+    mut ecology: RegionEcology,
+    biome: BiomeKind,
+    pressure: HarvestPressure,
+) -> RegionEcology {
+    ecology.advance_days(1, biome, pressure);
+    ecology
+}
+
 /// Advance region ecology across `elapsed_days` midnight boundaries at `living_rev >= 1`.
 ///
 /// - At `living_rev == 0`, does nothing (`0 B`).
@@ -844,7 +854,7 @@ pub(super) fn midnight_days(
 
     let mut rem = elapsed_days;
     if !pressure.is_zero() {
-        eco.advance_days(1, biome, pressure);
+        eco = after_one_day(eco, biome, pressure);
         living.wilds.pressure_today = HarvestPressure::default();
         rem = rem.saturating_sub(1);
     }
@@ -905,6 +915,20 @@ impl Simulation {
                 self.state.clock.day.min(u64::from(u32::MAX)) as u32,
             )
         }))
+    }
+
+    /// The effective ecology after tonight's midnight, if gathering stops now and
+    /// if one more gather is completed first. `None` at `living_rev == 0`.
+    ///
+    /// Whether another gather is allowed, or can finish in time, is the caller's
+    /// question: see [`Simulation::check`] and [`Simulation::task_ticks`].
+    pub fn wilds_tonight(&self) -> Option<[RegionEcology; 2]> {
+        let now = self.wilds_effective_ecology()?;
+        let biome = self.wilds_biome();
+        let stop = self.state.living.wilds.pressure_today;
+        let mut one_more = stop;
+        one_more.add_flora_bp(GATHER_FLORA_PRESSURE_BP);
+        Some([stop, one_more].map(|pressure| after_one_day(now, biome, pressure)))
     }
 
     fn wilds_spawn_table(&self) -> &SpawnTable {
