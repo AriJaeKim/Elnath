@@ -17,6 +17,8 @@ use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
 mod ajian_gait;
+#[path = "carried_props.rs"]
+mod carried_props;
 #[path = "gesture_track.rs"]
 mod gesture_track;
 #[path = "hand_pose.rs"]
@@ -873,6 +875,7 @@ impl FootPinState {
 }
 
 pub fn register(app: &mut App) {
+    carried_props::register(app);
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind).add_systems(
             Update,
@@ -1253,6 +1256,7 @@ impl Gait {
             work,
             work_s: self.work_s,
             social: self.social(),
+            arms_busy: self.tea || self.gestures.owns_arms(),
             dodging: self.dodging,
             striking,
             guarding: self.combat.weights[2] > 0.01,
@@ -1416,6 +1420,26 @@ pub(crate) struct Skeleton {
     pins: FootPinState,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct GripFrame {
+    position: Vec3,
+    rotation: Quat,
+}
+
+/// +X follows the fingers, +Y points out of the palm. Orthogonalize after
+/// both affine maps so a rolled bind bone or a scaled parent cannot skew a prop.
+fn frame_rotation(along: Vec3, palm: Vec3) -> Option<Quat> {
+    let x = along.try_normalize()?;
+    let palm = palm.try_normalize()?;
+    let y = palm - x * palm.dot(x);
+    if y.length_squared() <= f32::EPSILON {
+        return None;
+    }
+    let z = x.cross(y).try_normalize()?;
+    let rotation = Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).normalize();
+    rotation.is_normalized().then_some(rotation)
+}
+
 impl Skeleton {
     // Measure after transform propagation, independently of the IK target.
     pub(crate) fn sole_positions(&self, globals: &Query<&GlobalTransform>) -> Option<[Vec3; 2]> {
@@ -1441,17 +1465,44 @@ impl Skeleton {
         grips_m: [Vec2; 2],
         global: impl Fn(Entity) -> Option<GlobalTransform>,
     ) -> Option<[Vec3; 2]> {
-        let grip = |i: usize| {
-            let wrist = self.sides[i].wrist?;
-            // The bind pose holds the arms out with the palms down.
-            let along = (wrist.model.translation - self.sides[i].elbow.model.translation)
-                .try_normalize()?;
-            let at = wrist.model.translation + along * grips_m[i].x - Vec3::Y * grips_m[i].y;
-            let local = wrist.model.compute_affine().inverse().transform_point3(at);
-            let at = global(wrist.entity)?.transform_point(local);
-            at.is_finite().then_some(at)
+        Some([
+            self.grip_frame(0, grips_m[0], &global)?.position,
+            self.grip_frame(1, grips_m[1], global)?.position,
+        ])
+    }
+
+    fn grip_frame(
+        &self,
+        side: usize,
+        offset_m: Vec2,
+        global: impl Fn(Entity) -> Option<GlobalTransform>,
+    ) -> Option<GripFrame> {
+        let side = self.sides.get(side)?;
+        let wrist = side.wrist?;
+        if !wrist.model.rotation.is_normalized() || !offset_m.is_finite() {
+            return None;
+        }
+        let posed = global(wrist.entity)?;
+        let bind = wrist.model.compute_affine();
+        for map in [bind, posed.affine()] {
+            let volume = map.matrix3.determinant().abs();
+            if !map.is_finite() || !volume.is_finite() || volume <= f32::EPSILON {
+                return None;
+            }
+        }
+        let along = (wrist.model.translation - side.elbow.model.translation).try_normalize()?;
+        let at = wrist.model.translation + along * offset_m.x - Vec3::Y * offset_m.y;
+        let inverse = bind.inverse();
+        let position = posed.transform_point(inverse.transform_point3(at));
+        let axis = |v| {
+            posed
+                .affine()
+                .transform_vector3(inverse.transform_vector3(v))
         };
-        Some([grip(0)?, grip(1)?])
+        let rotation = frame_rotation(axis(along), axis(Vec3::NEG_Y))?;
+        position
+            .is_finite()
+            .then_some(GripFrame { position, rotation })
     }
 
     fn tea_arms(&self, lift: f32) -> Option<[[Quat; 3]; 2]> {
@@ -2145,13 +2196,29 @@ fn sole_patch(
     (bounded(floor), slope, roll)
 }
 
+/// Combine planting and swing clearance before limiting each joint's turn
+/// from the animation. Both corrections are expressed in model space.
+fn leg_turns(root: Vec3, leg: crate::ik::TwoBonePose, lift_m: f32, forward: Vec3) -> [Quat; 2] {
+    if lift_m > 1e-4
+        && let Some(adjust) = crate::ik::compensate_pelvis_drop(root, leg, lift_m, forward)
+    {
+        // The second hip turn carries the first knee turn into a new frame.
+        let hip = adjust.root_delta * leg.root_delta;
+        let knee =
+            adjust.mid_delta * adjust.root_delta * leg.mid_delta * adjust.root_delta.inverse();
+        return [hip, knee]
+            .map(|turn| crate::ik::bounded(turn.normalize(), crate::ik::MAX_JOINT_TURN_RAD));
+    }
+    [leg.root_delta, leg.mid_delta]
+}
+
 fn pose(
-    valley: Option<Res<Valley>>,
-    paving: Option<Res<crate::scenery::Paving>>,
+    (valley, paving): (Option<Res<Valley>>, Option<Res<crate::scenery::Paving>>),
     (qa, tea): (
         Option<Res<crate::secondary::render::Metrics>>,
         Option<Res<crate::tea::TeaBreak>>,
     ),
+    mut props: Option<ResMut<carried_props::BundleSupport>>,
     (journal, time): (Option<Res<crate::RegionJournal>>, Option<Res<Time>>),
     mut rigs: Query<(
         Entity,
@@ -2163,6 +2230,9 @@ fn pose(
     mut bones: Query<&mut Transform>,
     mut saved: ResMut<ClipPose>,
 ) {
+    if let Some(support) = props.as_deref_mut() {
+        support.0 = None;
+    }
     let Some(valley) = valley else { return };
     let pin_dt = time.as_deref().map_or(STEP_S, |t| {
         let dt = t.delta_secs();
@@ -2436,6 +2506,10 @@ fn pose(
         // The arms come down at their own rate. Their swing is gone before the
         // resting stride moves to its next phase.
         let carried = 1. - (1. - smooth(gait.poise / WALK_MPS)) * still;
+        let bundle = props
+            .as_ref()
+            .filter(|_| player)
+            .and_then(|_| carried_props::support(&rig, gait.hands.bundle_weight(), &bones));
         // Fades under a landing, a dash or a stride that is still coasting to rest.
         let tea = tea.as_ref().filter(|_| player).and_then(|tea| {
             let weight = tea.weight()
@@ -2510,7 +2584,13 @@ fn pose(
             let ankle_m =
                 knee_m + m_shins[i] * (side.foot.model.translation - side.shin.model.translation);
 
+            let (roll_off, ankle_rocker) = rolled(&legs[i], i, phase, 1. - air);
+            rocker_pitches[i] = roll_off;
+            let rocker_xz = (pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
             let sample_ground = |local: Vec3| (height(local) - actor.translation.y) / scale;
+            // Fit the sole at its unrolled anchor, just like the stride. At
+            // heel-off the ankle moves forward but the toe stays on its tread.
+            // Evaluate that same plane under the moving ankle on a slope.
             let ground_patch = |xz: Vec2| {
                 let p = Vec3::new(xz.x, 0., xz.y);
                 let lift = swings[i] * step_ahead;
@@ -2520,21 +2600,15 @@ fn pose(
                     * Vec3::new(-roll_rad.tan(), 1., slope_rad.tan())
                         .try_normalize()
                         .unwrap_or(Vec3::Y);
-                (floor_y, slope_rad, roll_rad, normal)
+                let ankle_floor = floor_y - normal.xz().dot(rocker_xz) / normal.y;
+                (ankle_floor, slope_rad, roll_rad, normal)
             };
 
-            let (roll_off, ankle_rocker) = rolled(&legs[i], i, phase, 1. - air);
-            rocker_pitches[i] = roll_off;
-            let rocker_xz = (pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
             let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
 
-            let (proc_ground_y, _proc_slope, _proc_roll, proc_normal) =
-                ground_patch(Vec2::new(ankle_m.x, ankle_m.z));
-            let nominal_anchor = Vec3::new(
-                ankle_m.x - rocker_xz.x,
-                proc_ground_y,
-                ankle_m.z - rocker_xz.y,
-            );
+            let anchor = ankle_m.xz() - rocker_xz;
+            let (proc_ground_y, _, _, proc_normal) = ground_patch(anchor);
+            let nominal_anchor = Vec3::new(anchor.x, proc_ground_y, anchor.y);
             let max_horiz_reach = (legs[i].upper + legs[i].lower) * PIN_MAX_REACH_RATIO;
             let pinned_xz = rig.pins.resolve_foot(
                 i,
@@ -2566,7 +2640,7 @@ fn pose(
                 rig.pins.ik_weights[i] = ik_w;
             }
 
-            let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(target_xz);
+            let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(pinned_xz);
             let base_clearance = (legs[i].lever + ankle_rocker.y).max(0.);
             let proc_floor_ankle_y = proc_ground_y + base_clearance / proc_normal.y.max(0.2);
             let procedural_lift = (ankle_m.y - proc_floor_ankle_y).max(0.);
@@ -2608,26 +2682,10 @@ fn pose(
                 if ik_weights[i] <= 1e-4 && lift <= 1e-4 {
                     continue;
                 }
-                let mut m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
-                let mut m_shin_new =
-                    (ik_pose.leg.mid_delta * ik_pose.leg.root_delta * m_shins[i]).normalize();
                 let root = foot_grounds[i].hip - Vec3::Y * ik_pelvis_drop;
-                if lift > 1e-4
-                    && let Some(adjust) = crate::ik::solve_two_bone_ik(&crate::ik::TwoBone {
-                        root,
-                        mid: ik_pose.leg.mid,
-                        tip: ik_pose.leg.tip,
-                        target: ik_pose.leg.tip + Vec3::Y * lift,
-                        pole: ik_pose.leg.mid - root,
-                        soften: 1.,
-                        min_angle_rad: crate::ik::KNEE_FLEX_RAD[0],
-                        max_angle_rad: crate::ik::KNEE_FLEX_RAD[1],
-                        weight: 1.,
-                    })
-                {
-                    m_thigh_new = (adjust.root_delta * m_thigh_new).normalize();
-                    m_shin_new = (adjust.mid_delta * adjust.root_delta * m_shin_new).normalize();
-                }
+                let [hip, knee] = leg_turns(root, ik_pose.leg, lift, fwd_foot);
+                let m_thigh_new = (hip * m_thighs[i]).normalize();
+                let m_shin_new = (knee * hip * m_shins[i]).normalize();
                 thigh_deltas[i] = (hips_turn.inverse() * m_thigh_new).normalize();
                 shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
                 // The solver already weighted the target slope. Fade out
@@ -2727,6 +2785,10 @@ fn pose(
                 ),
                 arm_weight,
             );
+            if let Some((weight, arms)) = bundle {
+                apply(side.arm, arms[i][0], weight);
+                apply(side.elbow, arms[i][1], weight);
+            }
             if let Some((weight, arms)) = tea {
                 apply(side.arm, arms[i][0], weight);
                 apply(side.elbow, arms[i][1], weight);
@@ -2769,7 +2831,12 @@ fn pose(
             });
         });
         let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
-        rig.hands.blend_hands(&gait.hands, wrists, tea, repose);
+        let bundle = bundle.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        rig.hands
+            .blend_hands(&gait.hands, bundle, wrists, tea, repose);
+        if let (Some(support), Some(_)) = (props.as_deref_mut(), bundle) {
+            support.0 = Some(entity);
+        }
     }
 }
 
@@ -2959,6 +3026,146 @@ mod tests {
                 assert!((0.004 + scale * shadow.translation.y - top).abs() < 0.001);
                 assert!(shadow.scale.x > 0.);
             }
+        }
+    }
+
+    #[test]
+    fn partial_release_preserves_the_ankle_target_when_the_bend_plane_turns() {
+        let thigh = Vec3::NEG_Y * 0.356;
+        let shin = Vec3::NEG_Y * 0.374;
+        let root_delta = Quat::from_rotation_z(0.3) * Quat::from_rotation_x(-0.4);
+        let mid_delta = Quat::from_rotation_x(0.6);
+        let mid = root_delta * thigh;
+        let leg = crate::ik::TwoBonePose {
+            root_delta,
+            mid_delta,
+            mid,
+            tip: mid + mid_delta * (root_delta * shin),
+        };
+        let lift_m = 0.05;
+        let allocs = crate::heap::allocs(|| {
+            let [hip, knee] = leg_turns(Vec3::ZERO, leg, lift_m, Vec3::Z);
+            let ankle = hip * thigh + knee * (hip * shin);
+            assert!(ankle.distance(leg.tip + Vec3::Y * lift_m) < 1e-4);
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn partial_release_caps_both_turns_relative_to_the_animated_leg() {
+        use crate::ik::{FootGround, MAX_JOINT_TURN_RAD, solve_feet_ground_ik};
+
+        let foot = FootGround {
+            hip: Vec3::ZERO,
+            knee: Vec3::NEG_Y * 0.356,
+            ankle: Vec3::NEG_Y * 0.730,
+            ground_y_m: -0.730,
+            ground_normal: Vec3::Y,
+            ankle_clearance_m: 0.,
+            forward: Vec3::Z,
+            pelvis_drop_m: 0.,
+            weight: 0.5,
+        };
+        let downhill = FootGround {
+            ground_y_m: -1.080,
+            weight: 1.,
+            ..foot
+        };
+        let pose = solve_feet_ground_ik([foot, downhill], [Vec2::ZERO; 2])[0].unwrap();
+        assert_eq!(pose.pelvis_drop_m, 0.350);
+        let root = foot.hip - Vec3::Y * pose.pelvis_drop_m;
+        let lift = pose.pelvis_drop_m * (1. - foot.weight);
+        let [hip, knee] = leg_turns(root, pose.leg, lift, foot.forward)
+            .map(|turn| turn.angle_between(Quat::IDENTITY));
+        println!(
+            "partial release hip {}°, knee {}°",
+            hip.to_degrees(),
+            knee.to_degrees()
+        );
+        assert!(hip <= MAX_JOINT_TURN_RAD && knee <= MAX_JOINT_TURN_RAD);
+        assert!((knee - MAX_JOINT_TURN_RAD).abs() < 1e-5);
+    }
+
+    #[test]
+    fn stair_walk_keeps_one_tread_per_stance_through_heel_off() {
+        const RISE_M: f32 = 0.160;
+        const STEPS: usize = 6;
+        const FRAMES: usize = 24;
+        for ascending in [true, false] {
+            let mut app = App::new();
+            app.insert_resource(Valley {
+                id: crate::REGION,
+                ground: crate::HeightMap::new(9, 9, 1.),
+                houses: vec![],
+            })
+            .init_resource::<ClipPose>()
+            .add_systems(Update, (restore_clip, pose).chain());
+            let world = app.world_mut();
+            let actor = world.spawn(Transform::default()).id();
+            let [root, ..] = test_rig(world, actor);
+            let gait = &mut world.get_mut::<Response>(root).unwrap().into_inner().gait;
+            gait.speed = WALK_MPS;
+            let tread = gait.stride_m() * 0.5;
+            // Leave just 5 mm between the supporting toe (up) or heel (down)
+            // and the higher tread. The rolling ankle moves farther than this.
+            let edge = if ascending {
+                SHOE_ENDS_M[1] + 0.005 - tread
+            } else {
+                SHOE_ENDS_M[0] - 0.005
+            };
+            let first = 2.;
+            let level =
+                |step: usize| (if ascending { step } else { STEPS + 1 - step }) as f32 * RISE_M;
+            let mut paving = crate::scenery::Paving::default();
+            // Include the approach and exit treads under the moving actor.
+            for step in 0..=STEPS + 1 {
+                let centre = first + edge + (step as f32 - 0.5) * tread;
+                paving.slab(Vec3::new(4., level(step), centre), Vec2::new(2., tread));
+            }
+            app.insert_resource(paving);
+            let mut plants = [0; 2];
+            let mut previous = [false; 2];
+            let mut worst = 0_f32;
+            for tick in 0..STEPS * FRAMES {
+                let step = tick / FRAMES;
+                let t = (tick as f32 + 0.5) / FRAMES as f32;
+                let mut pos = Vec3::new(4., 0., first + (t - 0.5) * tread);
+                let world = app.world_mut();
+                pos.y = world
+                    .resource::<crate::scenery::Paving>()
+                    .height(pos.xz(), 0.);
+                world.get_mut::<Transform>(actor).unwrap().translation = pos;
+                world.get_mut::<Response>(root).unwrap().gait.phase = PI * t;
+                app.update();
+                let world = app.world();
+                let rig = world.get::<Skeleton>(root).unwrap();
+                let i = step % 2;
+                let locked = [0, 1].map(|j| rig.pins.is_locked(j));
+                assert!(locked[i] && !locked[1 - i]);
+                plants[i] += usize::from(locked[i] && !previous[i]);
+                previous = locked;
+                let bone = |j: Joint| *world.get::<Transform>(j.entity).unwrap();
+                let side = rig.sides[i];
+                let hips = bone(rig.hips);
+                let thigh = hips.rotation * bone(side.thigh).rotation;
+                let shin = thigh * bone(side.shin).rotation;
+                let foot = shin * bone(side.foot).rotation;
+                let [a, b, c] = [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
+                let ankle = pos
+                    + hips.translation
+                    + hips.rotation * (a - rig.hips.rest.translation)
+                    + thigh * (b - a)
+                    + shin * (c - b);
+                let [heel, toe] = side.ends.map(|z| ankle + foot * Vec3::new(0., -c.y, z));
+                let error = heel.y.min(toe.y) - level(step + 1);
+                assert!(
+                    error.abs() < 1e-4,
+                    "ascending {ascending} tick {tick}: {error} m"
+                );
+                worst = worst.max(error.abs());
+            }
+            println!("ascending {ascending} plants {plants:?} worst {worst}");
+            assert_eq!(plants, [STEPS / 2; 2]);
         }
     }
 

@@ -185,8 +185,109 @@ struct Link {
     a: usize,
     b: usize,
     length: f32,
+    in_plane: bool,
     alpha: f32,
     lambda: f32,
+}
+
+// Unit inverse masses except for pins. Bound the largest free particle's
+// displacement with one multiplier so the correction keeps its direction.
+fn projection_bounds<const N: usize>(
+    nodes: &[Node],
+    ids: [usize; N],
+    gradients: &mut [Vec3; N],
+    max_move_m: f32,
+) -> Option<(f32, f32)> {
+    let mut denom = 0.;
+    let mut peak_sq = 0_f32;
+    for (i, g) in ids.into_iter().zip(gradients) {
+        if !nodes[i].free {
+            *g = Vec3::ZERO;
+        }
+        let sq = g.length_squared();
+        denom += sq;
+        peak_sq = peak_sq.max(sq);
+    }
+    if !(denom > 0. && denom.is_finite() && max_move_m > 0. && max_move_m.is_finite()) {
+        return None;
+    }
+    Some((denom, max_move_m / peak_sq.sqrt()))
+}
+
+// The row edge is the weft on both halves of a cell. In that orthonormal
+// tangent frame the cut matrix is upper triangular, so Q needs three scalars.
+struct Shear {
+    ids: Face,
+    q00: f32,
+    q01: f32,
+    q11: f32,
+    lambda: f32,
+}
+
+impl Shear {
+    // A near-parallel pair has very little cosine gradient. Cap the
+    // correction below half the tailored guide radius, leaving room for
+    // in-plane strain relief before layer and body contacts are resolved.
+    const MAX_MOVE_M: f32 = 0.040;
+
+    fn cut(ids: Face, nodes: &[Node]) -> Option<Self> {
+        let [a, b, c] = ids.map(|i| nodes[i].local);
+        let (u, v) = (b - a, c - a);
+        let width = u.length();
+        let height = u.cross(v).length() / width;
+        const MIN_M: f32 = 1e-6;
+        if !(width > MIN_M && height > MIN_M && (width + height).is_finite()) {
+            return None;
+        }
+        Some(Self {
+            ids,
+            q00: width.recip(),
+            q01: -u.dot(v) / (width * width * height),
+            q11: height.recip(),
+            lambda: 0.,
+        })
+    }
+
+    fn axes(&self, [a, b, c]: [Vec3; 3]) -> [Vec3; 2] {
+        let edge = b - a;
+        [edge * self.q00, edge * self.q01 + (c - a) * self.q11]
+    }
+
+    fn project(&mut self, nodes: &mut [Node], scale: f32) {
+        let [u, v] = self.axes(self.ids.map(|i| nodes[i].p));
+        let (lu, lv) = (u.length(), v.length());
+        if !(lu > 1e-6 && lv > 1e-6 && (lu + lv).is_finite()) {
+            return;
+        }
+        let (u, v) = (u / lu, v / lv);
+        let cos = u.dot(v);
+        if cos.abs() >= 0.999999 {
+            return;
+        }
+        // Differentiate the normalized dot product, then multiply by Q^T.
+        let du = (v - u * cos) / lu;
+        let dv = (u - v * cos) / lv;
+        let gb = du * self.q00 + dv * self.q01;
+        let gc = dv * self.q11;
+        let mut g = [-gb - gc, gb, gc];
+        let Some((denom, limit)) =
+            projection_bounds(nodes, self.ids, &mut g, Self::MAX_MOVE_M * scale)
+        else {
+            return;
+        };
+        // Compliance of the dimensionless cosine in inverse joules.
+        const SHEAR_COMPLIANCE: f32 = 0.001;
+        const ALPHA: f32 = SHEAR_COMPLIANCE / (H * H);
+        let dl = (-cos - ALPHA * self.lambda) / (denom + ALPHA);
+        if !dl.is_finite() {
+            return;
+        }
+        let dl = dl.clamp(-limit, limit);
+        self.lambda += dl;
+        for (i, gradient) in self.ids.into_iter().zip(g) {
+            nodes[i].p += gradient * dl;
+        }
+    }
 }
 
 struct Bend {
@@ -239,24 +340,14 @@ impl Bend {
         let Some((angle, mut gradients)) = dihedral(self.ids.map(|i| nodes[i].p)) else {
             return;
         };
-        // Unit inverse masses except for pins. Limit the first-order angle
-        // change and the largest particle move with one shared multiplier.
-        let mut denom = 0.;
-        let mut peak_sq = 0_f32;
-        for (i, g) in self.ids.into_iter().zip(&mut gradients) {
-            if !nodes[i].free {
-                *g = Vec3::ZERO;
-            }
-            let sq = g.length_squared();
-            denom += sq;
-            peak_sq = peak_sq.max(sq);
-        }
-        if denom <= 0. || !denom.is_finite() {
-            return;
-        }
         const MAX_TURN_RAD: f32 = 0.10;
         const MAX_MOVE_M: f32 = 0.0005;
-        let limit = (MAX_TURN_RAD / denom).min(MAX_MOVE_M * scale / peak_sq.sqrt());
+        let Some((denom, max_dl)) =
+            projection_bounds(nodes, self.ids, &mut gradients, MAX_MOVE_M * scale)
+        else {
+            return;
+        };
+        let limit = (MAX_TURN_RAD / denom).min(max_dl);
         let dl =
             (-fold_error(angle, self.rest_rad) - self.alpha * self.lambda) / (denom + self.alpha);
         if !dl.is_finite() || limit <= 0. {
@@ -298,6 +389,7 @@ pub(super) struct Cloth {
     nodes: Vec<Node>,
     display: Vec<Vec3>,
     links: Vec<Link>,
+    shears: Vec<Shear>,
     bends: Vec<Bend>,
     #[cfg(test)]
     bend_evals: usize,
@@ -306,7 +398,7 @@ pub(super) struct Cloth {
     sheets: [Range<usize>; LAYERS.len()],
     // Reused every step so the solver never allocates once warm.
     bounds: Vec<Bounds>,
-    pairs: Vec<(Face, Face)>,
+    pairs: Vec<(u16, u16)>,
     boxes: Vec<(Bounds, Face)>,
     lanes: Vec<[Vec4; 5]>,
     before: Vec<Vec3>,
@@ -501,6 +593,15 @@ impl Cloth {
                 }
             }
             c.sheets[layer as usize] = sheet..c.faces.len();
+            // Cyclically rotate the second face to start on its row edge.
+            // This also works at the welded seam and the mirrored UV fold.
+            for &[first, [k, j, l]] in c.faces[sheet..].as_chunks::<2>().0 {
+                for ids in [first, [l, k, j]] {
+                    if let Some(shear) = Shear::cut(ids, &c.nodes) {
+                        c.shears.push(shear);
+                    }
+                }
+            }
             if let Some(compliance) = weaves[layer as usize].angular_compliance {
                 // Match reversed half-edges in face order, including the welded
                 // skirt seam. Unmatched edges are the open boundaries.
@@ -530,12 +631,13 @@ impl Cloth {
                     }
                 }
             }
-            let mut link = |a: usize, b: usize, compliance: f32| {
+            let mut link = |a: usize, b: usize, compliance: f32, in_plane: bool| {
                 let length = c.nodes[a].local.distance(c.nodes[b].local);
                 c.links.push(Link {
                     a,
                     b,
                     length,
+                    in_plane,
                     alpha: compliance / (H * H),
                     lambda: 0.,
                 });
@@ -544,24 +646,42 @@ impl Cloth {
                 for x in 0..cols {
                     let i = at(x, y);
                     if y > 0 {
-                        link(i, at(x, y - 1), 0.000001);
+                        link(i, at(x, y - 1), 0.000001, true);
                     }
                     if y > 1 {
-                        link(i, at(x, y - 2), bend_alpha);
+                        link(i, at(x, y - 2), bend_alpha, false);
                     }
                     if closed || x + 1 < cols {
-                        link(i, at(x + 1, y), 0.000003);
+                        link(i, at(x + 1, y), 0.000003, true);
                         if y > 0 {
-                            link(i, at(x + 1, y - 1), 0.000012);
-                            link(at(x + 1, y), at(x, y - 1), 0.000012);
+                            link(i, at(x + 1, y - 1), 0.000012, true);
+                            link(at(x + 1, y), at(x, y - 1), 0.000012, true);
                         }
                     }
                     if closed || x + 2 < cols {
-                        link(i, at(x + 2, y), bend_alpha);
+                        link(i, at(x + 2, y), bend_alpha, false);
                     }
                 }
             }
         }
+        // The active set can change completely on a kick. Reserve all scratch
+        // once, including the worst case where every ordered pair is near.
+        let vertices = c.nodes.len();
+        let faces = c.faces.len();
+        assert!(u16::try_from(faces).is_ok());
+        let count = |layer: Layer| c.sheets[layer as usize].len();
+        let pairs = ORDER
+            .into_iter()
+            .map(|(outer, inners)| count(outer) * inners.iter().copied().map(count).sum::<usize>())
+            .sum();
+        c.pairs.reserve_exact(pairs);
+        c.before.reserve_exact(vertices);
+        c.display.reserve_exact(vertices);
+        c.moved.reserve_exact(vertices);
+        c.cleared.reserve_exact(faces);
+        c.bounds.reserve_exact(faces);
+        c.boxes.reserve_exact(faces);
+        c.lanes.reserve_exact(faces.div_ceil(4));
         c
     }
 
@@ -698,7 +818,23 @@ impl Cloth {
     fn fit_solver(&mut self, body: &Body, reach: &Reach) {
         self.display.clear();
         self.display.extend(self.nodes.iter().map(|n| n.p));
-        let hits = self.project_faces(body, reach, true);
+        let material = !self.shears.is_empty() && !self.far;
+        let layer_hits = self.stats.layer_hits;
+        let mut hits = self.project_faces(body, reach, true, material);
+        // A trapped face can flip and drive an outer layer through a seam.
+        // Retry from the unrelaxed positions with the original contact cap.
+        const MAX_FIT_RATIO: f32 = 1.4;
+        if material
+            && self.links.iter().any(|l| {
+                self.display[l.a].distance_squared(self.display[l.b])
+                    > (l.length * body.hips.scale.y * MAX_FIT_RATIO).powi(2)
+            })
+        {
+            self.display.clear();
+            self.display.extend(self.nodes.iter().map(|n| n.p));
+            self.stats.layer_hits = layer_hits;
+            hits = self.project_faces(body, reach, true, false);
+        }
         self.stats.body_hits += hits;
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
             // Faces stop at three quarters of the margin. Finish corners
@@ -708,9 +844,9 @@ impl Cloth {
     }
 
     // The source pose runs up to one fixed step ahead of the solver. Carry
-    // every node rigidly with its layer anchor, then move pins by whatever
-    // the drape added to their guide. Only the fixed solver copies projected
-    // positions back to its history.
+    // every node rigidly with its layer anchor, then refit pins to the current
+    // guide so strain relief cannot drag a displayed seam off its anchor.
+    // Only the fixed solver copies projected positions back to its history.
     pub fn prepare_display(&mut self, a: &[Anchor], measure: bool) {
         if self.far {
             if self.far_fitted
@@ -754,6 +890,7 @@ impl Cloth {
             return;
         }
         let body = threadfit::envelope(a, &self.shifts);
+        let reach = Reach::new(&body, &body);
         let carry = LAYERS.map(|layer| {
             let from = self.seats[layer as usize];
             let to = Self::seat(layer, a);
@@ -763,15 +900,13 @@ impl Cloth {
         });
         self.display.clear();
         self.display.extend(self.nodes.iter().map(|n| {
-            let carry = &carry[n.layer as usize];
-            let p = carry(n.p);
             if n.free {
-                p
+                carry[n.layer as usize](n.p)
             } else {
-                p + (Self::guide(n, a, &self.shifts) - carry(n.target))
+                Self::fit(&body, &reach, Self::guide(n, a, &self.shifts))
             }
         }));
-        self.project_faces(&body, &Reach::new(&body, &body), false);
+        self.project_faces(&body, &reach, false, false);
         self.display_gen = self.display_gen.wrapping_add(1);
         if measure {
             self.measure(&body);
@@ -785,21 +920,68 @@ impl Cloth {
         }
     }
 
+    // During fitting even a pin may yield to a contact. Distribute that
+    // displacement over the weave before clearance gets the final say.
+    // Two-edge bend links describe curvature, not yarn length.
+    fn relax_weave(&mut self, scale: f32, unfold: bool) -> bool {
+        const STRETCH: f32 = 1.003;
+        const COMPRESSION: f32 = 0.98;
+        const RELAXATION: f32 = 1.6;
+        const MAX_SWEEPS: usize = 5;
+        let mut changed = false;
+        for _ in 0..MAX_SWEEPS {
+            let mut strained = false;
+            for l in &self.links {
+                if !l.in_plane {
+                    continue;
+                }
+                let d = self.display[l.a] - self.display[l.b];
+                let sq = d.length_squared();
+                let cap = l.length * scale * STRETCH;
+                let goal = if sq > cap * cap {
+                    // Another sweep only if a link still exceeds about 2%.
+                    strained |= sq > cap * cap * 1.035;
+                    cap
+                } else if unfold && sq > 1e-12 && sq < cap * cap * 0.96 {
+                    cap * COMPRESSION
+                } else {
+                    continue;
+                };
+                let correction = d * (0.5 * RELAXATION * (1. - goal / sq.sqrt()));
+                self.display[l.a] -= correction;
+                self.display[l.b] += correction;
+                self.moves += 1;
+                self.moved[l.a] = self.moves;
+                self.moved[l.b] = self.moves;
+                changed = true;
+            }
+            if !strained {
+                break;
+            }
+        }
+        changed
+    }
+
     // Move corners behind the supporting plane. Pins are fixed for XPBD
     // but can yield here to avoid tearing at the seam during a high kick.
     // The caller seeds the display positions.
-    fn project_faces(&mut self, body: &Body, reach: &Reach, relax: bool) -> u32 {
+    fn project_faces(&mut self, body: &Body, reach: &Reach, relax: bool, material: bool) -> u32 {
         let mut hits = 0;
-        const RELAX_PASSES: usize = 14;
+        const MATERIAL_PASSES: usize = 13;
+        const UNFOLD_PASSES: usize = 5;
+        let fit_weave = relax && !self.shears.is_empty() && !self.far;
+        let relax_passes = if fit_weave { MATERIAL_PASSES + 9 } else { 14 };
         self.moves = 1;
         self.ordered = 0;
         self.moved.clear();
         self.moved.resize(self.nodes.len(), 1);
         self.cleared.clear();
         self.cleared.resize(self.faces.len(), 0);
-        for pass in 0..RELAX_PASSES + 5 {
+        for pass in 0..relax_passes + 5 {
             let mut clear = true;
-            if pass < RELAX_PASSES && (relax || pass > 0) {
+            if material && pass < MATERIAL_PASSES {
+                clear = !self.relax_weave(body.hips.scale.y, pass < UNFOLD_PASSES);
+            } else if pass < relax_passes && (relax || pass > 0) {
                 for l in &self.links {
                     let d = self.display[l.a] - self.display[l.b];
                     let cap = l.length * body.hips.scale.y * 1.3;
@@ -816,14 +998,18 @@ impl Cloth {
             }
             // Try the nearest surface twice, then escape trapped contacts
             // once before relaxing. End with contact alone taking priority.
-            let wrap = pass == 2 || pass > RELAX_PASSES;
+            let wrap = pass == 2 || pass > relax_passes;
             for face in 0..self.faces.len() {
                 if self.clear_face(face, body, reach, wrap) {
                     clear = false;
                     hits += 1;
                 }
             }
-            clear &= !self.order_layers(body.hips.scale.y, false);
+            // Intermediate positions are still sliding over the body. Test
+            // layers on entry, convergence and every final clearance pass.
+            if !fit_weave || clear || pass == 0 || pass + 1 >= MATERIAL_PASSES {
+                clear &= !self.order_layers(body.hips.scale.y, false);
+            }
             if clear {
                 return hits;
             }
@@ -855,7 +1041,21 @@ impl Cloth {
         }
         let points = ids.map(|i| self.display[i]);
         let bounds = around(points);
-        let near = (0..body.active).any(|i| !reach.misses(i, bounds));
+        // During strain relief many faces slide inside a capsule's box
+        // without touching it. A separating plane along the centroid's
+        // radial direction can rule them out before the full feature test.
+        let center = (points[0] + points[1] + points[2]) / 3.;
+        let near = (0..body.active).any(|i| {
+            if reach.misses(i, bounds) {
+                return false;
+            }
+            let s = body.shapes[i];
+            let axis = center - s.closest(center);
+            let gap = Vec3::from(points.map(|p| (p - s.a).dot(axis))).min_element()
+                - (s.b - s.a).dot(axis).max(0.);
+            let margin = s.radius + THICKNESS * 0.75 + BOX_SLACK_M;
+            gap <= 0. || gap * gap <= axis.length_squared() * margin * margin
+        });
         let hit = near.then(|| threadfit::closest(points, body, THICKNESS * 0.75));
         let Some((_, index, normal)) = hit.flatten() else {
             self.cleared[face] = self.moves;
@@ -884,9 +1084,8 @@ impl Cloth {
         true
     }
 
-    // Every inner face near an ordered outer face, as (outer, inner) with the
-    // inner one wound away from the body. Bounds reject almost all of them
-    // while the layers hang apart.
+    // Face indices for nearby (outer, inner) pairs. Bounds reject almost all
+    // pairs while the layers hang apart.
     fn pair_layers(&mut self, reach: f32) {
         self.bounds.clear();
         self.bounds.extend(
@@ -913,20 +1112,22 @@ impl Cloth {
                     if apart(outer_box, self.bounds[i], reach) {
                         continue;
                     }
-                    let [a, b, c] = self.faces[i];
-                    // The scarf hangs behind the body and is wound forward.
-                    let face = if inner == Layer::Scarf {
-                        [a, c, b]
-                    } else {
-                        [a, b, c]
-                    };
                     let near = self.sheets[outer as usize]
                         .clone()
                         .filter(|&o| !apart(self.bounds[o], self.bounds[i], reach));
-                    self.pairs.extend(near.map(|o| (self.faces[o], face)));
+                    self.pairs.extend(near.map(|o| (o as u16, i as u16)));
                 }
             }
         }
+    }
+
+    fn layer_faces(&self, (outer, inner): (u16, u16)) -> [Face; 2] {
+        let mut under = self.faces[usize::from(inner)];
+        // The scarf hangs behind the body and is wound forward.
+        if self.nodes[under[0]].layer == Layer::Scarf {
+            under.swap(1, 2);
+        }
+        [self.faces[usize::from(outer)], under]
     }
 
     // Move an outer face outward over the inner ones. The shortest way out can
@@ -937,7 +1138,8 @@ impl Cloth {
         let mut hits = 0;
         self.pair_layers(reach);
         let settled = std::mem::replace(&mut self.ordered, self.moves);
-        for &(outer, inner) in &self.pairs {
+        for &pair in &self.pairs {
+            let [outer, inner] = self.layer_faces(pair);
             if outer
                 .iter()
                 .chain(&inner)
@@ -949,9 +1151,25 @@ impl Cloth {
             let under = inner.map(|i| self.display[i]);
             // Accept half the clearance. Aiming for all of it keeps contacts
             // from flickering at the threshold.
-            let Some((gap, axis)) =
-                threadfit::layer_gap(under, outer.map(|i| self.display[i]), limit * 0.5, reach)
-            else {
+            // A separating edge in the inner tangent plane makes the
+            // triangles side by side and already beyond the clearance.
+            let over = outer.map(|i| self.display[i]);
+            let normal = (under[1] - under[0]).cross(under[2] - under[0]);
+            let beside = |t: [Vec3; 3]| {
+                [(0, 1), (1, 2), (2, 0)].iter().any(|&(i, j)| {
+                    let axis = (t[j] - t[i]).cross(normal);
+                    let a = Vec3::from(under.map(|p| p.dot(axis)));
+                    let b = Vec3::from(over.map(|p| p.dot(axis)));
+                    let sep =
+                        (a.min_element() - b.max_element()).max(b.min_element() - a.max_element());
+                    sep > 0.
+                        && sep * sep > (limit * 0.5 + BOX_SLACK_M).powi(2) * axis.length_squared()
+                })
+            };
+            if beside(under) || beside(over) {
+                continue;
+            }
+            let Some((gap, axis)) = threadfit::layer_gap(under, over, limit * 0.5, reach) else {
                 continue;
             };
             let axis = if straight && gap < 0. {
@@ -986,8 +1204,8 @@ impl Cloth {
         self.pair_layers(reach);
         self.pairs
             .iter()
-            .filter_map(|&(outer, inner)| {
-                let [inner, outer] = [inner, outer].map(|f| f.map(|i| self.display[i]));
+            .filter_map(|&pair| {
+                let [outer, inner] = self.layer_faces(pair).map(|f| f.map(|i| self.display[i]));
                 Some(threadfit::layer_gap(inner, outer, reach, reach)?.0 * 1000.)
             })
             .min_by(f32::total_cmp)
@@ -1131,6 +1349,9 @@ impl Cloth {
         for bend in &mut self.bends {
             bend.lambda = 0.;
         }
+        for shear in &mut self.shears {
+            shear.lambda = 0.;
+        }
         let swept = Reach::new(&old, &body);
         for pass in 0..4 {
             for l in &mut self.links {
@@ -1148,6 +1369,9 @@ impl Cloth {
                 self.nodes[l.b].p -= wb * change;
             }
             self.solve_bends(scale);
+            for shear in &mut self.shears {
+                shear.project(&mut self.nodes, scale);
+            }
             for n in &mut self.nodes {
                 if n.free {
                     let target = n.target;
@@ -1605,6 +1829,201 @@ mod tests {
     }
 
     #[test]
+    fn material_steps_need_no_heap_even_on_first_contact() {
+        let mut cloth = Cloth::pattern();
+        for pose in [
+            standing(),
+            swept(Sweep::KneeLift, 0.4),
+            swept(Sweep::ArmDodge, 0.5),
+        ] {
+            assert_eq!(crate::heap::allocs(|| assert!(cloth.step(&pose))), 0);
+        }
+    }
+
+    #[test]
+    fn material_frames_follow_the_cut_and_survive_refitting() {
+        let mut cloth = Cloth::pattern();
+        assert_eq!(cloth.shears.len(), cloth.faces.len());
+        let basis = |c: &Cloth| {
+            c.shears
+                .iter()
+                .map(|s| (s.ids, [s.q00, s.q01, s.q11]))
+                .collect::<Vec<_>>()
+        };
+        let original = basis(&cloth);
+        for (s, face) in cloth.shears.iter().zip(&cloth.faces) {
+            assert!(s.ids.iter().all(|i| face.contains(i)));
+            let [a, b, c] = s.ids.map(|i| cloth.nodes[i].local);
+            let [u, v] = s.axes([a, b, c]);
+            assert!(u.abs_diff_eq((b - a).normalize(), 1e-5));
+            assert!((v.length() - 1.).abs() < 1e-5 && u.dot(v).abs() < 1e-5);
+            assert!(u.cross(v).dot((b - a).cross(c - a)) > 0.);
+        }
+        for pose in [
+            standing(),
+            swept(Sweep::KneeLift, 0.4),
+            swept(Sweep::Teleport, 1.1),
+        ] {
+            cloth.reset();
+            cloth.reseed(&pose);
+            for s in &mut cloth.shears {
+                s.lambda = f32::NAN;
+            }
+            assert!(cloth.step(&pose));
+            assert!(cloth.shears.iter().all(|s| s.lambda.is_finite()));
+            assert!(cloth.shears.iter().any(|s| s.lambda != 0.));
+            assert_eq!(original, basis(&cloth));
+        }
+    }
+
+    #[test]
+    fn normalized_shear_respects_scale_pins_and_collapsed_triangles() {
+        let mut cloth = Cloth::pattern();
+        let nodes = &mut cloth.nodes[..3];
+        let ids = [0, 1, 2];
+        let cut = [Vec3::ZERO, Vec3::X, Vec3::new(0.25, 1., 0.)];
+        for (n, p) in nodes.iter_mut().zip(cut) {
+            n.local = p;
+        }
+        let mut s = Shear::cut(ids, nodes).unwrap();
+        nodes[2].local = Vec3::X * 2.;
+        assert!(Shear::cut(ids, nodes).is_none());
+        assert!(Shear::cut([0, 0, 1], nodes).is_none());
+        let positions = |nodes: &[Node]| ids.map(|i| nodes[i].p);
+        let error = |s: &Shear, nodes: &[Node]| {
+            let [u, v] = s.axes(positions(nodes));
+            u.normalize().dot(v.normalize())
+        };
+        for p in [
+            Vec3::ZERO,
+            Vec3::X * 0.25,
+            Vec3::X * 2.,
+            Vec3::new(0.25, 3., 0.),
+        ] {
+            nodes[1].p = Vec3::X;
+            nodes[2].free = true;
+            nodes[2].p = p;
+            s.project(nodes, 1.);
+            assert_eq!(positions(nodes), [Vec3::ZERO, Vec3::X, p]);
+            assert_eq!(s.lambda, 0.);
+        }
+        nodes[1].p = Vec3::X * 2.;
+        nodes[2].p = Vec3::new(1.5, 1., 0.);
+        let before = positions(nodes);
+        nodes[2].free = false;
+        s.project(nodes, 1.);
+        assert_eq!(positions(nodes), before);
+        nodes[2].free = true;
+        assert!((error(&s, nodes) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        s.project(nodes, 1.);
+        assert_eq!(positions(nodes)[..2], before[..2]);
+        assert!(error(&s, nodes).abs() < std::f32::consts::FRAC_1_SQRT_2);
+        assert!(s.lambda < 0.);
+    }
+
+    #[test]
+    fn acute_shear_bounds_each_projection_and_converges_at_avatar_scale() {
+        const EDGE_M: f32 = 0.04;
+        let mut cloth = Cloth::pattern();
+        let nodes = &mut cloth.nodes[..3];
+        for (i, axis) in [Vec3::ZERO, Vec3::X, Vec3::Y].into_iter().enumerate() {
+            nodes[i].local = axis * EDGE_M;
+            nodes[i].free = i == 2;
+        }
+        for scale in [0.5, 1., 1.5] {
+            let mut shear = Shear::cut([0, 1, 2], nodes).unwrap();
+            let (sin, cos) = 15_f32.to_radians().sin_cos();
+            nodes[0].p = Vec3::ZERO;
+            nodes[1].p = Vec3::X * EDGE_M * scale;
+            nodes[2].p = Vec3::new(cos, sin, 0.) * EDGE_M * scale;
+            let limit = Shear::MAX_MOVE_M * scale;
+            for step in 0..8 {
+                shear.lambda = 0.;
+                for pass in 0..4 {
+                    let old = nodes[2].p;
+                    shear.project(nodes, scale);
+                    let moved = old.distance(nodes[2].p);
+                    assert!(moved <= limit + 1e-7 && shear.lambda.is_finite());
+                    if step == 0 && pass == 0 {
+                        assert!((moved - limit).abs() < 1e-7);
+                    }
+                }
+            }
+            assert_eq!(nodes[0].p, Vec3::ZERO);
+            assert_eq!(nodes[1].p, Vec3::X * EDGE_M * scale);
+            let [u, v] = shear.axes(shear.ids.map(|i| nodes[i].p));
+            let residual = u.normalize().dot(v.normalize()).abs();
+            println!("scale {scale}, limit {limit} m, final |cos| {residual}");
+            assert!(residual < 1e-4);
+        }
+    }
+
+    type MaterialPose = fn(f32) -> [Anchor; 21];
+    const MATERIAL_TRACES: [(&str, MaterialPose); 4] = [
+        ("run", |t| running(t, 0.6)),
+        ("jump", |t| swept(Sweep::Jump, t)),
+        ("dodge", |t| swept(Sweep::ArmDodge, t)),
+        ("knee lift", |t| swept(Sweep::KneeLift, t)),
+    ];
+
+    fn material_percentiles(name: &str, pose: MaterialPose) -> ([f32; 3], [f32; 3]) {
+        // Same cut frames for the original diagonal solver and the new solve.
+        // Include both halves of every cell, even pinned and contacting faces.
+        let cut = Cloth::pattern().shears;
+        let measure = |material: bool| {
+            let mut cloth = Cloth::pattern();
+            if !material {
+                cloth.shears.clear();
+            }
+            cloth.reseed(&pose(0.));
+            let mut data = [const { Vec::new() }; 3];
+            for step in 1..=240 {
+                assert!(cloth.step(&pose(step as f32 * H)));
+                for s in &cut {
+                    let [u, v] = s.axes(s.ids.map(|i| cloth.nodes[i].p));
+                    let cosine = u.normalize().dot(v.normalize());
+                    assert!(cosine.is_finite());
+                    data[0].push(cosine.abs());
+                    data[1].push((u.length() - 1.).max(0.));
+                    data[2].push((v.length() - 1.).max(0.));
+                }
+            }
+            let mut percentile = |i: usize, percent: usize| {
+                let values = &mut data[i];
+                let rank = (values.len() * percent).div_ceil(100) - 1;
+                *values.select_nth_unstable_by(rank, f32::total_cmp).1
+            };
+            [percentile(0, 95), percentile(1, 99), percentile(2, 99)]
+        };
+        let before = measure(false);
+        let after = measure(true);
+        println!("{name} p95 |cos|, p99 weft, warp {before:.8?} -> {after:.8?}");
+        (before, after)
+    }
+
+    #[test]
+    fn material_shear_and_tensile_strain_on_moving_panels() {
+        for (name, pose) in MATERIAL_TRACES {
+            let (before, after) = material_percentiles(name, pose);
+            assert!(
+                after[0] <= 0.65 * before[0],
+                "{name} shear {before:?} -> {after:?}"
+            );
+            assert!(
+                after[1].max(after[2]) <= 0.03,
+                "{name} elongation {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn arm_run_reduces_strain_with_swinging_arms() {
+        // Stress trace outside the four-motion 3% elongation target.
+        let (before, after) = material_percentiles("ArmRun", |t| swept(Sweep::ArmRun, t));
+        assert!(after.into_iter().zip(before).all(|(new, old)| new < old));
+    }
+
+    #[test]
     fn tailored_hinges_preserve_the_cut_through_kicks_and_teleports() {
         let mut cloth = Cloth::pattern();
         let mut counts = [0; 4];
@@ -1832,17 +2251,22 @@ mod tests {
             }
         }
         assert!(cloth.stats.asleep);
+        cloth.shears[0].lambda = 1.;
         let asleep = cloth.bend_evals;
         assert!(cloth.step(&pose));
         assert_eq!(cloth.bend_evals, asleep);
+        assert_eq!(cloth.shears[0].lambda, 1.);
         cloth.wind = Vec3::X;
         assert!(cloth.step(&pose));
         assert_eq!(cloth.bend_evals, asleep + 4 * 586);
         cloth.set_camera_distance(Some(HOLD_FAR_M + 1.));
+        assert_ne!(cloth.shears[0].lambda, 1.);
+        cloth.shears[0].lambda = 1.;
         let held = cloth.bend_evals;
         assert!(cloth.step(&pose));
         cloth.prepare_display(&pose, true);
         assert_eq!(cloth.bend_evals, held);
+        assert_eq!(cloth.shears[0].lambda, 1.);
         cloth.set_camera_distance(None);
         assert_eq!(
             crate::heap::allocs(|| {
@@ -2558,8 +2982,7 @@ mod tests {
     }
 
     // Crossings, closest layer gap, closest body gap and contact residual, mm.
-    fn layered(sweep: Sweep, ordered: bool) -> (u32, f32, f32, f32) {
-        const HZ: u32 = 60;
+    fn layered<const HZ: u32>(sweep: Sweep, ordered: bool) -> (u32, f32, f32, f32) {
         let mut clock = super::super::clock::Clock::default();
         let mut c = Cloth::pattern();
         if !ordered {
@@ -2592,14 +3015,26 @@ mod tests {
 
     // `meets` marks the sweeps that bring the layers together at all.
     fn keeps_layer_order(sweep: Sweep, meets: bool) {
-        let before = layered(sweep, false);
-        let after = layered(sweep, true);
+        let before = layered::<60>(sweep, false);
+        let after = layered::<60>(sweep, true);
         println!("{sweep:?}: crossings, layer, body, residual mm {before:?} -> {after:?}");
         assert_eq!(before.0 > 0, meets, "{sweep:?} unordered crossings");
         assert_eq!(after.0, 0, "{sweep:?} crossings");
         assert!(after.1 > 0., "{sweep:?} layer gap {} mm", after.1);
         assert!(after.2 >= 0., "{sweep:?} body gap {} mm", after.2);
         assert!(after.3 < 0.01, "{sweep:?} residual {} mm", after.3);
+    }
+
+    #[test]
+    fn knee_lift_keeps_layers_separate_at_144_hz() {
+        let (bad, layer, body, residual) = layered::<144>(Sweep::KneeLift, true);
+        println!(
+            "144 Hz knee lift: {bad} crossings, layer {layer} mm, body {body} mm, residual {residual} mm"
+        );
+        assert_eq!(bad, 0);
+        assert!(layer.is_finite() && layer >= 0.);
+        assert!(body.is_finite() && body >= 0.);
+        assert!(residual < 0.01);
     }
 
     #[test]

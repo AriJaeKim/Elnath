@@ -91,10 +91,15 @@ fn wall_blocker_visibility(
     return 1.0 - smoothstep(0.0, WALL_PENUMBRA_M, pen_m);
 }
 
+// Reject unlit and out-of-range lamps before wall tests or normalization.
+fn lamp_in_range(d2: f32, lamp_color_inv_sq: vec4<f32>) -> bool {
+    return d2 * lamp_color_inv_sq.w < 1.0 && any(lamp_color_inv_sq.rgb != vec3<f32>(0.0));
+}
+
 fn lamp_eval(
-    lamp_pos: vec3<f32>,
+    delta: vec3<f32>,
+    d2: f32,
     lamp_color_inv_sq: vec4<f32>,
-    point: vec3<f32>,
     n: vec3<f32>,
     v: vec3<f32>,
     f0: vec3<f32>,
@@ -102,21 +107,19 @@ fn lamp_eval(
     facing: f32,
     visibility: f32,
 ) -> Lamplight {
-    if visibility <= 0.001 {
-        return Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
-    }
-    let delta = lamp_pos - point;
-    let d2 = max(dot(delta, delta), 0.001);
-    let falloff = max(0.0, 1.0 - d2 * lamp_color_inv_sq.w);
-    if falloff <= 0.0 {
-        return Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
-    }
     let l = delta * inverseSqrt(d2);
     let slope = dot(n, l);
+    // The wrapped pool extends past the tangent. At its zero crossing the
+    // gleam is also zero. Bevy's finite-radius PBR correction is separate.
+    let pool_weight = 0.22 + 0.78 * slope;
+    if pool_weight <= 0.0 {
+        return Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let falloff = max(0.0, 1.0 - d2 * lamp_color_inv_sq.w);
     let warmth = mix(LAMP_RIM_TINT, LAMP_CORE_TINT, smoothstep(0.0, 0.65, falloff));
     let glow = lamp_color_inv_sq.rgb * warmth
              * (LAMP_POOL_GAIN * visibility * falloff * falloff / (LAMP_CORE_D2_M2 + d2));
-    let pool = glow * max(0.0, 0.22 + 0.78 * slope);
+    let pool = glow * pool_weight;
     var gleam = vec3<f32>(0.0);
     if slope > 0.0 {
         let h = safe_normalize(l + v, n);
@@ -136,10 +139,15 @@ fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     var light = Lamplight(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var i = span.first_point_light_index_offset; i < span.first_spot_light_index_offset; i++) {
         let lamp = clustered_lights.data[clusters::get_clusterable_object_id(i)];
+        let delta = lamp.position_radius.xyz - point;
+        let d2 = max(dot(delta, delta), 0.001);
+        if !lamp_in_range(d2, lamp.color_inverse_square_range) {
+            continue;
+        }
         let contrib = lamp_eval(
-            lamp.position_radius.xyz,
+            delta,
+            d2,
             lamp.color_inverse_square_range,
-            point,
             n,
             v,
             f0,

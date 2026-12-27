@@ -199,15 +199,18 @@ const PICKUP_GRIP: &[Key] = &[
     Key(148, -5, [75, 60, 60, 60, 75]),
     Key(190, 0, [60; DIGITS]),
 ];
+const RELEASE_START: u16 = 185;
+const RELEASE_END: u16 = 217;
+const CARRY_FRAMES: u16 = 263;
 const CARRY_HOLD: &[Key] = &[
     Key(0, 0, [100; DIGITS]),
     Key(65, -12, [100; DIGITS]),
     Key(131, -12, [100; DIGITS]),
     Key(142, -12, [100, 100, 100, 100, 45]),
     Key(158, -12, [100; DIGITS]),
-    Key(185, -12, [100; DIGITS]),
-    Key(217, 0, [0; DIGITS]),
-    Key(263, 0, [0; DIGITS]),
+    Key(RELEASE_START, -12, [100; DIGITS]),
+    Key(RELEASE_END, 0, [0; DIGITS]),
+    Key(CARRY_FRAMES, 0, [0; DIGITS]),
 ];
 const GIFT_OFFER: &[Key] = &[
     Key(0, 5, [100; DIGITS]),
@@ -271,8 +274,10 @@ impl Pose {
 }
 
 const CARRY_S: f32 = 1.25;
+/// Travel from the clip to both supporting palms, or back to the clip.
+const SUPPORT_S: f32 = 0.30;
 /// The load is up and settled here. A walk keeps the take at this point.
-const CARRY_KEPT_S: f32 = CARRY_S * 131. / 263.;
+const CARRY_KEPT_S: f32 = CARRY_S * 131. / CARRY_FRAMES as f32;
 /// Walk blend that counts as carrying something along.
 const CARRY_WALK: f32 = 0.3;
 /// A long walk still puts the load away after this long.
@@ -292,6 +297,8 @@ pub(super) struct Action {
     pub(super) work: Option<Task>,
     pub(super) work_s: f32,
     pub(super) social: Option<Social>,
+    /// Tea or an arm gesture, including its release after social input ends.
+    pub(super) arms_busy: bool,
     pub(super) dodging: bool,
     pub(super) striking: bool,
     pub(super) guarding: bool,
@@ -316,6 +323,21 @@ struct Carry {
     age_s: f32,
 }
 
+impl Carry {
+    fn prop_weight(self) -> f32 {
+        let frame = self.take_s / CARRY_S * f32::from(CARRY_FRAMES);
+        let release = (frame - f32::from(RELEASE_START)) / f32::from(RELEASE_END - RELEASE_START);
+        1. - smooth(release)
+    }
+}
+
+/// Read-only view of the same contact interval sampled by the fingers.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Contact {
+    pub(super) held: Held,
+    pub(super) weight: f32,
+}
+
 #[derive(Debug)]
 struct Track {
     pose: Pose,
@@ -335,12 +357,31 @@ impl Default for Track {
 #[derive(Default, Debug)]
 pub(super) struct Layer {
     carry: Option<Carry>,
+    interrupted: bool,
+    // Reversible phase. Keep it even if the carry itself is cancelled.
+    support: f32,
     sprint: bool,
     // Left, right. Each hand fades on its own.
     tracks: [Track; 2],
 }
 
 impl Layer {
+    pub(super) fn bundle_weight(&self) -> f32 {
+        smooth(self.support)
+    }
+
+    pub(super) fn contact(&self) -> Option<Contact> {
+        let carry = self.carry?;
+        if self.interrupted || (carry.held == Held::Bundle && self.support < 1.) {
+            return None;
+        }
+        let weight = carry.prop_weight();
+        (weight > 0.).then_some(Contact {
+            held: carry.held,
+            weight,
+        })
+    }
+
     pub(super) fn carry(&mut self, held: Held) {
         self.carry = Some(Carry {
             held,
@@ -402,6 +443,8 @@ impl Layer {
     }
 
     pub(super) fn advance(&mut self, action: &Action, dt: f32) {
+        // A strike or wave borrows the hand without resetting the carry clock.
+        self.interrupted = action.striking || action.social.is_some() || action.arms_busy;
         let gift = action.social.is_some_and(|s| s.offer);
         let busy = action.dodging || action.guarding || action.work.is_some() || gift;
         self.carry = self.carry.filter(|_| !busy).and_then(|mut carry| {
@@ -414,6 +457,14 @@ impl Layer {
             };
             (carry.take_s < CARRY_S).then_some(carry)
         });
+        // Keep the palms together through the prop's own release, then lower
+        // them. Interruptions hide the prop immediately but reverse the reach.
+        let supporting = !self.interrupted
+            && self
+                .carry
+                .is_some_and(|c| c.held == Held::Bundle && c.prop_weight() > 0.);
+        let step = dt / SUPPORT_S;
+        self.support = (self.support + if supporting { step } else { -step }).clamp(0., 1.);
         let threshold = if self.sprint { SPRINT_OFF } else { SPRINT_ON };
         self.sprint = action.run > threshold;
         for (side, preset) in self.presets(action).into_iter().enumerate() {
@@ -505,6 +556,7 @@ impl Hands {
     pub(super) fn blend_hands(
         &self,
         layer: &Layer,
+        bundle: Option<(f32, [Quat; 2])>,
         // Of an arm that a gesture has taken over.
         wrists: [Option<(f32, Quat)>; 2],
         tea: Option<(f32, [Quat; 2])>,
@@ -520,6 +572,10 @@ impl Hands {
                     digit_weight(track.weight, sampled, joint.rest.rotation)
                 };
                 let mut posed = blend(sampled, target, weight);
+                if let (0, Some((weight, twist))) = (slot, bundle) {
+                    // Roll about the forearm before the take's wrist flexion.
+                    posed = blend(posed, joint.over(posed, twist[side]), weight);
+                }
                 if let (0, Some((weight, wrist))) = (slot, wrists[side]) {
                     posed = blend(posed, joint.rotated(wrist), weight);
                 }
@@ -1071,6 +1127,84 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_reach_reverses_and_survives_carry_cancellation() {
+        let mut layer = Layer::default();
+        layer.carry(Held::Bundle);
+        assert!(layer.contact().is_none());
+        layer.advance(&default(), SUPPORT_S * 0.5);
+        assert!((layer.bundle_weight() - 0.5).abs() < 1e-5);
+        assert!(layer.contact().is_none());
+        layer.advance(
+            &Action {
+                striking: true,
+                ..default()
+            },
+            SUPPORT_S * 0.25,
+        );
+        assert!((0.1..0.2).contains(&layer.bundle_weight()));
+        layer.advance(&default(), SUPPORT_S * 0.25);
+        assert!((layer.bundle_weight() - 0.5).abs() < 1e-5);
+        layer.advance(
+            &Action {
+                dodging: true,
+                ..default()
+            },
+            STEP_S,
+        );
+        assert!(layer.carry.is_none() && layer.contact().is_none());
+        assert!((0.3..0.5).contains(&layer.bundle_weight()));
+        layer.advance(&default(), SUPPORT_S);
+        assert_eq!(layer.bundle_weight(), 0.);
+    }
+
+    #[test]
+    fn contact_uses_the_take_release_and_yields_without_restarting() {
+        for held in [Held::Bundle, Held::Tool] {
+            let mut layer = Layer::default();
+            layer.carry(held);
+            layer.advance(
+                &Action {
+                    walk: 1.,
+                    ..default()
+                },
+                7.9,
+            );
+            assert_eq!(layer.carry.unwrap().take_s, CARRY_KEPT_S);
+            assert_eq!(layer.contact().unwrap().weight, 1.);
+            for interruption in [
+                Action {
+                    striking: true,
+                    ..default()
+                },
+                Action {
+                    social: Some(GREET),
+                    ..default()
+                },
+            ] {
+                layer.advance(&interruption, 0.);
+                assert!(layer.contact().is_none());
+            }
+            layer.advance(
+                &Action {
+                    walk: 1.,
+                    ..default()
+                },
+                0.11,
+            );
+            assert!(layer.carry.unwrap().take_s > CARRY_KEPT_S);
+            for (frame, weight) in [(185., 1.), (201., 0.5), (217., 0.)] {
+                let dt = CARRY_S * frame / 263. - layer.carry.unwrap().take_s;
+                layer.advance(&default(), dt);
+                let shown = layer.contact().map_or(0., |c| c.weight);
+                assert!((shown - weight).abs() < 1e-5);
+            }
+            assert!(layer.contact().is_none() && layer.carry.is_some());
+            layer.advance(&default(), CARRY_S * 46. / 263. + 1e-6);
+            assert!(layer.carry.is_none());
+        }
+    }
+
+    #[test]
     fn a_walk_keeps_the_load_and_a_stop_puts_it_down() {
         let walk = Action {
             walk: 1.,
@@ -1175,7 +1309,7 @@ mod tests {
                     (weight, [turn(Vec3::X, 0.2), turn(Vec3::Y, -0.3)])
                 });
                 let mut count = 0;
-                hands.blend_hands(&layer, [None; 2], tea, |id, pose| {
+                hands.blend_hands(&layer, None, [None; 2], tea, |id, pose| {
                     let (side, slot) = (count / 16, count % 16);
                     count += 1;
                     assert_eq!(id, ids[side][slot]);
@@ -1234,9 +1368,15 @@ mod tests {
                     ..default()
                 };
                 layer.advance(&action, STEP_S);
-                hands.blend_hands(&layer, wave, Some((0.5, [Quat::IDENTITY; 2])), |_, pose| {
-                    std::hint::black_box(pose(Quat::IDENTITY));
-                });
+                hands.blend_hands(
+                    &layer,
+                    None,
+                    wave,
+                    Some((0.5, [Quat::IDENTITY; 2])),
+                    |_, pose| {
+                        std::hint::black_box(pose(Quat::IDENTITY));
+                    },
+                );
             }
         });
         assert_eq!(count, 0);
@@ -1258,7 +1398,7 @@ mod tests {
         let sample = |weight: f32| {
             let mut out = Vec::new();
             let wrists = [None, Some((weight, turn))];
-            hands.blend_hands(&Layer::default(), wrists, None, |_, pose| {
+            hands.blend_hands(&Layer::default(), None, wrists, None, |_, pose| {
                 out.push(pose(Quat::IDENTITY));
             });
             out
@@ -1282,6 +1422,7 @@ mod tests {
             let mut seen = Vec::new();
             Hands::bind(&world.entity(root), joint).blend_hands(
                 &fist,
+                None,
                 [None; 2],
                 None,
                 |id, pose| {
@@ -1337,7 +1478,7 @@ mod tests {
         let authored = Quat::from_rotation_z(-0.4);
         let sample = |layer: &Layer, clip: Quat| {
             let mut out = Vec::new();
-            hands.blend_hands(layer, [None; 2], None, |_, pose| out.push(pose(clip)));
+            hands.blend_hands(layer, None, [None; 2], None, |_, pose| out.push(pose(clip)));
             out
         };
         let idle = Layer::default();
