@@ -368,6 +368,26 @@ class MeshTool(unittest.TestCase):
                 self.assertEqual(self.pack(source=dict(edit=write(True)), edit=write(True)), 0)
                 self.output.unlink()
 
+    def test_an_explicit_null_is_not_an_absent_field(self):
+        for words, find, keys in [
+            ("skins", lambda doc: doc["skins"][0], ("extensions", "extras")),
+            ("node metadata", lambda doc: doc["nodes"][0], ("extensions", "extras", "camera")),
+            ("mesh metadata", lambda doc: doc["meshes"][0], ("name", "extensions", "extras")),
+            ("primitive metadata", lambda doc: doc["meshes"][0]["primitives"][0],
+             ("extensions", "extras")),
+            ("asset metadata", lambda doc: doc["asset"], ("extensions", "extras")),
+            ("root extras", lambda doc: doc, ("extras",)),
+        ]:
+            for key in keys:
+                def null(doc, find=find, key=key):
+                    find(doc)[key] = None
+
+                def absent(doc, find=find, key=key):
+                    find(doc).pop(key, None)
+                with self.subTest(words=words, key=key):
+                    self.refuses(f"gltfpack changed {words}.", absent, null)
+                    self.refuses(f"gltfpack changed {words}.", null, absent)
+
     def test_every_accessor_normalized_flag_is_a_boolean(self):
         def bind(doc):
             """Any 16 floats will do, so reuse the vertex data."""

@@ -412,6 +412,11 @@ def animation_contract(doc, blob, animation, accessor_digests):
     return dict(animation, samplers=samplers)
 
 
+def present(row, *keys):
+    """The fields a file states. An absent one is not the same as an explicit null."""
+    return {key: row[key] for key in keys if key in row}
+
+
 def contract(path):
     """What an optimized file must still say. VRM data names nodes by number."""
     doc, blob = load(path)
@@ -432,31 +437,31 @@ def contract(path):
         root = skin.get("skeleton")
         require("skeleton" not in skin or is_count(root) and root < len(names),
                 f"skin skeleton {root} is out of bounds")
-        skins.append(exact((root, joints, binds, skin.get("extensions"), skin.get("extras"))))
+        skins.append(exact((root, joints, binds, present(skin, "extensions", "extras"))))
     return {
         "extensions": exact((sorted(doc.get("extensionsUsed", [])),
                              sorted(doc.get("extensionsRequired", [])))),
         "VRM data": exact(doc.get("extensions", {})),
         "node names": exact(names),
-        "node metadata": exact([(node.get("extensions"), node.get("extras"), node.get("camera"))
+        "node metadata": exact([present(node, "extensions", "extras", "camera")
                                 for node in doc.get("nodes", [])]),
         "node transforms and hierarchy": exact([
             {key: node.get(key, default) for key, default in NODE_DEFAULTS.items()}
             for node in doc.get("nodes", [])]),
         "cameras": exact(doc.get("cameras", [])),
-        "scenes": exact((doc.get("scene"), doc.get("scenes", []))),
+        "scenes": exact((present(doc, "scene"), doc.get("scenes", []))),
         "textures": exact(doc.get("textures", [])),
         "samplers": exact(doc.get("samplers", [])),
         "images": [image_contract(doc, blob, image) for image in doc.get("images", [])],
         "animations": [exact(animation_contract(doc, blob, anim, accessor_digests))
                        for anim in doc.get("animations", [])],
         # The client tells the left eye from the right by mesh name.
-        "mesh metadata": exact([(mesh.get("name"), mesh.get("extensions"), mesh.get("extras"))
+        "mesh metadata": exact([present(mesh, "name", "extensions", "extras")
                                 for mesh in doc.get("meshes", [])]),
-        "primitive metadata": exact([(part.get("extensions"), part.get("extras")) for part in parts]),
-        "mesh bindings": exact([(node.get("mesh"), node.get("skin"), node.get("weights"))
+        "primitive metadata": exact([present(part, "extensions", "extras") for part in parts]),
+        "mesh bindings": exact([present(node, "mesh", "skin", "weights")
                                 for node in doc.get("nodes", [])]),
-        "mesh geometry": [(exact(mesh.get("weights")), [geometry(doc, blob, part) for part in mesh["primitives"]])
+        "mesh geometry": [(exact(present(mesh, "weights")), [geometry(doc, blob, part) for part in mesh["primitives"]])
                           for mesh in doc.get("meshes", [])],
         "skins": skins,
         "materials": [exact(m) for m in doc.get("materials", [])],
@@ -464,10 +469,10 @@ def contract(path):
                                  for part in parts),
         "attributes": Counter((part.get("material", -1), name)
                               for part in parts for name in part["attributes"]),
-        "asset licence": exact(doc.get("asset", {}).get("copyright")),
+        "asset licence": exact(present(doc.get("asset", {}), "copyright")),
         # A packer may name itself as the generator, so that field is left out.
-        "asset metadata": exact([doc.get("asset", {}).get(key) for key in ("extensions", "extras")]),
-        "root extras": exact(doc.get("extras")),
+        "asset metadata": exact(present(doc.get("asset", {}), "extensions", "extras")),
+        "root extras": exact(present(doc, "extras")),
     }
 
 

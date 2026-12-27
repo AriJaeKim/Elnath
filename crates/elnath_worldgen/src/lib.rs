@@ -96,8 +96,9 @@ pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>>
 }
 
 /// Opt in to reachable reed, clay and ore on distinct interior samples.
-/// Returns the original bundle when complete, or an error if the actor's
-/// walkable component is too small. Repaired bundles have a new digest.
+/// Returns the original bundle when complete. It is an error if steep ground or
+/// water cuts off the actor's spawn, or if the walkable component it reaches
+/// has fewer than three interior samples. Repaired bundles have a new digest.
 /// Keep using [`generate`] to replay worlds created with the original generator.
 pub fn generate_reachable(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
     constraints::repair_resources(generate(id)?)

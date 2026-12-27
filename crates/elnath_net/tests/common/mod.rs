@@ -99,9 +99,17 @@ pub fn seat_file(save: &Path) -> PathBuf {
     path.into()
 }
 
-/// Delete a server's save. False if neither of its files was there.
+/// Where a server keeps the newest generation it committed to this save.
+pub fn mark_file(save: &Path) -> PathBuf {
+    let mut path = save.as_os_str().to_owned();
+    path.push(".mark");
+    path.into()
+}
+
+/// Delete a server's save. False if none of its files was there.
 pub fn remove_zone_save(save: &Path) -> bool {
-    [save, &seat_file(save)].map(|path| fs::remove_file(path).is_ok()) != [false; 2]
+    [save, &seat_file(save), &mark_file(save)].map(|path| fs::remove_file(path).is_ok())
+        != [false; 3]
 }
 
 /// Advance by exactly one tick per `update`, whatever the wall clock says.

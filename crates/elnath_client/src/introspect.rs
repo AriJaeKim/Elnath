@@ -319,9 +319,9 @@ impl<S: tracing::Subscriber> Layer<S> for Recorder {
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     Plain,
-    /// A credential name was read. A separator may follow.
+    /// The name of a credential or host was read. A separator may follow.
     Named,
-    /// The next word is a credential.
+    /// The next word is a credential or host.
     Hide,
 }
 
@@ -345,7 +345,7 @@ fn redact(text: &str, max_chars: usize) -> String {
                 next = Next::Plain;
                 out.push_str(PATH);
             } else {
-                next = if is_marker(inner) {
+                next = if is_marker(inner) || is_host_name(inner) {
                     Next::Named
                 } else {
                     Next::Plain
@@ -370,10 +370,22 @@ fn redact(text: &str, max_chars: usize) -> String {
                 out.push_str(PATH);
                 return out.chars().take(max_chars).collect();
             }
-            if next == Next::Hide || is_secret(bare) {
-                // "Authorization: Bearer x" hides both following words.
+            let host = host_value(bare);
+            // A separator after a name, as in `"host":studio` or "host =studio".
+            let joined = next == Next::Named
+                && bare.starts_with([':', '='])
+                && !bare.trim_matches([':', '=']).is_empty();
+            if next == Next::Hide
+                || joined
+                || host.is_some_and(|value| !value.is_empty())
+                || is_secret(bare)
+            {
+                // "Authorization: Bearer x" hides both following words, and
+                // `host=Some("x")` or `host=x,token="y"` the quoted value. An
+                // address such as "::" can end in a separator of its own.
                 let value = bare.rsplit([':', '=']).next().unwrap_or_default();
-                next = if is_marker(value) {
+                let open = bare.ends_with([':', '=', '(', '[', '{']) && !has_ip_or_uuid(bare);
+                next = if is_marker(value) || open {
                     Next::Hide
                 } else {
                     Next::Plain
@@ -388,6 +400,10 @@ fn redact(text: &str, max_chars: usize) -> String {
                 } else {
                     Next::Named
                 }
+            } else if host.is_some() {
+                Next::Hide
+            } else if is_host_name(bare) {
+                Next::Named
             } else if next == Next::Named && bare.trim_matches([':', '=']).is_empty() {
                 Next::Hide
             } else {
@@ -453,8 +469,36 @@ fn is_secret(word: &str) -> bool {
         })
 }
 
-// Cover generated Windows names, personal PC names and local DNS labels,
-// including values inside fields such as "host=...:port".
+/// Whether `text` ends in the name of a field that holds a host, such as
+/// "host", "HOSTNAME", "peer_host" or "serverHost", but not "localhost".
+fn is_host_name(text: &str) -> bool {
+    let name = text
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .next()
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    ["hostname", "host_name", "host-name", "host"]
+        .iter()
+        .find_map(|suffix| lower.strip_suffix(suffix))
+        .is_some_and(|prefix| {
+            let (before, field) = name.split_at(prefix.len());
+            before.is_empty()
+                || before.ends_with(['_', '-', '.'])
+                || (before.ends_with(|c: char| c.is_ascii_lowercase()) && field.starts_with('H'))
+        })
+}
+
+/// What follows "host=" or "host:" in this word. Any value is private: a host
+/// can have any name. "::" separates a Rust path instead.
+fn host_value(word: &str) -> Option<&str> {
+    word.match_indices([':', '=']).find_map(|(at, _)| {
+        let value = &word[at + 1..];
+        (is_host_name(&word[..at]) && !value.starts_with(':')).then_some(value)
+    })
+}
+
+// Cover generated Windows names, personal PC names and local DNS labels
+// anywhere. `host_value` hides explicit fields whatever the name looks like.
 fn has_hostname(word: &str) -> bool {
     if !word.contains(['-', '.']) {
         return false;
@@ -1023,7 +1067,12 @@ pub(crate) fn register_live(
 }
 
 const NEXT: &[u8; 5] = b"NEXT\n";
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// For one whole `NEXT`, counted from the connection or the previous page.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// For reading one whole page.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// For all pages of one snapshot.
+const CONNECTION_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Serialize)]
 struct LivePage<'a> {
@@ -1046,10 +1095,13 @@ impl LivePage<'_> {
 }
 
 /// One reader, one frozen snapshot and at most one pending response. Never
-/// wait for socket I/O on the game thread. A slow reader expires on inactivity.
+/// wait for socket I/O on the game thread. Progress does not extend a deadline,
+/// so a reader that trickles bytes cannot keep the only slot.
 struct Reader {
     stream: TcpStream,
-    last_progress: Instant,
+    accepted: Instant,
+    /// When it began to wait for a command or to send a response.
+    phase: Instant,
     received: usize,
     snapshot: Option<Snapshot>,
     page_index: usize,
@@ -1058,12 +1110,13 @@ struct Reader {
 }
 
 impl Reader {
-    fn accept(listener: &TcpListener) -> io::Result<Self> {
+    fn accept(listener: &TcpListener, now: Instant) -> io::Result<Self> {
         let (stream, _) = listener.accept()?;
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
-            last_progress: Instant::now(),
+            accepted: now,
+            phase: now,
             received: 0,
             snapshot: None,
             page_index: 0,
@@ -1072,8 +1125,18 @@ impl Reader {
         })
     }
 
-    fn poll(&mut self, world: &World, live: &Live, id: u64) -> Result<bool, Error> {
-        if self.last_progress.elapsed() >= IDLE_TIMEOUT {
+    fn expired(&self, now: Instant) -> bool {
+        let limit = if self.response.is_empty() {
+            COMMAND_TIMEOUT
+        } else {
+            RESPONSE_TIMEOUT
+        };
+        now.duration_since(self.phase) >= limit
+            || now.duration_since(self.accepted) >= CONNECTION_LIFETIME
+    }
+
+    fn poll(&mut self, world: &World, live: &Live, id: u64, now: Instant) -> Result<bool, Error> {
+        if self.expired(now) {
             return Ok(false);
         }
         if self.response.is_empty() {
@@ -1086,7 +1149,6 @@ impl Reader {
             if count == 0 || buf[..count] != expected[..count] {
                 return Ok(false);
             }
-            self.last_progress = Instant::now();
             self.received += count;
             if self.received < NEXT.len() {
                 return Ok(true);
@@ -1110,26 +1172,31 @@ impl Reader {
             }
             .encode()?;
             self.sent = 0;
+            self.phase = now;
         }
         match self.stream.write(&self.response[self.sent..]) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
             Ok(0) => return Ok(false),
             result => self.sent += result?,
         }
-        self.last_progress = Instant::now();
         if self.sent < self.response.len() {
             return Ok(true);
         }
         self.response.clear();
+        self.phase = now;
         self.page_index += 1;
         Ok(self.snapshot.as_ref().is_some_and(Snapshot::has_more))
     }
 }
 
 fn serve_live(world: &World, mut reader: Local<Option<Reader>>, mut id: Local<u64>) {
+    serve(world, &mut reader, &mut id, Instant::now());
+}
+
+fn serve(world: &World, reader: &mut Option<Reader>, id: &mut u64, now: Instant) {
     let live = world.resource::<Live>();
     if reader.is_none() {
-        let Ok(new) = Reader::accept(&live.listener) else {
+        let Ok(new) = Reader::accept(&live.listener, now) else {
             return;
         };
         *reader = Some(new);
@@ -1138,7 +1205,7 @@ fn serve_live(world: &World, mut reader: Local<Option<Reader>>, mut id: Local<u6
     // Malformed requests, unavailable state and encoding failures close this
     // connection without echoing input, sending partial JSON or exiting play.
     if let Some(active) = reader.as_mut()
-        && !active.poll(world, live, *id).unwrap_or(false)
+        && !active.poll(world, live, *id, now).unwrap_or(false)
     {
         *reader = None;
     }
@@ -1437,6 +1504,41 @@ mod tests {
     }
 
     #[test]
+    fn redaction_hides_every_explicit_host_field_whatever_the_name() {
+        for (text, expected) in [
+            ("Joined host=studio ok", "Joined <redacted> ok"),
+            ("Joined hostname=kitchen", "Joined <redacted>"),
+            ("host:studio:4000 ok", "<redacted> ok"),
+            ("Host: studio ok", "Host: <redacted> ok"),
+            ("HOSTNAME = studio ok", "HOSTNAME = <redacted> ok"),
+            ("no such host: studio.", "no such host: <redacted>"),
+            ("host=:: port=1", "<redacted> port=1"),
+            ("host =studio ok", "host <redacted> ok"),
+            ("(host=studio, port=4000)", "<redacted> port=4000)"),
+            ("Peer{host=studio} ok", "<redacted> ok"),
+            (
+                "peer_host=a remoteHost=b host_name=c",
+                "<redacted> <redacted> <redacted>",
+            ),
+            (r#"host="living room" ok"#, r#"host="<redacted>" ok"#),
+            (r#"host: "studio" ok"#, r#"host: "<redacted>" ok"#),
+            (r#"host=Some("studio") ok"#, r#"<redacted>"<redacted>") ok"#),
+            (r#"host=a,token="b" ok"#, r#"<redacted>"<redacted>" ok"#),
+            (r#"{"host":"studio"}"#, r#"{"host":"<redacted>"}"#),
+            (r#"{"hostname": "studio"}"#, r#"{"hostname": "<redacted>"}"#),
+            (r#"{"host":studio}"#, r#"{"host"<redacted>"#),
+            (r#"sent "host=studio" ok"#, r#"sent "<redacted>" ok"#),
+            // No host is named here.
+            ("host ready in 4 ms", "host ready in 4 ms"),
+            ("cpal::host::wasapi ok", "cpal::host::wasapi ok"),
+            ("localhost:4000 ready", "localhost:4000 ready"),
+            ("ghost=3 hosts=2", "ghost=3 hosts=2"),
+        ] {
+            assert_eq!(redact(text, MESSAGE_CHARS), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn the_tracing_layer_records_redacted_events() {
         use bevy::log::tracing_subscriber::{prelude::*, registry};
         let mut app = App::new();
@@ -1723,6 +1825,96 @@ mod tests {
             result => panic!("unexpected response to STEP: {result:?}"),
         }
         assert_replay(&app);
+    }
+
+    #[test]
+    fn a_trickling_reader_loses_the_only_slot_at_each_deadline() {
+        let mut app = client();
+        register_live(&mut app, Some(0), Query::new(0, 1, 0), Filter::default()).unwrap();
+        for _ in 0..20 {
+            app.world_mut().spawn(Transform::default());
+        }
+        let world = app.world();
+        let addr = world.resource::<Live>().listener.local_addr().unwrap();
+        let connect = |bytes: &[u8]| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.set_nonblocking(true).unwrap();
+            stream.write_all(bytes).unwrap();
+            stream
+        };
+        let (mut reader, mut id) = (None, 0);
+        let start = Instant::now();
+        // Serve at one instant of a made-up clock until `done`. Only TCP
+        // delivery takes real time.
+        let until = |reader: &mut Option<Reader>,
+                     id: &mut u64,
+                     at: Duration,
+                     done: &mut dyn FnMut(&Option<Reader>) -> bool| {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !done(reader) {
+                assert!(Instant::now() < limit, "no progress at {at:?}");
+                serve(world, reader, id, start + at);
+            }
+        };
+        let received = |count| {
+            move |reader: &Option<Reader>| reader.as_ref().is_some_and(|r| r.received == count)
+        };
+        fn page(mut stream: &TcpStream) -> impl FnMut(&Option<Reader>) -> bool + '_ {
+            let mut line = Vec::new();
+            move |_: &Option<Reader>| {
+                let mut buf = [0; 4096];
+                if let Ok(count) = stream.read(&mut buf) {
+                    line.extend_from_slice(&buf[..count]);
+                }
+                line.ends_with(b"\n")
+            }
+        }
+        let ms = Duration::from_millis(1);
+
+        // Bytes keep coming, but the command is never whole.
+        let mut slow = connect(b"N");
+        until(&mut reader, &mut id, Duration::ZERO, &mut received(1));
+        let waiting = connect(NEXT);
+        slow.write_all(b"E").unwrap();
+        until(&mut reader, &mut id, COMMAND_TIMEOUT - ms, &mut received(2));
+        slow.write_all(b"X").unwrap();
+        serve(world, &mut reader, &mut id, start + COMMAND_TIMEOUT);
+        assert!(reader.is_none());
+
+        // The next client gets the slot, and every page restarts the wait for a
+        // command. The connection still ends on time with pages left to read.
+        let accepted = COMMAND_TIMEOUT;
+        until(&mut reader, &mut id, accepted, &mut page(&waiting));
+        assert_eq!(id, 2);
+        let step = COMMAND_TIMEOUT - Duration::from_secs(1);
+        let mut age = step;
+        while age < CONNECTION_LIFETIME {
+            (&waiting).write_all(NEXT).unwrap();
+            until(&mut reader, &mut id, accepted + age, &mut page(&waiting));
+            assert!(
+                reader
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .has_more()
+            );
+            age += step;
+        }
+        let end = start + accepted + CONNECTION_LIFETIME;
+        assert!(!reader.as_ref().unwrap().expired(end - ms));
+        serve(world, &mut reader, &mut id, end);
+        assert!(reader.is_none());
+
+        // A response has its own deadline, however much of it was sent.
+        let _slow = connect(b"");
+        until(&mut reader, &mut id, Duration::ZERO, &mut |r| r.is_some());
+        let active = reader.as_mut().unwrap();
+        (active.response, active.sent) = (vec![0; 9], 8);
+        assert!(!active.expired(start + RESPONSE_TIMEOUT - ms));
+        serve(world, &mut reader, &mut id, start + RESPONSE_TIMEOUT);
+        assert!(reader.is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@ mod common;
 
 use bevy_app::App;
 use child::{Running, drain, lines_of, output_within, receive_until};
-use common::{addr, seat_file, udp::free_port};
+use common::{addr, mark_file, seat_file, udp::free_port};
 use elnath_net::*;
 use std::{
     fs,
@@ -60,21 +60,28 @@ fn serve(port: u16, save: &Path, extra: &[String]) -> (Running, Receiver<String>
     (server, lines)
 }
 
-/// Both files, read as one state.
+/// The atlas and its seat file, read as one state.
 fn files(save: &Path) -> [Vec<u8>; 2] {
     [fs::read(save).unwrap(), fs::read(seat_file(save)).unwrap()]
 }
 
-/// The server must exit with an error and leave both files alone.
-fn refuses(save: &Path, expected: WorldRevision) {
+/// The server must exit with an error and leave both files alone. Returns the
+/// error.
+fn refuses(save: &Path, extra: &[String]) -> String {
     let before = files(save);
     let bind = format!("127.0.0.1:{}", free_port());
     let mut command = command(&["--bind", &bind, "--max-players", "2"], save);
-    let (status, output, error) = output_within(command.args(fence(expected)), LIMIT);
+    let (status, output, error) = output_within(command.args(extra), LIMIT);
     assert_eq!(status.and_then(|s| s.code()), Some(1), "{output} {error}");
     assert!(!output.contains("Serving world "), "{output}");
     assert!(!error.is_empty());
     assert!(files(save) == before);
+    error
+}
+
+fn put(save: &Path, [atlas, seats]: &[Vec<u8>; 2]) {
+    fs::write(save, atlas).unwrap();
+    fs::write(seat_file(save), seats).unwrap();
 }
 
 /// Join seat 0 with a token fenced to `expected`. None if the link ends without
@@ -131,24 +138,56 @@ fn a_restored_backup_is_refused_until_it_becomes_a_new_world() {
     assert!(!old.world_id.is_unbound() && old.generation > 0);
     let backup = files(&save);
 
-    // The same world goes on. Its players see the id and a later generation.
+    // Serve it until the next checkpoint, so the backup is one generation old.
+    let marked = fs::read(mark_file(&save)).unwrap();
+    let (mut server, _) = serve(free_port(), &save, &fence(old));
+    let deadline = Instant::now() + LIMIT;
+    while fs::read(mark_file(&save)).is_ok_and(|mark| mark == marked) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for a checkpoint"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    server.stop();
+    let next = revision(&save);
+    assert_eq!(next.world_id, old.world_id);
+    assert_eq!(next.generation, old.generation + 1);
+    let newest = files(&save);
+
+    // An operator puts the backup back and names no fence. Serving it would
+    // reach the generation its players expect without their progress.
+    put(&save, &backup);
+    let error = refuses(&save, &[]);
+    assert!(error.contains("--restore-backup"), "{error}");
+    refuses(&save, &fence(old));
+    // Losing the mark as well does not hide it: the start must name a fence.
+    let mark = fs::read(mark_file(&save)).unwrap();
+    fs::remove_file(mark_file(&save)).unwrap();
+    let error = refuses(&save, &[]);
+    assert!(error.contains("--min-generation"), "{error}");
+    refuses(&save, &fence(next));
+    assert!(!mark_file(&save).exists());
+    fs::write(mark_file(&save), mark).unwrap();
+    put(&save, &newest);
+
+    // The same world goes on. Its players see the id and no older generation.
     let port = free_port();
-    let (mut server, _) = serve(port, &save, &fence(old));
-    let seen = join(port, old).expect("a seat in the same world");
+    let (mut server, _) = serve(port, &save, &fence(next));
+    let seen = join(port, next).expect("a seat in the same world");
     let stamp = seen.stamp.unwrap().revision();
     assert_eq!(stamp.world_id, old.world_id);
-    assert!(stamp.generation > old.generation, "{stamp} {old}");
+    assert!(stamp.generation >= next.generation, "{stamp} {next}");
     assert_eq!(seen.owner.unwrap().world_id, old.world_id);
     server.stop();
     let latest = revision(&save);
     assert!(latest.generation >= stamp.generation);
 
     // Putting the backup in place loses commits, so the fence stops it.
-    fs::write(&save, &backup[0]).unwrap();
-    fs::write(seat_file(&save), &backup[1]).unwrap();
-    refuses(&save, latest);
+    put(&save, &backup);
+    refuses(&save, &fence(latest));
 
-    // Accepting it changes the seat file only.
+    // Accepting it leaves the atlas alone and starts another world.
     let (status, output, error) = output_within(&mut command(&["--restore-backup"], &save), LIMIT);
     assert_eq!(status.and_then(|s| s.code()), Some(0), "{error}");
     let new = revision(&save);
@@ -159,8 +198,8 @@ fn a_restored_backup_is_refused_until_it_becomes_a_new_world() {
     assert!(after[0] == backup[0] && after[1] != backup[1]);
 
     // The old world stays refused, by the server and by its clients' tokens.
-    refuses(&save, latest);
-    refuses(&save, old);
+    refuses(&save, &fence(latest));
+    refuses(&save, &fence(old));
     let port = free_port();
     let (mut server, lines) = serve(port, &save, &fence(new));
     assert!(join(port, old).is_none());

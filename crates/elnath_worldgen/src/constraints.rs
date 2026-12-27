@@ -9,7 +9,7 @@
 use super::{
     WATER_MM,
     biome::{BiomeKind, BiomeProfile, LANDMARK_AGENT_CLEARANCE_MM, WALKABLE_SLOPE_MM_PER_STEP},
-    nav::{MAX_CLEARANCE_MM, NavBake, NavCell},
+    nav::{MAX_CLEARANCE_MM, NavBake, NavCell, neighbours},
 };
 use elnath_core::{
     Building, BuildingKind, LotId, Paving, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region,
@@ -448,17 +448,24 @@ pub fn solve_dry_spawn(region: &Region, nav: &NavBake) -> Option<SpawnResolution
     })
 }
 
-// Generated centres are sample-aligned and clear of buildings. Only wilderness
-// can have a flooded centre. Match simulation::spawn_place in that case:
-// nearest gentle interior point, row-major ties, no border preference. The
-// landmark solver uses a different tie break and may select another island.
-fn actor_component(region: &Region, nav: &NavBake) -> Option<u32> {
+// Generated centres are sample-aligned and clear of buildings. Match
+// simulation::spawn_place, which moves an actor only off a flooded centre, and
+// only wilderness can have one: nearest gentle interior point, row-major ties,
+// no border preference. The landmark solver uses a different tie break and may
+// select another island.
+fn actor_component(region: &Region, nav: &NavBake) -> Result<u32, &'static str> {
+    const NO_SPAWN: &str = "No walkable actor spawn";
     let [x, _, z] = region.settlement.centre.0;
-    let sample = |mm| nearest_sample(i64::from(mm), nav.side, nav.spacing_mm);
+    let sample = |mm| nearest_sample(i64::from(mm), nav.side, nav.spacing_mm).ok_or(NO_SPAWN);
     let [cx, cz] = [sample(x)?, sample(z)?];
     let centre = cz * nav.side + cx;
     if region.water_mm[centre].is_none() {
-        return Some(nav.components[centre]).filter(|&id| id != 0);
+        return match nav.cells[centre] {
+            NavCell::Walkable => Ok(nav.components[centre]),
+            NavCell::Slope => leave_slope(region, nav, centre)
+                .ok_or("Actor spawn is cut off by steep ground or water"),
+            NavCell::Water | NavCell::Building => Err(NO_SPAWN),
+        };
     }
     (0..nav.cells.len())
         .filter(|&i| interior(i, nav.side) && nav.components[i] != 0)
@@ -468,6 +475,33 @@ fn actor_component(region: &Region, nav: &NavBake) -> Option<u32> {
             dx * dx + dz * dz
         })
         .map(|i| nav.components[i])
+        .ok_or(NO_SPAWN)
+}
+
+// An actor on a dry, steep wilderness centre stays there. One steep step marks
+// the whole sample, so the others can still be gentle. Follow gentle steps
+// over interior slope samples to the first walkable one, fewest steps first.
+fn leave_slope(region: &Region, nav: &NavBake, centre: usize) -> Option<u32> {
+    let mut seen = vec![false; nav.cells.len()];
+    seen[centre] = true;
+    let mut queue = std::collections::VecDeque::from([centre]);
+    while let Some(at) = queue.pop_front() {
+        if nav.components[at] != 0 {
+            return Some(nav.components[at]);
+        }
+        for next in neighbours(at, nav.side) {
+            let rise = region.heights_mm[at].abs_diff(region.heights_mm[next]);
+            if !seen[next]
+                && interior(next, nav.side)
+                && rise <= nav.max_slope_mm_per_step
+                && matches!(nav.cells[next], NavCell::Walkable | NavCell::Slope)
+            {
+                seen[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    None
 }
 
 fn interior(i: usize, side: usize) -> bool {
@@ -522,7 +556,7 @@ pub(super) fn repair_resources(
 ) -> Result<WorldBundle, Box<dyn std::error::Error>> {
     let nav = NavBake::bake(&bundle)?;
     let region = &bundle.region;
-    let component = actor_component(region, &nav).ok_or("No walkable actor spawn")?;
+    let component = actor_component(region, &nav)?;
     let sites =
         (0..nav.cells.len()).filter(|&i| interior(i, nav.side) && nav.components[i] == component);
     let mut present = 0;
@@ -1596,6 +1630,49 @@ mod tests {
         region.water_mm.fill(Some(WATER_MM + 1));
         let result = repair_resources(WorldBundle::new(region).unwrap());
         assert_eq!(result.unwrap_err().to_string(), "No walkable actor spawn");
+    }
+
+    #[test]
+    fn a_dry_steep_centre_uses_the_ground_its_gentle_steps_reach() {
+        let repair = |region: &Region| repair_resources(WorldBundle::new(region.clone()).unwrap());
+        let component = |region: &Region| {
+            let nav = NavBake::bake(&WorldBundle::new(region.clone()).unwrap()).unwrap();
+            assert_eq!(nav.cells[12], NavCell::Slope);
+            actor_component(region, &nav).map(|id| (id, nav.components))
+        };
+        let mut dry = islands();
+        dry.water_mm[12] = None;
+        dry.heights_mm[12] += 800;
+
+        // Only the step south is steep, so the actor belongs to the north.
+        let mut north = dry.clone();
+        north.heights_mm[17] -= 400;
+        let (id, components) = component(&north).unwrap();
+        assert!(id == components[7] && id != components[16]);
+        let fixed = repair(&north).unwrap().region;
+        assert_ne!(fixed, north);
+        assert_eq!(fixed.biome_weights[15..], north.biome_weights[15..]);
+
+        // Only the step north is steep. The south is not the first component,
+        // nor the one a flooded centre would pick.
+        let mut south = dry.clone();
+        south.heights_mm[7] -= 400;
+        let (id, components) = component(&south).unwrap();
+        assert!(id == components[17] && id != components[6] && id != components[8]);
+
+        // The sample to the north is steep as well, but still leads on.
+        let mut onward = north.clone();
+        onward.heights_mm[7] += 800;
+        onward.heights_mm[2] -= 400;
+        let (id, components) = component(&onward).unwrap();
+        assert_eq!((id, components[7]), (components[6], 0));
+
+        // Every step off the centre is steep.
+        dry.heights_mm[12] += 1_000;
+        assert_eq!(
+            repair(&dry).unwrap_err().to_string(),
+            "Actor spawn is cut off by steep ground or water"
+        );
     }
 
     #[test]

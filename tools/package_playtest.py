@@ -54,6 +54,7 @@ FORBIDDEN_EXACT_NAMES = frozenset({
 })
 FORBIDDEN_SUFFIXES = frozenset({
     ".ajian",
+    ".mark",
     ".pdb",
     ".save",
     ".seats",

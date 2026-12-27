@@ -1,5 +1,6 @@
 //! Shared file boundary for the solo journal and the authoritative server.
 pub mod commit_worker;
+mod generation_mark;
 mod migrate;
 pub mod pg_store;
 pub(crate) mod repair_commits;
@@ -12,6 +13,7 @@ use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
 use elnath_sim::Atlas;
 use elnath_worldgen::generate;
+use generation_mark::GenerationMark;
 use seat_numbers::{SeatFile, SeatNumbers};
 use std::{
     ffi::{OsStr, OsString},
@@ -68,6 +70,7 @@ pub struct ZoneSave {
 
 /// `load_atlas` for a server. Only a new world starts at zero without
 /// `<path>.seats`. An existing atlas requires a matching seat checkpoint.
+/// A pair older than the commits counted in `<path>.mark` is refused.
 /// Restore the pair together, or prepare a solo save offline with
 /// `elnath_server --import-solo --save <path>` ([`ZoneSave::import_solo`]).
 pub fn load_zone(
@@ -75,9 +78,11 @@ pub fn load_zone(
     seed: u64,
     actors: usize,
 ) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
+    let mark = GenerationMark::read(path).map_err(|error| error.to_string())?;
     let bytes = read_save(path)?;
     let atlas = open_atlas(bytes.as_deref(), seed, actors)?;
-    let (file, numbers) = SeatFile::open(path, bytes.as_deref(), atlas.seed(), atlas.actors())
+    let (seed, seats) = (atlas.seed(), atlas.actors());
+    let (file, numbers) = SeatFile::open(path, mark, bytes.as_deref(), seed, seats)
         .map_err(|error| error.to_string())?;
     let path = path.to_owned();
     Ok((
@@ -282,7 +287,7 @@ fn schedule<T: Resource>(
                     }
                     ReplaceError::CommittedButNotSynced(e) => {
                         eprintln!(
-                            "Replaced {} but directory sync failed: {e}",
+                            "Replaced {}, but the commit did not finish: {e}",
                             saves.path.display()
                         )
                     }

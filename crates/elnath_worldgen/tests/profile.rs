@@ -1,7 +1,7 @@
 //! Opt-in wall-clock profile of generation, the navigation bake and routes.
 //! `zero_drift.rs` pins the output these timings are for.
 use elnath_core::{RegionId, VerifiedBundle, WorldBundle};
-use elnath_worldgen::{NavBake, RegionGenerator, generate};
+use elnath_worldgen::{NavBake, RegionGenerator, generate, generate_reachable};
 use std::{hint::black_box, time::Instant};
 
 const SEEDS: [u64; 6] = [0, 5, 8, 42, 99, 1337];
@@ -116,4 +116,58 @@ fn profile_generation_bake_and_routes() {
     let note = format!("{} steps", route().unwrap().len() - 1);
     show("bake", "maze", "", time(1, || NavBake::bake(&bundle)));
     show("route_longest", "maze", &note, time(ROUTE_CALLS, route));
+}
+
+/// What the opt-in repair adds to `generate`, for a complete region that it
+/// returns unchanged and for one that lacks ore. Alternating the two keeps host
+/// noise out of the difference.
+#[test]
+#[ignore = "opt-in wall-clock profile, run with --release --nocapture"]
+fn profile_reachable_generation() {
+    println!("case             seed p50_ms p95_ms");
+    for (name, seed) in [("complete", 42), ("repaired", 5625365687987180108)] {
+        let id = RegionId { seed, x: 0, z: 0 };
+        assert_eq!(
+            generate(id).unwrap() == generate_reachable(id).unwrap(),
+            name == "complete"
+        );
+        // Every corner is a hit after the first call.
+        let cached = RegionGenerator::default();
+        for (cache, runs) in [
+            (
+                "uncached",
+                alternate(|| generate(id).unwrap(), || generate_reachable(id).unwrap()),
+            ),
+            (
+                "cached",
+                alternate(
+                    || cached.generate(id).unwrap(),
+                    || cached.generate_reachable(id).unwrap(),
+                ),
+            ),
+        ] {
+            for (case, run) in ["generate", "reachable"].into_iter().zip(runs) {
+                show(case, name, cache, run);
+            }
+        }
+    }
+}
+
+fn alternate<T>(mut a: impl FnMut() -> T, mut b: impl FnMut() -> T) -> [Vec<f64>; 2] {
+    let ms = |run: &mut dyn FnMut() -> T| {
+        let start = Instant::now();
+        black_box(run());
+        start.elapsed().as_secs_f64() * 1e3
+    };
+    let mut all: [Vec<f64>; 2] = Default::default();
+    for sample in 0..REPEATS + REPEATS / 10 {
+        let pair = [ms(&mut a), ms(&mut b)];
+        // The first tenth only warms up.
+        if sample >= REPEATS / 10 {
+            for (all, one) in all.iter_mut().zip(pair) {
+                all.push(one);
+            }
+        }
+    }
+    all
 }

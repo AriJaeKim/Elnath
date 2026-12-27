@@ -151,6 +151,65 @@ fn generated_grid_repeats_and_has_open_stations_and_materials() {
     }
 }
 
+/// Bits for reed, clay and ore on the interior samples an actor can walk to from
+/// its spawn. This reads the terrain and the simulation alone, never `NavBake`,
+/// so it can catch a repair that trusted a wrong bake or component.
+fn spawn_material_mask(r: &Region) -> u8 {
+    let sim = Simulation::new(&WorldBundle::new(r.clone()).unwrap(), 1).unwrap();
+    let side = usize::from(r.side);
+    let spacing = r.spacing_mm as i32;
+    let footprints: Vec<_> = r.settlement.buildings.iter().map(footprint).collect();
+    let at = |i: usize| [i % side, i / side].map(|v| v as i32 * spacing);
+    // How many border lines a sample lies on: 0 inside, 2 in a corner.
+    let axes = |i: usize| {
+        let lines = [i % side, i / side];
+        lines.iter().filter(|&&v| v % (side - 1) == 0).count()
+    };
+    let beside = |i: usize| {
+        let [x, z] = [i % side, i / side];
+        let mut list = Vec::with_capacity(4);
+        list.extend((x > 0).then(|| i - 1));
+        list.extend((x + 1 < side).then_some(i + 1));
+        list.extend((z > 0).then(|| i - side));
+        list.extend((z + 1 < side).then_some(i + side));
+        list
+    };
+    // The walking policy: at most one millimetre up or down per two across. A
+    // steep step blocks the end that fewer regions share, or both on a tie.
+    let open = |i: usize| {
+        let p = at(i);
+        r.water_mm[i].is_none()
+            && beside(i).into_iter().all(|j| {
+                axes(i) > axes(j) || r.heights_mm[i].abs_diff(r.heights_mm[j]) <= r.spacing_mm / 2
+            })
+            && footprints
+                .iter()
+                .all(|&(base, half)| (0..2).any(|k| (p[k] - base[k]).abs() >= half[k] + 450))
+    };
+    let spawn = xz(sim.actor(0).unwrap()).map(|v| ((v + spacing / 2) / spacing) as usize);
+    let start = spawn[1] * side + spawn[0];
+    assert!(open(start), "{:?} spawn", r.id);
+    let mut reached = vec![false; side * side];
+    let mut stack = vec![start];
+    let mut mask = 0;
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut reached[i], true) {
+            continue;
+        }
+        if axes(i) == 0 {
+            let [x, z] = at(i);
+            mask |= match sim.material(PositionMm([x, 0, z])) {
+                ItemKind::Reed => 1,
+                ItemKind::Clay => 2,
+                ItemKind::Ore => 4,
+                other => panic!("{:?} unexpected {other:?}", r.id),
+            };
+        }
+        stack.extend(beside(i).into_iter().filter(|&j| !reached[j] && open(j)));
+    }
+    mask
+}
+
 // All missing-ore cases from the 64-seed, nine-region sweep.
 const RESOURCE_CASES: [(u64, i32, i32); 13] = [
     (242678309088164554, 1, 1),
@@ -189,7 +248,11 @@ fn reachable_generation_changes_only_the_thirteen_missing_ore_regions() {
         for x in -1..=1 {
             for z in -1..=1 {
                 let id = RegionId { seed, x, z };
-                if generator.generate(id).unwrap() != generator.generate_reachable(id).unwrap() {
+                let legacy = generator.generate(id).unwrap();
+                let reachable = generator.generate_reachable(id).unwrap();
+                assert_eq!(spawn_material_mask(&reachable.region), 0b111, "{id:?}");
+                if legacy != reachable {
+                    assert_eq!(spawn_material_mask(&legacy.region), 0b011, "{id:?}");
                     changed.push((seed, x, z));
                 }
             }
@@ -233,6 +296,8 @@ fn actor_walks_to_and_gathers_all_three_materials_in_every_repaired_region() {
         assert!(bundle == generate_reachable(id).unwrap(), "{id:?} repeat");
         let nav = NavBake::bake(&bundle).unwrap();
         let original = generate(id).unwrap();
+        assert_eq!(spawn_material_mask(&original.region), 0b011, "{id:?}");
+        assert_eq!(spawn_material_mask(&bundle.region), 0b111, "{id:?}");
         let old_nav = NavBake::bake(&original).unwrap();
         assert_eq!(nav.cells, old_nav.cells);
         assert_eq!(nav.components, old_nav.components);

@@ -73,7 +73,7 @@ pub struct ReachabilityReport {
     pub west: bool,
 }
 
-fn neighbours(i: usize, side: usize) -> impl Iterator<Item = usize> {
+pub(super) fn neighbours(i: usize, side: usize) -> impl Iterator<Item = usize> {
     let x = i % side;
     [
         i.checked_sub(side),

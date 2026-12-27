@@ -51,7 +51,8 @@ World fence (serve with --save, --issue-connect, --serve-login):
   --world-id <32 hex digits>       Refuse any other world. A server checks its save at
                                    startup; an issued token makes the zone check
   --min-generation <n>             Refuse a world with fewer commits than this, such as
-                                   an old backup
+                                   an old backup. A save whose <save>.mark is missing
+                                   needs it once; never back that file up
 
 Keys (files of 64 hex digits; without them the public development keys are used):
   --netcode-key-file <path>        Private handshake key (serve, --issue-connect,
@@ -461,11 +462,12 @@ fn revocation_policy(
     }
 }
 
+/// The app to run and the line that announces it.
 fn serving_app(
     atlas: elnath_sim::Atlas,
     primary: SeatKey,
     options: &Options,
-) -> Result<bevy_app::App, Box<dyn std::error::Error>> {
+) -> Result<(bevy_app::App, String), Box<dyn std::error::Error>> {
     let previous = read_previous_key(primary, options)?;
     let has_previous = previous.is_some();
     let key = read_netcode_key(options.netcode_key.as_deref())?;
@@ -492,7 +494,7 @@ fn serving_app(
     let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
     elnath_net::prefetch_regions(&mut app, SERVER_PREFETCH_WORKERS, generate);
     let atlas = app.world().resource::<ZoneServer>().atlas();
-    println!(
+    let banner = format!(
         "Elnath UDP {}, seed {}, {} seats, 60 Hz, netcode: {}, {}, revocations={}",
         options.bind,
         atlas.seed(),
@@ -505,7 +507,7 @@ fn serving_app(
         admission_summary(options, has_previous),
         policy.len()
     );
-    Ok(app)
+    Ok((app, banner))
 }
 
 /// Start a drain on the first Ctrl+C and exit on the second. A server that
@@ -699,11 +701,6 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         println!("Revocations file holds {} entries", policy.len());
         return Ok(AppExit::Success);
     }
-    let pg_world = options
-        .pg_schema
-        .as_deref()
-        .map(open_pg_world)
-        .transpose()?;
     let (new_seed, new_players) = (seed.unwrap_or(8), players.unwrap_or(8));
     let (atlas, save) = match &options.save {
         Some(path) => {
@@ -720,7 +717,15 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         return Err("Atlas seed or player count incompatible with server options".into());
     }
     let road_is_open = atlas.repair().is_some();
-    let mut app = serving_app(atlas, seats, &options)?;
+    let (mut app, banner) = serving_app(atlas, seats, &options)?;
+    // Opening the database migrates it, so the save, its fence, the options and
+    // every key file are checked first. It blocks, and the zone is not ticking.
+    let pg_world = options
+        .pg_schema
+        .as_deref()
+        .map(open_pg_world)
+        .transpose()?;
+    println!("{banner}");
     let signal = app
         .world()
         .get_resource::<GracefulShutdownSignal>()
@@ -1122,7 +1127,7 @@ mod tests {
         assert!(error.contains(path.to_str().unwrap()));
         assert!(!error.contains(&fixture_hex()));
         std::fs::write(&path, "ab".repeat(32)).unwrap();
-        let app = serving_app(common::hamlet(2), primary, &args);
+        let app = serving_app(common::hamlet(2), primary, &args).map(|(app, _)| app);
         std::fs::remove_file(path).unwrap();
         let mut udp = Udp::from_app(app.unwrap(), port, LOOPBACK_KEY);
         let token = |key, seat, id| {
@@ -1287,7 +1292,7 @@ mod tests {
         use elnath_net::{DrainConfig, DrainOutcome};
 
         let args = options("--bind 127.0.0.1:5000").unwrap();
-        let mut app = serving_app(common::hamlet(2), LOOPBACK_SEAT_KEY, &args).unwrap();
+        let (mut app, _) = serving_app(common::hamlet(2), LOOPBACK_SEAT_KEY, &args).unwrap();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
         app.add_systems(Update, log_drain_phase);
         app.finish();
