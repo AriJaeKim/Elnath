@@ -1,9 +1,10 @@
 # Ford arrival forecast before departure
 
 - Date: 2026-12-28 JST
-- Tested commit: `fdc9b67494286892f895fb82f19933035f0edf42`
+- Tested commit: `8bf0aebd0679d273a971486fa9e6d1fa8957652a`
 - Base: `origin/main` at `5dad7d1976338dc015f9216a77a65789d111143f`
-- Host: Windows 11 Home, Rust 1.100.1, debug, CPU only
+- Host: Windows 11 Home, Rust 1.100.1, Intel Core i7-11370H, debug except the
+  release profile below, CPU only
 
 ## Commands
 
@@ -11,14 +12,18 @@
 |---|---:|---:|---:|
 | `cargo fmt --all -- --check` | pass (0) | — | — |
 | `cargo clippy --locked -p elnath_sim --all-targets -- -D warnings` | pass (0) | — | — |
-| `cargo test --locked -p elnath_sim -- --test-threads=1` | 532 | 0 | 20 ignored, opt-in |
+| `cargo test --locked -p elnath_sim -- --test-threads=1` | 532 | 0 | 21 ignored, opt-in |
+| `cargo test --release -p elnath_sim --lib ford_forecast_profile -- --ignored --nocapture` | 1 | 0 | — |
 | `python -I -B tools/generate_architecture_map.py --check` | pass (0) | — | — |
 | `python -I -B tools/audit_provenance.py` | pass (0) | — | — |
 | `git diff --check 5dad7d1976338dc015f9216a77a65789d111143f..HEAD` | pass (0) | — | — |
 
-The test command covered 35 targets. Cargo ran with one build job and one
-test thread, no incremental build and no debug information. Clippy used its
-own target directory, `target/clippy`.
+The test command covered 35 targets. It ran as four concurrent groups of
+targets (`--lib --bins` and `--test <name>`) plus `--doc`, and the counts are
+the sum. Each group used `--locked` and one test thread. Cargo ran with one
+build job, no incremental build and no debug information. Clippy ran just
+before the commit on the same file contents. The profile binary was built with
+`--locked` and then run directly, twice, after the other tests had finished.
 
 An earlier focused run, before the commit, failed in the new testimony
 fixture. Both speakers recorded the same event key, so no gossip was
@@ -33,6 +38,24 @@ did not change.
 | Wade is swept back | 179 |
 | Wade is refused | 90 |
 | Arrival by the apprentice's phase 150 | 151 |
+
+## Performance
+
+`ford_forecast_profile` times each function with `std::time::Instant` and
+`std::hint::black_box`. After one warm-up round it runs 21 rounds of
+4,500,000 calls. `ford_forecast` cycles through all 450 phases.
+`ford_preview` reads one game at a fixed phase. Times are release ns/call.
+
+| Function | Run | Min | Median | Max | Heap allocations |
+|---|---:|---:|---:|---:|---:|
+| `ford_forecast` | 1 | 5.04 | 7.13 | 9.08 | 0 |
+| `ford_forecast` | 2 | 5.12 | 7.09 | 9.54 | 0 |
+| `ford_preview` | 1 | 42.26 | 52.21 | 89.77 | 0 |
+| `ford_preview` | 2 | 41.07 | 50.61 | 57.09 | 0 |
+
+There is no before value because the base has no forecast. It runs once per
+terminal board, not in a tick or frame, so it adds no time to either. GPU
+metrics are N/A because this slice draws nothing.
 
 ## Callers checked
 
@@ -63,8 +86,8 @@ did not change.
   no testimony, so they confirm isolation rather than an integration.
 - `FordForecast` also carries `route_ticks`, used for the depot time on the
   board.
-- CPU time was not measured. The forecast runs once per terminal board, not
-  in a tick or frame.
+- The timings come from one laptop at about 15% background load. No test
+  enforces a time limit.
 - The desktop client does not show the forecast. No GPU run or human playtest
   was done.
 - `docs/FEATURE_CATALOG.md`, `docs/SYSTEMS.md` and `docs/BACKLOG.md` were
