@@ -17,6 +17,9 @@ const MIN_BONE_M: f32 = 1e-3;
 const MIN_REACH: f32 = 1e-3;
 /// Sine below which two directions count as parallel.
 const PARALLEL_SIN: f32 = 1e-3;
+/// Sine of the thigh-to-leg angle at which the animated bend fully steers
+/// the knee again (about 0.57 degrees).
+const FULL_KNEE_POLE_SIN: f32 = 0.01;
 
 /// Hinge limits of a knee in radians of flexion: just off straight, then calf
 /// against thigh.
@@ -68,6 +71,15 @@ pub(crate) struct TwoBonePose {
 /// Solves one limb. `None` for a non-finite input, a bone without length or
 /// limits that are not `0 <= min <= max <= π`. The caller keeps its pose.
 pub(crate) fn solve_two_bone_ik(limb: &TwoBone) -> Option<TwoBonePose> {
+    solve_with_root_turn(limb, RootTurn::MatchHinge)
+}
+
+enum RootTurn {
+    MatchHinge,
+    ShortestArc,
+}
+
+fn solve_with_root_turn(limb: &TwoBone, turn: RootTurn) -> Option<TwoBonePose> {
     let limits = 0. <= limb.min_angle_rad
         && limb.min_angle_rad <= limb.max_angle_rad
         && limb.max_angle_rad <= PI;
@@ -120,12 +132,13 @@ pub(crate) fn solve_two_bone_ik(limb: &TwoBone) -> Option<TwoBonePose> {
     // bend turns the other way round: from upper to lower about `-normal`.
     let hinge = -normal;
     let bend = u.cross(l);
-    let full_root = if bend.length() > PARALLEL_SIN {
+    let full_root = if matches!(turn, RootTurn::MatchHinge) && bend.length() > PARALLEL_SIN {
         let old = bend.normalize();
         let frame = |x: Vec3, z: Vec3| Mat3::from_cols(x, z.cross(x), z);
         Quat::from_mat3(&(frame(new_u, hinge) * frame(u, old).transpose())).normalize()
     } else {
-        // A straight limb has no hinge axis to match.
+        // A straight limb has no hinge axis to match. Swing clearance also
+        // uses this shortest turn to avoid twisting around the thigh.
         arc(u, new_u, hinge)
     };
     let full_mid = arc((full_root * l).normalize(), new_l, hinge);
@@ -175,14 +188,20 @@ fn softened(wanted: f32, far: f32, soften: f32) -> f32 {
 /// Unit direction of `v` once its part along the unit `axis` is gone. `None`
 /// when nothing reliable is left.
 fn across(v: Vec3, axis: Vec3) -> Option<Vec3> {
+    across_with_sin(v, axis).map(|(side, _)| side)
+}
+
+fn across_with_sin(v: Vec3, axis: Vec3) -> Option<(Vec3, f32)> {
     let v = v.try_normalize()?;
     let off = v - axis * v.dot(axis);
-    if off.length() < PARALLEL_SIN {
+    let sin = off.length();
+    if sin < PARALLEL_SIN {
         return None;
     }
     // Once more, or a short remainder keeps some rounding along the axis.
     let off = off.normalize();
-    (off - axis * off.dot(axis)).try_normalize()
+    let side = (off - axis * off.dot(axis)).try_normalize()?;
+    Some((side, sin))
 }
 
 /// Shortest turn between unit vectors. `Quat::from_rotation_arc` treats turns
@@ -203,7 +222,10 @@ pub(crate) fn bounded(turn: Quat, limit_rad: f32) -> Quat {
     if half * 2. <= limit_rad {
         turn
     } else {
-        Quat::IDENTITY.slerp(turn, limit_rad / (half * 2.))
+        // Slerping by a rounded fraction can overshoot the hard limit.
+        // Construct the capped turn directly on the shortest-arc axis.
+        let axis = turn.xyz().normalize() * turn.w.signum();
+        Quat::from_axis_angle(axis, limit_rad)
     }
 }
 
@@ -306,13 +328,13 @@ pub(crate) fn foot_ground_target_ik(foot: &FootGround, target_xz: Vec2) -> Optio
     };
     Some(FootPose {
         pelvis_drop_m: drop,
-        leg: solve_leg(&limb)?,
+        leg: solve_leg(&limb, RootTurn::MatchHinge)?,
         foot_delta: Quat::IDENTITY.slerp(slope, weight),
     })
 }
 
-fn solve_leg(limb: &TwoBone) -> Option<TwoBonePose> {
-    let full = solve_two_bone_ik(limb)?;
+fn solve_leg(limb: &TwoBone, turn: RootTurn) -> Option<TwoBonePose> {
+    let full = solve_with_root_turn(limb, turn)?;
     posed(
         limb,
         bounded(full.root_delta, MAX_JOINT_TURN_RAD),
@@ -332,17 +354,22 @@ pub(crate) fn compensate_pelvis_drop(
     let target = leg.tip + Vec3::Y * lift_m;
     let old = (leg.tip - root).try_normalize()?;
     let aim = (target - root).try_normalize()?;
-    let mut pole = across(leg.mid - root, old)
-        .map(|side| arc(old, aim, side) * side)
-        .unwrap_or(forward);
-    // Reflect only the backward component in the plane normal to the new
-    // leg axis. Reversing the whole pole would swap sides at the boundary.
-    if pole.dot(forward) < 0.
-        && let Some(front) = across(forward, aim)
-    {
-        pole = pole.reflect(front);
-    }
-    solve_leg(&TwoBone {
+    let pole = if let Some((side, sin)) = across_with_sin(leg.mid - root, old) {
+        let mut pole = arc(old, aim, side) * side;
+        if let Some(front) = across(forward, aim) {
+            // Reflect before blending so opposite poles cannot cancel. Keep
+            // the lateral component as the bend crosses the forward boundary.
+            if pole.dot(front) < 0. {
+                pole = pole.reflect(front);
+            }
+            let t = (sin - PARALLEL_SIN) / (FULL_KNEE_POLE_SIN - PARALLEL_SIN);
+            pole = front.lerp(pole, crate::locomotion::smooth(t));
+        }
+        pole
+    } else {
+        forward
+    };
+    let limb = TwoBone {
         root,
         mid: leg.mid,
         tip: leg.tip,
@@ -352,7 +379,10 @@ pub(crate) fn compensate_pelvis_drop(
         min_angle_rad: KNEE_FLEX_RAD[0],
         max_angle_rad: KNEE_FLEX_RAD[1],
         weight: 1.,
-    })
+    };
+    // Matching a nearly straight hinge can twist the hip by half a turn.
+    // The joint cap would then move the knee off the blended pole.
+    solve_leg(&limb, RootTurn::ShortestArc)
 }
 
 /// Two-pass foot ground IK for a pair of legs sharing one pelvis drop. Pass 1
@@ -789,6 +819,59 @@ mod tests {
         for pose in poses {
             let bend = pose.mid.reject_from_normalized(pose.tip.normalize());
             assert!(bend.x > 0. && bend.z >= -f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn near_straight_knee_crosses_the_parallel_threshold_without_snapping() {
+        let ankle = Vec3::new(0., -700.8, -204.4) * 0.001;
+        let lift = 0.064;
+        let poses = [
+            Vec3::new(0.3, -341.8132, -99.4976),
+            Vec3::new(0.3, -341.816, -99.488),
+        ]
+        .map(|knee_mm| {
+            let leg = TwoBonePose {
+                mid: knee_mm * 0.001,
+                tip: ankle,
+                root_delta: Quat::IDENTITY,
+                mid_delta: Quat::IDENTITY,
+            };
+            compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap()
+        });
+        let travel = poses[0].mid.distance(poses[1].mid);
+        let errors = poses.map(|pose| pose.tip.distance(ankle + Vec3::Y * lift));
+        println!("near-straight knee travel {travel} m, ankle errors {errors:?} m");
+        assert!(travel <= 0.002);
+        assert!(errors.into_iter().all(|error| error <= ACCURACY_M));
+    }
+
+    #[test]
+    fn knee_and_ankle_stay_continuous_through_a_straight_leg() {
+        let lift = 0.064;
+        for side in [Vec3::X, Vec3::Z, Vec3::new(0.6, 0., 0.8)] {
+            let mut last = None;
+            let mut worst_travel = 0_f32;
+            let mut worst_error = 0_f32;
+            // Walk through straight and both ends of the blend in 0.01 mm steps.
+            for i in -400..=400 {
+                let leg = TwoBonePose {
+                    mid: Vec3::NEG_Y * 0.356 + side * (i as f32 * 0.00001),
+                    tip: Vec3::NEG_Y * 0.730,
+                    root_delta: Quat::IDENTITY,
+                    mid_delta: Quat::IDENTITY,
+                };
+                let pose = compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap();
+                if let Some(prev) = last {
+                    worst_travel = worst_travel.max(pose.mid.distance(prev));
+                }
+                last = Some(pose.mid);
+                let error = pose.tip.distance(leg.tip + Vec3::Y * lift);
+                worst_error = worst_error.max(error);
+            }
+            println!("{side:?} max knee travel {worst_travel} m, max ankle error {worst_error} m");
+            assert!(worst_travel <= 0.002);
+            assert!(worst_error <= ACCURACY_M);
         }
     }
 
