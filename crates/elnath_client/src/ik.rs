@@ -356,16 +356,16 @@ pub(crate) fn compensate_pelvis_drop(
     let aim = (target - root).try_normalize()?;
     let bend = across_with_sin(leg.mid - root, old);
     let mut pole = bend.map_or(Vec3::ZERO, |(side, _)| arc(old, aim, side) * side);
-    let (mut guide, projection) = across_with_sin(forward, aim).unwrap_or((Vec3::ZERO, 0.));
-    let lateral = Vec3::new(forward.z, 0., -forward.x);
-    let lateral_axis = || across(lateral, aim).unwrap_or(Vec3::X);
+    let mut guide = forward;
+    if aim.y > -FULL_KNEE_POLE_SIN {
+        // Replace the vertical-plane scale -aim.y with max(|aim.y|, 0.01).
+        let heading = aim.with_y(0.).normalize_or_zero();
+        let up = across(Vec3::Y, aim).unwrap_or(Vec3::ZERO);
+        guide += up * ((aim.y + aim.y.abs().max(FULL_KNEE_POLE_SIN)) * forward.dot(heading));
+    }
+    let guide = across(guide, aim).unwrap_or_else(|| aim.any_orthonormal_vector());
     let width = FULL_KNEE_POLE_SIN - PARALLEL_SIN;
     let strength = |sin: f32| crate::locomotion::smooth((sin - PARALLEL_SIN) / width);
-    if projection < FULL_KNEE_POLE_SIN {
-        // Choose the same hemisphere as projected forward throughout the lift.
-        let axis = lateral_axis() * 1_f32.copysign(-lateral.dot(aim) * forward.dot(aim));
-        guide = axis.lerp(guide, strength(projection)).normalize_or(axis);
-    }
     if pole.dot(guide) < 0. {
         pole = pole.reflect(guide);
     }
@@ -826,17 +826,9 @@ mod tests {
     fn near_straight_knee_crosses_the_parallel_threshold_without_snapping() {
         let ankle = Vec3::new(0., -700.8, -204.4) * 0.001;
         let lift = 0.064;
-        let poses = [
-            Vec3::new(0.3, -341.8132, -99.4976),
-            Vec3::new(0.3, -341.816, -99.488),
-        ]
-        .map(|knee_mm| {
-            let leg = TwoBonePose {
-                mid: knee_mm * 0.001,
-                tip: ankle,
-                root_delta: Quat::IDENTITY,
-                mid_delta: Quat::IDENTITY,
-            };
+        let knees = [[0.3, -341.8132, -99.4976], [0.3, -341.816, -99.488]];
+        let poses = knees.map(|mm| {
+            let leg = UNTURNED(Vec3::from_array(mm) * 0.001, ankle);
             compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap()
         });
         let travel = poses[0].mid.distance(poses[1].mid);
@@ -846,33 +838,41 @@ mod tests {
         assert!(errors.into_iter().all(|error| error <= ACCURACY_M));
     }
 
+    // Both joints start with identity corrections.
+    const UNTURNED: fn(Vec3, Vec3) -> TwoBonePose = |mid, tip| TwoBonePose {
+        mid,
+        tip,
+        root_delta: Quat::IDENTITY,
+        mid_delta: Quat::IDENTITY,
+    };
+
     #[test]
     fn knee_and_ankle_stay_continuous_through_a_straight_leg() {
-        let bends = [Vec3::X, Vec3::Z, Vec3::new(0.6, 0., 0.8)].map(|dir| (dir, 0.));
-        for (dir, x) in bends.into_iter().chain([0., 4.].map(|x| (Vec3::ZERO, x))) {
+        let sweep = |forward, sample: &dyn Fn(f32) -> (Vec3, Vec3, f32)| {
             let mut last = None;
-            // Sweep the bend or the lift in 0.01 mm steps, including 63.27 → 63.28 mm.
             for i in -400..=400 {
-                let step = i as f32 * 0.00001;
-                let (mid, tip, lift) = if dir != Vec3::ZERO {
-                    (Vec3::NEG_Y * 0.356 + dir * step, Vec3::NEG_Y * 0.730, 0.064)
-                } else {
-                    let knee = Vec3::new(0.4 + x * 354.6285 / 727., -31.219, 354.6285) * 0.001;
-                    (knee, Vec3::new(x, -64., 727.) * 0.001, 0.064 + step)
-                };
-                let leg = TwoBonePose {
-                    mid,
-                    tip,
-                    root_delta: Quat::IDENTITY,
-                    mid_delta: Quat::IDENTITY,
-                };
-                let pose = compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap();
-                let travel = last.map_or(0., |prev| pose.mid.distance(prev));
-                assert!(travel <= 0.002, "{dir:?} {x} {i} knee travel {travel} m");
-                last = Some(pose.mid);
+                let (mid, tip, lift) = sample(i as f32 * 0.00001);
+                let leg = UNTURNED(mid, tip);
+                let pose = compensate_pelvis_drop(Vec3::ZERO, leg, lift, forward).unwrap();
+                let travel = last.replace(pose.mid).map_or(0., |p| pose.mid.distance(p));
+                assert!(travel <= 0.002, "{forward:?} {i} knee travel {travel} m");
                 assert!(pose.tip.distance(tip + Vec3::Y * lift) <= ACCURACY_M);
             }
+        };
+        let down = Vec3::NEG_Y;
+        for dir in [Vec3::X, Vec3::Z, OBLIQUE] {
+            sweep(Vec3::Z, &|s| (down * 0.356 + dir * s, down * 0.730, 0.064));
         }
+        let knee = Vec3::new(0.4, -31.219, 354.6285) * 0.001;
+        let tip = Vec3::new(0., -64., 727.) * 0.001;
+        for yaw in [0_f32, 1., 5., 17., 45., 90.] {
+            let q = Quat::from_rotation_y(yaw.to_radians());
+            sweep(q * Vec3::Z, &|s| (q * knee, q * tip, 0.064 + s));
+        }
+        sweep(OBLIQUE, &|s| (KNEE_MM * 0.001, TIP_MM * 0.001, 0.064 + s));
+        let knee_at = |x| knee + Vec3::X * (x * 354.6285 / 727.);
+        sweep(Vec3::Z, &|s| (knee_at(0.004), tip.with_x(0.004), 0.064 + s));
+        sweep(Vec3::Z, &|s| (knee_at(s), tip.with_x(s), 0.060));
     }
 
     #[test]
@@ -894,17 +894,17 @@ mod tests {
 
     #[test]
     fn straight_leg_compensation_uses_forward_and_limits_the_knee() {
-        let leg = TwoBonePose {
-            mid: Vec3::NEG_Y * 0.356,
-            tip: Vec3::NEG_Y * 0.730,
-            root_delta: Quat::IDENTITY,
-            mid_delta: Quat::IDENTITY,
-        };
+        let leg = UNTURNED(Vec3::NEG_Y * 0.356, Vec3::NEG_Y * 0.730);
         let pose = compensate_pelvis_drop(Vec3::ZERO, leg, MAX_PELVIS_DROP_M, Vec3::X).unwrap();
         assert!(pose.mid.x > 0. && pose.mid.z.abs() < ACCURACY_M);
         let turn = pose.mid_delta.angle_between(Quat::IDENTITY);
         assert!((turn - MAX_JOINT_TURN_RAD).abs() < 1e-3);
     }
+
+    // Exact 36.87 degree fixture in millimetres.
+    const OBLIQUE: Vec3 = Vec3::new(0.6, 0., 0.8);
+    const KNEE_MM: Vec3 = Vec3::new(213.0971, -31.219, 283.4628);
+    const TIP_MM: Vec3 = Vec3::new(436.2, -64., 581.6);
 
     #[test]
     fn a_shared_pelvis_drop_plants_both_feet() {
