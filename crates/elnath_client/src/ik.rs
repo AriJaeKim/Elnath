@@ -354,21 +354,22 @@ pub(crate) fn compensate_pelvis_drop(
     let target = leg.tip + Vec3::Y * lift_m;
     let old = (leg.tip - root).try_normalize()?;
     let aim = (target - root).try_normalize()?;
-    let pole = if let Some((side, sin)) = across_with_sin(leg.mid - root, old) {
-        let mut pole = arc(old, aim, side) * side;
-        if let Some(front) = across(forward, aim) {
-            // Reflect before blending so opposite poles cannot cancel. Keep
-            // the lateral component as the bend crosses the forward boundary.
-            if pole.dot(front) < 0. {
-                pole = pole.reflect(front);
-            }
-            let t = (sin - PARALLEL_SIN) / (FULL_KNEE_POLE_SIN - PARALLEL_SIN);
-            pole = front.lerp(pole, crate::locomotion::smooth(t));
-        }
-        pole
-    } else {
-        forward
-    };
+    let bend = across_with_sin(leg.mid - root, old);
+    let mut pole = bend.map_or(Vec3::ZERO, |(side, _)| arc(old, aim, side) * side);
+    let (mut guide, projection) = across_with_sin(forward, aim).unwrap_or((Vec3::ZERO, 0.));
+    let lateral = Vec3::new(forward.z, 0., -forward.x);
+    let lateral_axis = || across(lateral, aim).unwrap_or(Vec3::X);
+    let width = FULL_KNEE_POLE_SIN - PARALLEL_SIN;
+    let strength = |sin: f32| crate::locomotion::smooth((sin - PARALLEL_SIN) / width);
+    if projection < FULL_KNEE_POLE_SIN {
+        // Choose the same hemisphere as projected forward throughout the lift.
+        let axis = lateral_axis() * 1_f32.copysign(-lateral.dot(aim) * forward.dot(aim));
+        guide = axis.lerp(guide, strength(projection)).normalize_or(axis);
+    }
+    if pole.dot(guide) < 0. {
+        pole = pole.reflect(guide);
+    }
+    let pole = guide.lerp(pole, bend.map_or(0., |(_, sin)| strength(sin)));
     let limb = TwoBone {
         root,
         mid: leg.mid,
@@ -380,8 +381,7 @@ pub(crate) fn compensate_pelvis_drop(
         max_angle_rad: KNEE_FLEX_RAD[1],
         weight: 1.,
     };
-    // Matching a nearly straight hinge can twist the hip by half a turn.
-    // The joint cap would then move the knee off the blended pole.
+    // Matching a nearly straight hinge can twist the hip past its turn limit.
     solve_leg(&limb, RootTurn::ShortestArc)
 }
 
@@ -848,30 +848,30 @@ mod tests {
 
     #[test]
     fn knee_and_ankle_stay_continuous_through_a_straight_leg() {
-        let lift = 0.064;
-        for side in [Vec3::X, Vec3::Z, Vec3::new(0.6, 0., 0.8)] {
+        let bends = [Vec3::X, Vec3::Z, Vec3::new(0.6, 0., 0.8)].map(|dir| (dir, 0.));
+        for (dir, x) in bends.into_iter().chain([0., 4.].map(|x| (Vec3::ZERO, x))) {
             let mut last = None;
-            let mut worst_travel = 0_f32;
-            let mut worst_error = 0_f32;
-            // Walk through straight and both ends of the blend in 0.01 mm steps.
+            // Sweep the bend or the lift in 0.01 mm steps, including 63.27 → 63.28 mm.
             for i in -400..=400 {
+                let step = i as f32 * 0.00001;
+                let (mid, tip, lift) = if dir != Vec3::ZERO {
+                    (Vec3::NEG_Y * 0.356 + dir * step, Vec3::NEG_Y * 0.730, 0.064)
+                } else {
+                    let knee = Vec3::new(0.4 + x * 354.6285 / 727., -31.219, 354.6285) * 0.001;
+                    (knee, Vec3::new(x, -64., 727.) * 0.001, 0.064 + step)
+                };
                 let leg = TwoBonePose {
-                    mid: Vec3::NEG_Y * 0.356 + side * (i as f32 * 0.00001),
-                    tip: Vec3::NEG_Y * 0.730,
+                    mid,
+                    tip,
                     root_delta: Quat::IDENTITY,
                     mid_delta: Quat::IDENTITY,
                 };
                 let pose = compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap();
-                if let Some(prev) = last {
-                    worst_travel = worst_travel.max(pose.mid.distance(prev));
-                }
+                let travel = last.map_or(0., |prev| pose.mid.distance(prev));
+                assert!(travel <= 0.002, "{dir:?} {x} {i} knee travel {travel} m");
                 last = Some(pose.mid);
-                let error = pose.tip.distance(leg.tip + Vec3::Y * lift);
-                worst_error = worst_error.max(error);
+                assert!(pose.tip.distance(tip + Vec3::Y * lift) <= ACCURACY_M);
             }
-            println!("{side:?} max knee travel {worst_travel} m, max ankle error {worst_error} m");
-            assert!(worst_travel <= 0.002);
-            assert!(worst_error <= ACCURACY_M);
         }
     }
 
