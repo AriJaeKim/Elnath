@@ -1,9 +1,9 @@
 # Rollup PR #148: World Identity, Tea Leaves, Avatar Timing, Navigation, Live Inspection and Resource Repair
 
 - Date: 2026-12-27 JST
-- Tested commit: `328b928cd8bfdddc6da0dd67c20c204daddb709a`. The following commit updates only this evidence file.
-- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`. The previous draft head was `b9e4f0f1ad98e8d892366306730ef2c23e9ca1fd`.
-- Review: blind review of the previous draft identified the import recovery gap and four smaller issues. Independent review of the revised head remains open.
+- Tested commit: `0074f0715121662c2b7a34864007100c9ff80265`. The following commit updates only this evidence file.
+- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`. The previous draft head was `09f74862f7f6365f8f81fabb9e1641b96195377b`.
+- Review: the previous draft advised removing recovery files when a later checkpoint lost its atlas. Independent review of the revised head remains open.
 - Host: Windows 11 x86_64, 16 logical CPUs, headless. Sequential Cargo commands with `RUSTC_WRAPPER=""`, `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=1`. The Python checks ran alongside Rust verification.
 
 ## Merged slices
@@ -22,11 +22,16 @@ Each branch was merged `--no-ff` in this order.
 
 ## Review fixes
 
+### Missing atlas during a pending checkpoint
+
+- Preserve `.mark` and `.seats`. Recover the matching atlas or use a fresh save path. Remove unused companions only if the world was never saved.
+- `missing_atlas_during_a_later_checkpoint_preserves_recovery_history` failed on the old message. It interrupts generation 2 before the atlas rename and removes the old atlas. Startup refuses, leaves both companions byte-for-byte intact and creates no atlas. Restoring the matching atlas recovers generation 2 and its seat counters.
+
 ### Interrupted solo imports
 
 - The two retry tests inject a failure after the pending mark is written and before the seat rename. The public `import_solo` retry keeps the intended world ID, generation and newest counters. A missing seat file is accepted only for a pending first import at generation 1. Changed atlas bytes, a different world and a gap in the history are refused.
 - The third test interrupts a server checkpoint with the same atlas hash and next generation. The import refuses it and leaves the mark and seats unchanged. The `offline_import` flag adds 22 bytes only to pending import marks. Omitting false preserves existing sealed bytes.
-- A missing atlas after an interrupted first checkpoint now prompts a fresh path or removal of unused companions. The real server test waits for the joined client's revision to be committed before stopping the writer. The catalog names `load_zone_with_fence` at all three server CLI call sites.
+- The real server test waits for the joined client's revision to be committed before stopping the writer. The catalog names `load_zone_with_fence` at all three server CLI call sites.
 
 ### Draft review follow-up
 
@@ -65,13 +70,13 @@ An earlier full run, before the integration commit, had three failures. One was 
 
 ### Offline recovery follow-up
 
-These checks ran on `328b928cd8bfdddc6da0dd67c20c204daddb709a`. This pass covered the network crate and the repository checks below. The earlier workspace results remain separate.
+These checks ran on `0074f0715121662c2b7a34864007100c9ff80265`. This pass covered the network crate and the repository checks below. The earlier workspace results remain separate.
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
 | `cargo fmt --all -- --check` | pass | 0 | 0 |
 | `cargo clippy -p elnath_net --all-targets -- -D warnings` | pass | 0 | 0 |
-| `cargo test -p elnath_net --all-targets` | 246 | 0 | 12 ignored (8 live PostgreSQL, 3 release profiles, 1 soak) |
+| `cargo test -p elnath_net --all-targets` | 247 | 0 | 12 ignored (8 live PostgreSQL, 3 release profiles, 1 soak) |
 | `python -I -B tools/generate_architecture_map.py --check` | current | 0 | 0 |
 | `python -I -B tools/audit_save_compat.py` | protocol 13 | 0 | 0 |
 | `python -I -B tools/audit_privacy.py` | 0 findings | 0 | 0 |
