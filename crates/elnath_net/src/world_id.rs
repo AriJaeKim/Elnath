@@ -1,6 +1,6 @@
 //! Which persistent world a zone serves, and which of its commits. The
 //! `<save>.seats` checkpoint owns both values, and `<save>.mark` holds the
-//! newest generation ever committed there. Neither is a secret: the ID
+//! pending or committed generation there. Neither is a secret: the ID
 //! tells worlds apart and authenticates nothing.
 use crate::token::{Refusal, hex, unhex_into};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};

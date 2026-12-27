@@ -128,27 +128,15 @@ fn a_restored_backup_is_refused_until_it_becomes_a_new_world() {
     // A new world, stopped after its first commit. Keep a backup of it.
     let port = free_port();
     let (mut server, _) = serve(port, &save, &[]);
-    let deadline = Instant::now() + LIMIT;
-    while !save.exists() {
-        assert!(Instant::now() < deadline, "timed out waiting for a save");
-        thread::sleep(Duration::from_millis(20));
-    }
+    common::wait_for_commit(&save, 1, LIMIT);
     server.stop();
     let old = revision(&save);
     assert!(!old.world_id.is_unbound() && old.generation > 0);
     let backup = files(&save);
 
     // Serve it until the next checkpoint, so the backup is one generation old.
-    let marked = fs::read(mark_file(&save)).unwrap();
     let (mut server, _) = serve(free_port(), &save, &fence(old));
-    let deadline = Instant::now() + LIMIT;
-    while fs::read(mark_file(&save)).is_ok_and(|mark| mark == marked) {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for a checkpoint"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    common::wait_for_commit(&save, old.generation + 1, LIMIT);
     server.stop();
     let next = revision(&save);
     assert_eq!(next.world_id, old.world_id);

@@ -3,8 +3,8 @@
 //!
 //! Two files cannot be renamed as one. This one is replaced first and holds the
 //! numbers for the atlas about to be written and for the one it replaces, each
-//! under the BLAKE3 of that atlas file. The atlas rename stays the only commit
-//! point: whichever atlas a crash leaves behind finds its own numbers.
+//! under the BLAKE3 of that atlas file. The atlas rename commits a changed
+//! atlas. A pending mark fences the previous pair until explicit recovery.
 //!
 //! The file also names the world and counts its commits. A copy restored from a
 //! backup therefore shows an older generation than its clients and operator
@@ -110,6 +110,7 @@ pub(super) enum SeatFileError {
     NoWorldId(io::ErrorKind),
     MarkUnreadable(io::ErrorKind),
     MarkDamaged,
+    PendingMismatch,
     /// The pair is older than a commit already made at this path.
     RolledBack {
         held: u64,
@@ -127,6 +128,12 @@ impl fmt::Display for SeatFileError {
                 return write!(
                     f,
                     "The generation mark beside the save cannot be read: {kind}"
+                );
+            }
+            Self::PendingMismatch => {
+                return f.write_str(
+                    "The pending generation mark does not match the save. Recover the matching \
+                     files or accept a valid backup offline with --restore-backup",
                 );
             }
             Self::MarkDamaged => {
@@ -152,6 +159,7 @@ impl fmt::Display for SeatFileError {
             Self::OtherWorld => f.write_str("belongs to another world"),
             Self::NoWorldId(_)
             | Self::MarkUnreadable(_)
+            | Self::PendingMismatch
             | Self::MarkDamaged
             | Self::RolledBack { .. } => Ok(()),
             Self::Missing | Self::GenerationMismatch => {
@@ -318,7 +326,7 @@ impl super::ZoneSave {
     /// Refuse a save of another world, or one older than the operator expects.
     /// `load_zone` has already refused one older than its `<save>.mark`. Without
     /// a mark for this world the copy's age is unknown, so the operator must
-    /// name a generation. Call it before serving. Nothing has been written yet.
+    /// name a generation. Both zone loaders enforce this before returning.
     pub fn check_fence(&self, fence: WorldFence) -> Result<(), String> {
         let held = self.revision();
         if self.file.unmarked && fence.min_generation == 0 {
@@ -343,11 +351,22 @@ impl super::ZoneSave {
         })
     }
 
+    /// Finish only after the atlas, seat checkpoint and operator fence agree.
+    pub(super) fn finish_pending(&mut self) -> io::Result<()> {
+        let held = self.revision();
+        if let Some(mark) = &mut self.file.mark
+            && mark.is_pending()
+        {
+            mark.raise(held)?;
+        }
+        Ok(())
+    }
+
     /// Accept a save restored from a backup, offline. Its later history is lost,
     /// so it becomes a new world at generation 1: clients and operators that
     /// name the old world are refused. The atlas must match a checkpoint in the
     /// seat file restored with it, whose numbers are kept. The atlas bytes stay
-    /// untouched, and so does the seat file on any error.
+    /// untouched. An error after replacement reports the resulting revision.
     pub fn restore_backup(path: &Path) -> Result<WorldRevision, Box<dyn std::error::Error>> {
         let save = Offline::open(path)?;
         let (body, _) = save
@@ -373,14 +392,18 @@ impl super::ZoneSave {
     /// The world keeps its ID and moves to the next generation, because solo
     /// play continued it. An older atlas looks the same as solo progress here,
     /// so use [`Self::restore_backup`] for backups. A pair older than its mark is
-    /// refused, and one without a mark stays without, for `check_fence` to see.
+    /// refused. A changed solo atlas needs its previous server mark before
+    /// its existing schema 2 history can be advanced.
     pub fn import_solo(path: &Path) -> Result<WorldRevision, Box<dyn std::error::Error>> {
-        let mark = GenerationMark::read(path).map_err(|error| error.to_string())?;
+        let mut mark = GenerationMark::read(path).map_err(|error| error.to_string())?;
         let save = Offline::open(path)?;
-        let (mark, world_id, newest, numbers) = match save.stored()? {
+        let (world_id, newest, numbers) = match save.stored()? {
+            None if mark.is_pending() => {
+                return Err(SeatFileError::PendingMismatch.to_string().into());
+            }
             None => {
                 let numbers = vec![SeatNumbers::default(); save.seats];
-                (Some(mark), WorldInstanceId::fresh()?, 0, numbers)
+                (WorldInstanceId::fresh()?, 0, numbers)
             }
             Some((mut body, newest)) => {
                 let world_id = body.world_id;
@@ -390,22 +413,27 @@ impl super::ZoneSave {
                     world_id,
                     generation: matched.map_or(newest, |c| c.generation),
                 };
-                mark.check(held).map_err(|error| error.to_string())?;
+                // A missing match is only solo progress outside an interrupted commit.
+                if mark.is_pending() && matched.is_none() {
+                    return Err(SeatFileError::PendingMismatch.to_string().into());
+                }
+                mark.reconcile(held, &hash)
+                    .map_err(|error| error.to_string())?;
                 if matched.is_some() {
+                    if mark.is_pending() {
+                        mark.raise(held)?;
+                    }
                     return Ok(held);
                 }
-                let mark = (!unmarked(&mark, &body)).then_some(mark);
+                if unmarked(&mark, &body) {
+                    return Err("Restore the matching generation mark before importing solo progress into an existing server history".into());
+                }
                 // Solo play cannot consume a submission number. Keep both
                 // counters so a retry from before the import is still stale.
-                (
-                    mark,
-                    world_id,
-                    newest,
-                    body.checkpoints.swap_remove(0).seats,
-                )
+                (world_id, newest, body.checkpoints.swap_remove(0).seats)
             }
         };
-        Ok(save.write(mark, world_id, newest, numbers, replace_seats)?)
+        Ok(save.write(Some(mark), world_id, newest, numbers, replace_seats)?)
     }
 }
 
@@ -451,7 +479,7 @@ pub(super) struct SeatFile {
     committed: Option<Checkpoint>,
     /// False if the last commit landed but may not survive a power loss.
     synced: bool,
-    /// None to leave the file beside the save as it is.
+    /// Only the timing profile omits the mark for its unfenced baseline.
     mark: Option<GenerationMark>,
     /// Opened without a mark that names this world.
     unmarked: bool,
@@ -475,6 +503,9 @@ impl SeatFile {
         let path = seat_path(save);
         let stored = read(&path)?;
         let Some(bytes) = atlas else {
+            if mark.is_pending() {
+                return Err(SeatFileError::PendingMismatch);
+            }
             let world_id =
                 WorldInstanceId::fresh().map_err(|error| SeatFileError::NoWorldId(error.kind()))?;
             let file = Self {
@@ -496,10 +527,13 @@ impl SeatFile {
         let committed = checkpoints
             .find(|c| c.atlas == hash)
             .ok_or(SeatFileError::GenerationMismatch)?;
-        mark.check(WorldRevision {
-            world_id: body.world_id,
-            generation: committed.generation,
-        })?;
+        mark.reconcile(
+            WorldRevision {
+                world_id: body.world_id,
+                generation: committed.generation,
+            },
+            &hash,
+        )?;
         let numbers = committed.seats.clone();
         let file = Self {
             path,
@@ -572,13 +606,14 @@ impl SeatFile {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::other("too many seats for the seat number file").into());
         }
-        // Name the world first, so that a crash between its first commit and
-        // that commit's mark does not leave an unmarked save.
-        let held = self.revision();
-        if let Some(mark) = &mut self.mark
-            && mark.newest(held.world_id).is_none()
-        {
-            mark.raise(held)?;
+        if let Some(mark) = &mut self.mark {
+            mark.prepare(
+                WorldRevision {
+                    world_id: self.world_id,
+                    generation,
+                },
+                &next.atlas,
+            )?;
         }
         self.newest = generation;
         let replaced = replace_seats(&self.path, &bytes);
@@ -598,7 +633,7 @@ impl SeatFile {
         }
         self.committed = Some(next);
         self.synced = result.is_ok();
-        // A commit that a power loss could undo must not raise the mark.
+        // A failed directory sync leaves the intent for recovery.
         result?;
         self.raise_mark()
     }
@@ -659,17 +694,25 @@ mod tests {
         };
         let crash = || Err(io::Error::other("crash").into());
 
-        // A crash before the first atlas leaves a new world.
+        // Even an interrupted first commit must not silently start over.
         let (mut file, fresh) = open_at(&save, None, SEED, 2).unwrap();
         assert_eq!(fresh, numbers(0));
         file.commit(b"one", numbers(1), crash).unwrap_err();
-        assert_eq!(restored(&save, None, 2), numbers(0));
+        assert_eq!(
+            open_at(&save, None, SEED, 2).unwrap_err(),
+            SeatFileError::PendingMismatch
+        );
 
         file.commit(b"one", numbers(1), write(b"one")).unwrap();
         // Repeated failures must not push out the numbers of the saved atlas.
         for (bytes, seq) in [(b"two", 2), (b"six", 6)] {
             file.commit(bytes, numbers(seq), crash).unwrap_err();
-            assert_eq!(restored(&save, Some(b"one"), 2), numbers(1));
+            assert_eq!(
+                open_at(&save, Some(b"one"), SEED, 2).unwrap_err(),
+                SeatFileError::PendingMismatch
+            );
+            let stored = read(&file.path).unwrap().unwrap();
+            assert_eq!(stored.checkpoints[1].seats, numbers(1));
             // The same file also serves the atlas, had its rename landed.
             assert_eq!(restored(&save, Some(bytes), 2), numbers(seq));
         }
@@ -681,7 +724,9 @@ mod tests {
         })
         .unwrap_err();
         file.commit(b"ten", numbers(9), crash).unwrap_err();
-        assert_eq!(restored(&save, Some(b"two"), 2), numbers(7));
+        let stored = read(&file.path).unwrap().unwrap();
+        assert_eq!(stored.checkpoints[1].atlas, file_hash(b"two"));
+        assert_eq!(stored.checkpoints[1].seats, numbers(7));
 
         // Neither an older backup nor a newer atlas may borrow these numbers.
         let good = fs::read(&file.path).unwrap();
@@ -705,6 +750,13 @@ mod tests {
         ];
         file.commit(b"old", numbers(4), || Ok(())).unwrap();
         file.commit(b"latest", latest.clone(), || Ok(())).unwrap();
+        let mark = beside(&save, ".mark");
+        let marked = fs::read(&mark).unwrap();
+        let seats = fs::read(&file.path).unwrap();
+        fs::remove_file(&mark).unwrap();
+        assert!(crate::ZoneSave::import_solo(&save).is_err());
+        assert_eq!(fs::read(&file.path).unwrap(), seats);
+        fs::write(mark, marked).unwrap();
         crate::ZoneSave::import_solo(&save).unwrap();
         assert_eq!(restored(&save, Some(&atlas), 2), latest);
 
@@ -735,12 +787,11 @@ mod tests {
         // The crash wrote generation 3 for an atlas that never landed.
         file.commit(b"six", numbers(6), crash).unwrap_err();
         assert_eq!(file.revision().generation, 2);
-        let mut file = open(Some(b"two"));
-        let held = WorldRevision {
-            world_id: world,
-            generation: 2,
-        };
-        assert_eq!(file.revision(), held);
+        assert_eq!(
+            open_at(&save, Some(b"two"), SEED, 2).unwrap_err(),
+            SeatFileError::PendingMismatch
+        );
+        // The writer still knows which attempt failed and skips its number.
         file.commit(b"ten", numbers(9), || Ok(())).unwrap();
         assert_eq!(file.revision().generation, 4);
         assert_eq!(open(Some(b"ten")).revision(), file.revision());
@@ -863,19 +914,22 @@ mod tests {
         fs::remove_file(&mark).unwrap();
         let held = crate::ZoneSave::import_solo(&save).unwrap();
         assert!(held.generation == 1 && !mark.exists());
-        let stale = load();
-        assert_eq!(stale.revision(), held);
+        let fenced = |fence| crate::load_zone_with_fence(&save, SEED, 2, fence);
+        let refused = |fence| fenced(fence).err().unwrap().to_string();
         for world_id in [WorldInstanceId::UNBOUND, latest.world_id] {
             let fence = WorldFence {
                 world_id,
                 min_generation: 0,
             };
-            let error = stale.check_fence(fence).unwrap_err();
+            let error = refused(fence);
             assert!(error.contains("no generation mark"), "{error}");
         }
-        let error = stale.check_fence(WorldFence::at_least(latest)).unwrap_err();
+        let error = refused(WorldFence::at_least(latest));
         assert!(error.contains("generation 1, but") && error.contains("generation 3 or later"));
-        stale.check_fence(WorldFence::at_least(held)).unwrap();
+        assert_eq!(
+            fenced(WorldFence::at_least(held)).unwrap().1.revision(),
+            held
+        );
         fs::write(&mark, marked).unwrap();
 
         let restored = crate::ZoneSave::restore_backup(&save).unwrap();
@@ -934,8 +988,11 @@ mod tests {
         file.commit_with(b"one", numbers(5), crash, untouched)
             .unwrap_err();
         assert_eq!(file.revision(), first);
-        let (reopened, seats) = open_at(&save, Some(b"one"), SEED, 2).unwrap();
-        assert_eq!((reopened.revision(), seats), (first, numbers(1)));
+        assert_eq!(
+            open_at(&save, Some(b"one"), SEED, 2).unwrap_err(),
+            SeatFileError::PendingMismatch
+        );
+        assert_eq!(fs::read(&file.path).unwrap(), good);
         // Once they land they are the only ones for this atlas.
         file.commit(b"one", numbers(6), untouched).unwrap();
         assert_eq!(file.revision().generation, 3);
@@ -944,7 +1001,7 @@ mod tests {
         let stored = read(&file.path).unwrap().unwrap().checkpoints;
         assert_eq!(stored.len(), 1);
 
-        // A commit that may not survive is neither marked nor taken as done.
+        // A commit that may not survive remains pending.
         let unsynced = || {
             let error = io::Error::other("sync");
             Err(ReplaceError::CommittedButNotSynced(error))
@@ -954,10 +1011,117 @@ mod tests {
             let mark = GenerationMark::read(&save).unwrap();
             mark.newest(file.world_id).unwrap()
         };
-        assert_eq!((file.revision().generation, marked(&file)), (4, 3));
+        assert!(GenerationMark::read(&save).unwrap().is_pending());
+        assert_eq!((file.revision().generation, marked(&file)), (4, 4));
         file.commit(b"two", numbers(7), untouched).unwrap();
         assert_eq!((file.revision().generation, marked(&file)), (5, 5));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_commits_fence_both_replacement_orders_across_restarts() {
+        let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();
+        let old = atlas.save().unwrap();
+        atlas.step(&[elnath_sim::RegionIntent::Gather; 2]).unwrap();
+        let changed = atlas.save().unwrap();
+        for bytes in [&old, &changed] {
+            let (dir, save) = scratch("pending");
+            let (mut file, _) = open_at(&save, None, SEED, 2).unwrap();
+            file.commit(&old, numbers(1), || Ok(fs::write(&save, &old)?))
+                .unwrap();
+            let backup = fs::read(&file.path).unwrap();
+            let first = file.revision();
+            let load = || crate::load_zone(&save, SEED, 2);
+            let refused = || {
+                let err = crate::load_zone_with_fence(&save, SEED, 2, WorldFence::at_least(first))
+                    .err()
+                    .unwrap()
+                    .to_string();
+                assert!(err.contains("--restore-backup"), "{err}");
+                assert!(crate::ZoneSave::import_solo(&save).is_err());
+            };
+
+            // Reset the fixture to the same known commit for each crash point.
+            let committed = fs::read(beside(&save, ".mark")).unwrap();
+            let file_path = file.path.clone();
+            let reset = || {
+                fs::write(&file_path, &backup).unwrap();
+                fs::write(beside(&save, ".mark"), &committed).unwrap();
+                open_at(&save, Some(&old), SEED, 2).unwrap().0
+            };
+
+            // Stop after the intent, before the seat rename.
+            let error = file.commit_with(
+                bytes,
+                numbers(2),
+                |_, _| Err(io::Error::other("before seats").into()),
+                || unreachable!(),
+            );
+            assert!(matches!(error, Err(ReplaceError::BeforeCommit(_))));
+            assert_eq!(fs::read(&file.path).unwrap(), backup);
+            refused();
+
+            if bytes != &old {
+                file = reset();
+                // New seats contain the old atlas too. It still cannot be served.
+                file.commit(bytes, numbers(2), || {
+                    Err(io::Error::other("before atlas").into())
+                })
+                .unwrap_err();
+                refused();
+            }
+
+            // The commit rename landed, but finalizing the mark never ran.
+            file = reset();
+            let error = if bytes == &old {
+                file.commit_with(
+                    bytes,
+                    numbers(2),
+                    |path, data| {
+                        replace_seats(path, data)?;
+                        Err(ReplaceError::CommittedButNotSynced(io::Error::other(
+                            "sync",
+                        )))
+                    },
+                    || unreachable!(),
+                )
+            } else {
+                file.commit(bytes, numbers(2), || {
+                    fs::write(&save, bytes)?;
+                    Err(ReplaceError::CommittedButNotSynced(io::Error::other(
+                        "sync",
+                    )))
+                })
+            };
+            assert!(matches!(error, Err(ReplaceError::CommittedButNotSynced(_))));
+            assert_eq!(file.revision().generation, first.generation + 1);
+            let pending = fs::read(beside(&save, ".mark")).unwrap();
+            assert!(GenerationMark::read(&save).unwrap().is_pending());
+            let seats = fs::read(&file.path).unwrap();
+            fs::write(&save, &old).unwrap();
+            fs::write(&file.path, &backup).unwrap();
+            refused();
+            assert_eq!(pending, fs::read(beside(&save, ".mark")).unwrap());
+
+            // The intended pair completes recovery without consuming a generation.
+            fs::write(&save, bytes).unwrap();
+            fs::write(&file.path, seats).unwrap();
+            let recovered = load().unwrap().1;
+            assert_eq!(recovered.revision(), file.revision());
+            assert_eq!(recovered.numbers, numbers(2));
+            assert!(!GenerationMark::read(&save).unwrap().is_pending());
+            assert_eq!(load().unwrap().1.revision(), file.revision());
+
+            // A stop after the final mark fences that backup too.
+            fs::write(&save, &old).unwrap();
+            fs::write(&file.path, &backup).unwrap();
+            refused();
+            fs::write(beside(&save, ".mark"), pending).unwrap();
+            let restored = crate::ZoneSave::restore_backup(&save).unwrap();
+            assert_ne!(restored.world_id, first.world_id);
+            assert_eq!(load().unwrap().1.revision(), restored);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
@@ -967,9 +1131,13 @@ mod tests {
         file.commit(b"one", numbers(1), || Ok(())).unwrap();
         // A directory cannot be replaced by the mark.
         let mark = beside(&save, ".mark");
-        fs::remove_file(&mark).unwrap();
-        fs::create_dir(&mark).unwrap();
-        let error = file.commit(b"two", numbers(2), || Ok(())).unwrap_err();
+        let error = file
+            .commit(b"two", numbers(2), || {
+                fs::remove_file(&mark)?;
+                fs::create_dir(&mark)?;
+                Ok(())
+            })
+            .unwrap_err();
         let ReplaceError::CommittedButNotSynced(error) = error else {
             panic!("{error:?}");
         };
@@ -981,6 +1149,10 @@ mod tests {
         assert_eq!(file.revision().generation, 2);
         let error = open_at(&save, Some(b"two"), SEED, 2).unwrap_err();
         assert!(matches!(error, SeatFileError::MarkUnreadable(_)), "{error}");
+        let before = fs::read(&file.path).unwrap();
+        let result = file.commit(b"three", numbers(3), || unreachable!());
+        assert!(matches!(result, Err(ReplaceError::BeforeCommit(_))));
+        assert_eq!(fs::read(&file.path).unwrap(), before);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1079,8 +1251,11 @@ mod tests {
         file.commit(b"legacy", numbers(0), || Ok(())).unwrap();
         let crash = || Err(io::Error::other("crash").into());
         file.commit(b"now", numbers(41), crash).unwrap_err();
-        // The atlas that a crash leaves in place is still covered.
-        assert_eq!(restored(&save, Some(b"legacy"), 2), numbers(0));
+        // The old atlas still has a checkpoint, but the pending mark fences it.
+        assert_eq!(
+            open_at(&save, Some(b"legacy"), SEED, 2).unwrap_err(),
+            SeatFileError::PendingMismatch
+        );
 
         let good = fs::read(&file.path).unwrap();
         let text = String::from_utf8(good.clone()).unwrap();

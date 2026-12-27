@@ -184,11 +184,11 @@ fn a_gift_resent_after_a_server_restart_gives_one_item() {
     net.resend(third);
     assert_eq!(net.count(), (2, 3));
 
-    // A crash after the seat numbers were replaced and before the atlas was.
+    // A crash before the next checkpoint starts leaves all three old files.
     // The gift is lost with the newer atlas, so the resent one must run.
     assert_eq!(net.restart(|_| ()), third);
-    // That crash comes before the mark is raised, so the older mark stays too.
-    let older = [path.clone(), mark_file(&path)].map(|file| (fs::read(&file).unwrap(), file));
+    let older = [path.clone(), seat_file(&path), mark_file(&path)]
+        .map(|file| (fs::read(&file).unwrap(), file));
     let fourth = net.give_unseen();
     assert_eq!(net.count(), (1, 4));
     let seq = net.restart(|path| {

@@ -114,12 +114,7 @@ fn join(client: &mut App, port: u16) -> u32 {
 /// The seat file that a real server writes for a new world.
 fn foreign_seats(port: u16, save: &Path, seed: u64, players: usize) -> Vec<u8> {
     let mut server = serve_with(&mut command_for(port, save, seed, players));
-    // The first tick saves, and the atlas is written last.
-    let deadline = Instant::now() + LIMIT;
-    while !save.exists() {
-        assert!(Instant::now() < deadline, "timed out waiting for a save");
-        thread::sleep(Duration::from_millis(20));
-    }
+    common::wait_for_commit(save, 1, LIMIT);
     server.stop();
     // It is well formed, and good beside its own atlas.
     load_zone(save, seed, players).unwrap();

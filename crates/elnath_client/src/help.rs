@@ -56,7 +56,8 @@ Inspection:
                                    Port 0 prints an assigned port. Send NEXT
                                    followed by LF per JSON line until next_page
                                    is null. Reconnect for a new snapshot.
-                                   One reader at a time, 30 s idle timeout.
+                                   One reader at a time. 30 s per command,
+                                   10 s per response, 120 s per connection.
   --inspect-page <DEPTH:SIZE:CURSOR>
                                    Node depth, page size and starting cursor
   --inspect-events <CATEGORY:SEVERITY:CURSOR>

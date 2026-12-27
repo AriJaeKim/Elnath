@@ -106,6 +106,40 @@ pub fn mark_file(save: &Path) -> PathBuf {
     path.into()
 }
 
+/// Observe the writer without opening the save for recovery. Renames and
+/// sharing violations can make any one sample incomplete, so retry the lot.
+pub fn wait_for_commit(save: &std::path::Path, generation: u64, limit: std::time::Duration) {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let committed = || {
+        let read = |path| serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok();
+        let mark = read(mark_file(save))?;
+        let mark = &mark[1];
+        if mark.get("pending_atlas").is_some() || mark["generation"].as_u64()? < generation {
+            return None;
+        }
+        let seats = read(seat_file(save))?;
+        let seats = &seats[1];
+        let latest = &seats["checkpoints"][0];
+        let hash = blake3::hash(&fs::read(save).ok()?).to_hex();
+        (mark["world_id"].as_str()? == seats["world_id"].as_str()?
+            && mark["generation"] == latest["generation"]
+            && latest["atlas"].as_str()? == hash.as_str())
+        .then_some(())
+    };
+    let deadline = Instant::now() + limit;
+    while committed().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for generation {generation}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Delete a server's save. False if none of its files was there.
 pub fn remove_zone_save(save: &Path) -> bool {
     [save, &seat_file(save), &mark_file(save)].map(|path| fs::remove_file(path).is_ok())

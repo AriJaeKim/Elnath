@@ -704,8 +704,8 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     let (new_seed, new_players) = (seed.unwrap_or(8), players.unwrap_or(8));
     let (atlas, save) = match &options.save {
         Some(path) => {
-            let (atlas, save) = elnath_net::load_zone(path, new_seed, new_players)?;
-            save.check_fence(options.fence)?;
+            let (atlas, save) =
+                elnath_net::load_zone_with_fence(path, new_seed, new_players, options.fence)?;
             (atlas, Some(save))
         }
         None => (elnath_net::load_atlas(None, new_seed, new_players)?, None),

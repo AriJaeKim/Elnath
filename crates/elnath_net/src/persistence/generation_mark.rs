@@ -1,8 +1,8 @@
-//! The newest generation ever committed at a save path, in `<save>.mark`.
+//! The committed or pending revision of a save, in `<save>.mark`.
 //!
 //! The atlas and its seat file can be put back from a backup as a matching
 //! pair, and the next checkpoint would then count its way past the generation
-//! that clients have already seen. This file is written after every commit and
+//! that clients have already seen. This file brackets every commit and
 //! does not belong in a backup, so an older pair beside it is recognised.
 //! A backup that includes it can only be caught by `--min-generation`.
 use super::{
@@ -19,7 +19,7 @@ use std::{
 };
 
 const SCHEMA: u32 = 1;
-/// The widest file this schema can hold is under 200 bytes.
+/// Includes room for a pending BLAKE3 atlas hash.
 const MAX_BYTES: u64 = 512;
 
 #[derive(Serialize, Deserialize)]
@@ -27,12 +27,16 @@ struct Body {
     schema: u32,
     world_id: WorldInstanceId,
     generation: u64,
+    /// Absent in committed marks, including those from before write-ahead fencing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_atlas: Option<String>,
 }
 
 #[derive(Debug)]
 pub(super) struct GenerationMark {
     path: PathBuf,
     held: Option<WorldRevision>,
+    pending_atlas: Option<String>,
 }
 
 impl GenerationMark {
@@ -41,6 +45,7 @@ impl GenerationMark {
         Self {
             path: beside(save, ".mark"),
             held: None,
+            pending_atlas: None,
         }
     }
 
@@ -60,6 +65,7 @@ impl GenerationMark {
         if body.schema != SCHEMA || body.world_id.is_unbound() {
             return Err(SeatFileError::MarkDamaged);
         }
+        mark.pending_atlas = body.pending_atlas;
         mark.held = Some(WorldRevision {
             world_id: body.world_id,
             generation: body.generation,
@@ -77,6 +83,21 @@ impl GenerationMark {
         Some(held.generation)
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.pending_atlas.is_some()
+    }
+
+    /// A pending write and a restored backup are indistinguishable unless the
+    /// atlas and its matching seat checkpoint are exactly the intended pair.
+    pub fn reconcile(&self, revision: WorldRevision, atlas: &str) -> Result<(), SeatFileError> {
+        if let Some(expected) = &self.pending_atlas
+            && (self.held != Some(revision) || expected != atlas)
+        {
+            return Err(SeatFileError::PendingMismatch);
+        }
+        self.check(revision)
+    }
+
     /// Refuse a revision older than one this path has already committed.
     pub fn check(&self, held: WorldRevision) -> Result<(), SeatFileError> {
         match self.newest(held.world_id) {
@@ -88,19 +109,33 @@ impl GenerationMark {
         }
     }
 
-    /// Record `revision`. A newer mark for the same world is kept.
+    /// Persist the intent before either data file can be replaced.
+    pub fn prepare(&mut self, revision: WorldRevision, atlas: &str) -> io::Result<()> {
+        self.write(revision, Some(atlas.to_owned()))
+    }
+
+    /// Finalize a matching pending write, or catch up an older committed mark.
     pub fn raise(&mut self, revision: WorldRevision) -> io::Result<()> {
         let newest = self.newest(revision.world_id);
-        if newest.is_some_and(|newest| newest >= revision.generation) {
+        if self.is_pending() && self.held != Some(revision) {
+            return Err(io::Error::other(SeatFileError::PendingMismatch.to_string()));
+        }
+        if !self.is_pending() && newest.is_some_and(|newest| newest >= revision.generation) {
             return Ok(());
         }
+        self.write(revision, None)
+    }
+
+    fn write(&mut self, revision: WorldRevision, pending_atlas: Option<String>) -> io::Result<()> {
         let body = Body {
             schema: SCHEMA,
             world_id: revision.world_id,
             generation: revision.generation,
+            pending_atlas,
         };
         let bytes = seal(&body, MAX_BYTES as usize)?.1;
         replace_file(&self.path, |file| file.write_all(&bytes))?;
+        self.pending_atlas = body.pending_atlas;
         self.held = Some(revision);
         Ok(())
     }

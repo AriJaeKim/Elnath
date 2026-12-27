@@ -7,7 +7,7 @@ pub(crate) mod repair_commits;
 pub(crate) mod seat_numbers;
 pub mod tx_store;
 
-use crate::ZoneServer;
+use crate::{WorldFence, ZoneServer};
 use bevy_app::{App, AppExit, Last};
 use bevy_ecs::prelude::*;
 use elnath_core::TICKS_PER_SECOND;
@@ -78,6 +78,17 @@ pub fn load_zone(
     seed: u64,
     actors: usize,
 ) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
+    load_zone_with_fence(path, seed, actors, WorldFence::default())
+}
+
+/// Apply an explicit operator fence before the save can be enabled. Only a
+/// confirmed minimum permits opening a schema 2 pair whose mark is missing.
+pub fn load_zone_with_fence(
+    path: &Path,
+    seed: u64,
+    actors: usize,
+    fence: WorldFence,
+) -> Result<(Atlas, ZoneSave), Box<dyn std::error::Error>> {
     let mark = GenerationMark::read(path).map_err(|error| error.to_string())?;
     let bytes = read_save(path)?;
     let atlas = open_atlas(bytes.as_deref(), seed, actors)?;
@@ -85,14 +96,14 @@ pub fn load_zone(
     let (file, numbers) = SeatFile::open(path, mark, bytes.as_deref(), seed, seats)
         .map_err(|error| error.to_string())?;
     let path = path.to_owned();
-    Ok((
-        atlas,
-        ZoneSave {
-            path,
-            file,
-            numbers,
-        },
-    ))
+    let mut save = ZoneSave {
+        path,
+        file,
+        numbers,
+    };
+    save.check_fence(fence)?;
+    save.finish_pending()?;
+    Ok((atlas, save))
 }
 
 /// Open the PostgreSQL world at `ELNATH_DATABASE_URL`, apply outstanding

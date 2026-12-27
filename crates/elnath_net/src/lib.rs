@@ -28,8 +28,8 @@ pub use login_service::{
 pub use metrics::ServerMetrics;
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{
-    ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone, open_pg_world,
-    pg_store, repair_commits::CommitStats, tx_store,
+    ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone,
+    load_zone_with_fence, open_pg_world, pg_store, repair_commits::CommitStats, tx_store,
 };
 
 pub use client::{Owner, ZoneView, client, join_local, join_udp, leave, resend, submit};
