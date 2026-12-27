@@ -198,7 +198,7 @@ fn arc(from: Vec3, to: Vec3, axis: Vec3) -> Quat {
 }
 
 /// At most `limit_rad` of the shortest way round.
-fn bounded(turn: Quat, limit_rad: f32) -> Quat {
+pub(crate) fn bounded(turn: Quat, limit_rad: f32) -> Quat {
     let half = turn.xyz().length().atan2(turn.w.abs());
     if half * 2. <= limit_rad {
         turn
@@ -335,8 +335,12 @@ pub(crate) fn compensate_pelvis_drop(
     let mut pole = across(leg.mid - root, old)
         .map(|side| arc(old, aim, side) * side)
         .unwrap_or(forward);
-    if pole.dot(forward) < 0. {
-        pole = -pole;
+    // Reflect only the backward component in the plane normal to the new
+    // leg axis. Reversing the whole pole would swap sides at the boundary.
+    if pole.dot(forward) < 0.
+        && let Some(front) = across(forward, aim)
+    {
+        pole = pole.reflect(front);
     }
     solve_leg(&TwoBone {
         root,
@@ -763,6 +767,28 @@ mod tests {
                 assert!(turn.angle_between(Quat::IDENTITY) <= MAX_JOINT_TURN_RAD + 1e-3);
             }
             previous = Some(pose.mid);
+        }
+    }
+
+    #[test]
+    fn oblique_lift_crosses_the_forward_boundary_without_switching_sides() {
+        let leg = TwoBonePose {
+            mid: Vec3::new(35.048_83, -397.434_15, 125.897_21) * 0.001,
+            tip: Vec3::new(60., -790., 250.) * 0.001,
+            root_delta: Quat::IDENTITY,
+            mid_delta: Quat::IDENTITY,
+        };
+        let lifts = [0.064, 0.065];
+        let poses =
+            lifts.map(|lift| compensate_pelvis_drop(Vec3::ZERO, leg, lift, Vec3::Z).unwrap());
+        let travel = poses[0].mid.distance(poses[1].mid);
+        let errors = [0, 1].map(|i| poses[i].tip.distance(leg.tip + Vec3::Y * lifts[i]));
+        println!("knee travel {travel} m, ankle errors {errors:?} m");
+        assert!(travel < 0.002);
+        assert!(errors.into_iter().all(|error| error < ACCURACY_M));
+        for pose in poses {
+            let bend = pose.mid.reject_from_normalized(pose.tip.normalize());
+            assert!(bend.x > 0. && bend.z >= -f32::EPSILON);
         }
     }
 

@@ -2145,6 +2145,22 @@ fn sole_patch(
     (bounded(floor), slope, roll)
 }
 
+/// Combine planting and swing clearance before limiting each joint's turn
+/// from the animation. Both corrections are expressed in model space.
+fn leg_turns(root: Vec3, leg: crate::ik::TwoBonePose, lift_m: f32, forward: Vec3) -> [Quat; 2] {
+    if lift_m > 1e-4
+        && let Some(adjust) = crate::ik::compensate_pelvis_drop(root, leg, lift_m, forward)
+    {
+        // The second hip turn carries the first knee turn into a new frame.
+        let hip = adjust.root_delta * leg.root_delta;
+        let knee =
+            adjust.mid_delta * adjust.root_delta * leg.mid_delta * adjust.root_delta.inverse();
+        return [hip, knee]
+            .map(|turn| crate::ik::bounded(turn.normalize(), crate::ik::MAX_JOINT_TURN_RAD));
+    }
+    [leg.root_delta, leg.mid_delta]
+}
+
 fn pose(
     valley: Option<Res<Valley>>,
     paving: Option<Res<crate::scenery::Paving>>,
@@ -2608,17 +2624,10 @@ fn pose(
                 if ik_weights[i] <= 1e-4 && lift <= 1e-4 {
                     continue;
                 }
-                let mut m_thigh_new = (ik_pose.leg.root_delta * m_thighs[i]).normalize();
-                let mut m_shin_new =
-                    (ik_pose.leg.mid_delta * ik_pose.leg.root_delta * m_shins[i]).normalize();
                 let root = foot_grounds[i].hip - Vec3::Y * ik_pelvis_drop;
-                if lift > 1e-4
-                    && let Some(adjust) =
-                        crate::ik::compensate_pelvis_drop(root, ik_pose.leg, lift, fwd_foot)
-                {
-                    m_thigh_new = (adjust.root_delta * m_thigh_new).normalize();
-                    m_shin_new = (adjust.mid_delta * adjust.root_delta * m_shin_new).normalize();
-                }
+                let [hip, knee] = leg_turns(root, ik_pose.leg, lift, fwd_foot);
+                let m_thigh_new = (hip * m_thighs[i]).normalize();
+                let m_shin_new = (knee * hip * m_shins[i]).normalize();
                 thigh_deltas[i] = (hips_turn.inverse() * m_thigh_new).normalize();
                 shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
                 // The solver already weighted the target slope. Fade out
@@ -2954,6 +2963,63 @@ mod tests {
     }
 
     #[test]
+    fn partial_release_preserves_the_ankle_target_when_the_bend_plane_turns() {
+        let thigh = Vec3::NEG_Y * 0.356;
+        let shin = Vec3::NEG_Y * 0.374;
+        let root_delta = Quat::from_rotation_z(0.3) * Quat::from_rotation_x(-0.4);
+        let mid_delta = Quat::from_rotation_x(0.6);
+        let mid = root_delta * thigh;
+        let leg = crate::ik::TwoBonePose {
+            root_delta,
+            mid_delta,
+            mid,
+            tip: mid + mid_delta * (root_delta * shin),
+        };
+        let lift_m = 0.05;
+        let allocs = crate::heap::allocs(|| {
+            let [hip, knee] = leg_turns(Vec3::ZERO, leg, lift_m, Vec3::Z);
+            let ankle = hip * thigh + knee * (hip * shin);
+            assert!(ankle.distance(leg.tip + Vec3::Y * lift_m) < 1e-4);
+        });
+        assert_eq!(allocs, 0);
+    }
+
+    #[test]
+    fn partial_release_caps_both_turns_relative_to_the_animated_leg() {
+        use crate::ik::{FootGround, MAX_JOINT_TURN_RAD, solve_feet_ground_ik};
+
+        let foot = FootGround {
+            hip: Vec3::ZERO,
+            knee: Vec3::NEG_Y * 0.356,
+            ankle: Vec3::NEG_Y * 0.730,
+            ground_y_m: -0.730,
+            ground_normal: Vec3::Y,
+            ankle_clearance_m: 0.,
+            forward: Vec3::Z,
+            pelvis_drop_m: 0.,
+            weight: 0.5,
+        };
+        let downhill = FootGround {
+            ground_y_m: -1.080,
+            weight: 1.,
+            ..foot
+        };
+        let pose = solve_feet_ground_ik([foot, downhill], [Vec2::ZERO; 2])[0].unwrap();
+        assert_eq!(pose.pelvis_drop_m, 0.350);
+        let root = foot.hip - Vec3::Y * pose.pelvis_drop_m;
+        let lift = pose.pelvis_drop_m * (1. - foot.weight);
+        let [hip, knee] = leg_turns(root, pose.leg, lift, foot.forward)
+            .map(|turn| turn.angle_between(Quat::IDENTITY));
+        println!(
+            "partial release hip {}°, knee {}°",
+            hip.to_degrees(),
+            knee.to_degrees()
+        );
+        assert!(hip <= MAX_JOINT_TURN_RAD && knee <= MAX_JOINT_TURN_RAD);
+        assert!((knee - MAX_JOINT_TURN_RAD).abs() < 1e-5);
+    }
+
+    #[test]
     fn stair_walk_keeps_one_tread_per_stance_through_heel_off() {
         const RISE_M: f32 = 0.160;
         const STEPS: usize = 6;
@@ -3026,7 +3092,7 @@ mod tests {
                 let [heel, toe] = side.ends.map(|z| ankle + foot * Vec3::new(0., -c.y, z));
                 let error = heel.y.min(toe.y) - level(step + 1);
                 assert!(
-                    error.abs() < 0.002,
+                    error.abs() < 1e-4,
                     "ascending {ascending} tick {tick}: {error} m"
                 );
                 worst = worst.max(error.abs());
