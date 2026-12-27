@@ -167,6 +167,7 @@ fn a_restored_backup_is_refused_until_it_becomes_a_new_world() {
     assert_eq!(stamp.world_id, old.world_id);
     assert!(stamp.generation >= next.generation, "{stamp} {next}");
     assert_eq!(seen.owner.unwrap().world_id, old.world_id);
+    common::wait_for_commit(&save, stamp.generation, LIMIT);
     server.stop();
     let latest = revision(&save);
     assert!(latest.generation >= stamp.generation);

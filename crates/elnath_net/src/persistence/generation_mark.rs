@@ -30,6 +30,9 @@ struct Body {
     /// Absent in committed marks, including those from before write-ahead fencing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_atlas: Option<String>,
+    /// Omit false so older marks still round-trip through the seal byte for byte.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    offline_import: bool,
 }
 
 #[derive(Debug)]
@@ -37,6 +40,7 @@ pub(super) struct GenerationMark {
     path: PathBuf,
     held: Option<WorldRevision>,
     pending_atlas: Option<String>,
+    offline_import: bool,
 }
 
 impl GenerationMark {
@@ -46,6 +50,7 @@ impl GenerationMark {
             path: beside(save, ".mark"),
             held: None,
             pending_atlas: None,
+            offline_import: false,
         }
     }
 
@@ -66,6 +71,7 @@ impl GenerationMark {
             return Err(SeatFileError::MarkDamaged);
         }
         mark.pending_atlas = body.pending_atlas;
+        mark.offline_import = body.offline_import;
         mark.held = Some(WorldRevision {
             world_id: body.world_id,
             generation: body.generation,
@@ -85,6 +91,15 @@ impl GenerationMark {
 
     pub fn is_pending(&self) -> bool {
         self.pending_atlas.is_some()
+    }
+
+    /// Only the same offline import can retry before the seat rename.
+    pub fn pending_import(&self, atlas: &str) -> Result<Option<WorldRevision>, SeatFileError> {
+        match &self.pending_atlas {
+            None => Ok(None),
+            Some(expected) if self.offline_import && expected == atlas => Ok(self.held),
+            Some(_) => Err(SeatFileError::PendingMismatch),
+        }
     }
 
     /// A pending write and a restored backup are indistinguishable unless the
@@ -110,8 +125,13 @@ impl GenerationMark {
     }
 
     /// Persist the intent before either data file can be replaced.
-    pub fn prepare(&mut self, revision: WorldRevision, atlas: &str) -> io::Result<()> {
-        self.write(revision, Some(atlas.to_owned()))
+    pub fn prepare(
+        &mut self,
+        revision: WorldRevision,
+        atlas: &str,
+        offline_import: bool,
+    ) -> io::Result<()> {
+        self.write(revision, Some(atlas.to_owned()), offline_import)
     }
 
     /// Finalize a matching pending write, or catch up an older committed mark.
@@ -123,19 +143,26 @@ impl GenerationMark {
         if !self.is_pending() && newest.is_some_and(|newest| newest >= revision.generation) {
             return Ok(());
         }
-        self.write(revision, None)
+        self.write(revision, None, false)
     }
 
-    fn write(&mut self, revision: WorldRevision, pending_atlas: Option<String>) -> io::Result<()> {
+    fn write(
+        &mut self,
+        revision: WorldRevision,
+        pending_atlas: Option<String>,
+        offline_import: bool,
+    ) -> io::Result<()> {
         let body = Body {
             schema: SCHEMA,
             world_id: revision.world_id,
             generation: revision.generation,
             pending_atlas,
+            offline_import,
         };
         let bytes = seal(&body, MAX_BYTES as usize)?.1;
         replace_file(&self.path, |file| file.write_all(&bytes))?;
         self.pending_atlas = body.pending_atlas;
+        self.offline_import = body.offline_import;
         self.held = Some(revision);
         Ok(())
     }
