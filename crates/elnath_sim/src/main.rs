@@ -60,8 +60,9 @@ fn board(game: &Game, actor: Actor) {
     }
     if let Some(ford) = game.ford_preview(actor) {
         print!(
-            "Ford   Leave now to reach the bank at phase {}/450 ({}). ",
+            "Ford   Leave now to reach the bank at phase {}/{} ({}). ",
             ford.bank_phase,
+            game.period_ticks(),
             ford.tide.label()
         );
         match ford.wade {

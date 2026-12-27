@@ -198,8 +198,10 @@ impl FordForecast {
     }
 }
 
-/// Forecast a departure at `town_phase` on a validated map. This reads no
-/// actor, so it also suits a phase decoded from a public board.
+/// Forecast a departure at `town_phase` on a validated map. The only caller
+/// is [`Game::ford_preview`], which passes the current phase. It takes a plain
+/// phase and no actor so that a later slice can reuse it for a phase decoded
+/// from a public board.
 fn ford_forecast(map: &ValleyMap, town_phase: u32) -> FordForecast {
     let ticks = |mm: u32| mm.div_ceil(EXPEDITION_MM_PER_TICK);
     let approach_mm = map.approach_mm();
@@ -412,6 +414,10 @@ impl Game {
     }
     pub fn phase(&self) -> u32 {
         (self.valley().tick % u64::from(self.map().period_ticks)) as u32
+    }
+    /// Length of the validated map's tide period, in expedition ticks.
+    pub fn period_ticks(&self) -> u32 {
+        self.map().period_ticks
     }
     pub fn until_ebb(&self) -> u32 {
         self.map().period_ticks - self.phase()
@@ -727,10 +733,55 @@ mod tests {
         assert_eq!(used, heap::Allocated::default());
         assert!(warm.is_some());
         assert_eq!(again, warm);
-        // A decoded phase is untrusted, so even the largest one stays in range.
+        // `ford_preview` passes a phase below the period. A phase decoded from
+        // a board may not be, so check that the largest one wraps.
         assert_eq!(
             ford_forecast(map, u32::MAX),
             ford_forecast(map, u32::MAX % map.period_ticks)
         );
+    }
+
+    /// `cargo test --release -p elnath_sim --lib ford_forecast_profile -- --ignored --nocapture`
+    #[test]
+    #[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+    fn ford_forecast_profile() {
+        use std::{hint::black_box, time::Instant};
+        const ROUNDS: usize = 21;
+        const PERIODS_PER_ROUND: u32 = 10_000;
+
+        fn profile(name: &str, period: u32, mut call: impl FnMut(u32)) {
+            let calls = PERIODS_PER_ROUND * period;
+            let mut round = || {
+                let start = Instant::now();
+                for _ in 0..PERIODS_PER_ROUND {
+                    (0..period).for_each(&mut call);
+                }
+                start.elapsed().as_secs_f64() * 1e9 / f64::from(calls)
+            };
+            round(); // Warm up.
+            let mut ns = [0.0; ROUNDS];
+            let ((), used) = heap::allocated(|| ns.fill_with(&mut round));
+            assert_eq!(used, heap::Allocated::default());
+            ns.sort_by(f64::total_cmp);
+            println!(
+                "{name}: {ROUNDS} rounds of {calls} calls, ns/call min {:.2} median {:.2} max {:.2}, 0 allocations",
+                ns[0],
+                ns[ROUNDS / 2],
+                ns[ROUNDS - 1]
+            );
+        }
+
+        let mut g = Game::new().unwrap();
+        for action in [Intent::Join, Intent::Cache, Intent::Craft] {
+            g.apply(Actor::A, action).unwrap();
+        }
+        assert!(g.ford_preview(Actor::A).is_some());
+        let (map, period) = (g.map(), g.period_ticks());
+        profile("ford_forecast", period, |phase| {
+            black_box(ford_forecast(black_box(map), black_box(phase)));
+        });
+        profile("ford_preview", period, |_| {
+            black_box(black_box(&g).ford_preview(black_box(Actor::A)));
+        });
     }
 }

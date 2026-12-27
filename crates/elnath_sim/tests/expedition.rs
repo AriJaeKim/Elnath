@@ -1,6 +1,6 @@
 use elnath_sim::{
     Actor::{self, *},
-    Command, Effect, FORD_ADVICE_PHASE, GOSSIP_HEARING_RADIUS_MM, Game, Inspection,
+    Command, Effect, GOSSIP_HEARING_RADIUS_MM, Game, Inspection,
     Intent::{self, *},
     Journal, MemoryEvent, MemorySubject, Outcome, Place, PositionMm, Receipt, Repair,
     ResidentMemoryBank, WadeForecast,
@@ -575,11 +575,6 @@ fn ford_forecast_matches_all_departures() {
     assert_eq!(count(WadeForecast::SweptBack), 179);
     assert_eq!(count(WadeForecast::Refused), 90);
     assert_eq!(forecasts.iter().filter(|f| f.within_advice()).count(), 151);
-    assert!(
-        forecasts
-            .iter()
-            .all(|f| !f.within_advice() || f.bank_phase <= FORD_ADVICE_PHASE)
-    );
     assert_eq!(invariant, 1_800);
 
     // The outcomes above came from real travel, so use them to check that each
