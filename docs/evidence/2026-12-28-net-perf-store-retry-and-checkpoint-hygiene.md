@@ -49,3 +49,32 @@ The file sync count follows the write path. `stage` no longer syncs an incomplet
 ## Limitations
 
 Live PostgreSQL, index refresh (including architecture map generation and verification), and independent blind review are deferred to rollup. The protocol fake does not execute SQL, constraints, locks or triggers. No physical power loss, wall-clock database benchmark, GPU run or human playtest was performed. This slice changes no rendering, wire layout, save encoding or replay rules.
+
+## P2 follow-up on exhausted retries
+
+- Tested commit: `b0f22d800e3c930d705416510aba4f14513526d0`
+- Base: `6979859d49d856c8bfa06af36534836497fb6ce0`
+- Same Windows host and single-job environment as above.
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `cargo fmt --all -- --check` | pass | 0 | 0 |
+| `cargo clippy -p elnath_net --all-targets -- -D warnings` | pass | 0 | 0 |
+| `cargo test -p elnath_net` | 272 (33 targets including doc tests) | 0 | 12 ignored (8 live PostgreSQL tests, 3 release timing profiles, 1 sustained-loss soak) |
+| `python -I -B tools/audit_provenance.py --check` | 0 | exit 2, unsupported flag | 0 |
+| `python -I -B tools/audit_provenance.py` | pass, 898 crates and 60 assets | 0 | 0 |
+| `python -I -B tools/audit_privacy.py` | pass, zero findings | 0 | 0 |
+| `python -I -B tools/generate_architecture_map.py --check` | 0 | exit 1, stale map | 0 |
+| `git diff --check` and `git diff --check 6979859..HEAD` | pass | 0 | 0 |
+
+The diff from the follow-up base contained no Windows hostnames or user paths. The four protected indexes remain unchanged for rollup.
+
+### Regression coverage and performance
+
+- `a_unique_conflict_on_the_last_attempt_keeps_the_repair_pending` scripts four `Unavailable` results followed by retryable SQLSTATE `23505`. Previously the worker reported a permanent rejection. It now reports `Unavailable`. The test observes five identical calls, one waiting repair, one retry and zero refusals. After the pause, one resubmission records the same delivery. A genuine rejection still counts as a refusal. An earlier unresolved commit still takes precedence as `OutcomeUnknown`.
+- The worker budget test still measures five attempts and 1,000 ms of scheduled backoff per exhausted request. The new classification adds no allocation or wait. The later zone submission has its own budget.
+- `invalidated_statements_discard_the_live_session` injects statement failures during a `FakePg` transaction. The cache retains the session for `23514` and drops it for `0A000` and `26000`. A subsequent snapshot succeeds in each case. This covers cache handling without a live PostgreSQL server.
+
+### Windows durability
+
+The pre-existing limitation in `docs/SYSTEMS.md:379` applies to `crates/elnath_net/src/persistence.rs:181`. The file is synced before atomic rename. Windows rename semantics are unchanged, with no write-through request or Windows directory sync. A sudden power loss can still lose the directory update.
