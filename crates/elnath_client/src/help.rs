@@ -39,7 +39,7 @@ Appearance & audio:
                                    Character shading style [default: hybrid]
   --detail <full|low>              Screen-space shading detail [default: full]
 
-Capture & inspection (hidden window):
+Capture (hidden window):
   --smoke <output_dir>             Run smoke capture
   --qa-suite <output_dir>          Run visual QA suite (solo, Vulkan)
   --qa-holdout <output_dir>        Run holdout QA sweep (solo, Vulkan)
@@ -49,11 +49,18 @@ Capture & inspection (hidden window):
   --motion-qa <output_dir>         Run motion QA suite (solo, Vulkan)
   --expect-inventory <CHAINS:COLLIDERS:GROUPS>
                                    Expected spring inventory for --motion-qa
+
+Inspection:
   --inspect-json <file.json>       Export scene inspection alongside a capture
+  --inspect-live <port>            Read-only TCP on 127.0.0.1 (off by default)
+                                   Port 0 prints an assigned port. Send NEXT
+                                   followed by LF per JSON line until next_page
+                                   is null. Reconnect for a new snapshot.
+                                   One reader at a time, 30 s idle timeout.
   --inspect-page <DEPTH:SIZE:CURSOR>
-                                   Node page for --inspect-json
+                                   Node depth, page size and starting cursor
   --inspect-events <CATEGORY:SEVERITY:CURSOR>
-                                   Event filter for --inspect-json
+                                   Event filter and starting cursor
 
 Other:
   -h, --help                       Print this help and exit

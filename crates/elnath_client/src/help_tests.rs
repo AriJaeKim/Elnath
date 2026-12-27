@@ -353,6 +353,7 @@ fn cli_help_and_version_flags_resolve_cleanly_without_echoing_invalid_args() {
         "--motion-qa",
         "--expect-inventory",
         "--inspect-json",
+        "--inspect-live",
         "--inspect-page",
         "--inspect-events",
         "-h, --help",

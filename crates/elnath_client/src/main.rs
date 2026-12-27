@@ -111,6 +111,7 @@ struct Options {
     token: Option<elnath_net::SeatToken>,
     connect_token: Option<elnath_net::ConnectToken>,
     inspect: Option<PathBuf>,
+    inspect_live: Option<u16>,
     inspect_page: Option<introspect::Query>,
     inspect_events: Option<introspect::Filter>,
     photo: Option<PathBuf>,
@@ -195,6 +196,8 @@ impl Options {
                 && value.extension()?.eq_ignore_ascii_case("json")
             {
                 options.inspect = Some(value);
+            } else if flag == "--inspect-live" && options.inspect_live.is_none() {
+                options.inspect_live = Some(value.to_str()?.parse().ok()?);
             } else if flag == "--inspect-page" && options.inspect_page.is_none() {
                 options.inspect_page = Some(introspect::Query::parse(value.to_str()?)?);
             } else if flag == "--inspect-events" && options.inspect_events.is_none() {
@@ -245,6 +248,7 @@ impl Options {
             || options.photo.is_some() && options.output.is_some()
             || (options.inspect_page.is_some() || options.inspect_events.is_some())
                 && options.inspect.is_none()
+                && options.inspect_live.is_none()
             || options.voice_cues.is_some() && options.voice.is_none()))
         .then(|| CliAction::Run(Box::new(options)))
     }
@@ -281,6 +285,7 @@ fn main() -> AppExit {
         token,
         connect_token,
         inspect,
+        inspect_live,
         inspect_page,
         inspect_events,
         photo,
@@ -428,6 +433,15 @@ fn main() -> AppExit {
             inspect_page.unwrap_or_default(),
             inspect_events.unwrap_or_default(),
         );
+    }
+    if let Err(err) = introspect::register_live(
+        &mut app,
+        inspect_live,
+        inspect_page.unwrap_or_default(),
+        inspect_events.unwrap_or_default(),
+    ) {
+        eprintln!("Cannot start live inspection: {err}");
+        return AppExit::error();
     }
     if let Some(path) = &photo
         && let Err(err) = introspect::check_output(path)
