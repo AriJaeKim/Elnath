@@ -451,6 +451,63 @@ fn every_new_intent_still_returns_not_yet_implemented() {
     assert_eq!(board, RegionBoard::default());
 }
 
+fn with_living(payload: &str, living_json: &str) -> String {
+    format!(
+        "{},\"living\":{living_json}}}",
+        payload.strip_suffix('}').unwrap()
+    )
+}
+
+#[test]
+fn region_board_into_reuses_buffers_across_populated_and_empty_regions() {
+    let region_id = RegionId {
+        seed: 8,
+        x: 0,
+        z: 0,
+    };
+    let bundle = generate(region_id).unwrap();
+    let empty = Simulation::new(&bundle, 2).unwrap();
+    let living = sample_living_region(region_id, empty.tick(), empty.clock().day);
+    let saved = empty.save().unwrap();
+    let payload = with_living(
+        unseal_payload(&saved),
+        &serde_json::to_string(&living).unwrap(),
+    );
+    let populated = Simulation::restore(&bundle, &reseal_raw(payload)).unwrap();
+    let expected = populated.region_board();
+    assert_eq!(expected.wilds.wildlife[0].threat_level, 3_500);
+    assert_eq!(expected.plots.plots[0].1, living.plots.plots[&0]);
+    assert_eq!(expected.plots.owners, [(0, 0)]);
+    assert_eq!(expected.duels.offers, living.duels.offers);
+    assert_eq!(expected.duels.active, living.duels.active);
+    assert_eq!(expected.civics.notices, living.civics.notices.cards());
+    assert_eq!(
+        expected.civics.latest_broadsheet.as_ref(),
+        living.civics.broadsheets.latest()
+    );
+    assert!(expected.civics.arc_phase.is_some());
+
+    let buffers = |board: &RegionBoard| {
+        (
+            board.wilds.wildlife.as_ptr(),
+            board.plots.plots.as_ptr(),
+            board.plots.owners.as_ptr(),
+            board.duels.offers.as_ptr(),
+            board.duels.active.as_ptr(),
+            board.civics.notices.as_ptr(),
+        )
+    };
+    let mut out = RegionBoard::default();
+    populated.region_board_into(&mut out);
+    assert_eq!(out, expected);
+    let warmed = buffers(&out);
+    for sim in [&populated, &empty, &populated] {
+        sim.region_board_into(&mut out);
+        assert_eq!(out, sim.region_board());
+        assert_eq!(buffers(&out), warmed);
+    }
+}
+
 #[test]
 fn region_delta_and_encoded_delta_match_with_living_state() {
     let region_id = RegionId {
@@ -541,10 +598,7 @@ fn region_delta_and_encoded_delta_match_with_living_state() {
 
     let living_json = serde_json::to_string(&living).unwrap();
     let with_crafter = sim_payload.replacen(&orig_crafter0, &populated_crafter_json, 1);
-    let state_with_living = format!(
-        "{},\"living\":{living_json}}}",
-        with_crafter.strip_suffix('}').unwrap()
-    );
+    let state_with_living = with_living(&with_crafter, &living_json);
     let bytes = reseal_raw(state_with_living.clone());
     let restored = Simulation::restore(&bundle, &bytes).unwrap();
     assert_eq!(restored.living(), &living);

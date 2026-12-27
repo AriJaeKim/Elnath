@@ -5,8 +5,8 @@ mod village;
 
 use RegionIntent::*;
 use elnath_core::craft_session::{
-    Catalyst, CraftSessionConfig, InputPurities, QuenchMedium, SessionStatus, StepOption,
-    quick_craft,
+    Catalyst, CraftSessionConfig, InputPurities, QuenchMedium, SMITH_QUENCH_START_MIN_DC,
+    SessionStatus, StepOption, quick_craft,
 };
 use elnath_sim::*;
 use village::*;
@@ -661,6 +661,63 @@ fn session_resumes_exactly_after_save_and_restore() {
     assert_eq!(restored.disciplines(0), sim.disciplines(0));
     assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
     assert_eq!(restored.save().unwrap(), sim.save().unwrap());
+}
+
+/// A quench chosen while the blade was hot can arrive after it has cooled.
+#[test]
+fn a_delayed_quench_below_650_c_is_refused_and_changes_nothing() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    prepare_blade_at_forge(&mut sim);
+    let act = |step, option| craft_action(RECIPE_BLADE, step, option, Catalyst::None);
+    let heat = act(CraftStep::Work, StepOption::TargetTempDc(8_500));
+    let quench = act(
+        CraftStep::Temper,
+        StepOption::Quench(QuenchMedium::EmulsionOil),
+    );
+    let temper = act(CraftStep::Temper, StepOption::TargetTempDc(2_550));
+    let temp = |sim: &Simulation| sim.owner_mastery(0).unwrap().mastery.temp_dc;
+    let refused = Err("That option does not fit the current craft phase");
+    // The refused step must leave the event log and the saved bytes alone.
+    let refuse = |sim: &mut Simulation, intent| {
+        let before = (sim.save().unwrap(), sim.owner_mastery(0));
+        assert_eq!(sim.check(0, intent), refused);
+        assert_eq!(sim.step(&[intent]), refused);
+        assert_eq!((sim.save().unwrap(), sim.owner_mastery(0)), before);
+    };
+
+    sim.step(&[act(CraftStep::Start, StepOption::None)])
+        .unwrap();
+    for _ in 0..6 {
+        sim.step(&[heat]).unwrap();
+    }
+    refuse(&mut sim, temper);
+    while temp(&sim) >= SMITH_QUENCH_START_MIN_DC {
+        assert_eq!(sim.check(0, quench), Ok(()));
+        sim.step(&[]).unwrap();
+    }
+    refuse(&mut sim, quench);
+    // An unspecified option keeps its meaning in every phase.
+    assert_eq!(
+        sim.check(0, act(CraftStep::Temper, StepOption::None)),
+        Ok(())
+    );
+
+    // Reheating makes the same quench valid. It hardens the blade, and a
+    // repeat that arrives below 650 C must not start the temper.
+    while temp(&sim) < 8_000 {
+        sim.step(&[heat]).unwrap();
+    }
+    for _ in 0..20 {
+        sim.step(&[]).unwrap();
+    }
+    sim.step(&[quench]).unwrap();
+    while temp(&sim) > 1_000 {
+        sim.step(&[]).unwrap();
+    }
+    refuse(&mut sim, quench);
+    sim.step(&[temper]).unwrap();
 }
 
 #[test]

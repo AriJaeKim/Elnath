@@ -858,10 +858,11 @@ pub(super) fn midnight_days(
     encoded.clear();
 }
 
-pub fn view(wilds: &Wilds) -> WildsView {
-    WildsView {
-        ecology: wilds.ecology,
-        wildlife: wilds
+pub(super) fn view_into(wilds: &Wilds, out: &mut WildsView) {
+    out.ecology = wilds.ecology;
+    out.wildlife.clear();
+    out.wildlife.extend(
+        wilds
             .states
             .active_deltas
             .iter()
@@ -871,9 +872,8 @@ pub fn view(wilds: &Wilds) -> WildsView {
                 threat_level: delta.threat_level,
                 target_actor: delta.target_actor,
                 alarm_active: delta.alarm_active,
-            })
-            .collect(),
-    }
+            }),
+    );
 }
 
 impl Simulation {

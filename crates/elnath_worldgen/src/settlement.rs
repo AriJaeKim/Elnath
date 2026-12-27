@@ -79,34 +79,51 @@ impl Site {
 
     /// The first centre in row-major order with the least relief around it.
     fn find(heights_mm: &[i32], lots: usize) -> Option<Self> {
+        Self::find_with(heights_mm, lots, widen)
+    }
+
+    fn find_with(
+        heights_mm: &[i32],
+        lots: usize,
+        mut widen: impl FnMut(&mut [i32], &mut [i32], &[i32], &[i32]),
+    ) -> Option<Self> {
         // Half a lot pitch on either side of each street, plus the outer
         // buildings' half-width. Never change a seam or its normal samples.
         let radius = (lots - 1) * LOT_STRIDE / 2 + 2;
         let margin = radius + APRON + 1;
         let centres = SIDE - 2 * margin;
-        // Lowest and highest sample of a square: first along each row, then
-        // down the rows of those results.
-        let rows: Vec<_> = heights_mm
-            .as_chunks::<SIDE>()
-            .0
+        // No square reaches the outer apron or seam. Lane zero corresponds to
+        // x = margin, and the first vertical window is centred at z = margin.
+        let edge = margin - radius;
+        let rows: Vec<_> = heights_mm.as_chunks::<SIDE>().0[edge..SIDE - edge]
             .iter()
             .map(|row| {
-                let mut low = [i32::MAX; SIDE];
-                let mut high = [i32::MIN; SIDE];
-                for offset in margin - radius..=margin + radius {
+                let mut low = [0; SIDE];
+                low[..centres].copy_from_slice(&row[edge..edge + centres]);
+                let mut high = low;
+                for offset in edge + 1..=margin + radius {
                     let samples = &row[offset..offset + centres];
-                    widen(&mut low, &mut high, samples, samples);
+                    widen(&mut low[..centres], &mut high[..centres], samples, samples);
                 }
                 (low, high)
             })
             .collect();
         let mut best = None;
         let mut relief = MAX_RELIEF_MM + 1;
-        for z in margin..SIDE - margin {
-            let mut low = [i32::MAX; SIDE];
-            let mut high = [i32::MIN; SIDE];
-            for (row_low, row_high) in &rows[z - radius..=z + radius] {
-                widen(&mut low, &mut high, row_low, row_high);
+        for (z, window) in (margin..SIDE - margin).zip(rows.windows(2 * radius + 1)) {
+            let (mut low, mut high) = window[0];
+            // A wet sample stays wet and relief cannot decrease. Skip this
+            // centre row if every first-row bound already rules out a win.
+            if !(0..centres).any(|x| low[x] >= MIN_DRY_MM && high[x] - low[x] < relief) {
+                continue;
+            }
+            for (row_low, row_high) in &window[1..] {
+                widen(
+                    &mut low[..centres],
+                    &mut high[..centres],
+                    &row_low[..centres],
+                    &row_high[..centres],
+                );
             }
             for (x, (low, high)) in (margin..SIDE - margin).zip(low.into_iter().zip(high)) {
                 if low < MIN_DRY_MM || high - low >= relief {
@@ -120,6 +137,9 @@ impl Site {
                     lots,
                     radius,
                 });
+                if relief == 0 {
+                    return best;
+                }
             }
         }
         best
@@ -352,6 +372,127 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn home_regions() -> impl Iterator<Item = RegionId> {
+        // Match the 64 home regions in tests/zero_drift.rs.
+        let edges = [0, 1, 7, 8, 42, 99, u32::MAX as u64, u64::MAX - 1, u64::MAX];
+        let spread = (1..).map(|i: u64| i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        edges
+            .into_iter()
+            .chain(spread)
+            .take(64)
+            .map(|seed| RegionId { seed, x: 0, z: 0 })
+    }
+
+    #[test]
+    fn both_grades_keep_region_terrain_and_settlement_hashes() {
+        use elnath_core::digest;
+        // Both modes agreed on these homes before pruning. The dry ridge
+        // tests below separately pin a case where their grades differ.
+        let mut regions = Vec::new();
+        let mut terrain = Vec::new();
+        let mut settlements = Vec::new();
+        for id in home_regions() {
+            let legacy = crate::generate(id).unwrap();
+            let connected = crate::generate_constrained(id).unwrap().bundle;
+            assert_eq!(legacy.blake3, connected.blake3, "{id:?}");
+            assert_eq!(
+                legacy.region.heights_mm, connected.region.heights_mm,
+                "{id:?}"
+            );
+            assert_eq!(
+                legacy.region.settlement, connected.region.settlement,
+                "{id:?}"
+            );
+            regions.push(legacy.blake3);
+            terrain.push(digest(&legacy.region.heights_mm).unwrap());
+            settlements.push(digest(&legacy.region.settlement).unwrap());
+        }
+        assert_eq!(regions.len(), 64);
+        assert_eq!(
+            digest(&regions).unwrap(),
+            "7e68fd43d372fe128d9914c6d8ae8bd07918171316859222b4d532782d9da545"
+        );
+        assert_eq!(
+            digest(&terrain).unwrap(),
+            "38bdc607767aecb15e6e651cc0fa0dc9c2652d3585aa8a5576f6a2ee79e936f7"
+        );
+        assert_eq!(
+            digest(&settlements).unwrap(),
+            "e900f53713f854f36109a60cb5b30bf1c45123148f6cda76109805183c1399e9"
+        );
+    }
+
+    fn extrema_count(heights: &[i32], lots: usize) -> usize {
+        let mut count = 0;
+        Site::find_with(heights, lots, |low, high, lows, highs| {
+            // Count the two zipped loops in widen, even for unequal slices.
+            count += low.len().min(lows.len()) + high.len().min(highs.len());
+            widen(low, high, lows, highs);
+        });
+        count
+    }
+
+    #[test]
+    fn relief_search_prunes_at_least_thirty_percent_of_extrema() {
+        // A dry ramp is flat along x but never along z. Every row must
+        // finish the vertical pass, even after the first site wins.
+        let ramp: Vec<_> = (0..SIDE * SIDE)
+            .map(|i| MIN_DRY_MM + (i / SIDE) as i32)
+            .collect();
+        let lots = [4, 3, 2];
+        let worst = lots.map(|n| extrema_count(&ramp, n));
+        assert_eq!(worst, [114_576, 106_560, 82_560]);
+        // Before pruning: min and max across width offsets for both
+        // SIDE rows of centre lanes and centre rows of SIDE lanes.
+        for (after, (width, centres)) in worst.into_iter().zip([(23, 31), (17, 37), (11, 43)]) {
+            let before = 2 * width * (SIDE * centres + centres * SIDE);
+            assert!(after * 10 <= before * 7);
+        }
+
+        let corners = crate::CornerCache::new(0);
+        let mut totals = [0; 3];
+        for id in home_regions() {
+            let heights = heights_mm(&crate::terrain::elevation(id, &corners));
+            for (total, n) in totals.iter_mut().zip(lots) {
+                *total += extrema_count(&heights, n);
+            }
+        }
+        assert_eq!(totals, [6_495_368, 6_246_784, 5_033_580]);
+    }
+
+    #[test]
+    #[ignore = "release timing of settlement search only"]
+    fn profile_settlement_search() {
+        use std::{hint::black_box, time::Instant};
+        let corners = crate::CornerCache::new(0);
+        let inputs: Vec<_> = home_regions()
+            .map(|id| heights_mm(&crate::terrain::elevation(id, &corners)))
+            .collect();
+        for lots in [4, 3, 2] {
+            let sweep = || {
+                for heights in &inputs {
+                    black_box(Site::find(black_box(heights), black_box(lots)));
+                }
+            };
+            for _ in 0..10 {
+                sweep();
+            }
+            let mut ns = [0; 101];
+            for sample in &mut ns {
+                let start = Instant::now();
+                for _ in 0..16 {
+                    sweep();
+                }
+                *sample = start.elapsed().as_nanos() / (16 * inputs.len() as u128);
+            }
+            ns.sort_unstable();
+            println!(
+                "{lots} lots, ns/search p10/median/p90 = {}/{}/{}",
+                ns[10], ns[50], ns[90]
+            );
+        }
+    }
 
     const ID: RegionId = RegionId {
         seed: 1,

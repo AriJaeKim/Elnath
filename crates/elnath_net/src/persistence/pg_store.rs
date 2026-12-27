@@ -1,16 +1,20 @@
 //! `TransactionalStore` on PostgreSQL 18.7, one schema per world. The calls
 //! block, so never make them inside an async runtime.
 use super::{
+    commit_worker::MAX_ATTEMPTS,
     migrate::{LOCK_CLASS, SchemaName, migrate},
-    tx_store::{Account, Delivery, Posting, Snapshot, StoreError, TransactionalStore},
+    tx_store::{
+        Account, AttemptError as Failure, Delivery, Posting, Snapshot, StoreError,
+        TransactionalStore,
+    },
 };
 use elnath_core::{Actor, Command, Intent, Memory, Receipt};
 use elnath_sim::Repair;
 use postgres::{
-    Client, Config, IsolationLevel, NoTls, Row, Transaction,
+    Client, Config, GenericClient, IsolationLevel, NoTls, Row, Statement, Transaction,
     config::{Host, SslMode},
     error::SqlState,
-    types::FromSql,
+    types::{FromSql, ToSql},
 };
 use std::{
     collections::BTreeMap,
@@ -35,7 +39,6 @@ const STATEMENT_TIMEOUT_MS: u32 = 5_000;
 const LOCK_TIMEOUT_MS: u32 = 2_000;
 /// Releases the locks of a server that stops in the middle of a commit.
 const IDLE_IN_TRANSACTION_TIMEOUT_MS: u32 = 10_000;
-const MAX_ATTEMPTS: u32 = 5;
 /// Multiplied by the number of failed attempts.
 const RETRY_PAUSE: Duration = Duration::from_millis(10);
 
@@ -165,22 +168,6 @@ enum Phase {
     Commit,
 }
 
-/// `error` is the result if no attempts are left.
-#[derive(Debug)]
-struct Failure {
-    retry: bool,
-    error: StoreError,
-}
-
-impl From<StoreError> for Failure {
-    fn from(error: StoreError) -> Self {
-        Self {
-            retry: false,
-            error,
-        }
-    }
-}
-
 impl From<postgres::Error> for Failure {
     fn from(error: postgres::Error) -> Self {
         classify(Phase::Statement, error.code())
@@ -220,19 +207,92 @@ fn classify(phase: Phase, code: Option<&SqlState>) -> Failure {
     }
 }
 
-fn with_retries<T>(mut attempt: impl FnMut() -> Result<T, Failure>) -> Result<T, StoreError> {
-    let mut failed = 0;
-    loop {
-        match attempt() {
-            Ok(value) => return Ok(value),
-            Err(failure) => {
-                failed += 1;
-                if !failure.retry || failed == MAX_ATTEMPTS {
-                    return Err(failure.error);
-                }
-            }
+/// Whether the session holds an invalid plan or statement name. The connection
+/// is alive, so only a new one can prepare the statement again.
+fn is_stale(failure: &Failure) -> bool {
+    matches!(
+        &failure.error,
+        StoreError::Rejected(code) if matches!(code.as_str(), "0A000" | "26000")
+    )
+}
+
+/// The caller drops a stale session, so the same work can succeed on the next
+/// one. Every such failure precedes COMMIT, so nothing was committed.
+fn retry_if_stale(failure: Failure) -> Failure {
+    if is_stale(&failure) {
+        Failure {
+            retry: true,
+            error: StoreError::Unavailable,
         }
-        thread::sleep(RETRY_PAUSE * failed);
+    } else {
+        failure
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RetryPolicy {
+    Standalone,
+    Worker,
+}
+
+fn with_retries<T>(
+    policy: RetryPolicy,
+    mut attempt: impl FnMut() -> Result<T, Failure>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<T, Failure> {
+    // Only the worker may schedule another attempt for a queued delivery.
+    if matches!(policy, RetryPolicy::Worker) {
+        return attempt();
+    }
+    for failed in 1..MAX_ATTEMPTS.get() {
+        match attempt() {
+            Err(failure) if failure.retry => sleep(RETRY_PAUSE * failed),
+            result => return result,
+        }
+    }
+    attempt()
+}
+
+/// Prepared handles belong to exactly one connection. Only fixed store SQL
+/// can enter this cache, never a parameter or a world-specific string.
+#[derive(Default)]
+struct Statements(BTreeMap<&'static str, Statement>);
+
+impl Statements {
+    fn get(
+        &mut self,
+        client: &mut impl GenericClient,
+        sql: &'static str,
+    ) -> Result<&Statement, postgres::Error> {
+        use std::collections::btree_map::Entry;
+        Ok(match self.0.entry(sql) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(client.prepare(sql)?),
+        })
+    }
+
+    fn execute(
+        &mut self,
+        client: &mut impl GenericClient,
+        sql: &'static str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, postgres::Error> {
+        let statement = self.get(client, sql)?;
+        client.execute(statement, params)
+    }
+}
+
+struct Session {
+    client: Client,
+    statements: Statements,
+}
+
+impl Session {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            statements: Statements::default(),
+        }
     }
 }
 
@@ -246,7 +306,7 @@ enum Access {
 fn attempt<T>(
     client: &mut Client,
     access: Access,
-    work: impl Fn(&mut Transaction<'_>) -> Result<T, Failure>,
+    work: impl FnOnce(&mut Transaction<'_>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let mut tx = client
         .build_transaction()
@@ -272,7 +332,7 @@ fn attempt<T>(
 pub struct PgStore {
     config: Config,
     schema: SchemaName,
-    client: Mutex<Option<Client>>,
+    client: Mutex<Option<Session>>,
 }
 
 /// Leave out the configuration because its user, host and database are private.
@@ -299,28 +359,27 @@ impl PgStore {
         Ok(Self {
             config,
             schema,
-            client: Mutex::new(Some(client)),
+            client: Mutex::new(Some(Session::new(client))),
         })
     }
 
     fn run<T>(
         &self,
         access: Access,
-        work: impl Fn(&mut Transaction<'_>) -> Result<T, Failure>,
-    ) -> Result<T, StoreError> {
+        policy: RetryPolicy,
+        work: impl Fn(&mut Transaction<'_>, &mut Statements) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         // The slot stays empty after a panic or failure. Dropping the client
         // closes the session, which rolls back and releases its locks.
         let mut slot = self.client.lock().unwrap_or_else(PoisonError::into_inner);
         let idle = slot
             .take()
-            .and_then(|mut client| client.is_valid(PING_TIMEOUT).is_ok().then_some(client));
-        let mut client = match idle {
-            Some(client) => client,
-            None => self
-                .config
-                .connect(NoTls)
-                .map_err(|e| Failure::from(e).error)?,
+            .and_then(|mut session| session.client.is_valid(PING_TIMEOUT).ok().map(|()| session));
+        let mut session = match idle {
+            Some(session) => session,
+            None => Session::new(self.config.connect(NoTls)?),
         };
+        let Session { client, statements } = &mut session;
         let key = self.schema.lock_key();
         if access == Access::Write {
             // Writers take turns, so transaction IDs become visible in
@@ -328,20 +387,29 @@ impl PgStore {
             // Take the lock before BEGIN. Otherwise the snapshot would predate
             // the previous writer. After a lost COMMIT this also makes the
             // retry wait until the old session has finished.
-            client
-                .execute("SELECT pg_advisory_lock($1, $2)", &[&LOCK_CLASS, &key])
-                .map_err(|e| Failure::from(e).error)?;
+            statements
+                .execute(
+                    client,
+                    "SELECT pg_advisory_lock($1, $2)",
+                    &[&LOCK_CLASS, &key],
+                )
+                .map_err(|error| retry_if_stale(error.into()))?;
         }
-        let result = with_retries(|| attempt(&mut client, access, &work));
+        let result = with_retries(
+            policy,
+            || attempt(client, access, |tx| work(tx, statements)),
+            thread::sleep,
+        );
         let released = access == Access::Read
-            || client
-                .query_one("SELECT pg_advisory_unlock($1, $2)", &[&LOCK_CLASS, &key])
+            || statements
+                .get(client, "SELECT pg_advisory_unlock($1, $2)")
+                .and_then(|sql| client.query_one(sql, &[&LOCK_CLASS, &key]))
                 .and_then(|row| row.try_get(0))
                 .unwrap_or(false);
-        if released {
-            *slot = Some(client);
+        if released && !result.as_ref().is_err_and(is_stale) {
+            *slot = Some(session);
         }
-        result
+        result.map_err(retry_if_stale)
     }
 }
 
@@ -410,6 +478,9 @@ fn parse_action(key: &str, claim: u64) -> Result<Intent, StoreError> {
 
 const SELECT_RECEIPT: &str = "SELECT actor_id, operation_id::text, crate_id::text, action, \
      claim::text, maker, tick::text, tx_id FROM operation_receipts";
+static LOOKUP_RECEIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!("{SELECT_RECEIPT} WHERE actor_id = $1 AND operation_id = $2::text::numeric")
+});
 
 fn parse_receipt(row: &Row) -> Result<Delivery, StoreError> {
     let carrier = parse_actor(column(row, 0)?)?;
@@ -433,18 +504,21 @@ fn parse_receipt(row: &Row) -> Result<Delivery, StoreError> {
 /// Append one leg and apply it to the cached balance of an actor.
 fn post(
     tx: &mut Transaction<'_>,
+    statements: &mut Statements,
     group: i64,
     account: &str,
     amount: i64,
     reversal_of: Option<i64>,
 ) -> Result<(), Failure> {
-    tx.execute(
+    statements.execute(
+        tx,
         "INSERT INTO ledger_postings (tx_id, account, amount, reversal_of)
          VALUES ($1, $2, $3, $4)",
         &[&group, &account, &amount, &reversal_of],
     )?;
     if account != REPAIR_FUND {
-        let updated = tx.execute(
+        let updated = statements.execute(
+            tx,
             "UPDATE actor_credits SET balance = balance + $2::bigint WHERE actor_id = $1",
             &[&account, &amount],
         )?;
@@ -455,7 +529,11 @@ fn post(
     Ok(())
 }
 
-fn commit_delivery(tx: &mut Transaction<'_>, delivery: Delivery) -> Result<Receipt, Failure> {
+fn commit_delivery(
+    tx: &mut Transaction<'_>,
+    statements: &mut Statements,
+    delivery: Delivery,
+) -> Result<Receipt, Failure> {
     let Delivery {
         command,
         crate_id,
@@ -463,10 +541,8 @@ fn commit_delivery(tx: &mut Transaction<'_>, delivery: Delivery) -> Result<Recei
     } = delivery;
     let actor = actor_key(command.actor);
     let operation_id = command.id.to_string();
-    let prior = tx.query_opt(
-        &format!("{SELECT_RECEIPT} WHERE actor_id = $1 AND operation_id = $2::text::numeric"),
-        &[&actor, &operation_id],
-    )?;
+    let lookup = statements.get(tx, &LOOKUP_RECEIPT)?;
+    let prior = tx.query_opt(lookup, &[&actor, &operation_id])?;
     if let Some(row) = prior {
         return if parse_receipt(&row)? == delivery {
             Ok(receipt)
@@ -476,23 +552,23 @@ fn commit_delivery(tx: &mut Transaction<'_>, delivery: Delivery) -> Result<Recei
     }
     delivery.validate()?;
     let crate_key = crate_id.to_string();
-    let consumed = tx.query_opt(
+    let consumed = statements.get(
+        tx,
         "SELECT tx_id FROM consumed_crates WHERE crate_id = $1::text::numeric",
-        &[&crate_key],
     )?;
+    let consumed = tx.query_opt(consumed, &[&crate_key])?;
     if consumed.is_some() {
         return Err(StoreError::CrateAlreadyConsumed.into());
     }
 
-    let group: i64 = column(
-        &tx.query_one(
-            "INSERT INTO ledger_transactions DEFAULT VALUES RETURNING tx_id",
-            &[],
-        )?,
-        0,
+    let insert = statements.get(
+        tx,
+        "INSERT INTO ledger_transactions DEFAULT VALUES RETURNING tx_id",
     )?;
+    let group: i64 = column(&tx.query_one(insert, &[])?, 0)?;
     let (action, claim) = action_key(command.action)?;
-    tx.execute(
+    statements.execute(
+        tx,
         "INSERT INTO operation_receipts
              (actor_id, operation_id, crate_id, action, claim, maker, tick, tx_id)
          VALUES ($1, $2::text::numeric, $3::text::numeric, $4, $5::text::numeric, $6,
@@ -508,11 +584,13 @@ fn commit_delivery(tx: &mut Transaction<'_>, delivery: Delivery) -> Result<Recei
             &group,
         ],
     )?;
-    tx.execute(
+    statements.execute(
+        tx,
         "INSERT INTO consumed_crates (crate_id, tx_id) VALUES ($1::text::numeric, $2)",
         &[&crate_key, &group],
     )?;
-    tx.execute(
+    statements.execute(
+        tx,
         "INSERT INTO bridge_state (crate_id, tx_id, installed, is_open)
          VALUES ($1::text::numeric, $2, 2, true)",
         &[&crate_key, &group],
@@ -522,18 +600,30 @@ fn commit_delivery(tx: &mut Transaction<'_>, delivery: Delivery) -> Result<Recei
     contributors.sort_unstable();
     for &contributor in &contributors {
         let contributor = actor_key(contributor);
-        tx.execute(
+        statements.execute(
+            tx,
             "INSERT INTO npc_memories (npc_id, crate_id, tx_id, actor_id)
              VALUES ('Potter', $1::text::numeric, $2, $3)",
             &[&crate_key, &group, &contributor],
         )?;
-        post(tx, group, contributor, 1, None)?;
+        post(tx, statements, group, contributor, 1, None)?;
     }
-    post(tx, group, REPAIR_FUND, -(contributors.len() as i64), None)?;
+    post(
+        tx,
+        statements,
+        group,
+        REPAIR_FUND,
+        -(contributors.len() as i64),
+        None,
+    )?;
     Ok(receipt)
 }
 
-fn reverse_delivery(tx: &mut Transaction<'_>, original: i64) -> Result<u64, Failure> {
+fn reverse_delivery(
+    tx: &mut Transaction<'_>,
+    statements: &mut Statements,
+    original: i64,
+) -> Result<u64, Failure> {
     // The schema requires this lock from every writer that reverses. Within
     // PgStore the world lock already serializes them.
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&original])?;
@@ -561,7 +651,14 @@ fn reverse_delivery(tx: &mut Transaction<'_>, original: i64) -> Result<u64, Fail
     let group = column(&row, 0)?;
     for leg in &legs {
         let amount: i64 = column(leg, 1)?;
-        post(tx, group, column(leg, 0)?, -amount, Some(original))?;
+        post(
+            tx,
+            statements,
+            group,
+            column(leg, 0)?,
+            -amount,
+            Some(original),
+        )?;
     }
     Ok(tx_id(&row, 0)?)
 }
@@ -624,27 +721,146 @@ fn read_snapshot(tx: &mut Transaction<'_>) -> Result<Snapshot, Failure> {
 
 impl TransactionalStore for PgStore {
     fn commit(&self, delivery: Delivery) -> Result<Receipt, StoreError> {
-        self.run(Access::Write, |tx| commit_delivery(tx, delivery))
+        self.run(Access::Write, RetryPolicy::Standalone, |tx, statements| {
+            commit_delivery(tx, statements, delivery)
+        })
+        .map_err(|failure| failure.error)
+    }
+
+    fn commit_attempt(&self, delivery: Delivery) -> Result<Receipt, Failure> {
+        self.run(Access::Write, RetryPolicy::Worker, |tx, statements| {
+            commit_delivery(tx, statements, delivery)
+        })
     }
 
     fn reverse(&self, tx_id: u64) -> Result<u64, StoreError> {
         // The column is a bigint, so a larger ID cannot exist.
         let original = i64::try_from(tx_id).map_err(|_| StoreError::InvalidReversal)?;
-        self.run(Access::Write, |tx| reverse_delivery(tx, original))
+        self.run(Access::Write, RetryPolicy::Standalone, |tx, statements| {
+            reverse_delivery(tx, statements, original)
+        })
+        .map_err(|failure| failure.error)
     }
 
     fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        self.run(Access::Read, read_snapshot)
+        self.run(Access::Read, RetryPolicy::Standalone, |tx, _| {
+            read_snapshot(tx)
+        })
+        .map_err(|failure| failure.error)
     }
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/fake_pg.rs"]
+mod fake_pg;
+
+#[cfg(test)]
 mod tests {
+    use super::super::commit_worker::{CommitRequest, CommitWorker, CommitWorkerConfig};
     use super::*;
     use std::net::TcpListener;
 
     fn config(url: &str) -> Result<Config, PgOpenError> {
         configure(Some(url.into()), &SchemaName::parse("world").unwrap())
+    }
+
+    #[test]
+    fn invalidated_statements_discard_the_live_session() {
+        let server = fake_pg::FakePg::start();
+        let store = PgStore::open_url(Some(server.url().into()), "world").unwrap();
+        for (code, keep) in [("23514", true), ("0A000", false), ("26000", false)] {
+            let failure = store
+                .run(Access::Write, RetryPolicy::Worker, |_, _| {
+                    Err::<(), _>(classify(Phase::Statement, Some(&SqlState::from_code(code))))
+                })
+                .unwrap_err();
+            if keep {
+                assert!(!failure.retry);
+                assert!(matches!(failure.error, StoreError::Rejected(state) if state == code));
+            } else {
+                assert!(failure.retry, "{code}");
+                assert!(matches!(failure.error, StoreError::Unavailable), "{code}");
+            }
+            assert_eq!(store.client.lock().unwrap().is_some(), keep);
+            store.snapshot().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_worker_commits_on_a_new_connection_after_a_statement_is_invalidated() {
+        let delivery = Delivery {
+            command: Command {
+                actor: Actor::A,
+                id: 1,
+                action: Intent::Deliver,
+            },
+            crate_id: 1,
+            receipt: Receipt {
+                carrier: Actor::A,
+                maker: Some(Actor::B),
+                tick: 8,
+            },
+        };
+        for code in ["0A000", "26000"] {
+            // The world lock runs before the transaction, the lookup inside it.
+            for statement in ["SELECT pg_advisory_lock(", SELECT_RECEIPT] {
+                let server = fake_pg::FakePg::start();
+                let store = PgStore::open_url(Some(server.url().into()), "world").unwrap();
+                let connections = server.connections();
+                server.fail_statement(statement, code);
+                let mut worker = CommitWorker::spawn(store, CommitWorkerConfig::default()).unwrap();
+                worker.try_submit(CommitRequest { delivery }).unwrap();
+                let report = worker.shutdown(Duration::from_secs(10));
+                let [outcome] = report.outcomes.as_slice() else {
+                    panic!("{report:?}")
+                };
+                assert_eq!(outcome.attempts, 2, "{code} {statement}");
+                assert_eq!(*outcome.result.as_ref().unwrap(), delivery.receipt);
+                assert_eq!(server.connections(), connections + 1);
+                assert_eq!(server.rows("operation_receipts"), 1);
+                assert_eq!(server.rows("ledger_postings"), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_lookups_are_reused_only_on_their_original_connection() {
+        let server = fake_pg::FakePg::start();
+        assert!(fake_pg::FakePg::answers(&server.url(), server.token()));
+        let store = PgStore::open_url(Some(server.url().into()), "world").unwrap();
+        let delivery = Delivery {
+            command: Command {
+                actor: Actor::A,
+                id: 1,
+                action: Intent::Deliver,
+            },
+            crate_id: 1,
+            receipt: Receipt {
+                carrier: Actor::A,
+                maker: Some(Actor::B),
+                tick: 8,
+            },
+        };
+        let lookup = || {
+            let slot = store.client.lock().unwrap();
+            slot.as_ref().unwrap().statements.0[LOOKUP_RECEIPT.as_str()].clone()
+        };
+        assert_eq!(store.commit(delivery).unwrap(), delivery.receipt);
+        let first = lookup();
+        // Clones of one prepared statement share its column metadata.
+        assert!(!first.columns().is_empty());
+        assert_eq!(store.commit_attempt(delivery).unwrap(), delivery.receipt);
+        assert!(std::ptr::eq(first.columns(), lookup().columns()));
+        server.cut_write(1, fake_pg::Cut::AfterCommit);
+        assert!(matches!(
+            store.commit(delivery),
+            Err(StoreError::OutcomeUnknown)
+        ));
+        assert!(!server.cut_is_pending());
+        assert_eq!(store.commit(delivery).unwrap(), delivery.receipt);
+        assert!(!std::ptr::eq(first.columns(), lookup().columns()));
+        assert_eq!(server.rows("operation_receipts"), 1);
+        assert_eq!(server.rows("ledger_postings"), 3);
     }
 
     #[test]
@@ -811,30 +1027,40 @@ mod tests {
     #[test]
     fn retries_are_bounded_and_only_follow_retryable_failures() {
         let conflict = || classify(Phase::Statement, Some(&SqlState::T_R_SERIALIZATION_FAILURE));
-        let run = |failures: u32, failure: &dyn Fn() -> Failure| {
+        let run = |policy, failures: u32, failure: &dyn Fn() -> Failure| {
             let mut calls = 0;
-            let result = with_retries(|| {
-                calls += 1;
-                if calls <= failures {
-                    Err(failure())
-                } else {
-                    Ok(calls)
-                }
-            });
-            (calls, result)
+            let mut pauses = Vec::new();
+            let result = with_retries(
+                policy,
+                || {
+                    calls += 1;
+                    if calls <= failures {
+                        Err(failure())
+                    } else {
+                        Ok(calls)
+                    }
+                },
+                |delay| pauses.push(delay.as_millis()),
+            );
+            (calls, result.map_err(|failure| failure.error), pauses)
         };
-        assert!(matches!(run(0, &conflict), (1, Ok(1))));
+        use RetryPolicy::{Standalone, Worker};
+        assert!(matches!(run(Standalone, 0, &conflict), (1, Ok(1), p) if p.is_empty()));
         assert!(matches!(
-            run(MAX_ATTEMPTS - 1, &conflict),
-            (MAX_ATTEMPTS, Ok(MAX_ATTEMPTS))
+            run(Standalone, 4, &conflict),
+            (5, Ok(5), p) if p == [10, 20, 30, 40]
         ));
         assert!(matches!(
-            run(u32::MAX, &conflict),
-            (MAX_ATTEMPTS, Err(StoreError::Unavailable))
+            run(Standalone, u32::MAX, &conflict),
+            (5, Err(StoreError::Unavailable), p) if p == [10, 20, 30, 40]
         ));
         assert!(matches!(
-            run(u32::MAX, &|| classify(Phase::Commit, None)),
-            (1, Err(StoreError::OutcomeUnknown))
+            run(Standalone, u32::MAX, &|| classify(Phase::Commit, None)),
+            (1, Err(StoreError::OutcomeUnknown), p) if p.is_empty()
+        ));
+        assert!(matches!(
+            run(Worker, u32::MAX, &conflict),
+            (1, Err(StoreError::Unavailable), p) if p.is_empty()
         ));
     }
 

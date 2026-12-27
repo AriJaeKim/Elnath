@@ -137,6 +137,10 @@ fn check_world(seed: u64, (len, pins): Pins) {
     let first = atlas.digest().unwrap();
     let bytes = atlas.save().unwrap();
     let mut loaded = check_restore(&bytes, &first);
+    let (deltas, on_deltas) = allocated(|| atlas.region_deltas_json().unwrap());
+    // Restore re-encodes every typed RegionDelta for the canonical hash.
+    assert_eq!(deltas, loaded.region_deltas_json().unwrap());
+    assert_eq!(first, atlas.digest_uncached().unwrap());
 
     atlas.step(&[]).unwrap();
     loaded.step(&[]).unwrap();
@@ -158,14 +162,20 @@ fn check_world(seed: u64, (len, pins): Pins) {
     let (woken, stats) = loaded.digest_with_stats().unwrap();
     assert_eq!(woken, uncached);
     assert_eq!((stats.encoded_regions, stats.reused_regions), (2, 2));
+    assert_eq!(next, loaded.save().unwrap());
+    let next_deltas = atlas.region_deltas_json().unwrap();
+    assert_eq!(next_deltas, loaded.region_deltas_json().unwrap());
     assert!(next.starts_with(format!("[\"{hit}\",").as_bytes()));
     atlas.step(&[]).unwrap();
     let (live, on_tick) = allocated(|| atlas.digest().unwrap());
     assert_eq!(live, atlas.digest_uncached().unwrap());
+    println!("seed={seed} save={on_save:?} tick={on_tick:?} hit={on_hit:?} deltas={on_deltas:?}");
 
     // The only copy of a cached hash is the returned one. A tick streams, so
     // it needs the hash block and small lists, however large the world is.
-    // One encoding makes a save, so its buffer grows at most once.
+    // With two occupied regions, staging residents took 8–10 requests for a
+    // save and 13–15 for a digest miss. A save now needs only the region and
+    // actor lists, the output buffer and the hash. No per-region scratch.
     let hash = live.len();
     assert_eq!(
         on_hit,
@@ -175,13 +185,14 @@ fn check_world(seed: u64, (len, pins): Pins) {
         }
     );
     assert!(
-        on_tick.calls <= 16 && on_tick.bytes <= 40 * 1024,
+        on_tick.calls <= 9 && on_tick.bytes <= 40 * 1024,
         "{on_tick:?}"
     );
     assert!(
-        on_save.calls <= 16 && on_save.bytes <= 4 * len,
+        on_save.calls <= 4 && on_save.bytes <= 4 * len,
         "{on_save:?}"
     );
+    assert!(on_deltas.calls <= 10, "{on_deltas:?}");
 }
 
 fn check_restore(bytes: &[u8], hash: &str) -> Atlas {

@@ -1094,24 +1094,21 @@ pub(super) fn midnight_region(
     (civics_changed, book_changed)
 }
 
-pub fn view(civics: &Civics, day: u64) -> CivicsView {
-    let (arc_phase, arc_outcome, arc_discovered_clues) = match civics.arc.active() {
-        Some(arc) => (Some(arc.phase), Some(arc.outcome), arc.discovered_mask),
-        None => (None, None, 0),
-    };
-    CivicsView {
-        notices: civics
+pub(super) fn view_into(civics: &Civics, day: u64, out: &mut CivicsView) {
+    out.notices.clear();
+    out.notices.extend(
+        civics
             .notices
             .cards()
             .iter()
             .filter(|card| !card.is_expired(day))
-            .copied()
-            .collect(),
-        latest_broadsheet: civics.broadsheets.latest().copied(),
-        arc_phase,
-        arc_outcome,
-        arc_discovered_clues,
-    }
+            .copied(),
+    );
+    out.latest_broadsheet = civics.broadsheets.latest().copied();
+    let arc = civics.arc.active();
+    out.arc_phase = arc.map(|a| a.phase);
+    out.arc_outcome = arc.map(|a| a.outcome);
+    out.arc_discovered_clues = arc.map_or(0, |a| a.discovered_mask);
 }
 
 #[cfg(test)]

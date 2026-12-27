@@ -23,7 +23,7 @@ pub struct OwnerMastery {
     pub belt: TechniqueBeltView,
 }
 
-/// Public living-region board composed from per-feature `view()` functions.
+/// Public living-region board composed from per-feature views.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionBoard {
     pub living_rev: u8,
@@ -49,13 +49,18 @@ impl Simulation {
 
     /// Compose the public [`RegionBoard`] snapshot from per-feature views.
     pub fn region_board(&self) -> RegionBoard {
+        let mut board = RegionBoard::default();
+        self.region_board_into(&mut board);
+        board
+    }
+
+    /// Replace a public board snapshot, reusing its buffers across publications.
+    pub fn region_board_into(&self, out: &mut RegionBoard) {
         let living = &self.state.living;
-        RegionBoard {
-            living_rev: living.rev,
-            wilds: wilds::view(&living.wilds),
-            plots: plots::view(&living.plots),
-            civics: civics::view(&living.civics, self.clock().day),
-            duels: duels::view(&living.duels),
-        }
+        out.living_rev = living.rev;
+        wilds::view_into(&living.wilds, &mut out.wilds);
+        plots::view_into(&living.plots, &mut out.plots);
+        civics::view_into(&living.civics, self.clock().day, &mut out.civics);
+        duels::view_into(&living.duels, &mut out.duels);
     }
 }

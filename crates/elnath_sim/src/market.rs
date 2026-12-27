@@ -82,7 +82,64 @@ pub(crate) fn unique_ownership<'a>(
 #[serde(transparent)]
 pub(crate) struct Market(Vec<Item>);
 
+#[derive(Default)]
+struct LowestOutputs {
+    values: [u64; RESERVED_SLOTS],
+    count: usize,
+}
+
+impl LowestOutputs {
+    fn collect(outputs: impl Iterator<Item = u32>) -> Self {
+        let mut lowest = Self::default();
+        for made in outputs.map(u64::from) {
+            if lowest.count == RESERVED_SLOTS && made >= lowest.values[RESERVED_SLOTS - 1] {
+                continue;
+            }
+            lowest.count = (lowest.count + 1).min(RESERVED_SLOTS);
+            let mut i = lowest.count - 1;
+            while i > 0 && lowest.values[i - 1] > made {
+                lowest.values[i] = lowest.values[i - 1];
+                i -= 1;
+            }
+            lowest.values[i] = made;
+        }
+        lowest
+    }
+
+    fn stocked(&mut self, previous: u32) {
+        // Increment the last equal value to keep the integer counts sorted.
+        // An omitted tie could change rank four, but stocking consumes a slot:
+        // only the first k-1 ranks can be queried again this round.
+        let i = self.values[..self.count]
+            .iter()
+            .rposition(|&value| value == u64::from(previous))
+            .expect("an admitted maker is in the retained ranks");
+        self.values[i] += 1;
+    }
+}
+
+/// Borrow the stall for one ordered pass through the residents. No sales or
+/// expirations can open another slot until the next decision round.
+pub(crate) struct WorkshopRound<'a> {
+    market: &'a mut Market,
+    smiths: Option<LowestOutputs>,
+    potters: Option<LowestOutputs>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCAN_MAKERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Market {
+    pub fn workshop_round(&mut self) -> WorkshopRound<'_> {
+        WorkshopRound {
+            market: self,
+            smiths: None,
+            potters: None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -120,29 +177,47 @@ impl Market {
     pub fn has_room(&self, trade: Skill, tick: u64) -> bool {
         self.open_slots(trade, tick).is_none_or(|open| open > 0)
     }
+}
 
-    /// Whether a maker with `made` pieces behind them may display one now.
-    /// `trade_output` is the lifetime output of everyone in the settlement who
-    /// shares the trade. Each of them who has made less keeps one open slot
-    /// waiting, up to [`RESERVED_SLOTS`]. The saved piece counts decide it, so
-    /// it needs no state of its own.
+impl WorkshopRound<'_> {
+    fn ranking(&mut self, trade: Skill) -> &mut Option<LowestOutputs> {
+        match trade {
+            Skill::Smithing => &mut self.smiths,
+            Skill::Pottery => &mut self.potters,
+            _ => unreachable!("only stall trades have slots"),
+        }
+    }
+
+    /// With k reserved slots open, fewer than k peers must have made less.
+    /// Ties at rank k are decided in resident order.
     pub fn has_turn(
-        &self,
+        &mut self,
         trade: Skill,
         tick: u64,
         made: u32,
         trade_output: impl Iterator<Item = u32>,
     ) -> bool {
-        self.open_slots(trade, tick).is_none_or(|open| {
+        let Some(open) = self.market.open_slots(trade, tick) else {
+            return true;
+        };
+        #[cfg(test)]
+        if SCAN_MAKERS.get() {
             let behind = trade_output.filter(|&other| other < made);
-            open > behind.take(RESERVED_SLOTS).count()
-        })
+            return open > behind.take(RESERVED_SLOTS).count();
+        }
+        if open == 0 || open > RESERVED_SLOTS {
+            return open > 0;
+        }
+        let lowest = self
+            .ranking(trade)
+            .get_or_insert_with(|| LowestOutputs::collect(trade_output));
+        lowest.count < open || u64::from(made) <= lowest.values[open - 1]
     }
 
     /// Display a finished piece. When its kind is full it takes the place of
-    /// the oldest one, which the caller has checked with [`Self::has_room`].
-    pub fn stock(&mut self, resident: &Resident, trade: Skill, tick: u64) {
-        debug_assert!(self.has_room(trade, tick));
+    /// the oldest one, which the caller has checked with [`Self::has_turn`].
+    pub fn stock(&mut self, resident: &Resident, trade: Skill, tick: u64, previous: u32) {
+        debug_assert!(self.market.has_room(trade, tick));
         let NpcId::Resident(lot) = resident.profile.id else {
             return;
         };
@@ -154,20 +229,25 @@ impl Market {
             .routine
             .goods_made
             .min(u32::from(crate::MAX_STREAK)) as u8;
-        if self.count(kind) == SLOTS_PER_KIND
-            && let Some(oldest) = self.0.iter().position(|item| item.kind == kind)
+        if self.market.count(kind) == SLOTS_PER_KIND
+            && let Some(oldest) = self.market.0.iter().position(|item| item.kind == kind)
         {
-            self.0.remove(oldest);
+            self.market.0.remove(oldest);
         }
-        self.0.push(Item::crafted(
+        self.market.0.push(Item::crafted(
             kind,
             Maker::Resident(lot),
             tick,
             level,
             streak,
         ));
+        if let Some(lowest) = self.ranking(trade) {
+            lowest.stocked(previous);
+        }
     }
+}
 
+impl Market {
     pub fn valid(&self, tick: u64, authentic: impl Fn(Item) -> bool) -> bool {
         let mut previous = 0;
         // Bound the list before the quadratic scan. Stalls saved with the older
@@ -1432,28 +1512,135 @@ mod tests {
 
     #[test]
     fn open_slots_wait_for_makers_who_have_listed_less() {
-        let turn = |(market, tick): &(Market, u64), made, all: &[u32]| {
-            market.has_turn(TRADE, *tick, made, all.iter().copied())
+        let turn = |(market, tick): &mut (Market, u64), made, all: &[u32]| {
+            market
+                .workshop_round()
+                .has_turn(TRADE, *tick, made, all.iter().copied())
         };
         // One slot, free or past its shelf life, goes to whoever made least.
-        for stall in [stall(0, 7), stall(1, 7)] {
-            assert!(turn(&stall, 2, &[2, 3, 3]));
-            assert!(!turn(&stall, 3, &[2, 3, 3]));
+        for mut stall in [stall(0, 7), stall(1, 7)] {
+            assert!(turn(&mut stall, 2, &[2, 3, 3]));
+            assert!(!turn(&mut stall, 3, &[2, 3, 3]));
             // Equals do not wait for each other, and nobody waits for more.
-            assert!(turn(&stall, 3, &[3, 3, 9]));
+            assert!(turn(&mut stall, 3, &[3, 3, 9]));
         }
         // A second slot is enough for someone with one maker behind them.
-        assert!(turn(&stall(0, 6), 3, &[2, 3, 3]));
+        assert!(turn(&mut stall(0, 6), 3, &[2, 3, 3]));
+        assert!(turn(&mut stall(0, 5), u32::MAX, &[0, u32::MAX]));
         // A full, fresh stall takes nothing from anyone.
-        assert!(!turn(&stall(0, 8), 0, &[0, 5]));
+        assert!(!turn(&mut stall(0, 8), 0, &[0, 5]));
         // However many never work, half the slots stay in use.
         let idle = [0; 20];
-        assert!(turn(&stall(0, 3), 50, &idle));
-        assert!(!turn(&stall(0, 4), 50, &idle));
+        assert!(turn(&mut stall(0, 3), 50, &idle));
+        assert!(!turn(&mut stall(0, 4), 50, &idle));
         // Blades have their own slots, and other trades no stall goods.
-        let (market, tick) = stall(0, 8);
-        assert!(market.has_turn(Skill::Smithing, tick, 0, [0].into_iter()));
-        assert!(market.has_turn(Skill::Cooking, tick, 9, [0].into_iter()));
+        let (mut market, tick) = stall(0, 8);
+        let mut round = market.workshop_round();
+        assert!(round.has_turn(Skill::Smithing, tick, 0, [0].into_iter()));
+        assert!(round.has_turn(Skill::Cooking, tick, 9, [0].into_iter()));
+    }
+
+    fn maker_village() -> crate::Simulation {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        crate::Simulation::new(&bundle, 0).unwrap()
+    }
+
+    #[test]
+    fn rankings_track_each_stocking_against_the_peer_scan() {
+        let sim = maker_village();
+        // All orders of six makers with three output levels, including ties
+        // across the retained boundary and an initially unrestricted slot.
+        for mut code in 0..3_u32.pow(6) {
+            let initial: [u32; 6] = std::array::from_fn(|_| {
+                let made = code % 3;
+                code /= 3;
+                made
+            });
+            for open in 1..=RESERVED_SLOTS + 1 {
+                let (mut market, tick) = stall(open, SLOTS_PER_KIND - open);
+                let mut output = initial;
+                let mut round = market.workshop_round();
+                for (slot, made) in initial.into_iter().enumerate() {
+                    let remaining = round.market.open_slots(TRADE, tick).unwrap();
+                    let behind = output.iter().filter(|&&other| other < made).count();
+                    let allowed = round.has_turn(TRADE, tick, made, output.iter().copied());
+                    assert_eq!(allowed, remaining > behind.min(RESERVED_SLOTS));
+                    if allowed {
+                        output[slot] += 1;
+                        round.stock(&sim.residents()[slot], TRADE, tick, made);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tied_makers_share_one_scan_without_allocating() {
+        use std::{hint::black_box, time::Instant};
+
+        let sim = maker_village();
+        let makers = sim.residents();
+        let (mut market, tick) = stall(0, SLOTS_PER_KIND - RESERVED_SLOTS);
+        market.0.reserve(RESERVED_SLOTS);
+        // Only every fourth maker arrives. All sixteen ask while slots remain.
+        let mut run = |scan: bool, rounds: usize, count: bool| {
+            SCAN_MAKERS.set(scan);
+            let mut visits = 0;
+            for _ in 0..rounds {
+                market.0.truncate(SLOTS_PER_KIND - RESERVED_SLOTS);
+                let mut round = market.workshop_round();
+                let mut outputs = [0; 16];
+                for (i, maker) in makers.iter().enumerate() {
+                    let peers = outputs.iter().copied();
+                    let allowed = if count {
+                        round.has_turn(TRADE, tick, outputs[i], peers.inspect(|_| visits += 1))
+                    } else {
+                        round.has_turn(TRADE, tick, outputs[i], peers)
+                    };
+                    if allowed && (i + 1).is_multiple_of(4) {
+                        outputs[i] += 1;
+                        round.stock(maker, TRADE, tick, 0);
+                    }
+                }
+                black_box(&market);
+            }
+            SCAN_MAKERS.set(false);
+            (
+                visits,
+                std::array::from_fn::<_, RESERVED_SLOTS, _>(|i| {
+                    ListingId::of(market.0[SLOTS_PER_KIND - RESERVED_SLOTS + i]).unwrap()
+                }),
+            )
+        };
+        let ((before, expected), old_heap) = crate::heap::allocated(|| run(true, 1, true));
+        let ((after, actual), new_heap) = crate::heap::allocated(|| run(false, 1, true));
+        assert_eq!(actual, expected);
+        assert_eq!(before, makers.len() * makers.len());
+        assert_eq!(after, makers.len());
+        assert!(after * 2 <= before);
+        assert_eq!(new_heap, old_heap);
+        assert_eq!(new_heap, crate::heap::Allocated::default());
+        println!("peer visits {before} -> {after}, heap {old_heap:?} -> {new_heap:?}");
+
+        const ROUNDS: usize = 2_000;
+        let mut samples = [[0; 2]; 5];
+        for (sample, pair) in samples.iter_mut().enumerate() {
+            for mode in [sample % 2, 1 - sample % 2] {
+                let start = Instant::now();
+                black_box(run(mode == 0, ROUNDS, false));
+                pair[mode] = start.elapsed().as_nanos() / ROUNDS as u128;
+            }
+        }
+        for (mode, label) in ["scan", "ranked"].into_iter().enumerate() {
+            let mut times = samples.map(|pair| pair[mode]);
+            times.sort_unstable();
+            println!("{label} ns/round {times:?}, median {}", times[2]);
+        }
     }
 
     #[test]

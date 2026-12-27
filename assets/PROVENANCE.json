@@ -69,13 +69,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/craft.en-US.ftl": {
-    "sha256": "c01d2b03160f8125c46211dab8a763e4bc680e35b70c939010c60f5fb5fc023e",
+    "sha256": "023dbda675885b77385808530a79c5ab8711003877b1ae920465b05033178a87",
     "license": "MIT",
     "origin": "Original Elnath en-US craft panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/craft.ja-JP.ftl": {
-    "sha256": "b15f4933fbada04ec691b618c01222642dc423925679f7f12e7b6976f8a792b7",
+    "sha256": "455f791da77ab4d1df143138c5c6249badcdfbfa99c9edfa7fa070ce2b4bcfe2",
     "license": "MIT",
     "origin": "Original Elnath ja-JP craft panel strings",
     "author": "Ariel"
@@ -117,13 +117,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/plots.en-US.ftl": {
-    "sha256": "6cb184c2acb49f16243f71e19aa64c3f8b7fb297d098d0e13d033466d26c81ef",
+    "sha256": "df150335740419331afc645c8dba77533cced169f1a652673b1b72727e8f6ebe",
     "license": "MIT",
     "origin": "Original Elnath en-US plots panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/plots.ja-JP.ftl": {
-    "sha256": "77306cbad38d6834c8aa9ef723bfb50612a0f2e690d37c0ce57e89f415d379c7",
+    "sha256": "7d0f56c277348b4fec11a792e4386359ca85ba58e76874cdbb35449b57761686",
     "license": "MIT",
     "origin": "Original Elnath ja-JP plots panel strings",
     "author": "Ariel"

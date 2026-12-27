@@ -47,6 +47,9 @@ struct State {
     last_tx_id: i64,
     writes: u32,
     cut: Option<(u32, Cut)>,
+    /// Statement prefix and SQLSTATE of one failure to come.
+    failure: Option<(String, String)>,
+    connections: usize,
 }
 
 pub struct FakePg {
@@ -127,6 +130,19 @@ impl FakePg {
 
     pub fn cut_is_pending(&self) -> bool {
         locked(&self.state).cut.is_some()
+    }
+
+    /// Answer the next execution of a statement that starts with `prefix` with
+    /// this SQLSTATE, and keep the connection open.
+    #[allow(dead_code)] // Only the store's unit tests need it.
+    pub fn fail_statement(&self, prefix: &str, code: &str) {
+        locked(&self.state).failure = Some((prefix.to_owned(), code.to_owned()));
+    }
+
+    /// Database connections accepted so far.
+    #[allow(dead_code)] // Only the store's unit tests need it.
+    pub fn connections(&self) -> usize {
+        locked(&self.state).connections
     }
 
     /// Every durable row.
@@ -262,6 +278,7 @@ impl Session {
             let _ = self.stream.write_all(token.as_bytes());
             return;
         }
+        locked(&self.state).connections += 1;
         self.send(b'R', &[0; 4]);
         self.ready();
         loop {
@@ -387,6 +404,13 @@ impl Session {
 
     fn execute(&mut self) {
         let (sql, values) = std::mem::take(&mut self.bound);
+        let failure = locked(&self.state)
+            .failure
+            .take_if(|(prefix, _)| sql.starts_with(prefix.as_str()));
+        if let Some((_, code)) = failure {
+            // The driver sends Sync right after Execute, so nothing is skipped.
+            return self.send(b'E', format!("SERROR\0C{code}\0Minjected\0\0").as_bytes());
+        }
         let rows = self.run(&sql, values);
         let count = rows.len();
         for row in rows {

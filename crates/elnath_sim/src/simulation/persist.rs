@@ -1,12 +1,13 @@
 //! Checkpoint validation, atlas deltas and their wire encoding.
 use super::*;
+use serde::ser::{Error, SerializeSeq};
 
 /// [`RegionDelta`] over [`Fragments`]. Field for field it encodes to the same bytes.
 #[derive(Serialize)]
 pub(crate) struct EncodedDelta<'a> {
     region_hash: &'a str,
     tick: u64,
-    residents: Vec<EncodedResident<'a>>,
+    residents: EncodedResidents<'a>,
     events: &'a RawValue,
     #[serde(skip_serializing_if = "Option::is_none")]
     market: Option<&'a RawValue>,
@@ -16,6 +17,30 @@ pub(crate) struct EncodedDelta<'a> {
     order_book: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     living: Option<&'a RawValue>,
+}
+
+/// Pair cached routines with live skills and bodies one resident at a time.
+struct EncodedResidents<'a> {
+    residents: &'a [Resident],
+    fragments: &'a Fragments,
+}
+
+impl Serialize for EncodedResidents<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let routines = &self.fragments.routines;
+        if self.residents.len() != routines.len() {
+            return Err(S::Error::custom("resident and routine counts differ"));
+        }
+        let mut seq = serializer.serialize_seq(Some(self.residents.len()))?;
+        for (resident, routine) in self.residents.iter().zip(routines) {
+            seq.serialize_element(&EncodedResident {
+                routine: routine.get(&resident.routine).map_err(S::Error::custom)?,
+                skills: &resident.skills,
+                body: &resident.body,
+            })?;
+        }
+        seq.end()
+    }
 }
 
 #[derive(Serialize)]
@@ -392,18 +417,13 @@ impl Simulation {
     /// [`Self::delta`] with the JSON of whatever has not changed since last time.
     pub(crate) fn encoded_delta(&self) -> serde_json::Result<EncodedDelta<'_>> {
         let (state, encoded) = (&self.state, &self.encoded);
-        let residents = state.residents.iter().zip(&encoded.routines);
-        let residents = residents.map(|(resident, routine)| {
-            Ok(EncodedResident {
-                routine: routine.get(&resident.routine)?,
-                skills: &resident.skills,
-                body: &resident.body,
-            })
-        });
         Ok(EncodedDelta {
             region_hash: &state.region_hash,
             tick: state.tick,
-            residents: residents.collect::<serde_json::Result<_>>()?,
+            residents: EncodedResidents {
+                residents: &state.residents,
+                fragments: encoded,
+            },
             events: encoded.events.get(&state.events)?,
             market: (!state.market.is_empty())
                 .then(|| encoded.market.get(&state.market))
@@ -469,4 +489,16 @@ impl Simulation {
         };
         sim.adopt(state)
     }
+}
+
+#[test]
+fn empty_residents_encode_as_an_array_and_reject_extra_fragments() {
+    let encode = |fragments: &Fragments| {
+        serde_json::to_string(&EncodedResidents {
+            residents: &[],
+            fragments,
+        })
+    };
+    assert_eq!(encode(&Fragments::new(0)).unwrap(), "[]");
+    assert!(encode(&Fragments::new(1)).is_err());
 }

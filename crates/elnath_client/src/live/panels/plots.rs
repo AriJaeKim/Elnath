@@ -17,14 +17,16 @@ use crate::{
 };
 use bevy::prelude::*;
 use elnath_core::{
-    Inventory, ItemKind, PositionMm,
+    Inventory, ItemKind, PositionMm, RegionId,
     agronomy::{Cultivar, GrowthStage, KABUSE_SHADE_MIN_BP, TeaPlot},
 };
-use elnath_sim::{MAX_REGION_PLOTS, PlotAction, RegionIntent};
+use elnath_sim::{MAX_REGION_PLOTS, PlotAction, RegionIntent, pve};
 
 /// Horizontal reach hint matching `elnath_sim::simulation::plots::PLOT_REACH_MM`.
 /// Display only; `Simulation::check` remains the sole authority.
 const PLOT_REACH_HINT_MM: i64 = 2_500;
+/// Density applied by the simulation for PlotAction::Shade(true).
+const SHADE_CLOTH_BP: u16 = 8_000;
 
 /// Client-only view/selection state for the tea plots HUD panel.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +104,23 @@ fn stage_key(stage: GrowthStage) -> &'static str {
     }
 }
 
-fn xz_distance_mm(a: PositionMm, b: PositionMm) -> i64 {
-    let dx = i128::from(a.0[0]) - i128::from(b.0[0]);
-    let dz = i128::from(a.0[2]) - i128::from(b.0[2]);
-    (dx * dx + dz * dz).isqrt() as i64
+fn range_hint(a: PositionMm, b: PositionMm) -> (u32, bool) {
+    let xz = |p: PositionMm| [i64::from(p.0[0]), i64::from(p.0[2])];
+    let (a, b) = (xz(a), xz(b));
+    // Only round the label. The simulation compares squared horizontal distances.
+    (
+        (pve::distance_mm(a, b) / 1_000) as u32,
+        pve::within_radius_mm(a, b, PLOT_REACH_HINT_MM),
+    )
+}
+
+/// Same-day alternatives keep both shade streaks intact, exactly as Shade does.
+fn harvest_purities(mut tea: TeaPlot) -> Option<[u8; 3]> {
+    let now = tea.preview_harvest().ok()?.purity;
+    tea.set_shade(0);
+    let bare = tea.preview_harvest().ok()?.purity;
+    tea.set_shade(SHADE_CLOTH_BP);
+    Some([now, bare, tea.preview_harvest().ok()?.purity])
 }
 
 fn handle_input(
@@ -181,7 +196,15 @@ fn handle_input(
     }
 }
 
-fn snapshot_slots(data: &PanelData) -> [SlotDisplay; MAX_REGION_PLOTS] {
+/// Site geometry and flow are fixed for a generated region. Only the full site
+/// list carries flow, and fetching it allocates a Vec, so keep it across frames.
+#[derive(Default)]
+struct SiteCache {
+    region: Option<RegionId>,
+    sites: [Option<(PositionMm, u32)>; MAX_REGION_PLOTS],
+}
+
+fn snapshot_slots(data: &PanelData, cache: &mut SiteCache) -> [SlotDisplay; MAX_REGION_PLOTS] {
     let mut out = std::array::from_fn(|i| SlotDisplay {
         slot: i as u8,
         site: None,
@@ -204,21 +227,25 @@ fn snapshot_slots(data: &PanelData) -> [SlotDisplay; MAX_REGION_PLOTS] {
     let sim = journal.sim();
     let actor = sim.actor(0);
     let plots = &sim.living().plots;
-    for (slot, pos, flow_acc, _) in sim.plot_sites() {
-        let idx = usize::from(slot);
-        if idx >= MAX_REGION_PLOTS {
-            continue;
-        }
-        let (distance_m, in_reach) = match actor {
-            Some(at) => {
-                let d_mm = xz_distance_mm(at, pos);
-                (
-                    Some((d_mm.max(0) / 1_000) as u32),
-                    d_mm <= PLOT_REACH_HINT_MM,
-                )
+    let region = journal.region();
+    if cache.region != Some(region) || !sim.hydrology_cached() {
+        cache.sites.fill(None);
+        for (slot, pos, flow, _) in sim.plot_sites() {
+            if let Some(site) = cache.sites.get_mut(usize::from(slot)) {
+                *site = Some((pos, flow));
             }
-            None => (None, false),
+        }
+        cache.region = Some(region);
+    }
+    for (idx, site) in cache.sites.iter().enumerate() {
+        let Some((pos, flow_acc)) = *site else {
+            continue;
         };
+        let slot = idx as u8;
+        let (distance_m, in_reach) = actor.map_or((None, false), |at| {
+            let (metres, near) = range_hint(at, pos);
+            (Some(metres), near)
+        });
         out[idx] = SlotDisplay {
             slot,
             site: Some((pos, flow_acc)),
@@ -243,12 +270,14 @@ fn held_leaves(data: &PanelData) -> usize {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_panel(
     state: Res<PlotsPanelState>,
     studio: Res<Studio>,
     capture: Option<Res<Capture>>,
     speech: Res<Speech>,
     data: PanelData,
+    mut cache: Local<SiteCache>,
     existing: Option<Single<(Entity, &PlotsPanelRoot)>>,
     mut commands: Commands,
 ) {
@@ -263,7 +292,7 @@ fn sync_panel(
     let next = PlotsPanelRoot {
         selected_slot: state.selected_slot,
         cultivar: state.cultivar(),
-        slots: snapshot_slots(&data),
+        slots: snapshot_slots(&data, &mut cache),
         online: data.online.is_some(),
         leaves: held_leaves(&data),
     };
@@ -280,7 +309,7 @@ fn sync_panel(
 
 fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
     const WIDTH: i32 = 520;
-    const HEIGHT: i32 = 296;
+    const HEIGHT: i32 = 316;
     let selected_slot = root.selected_slot;
     let cultivar = root.cultivar;
     let slots = root.slots;
@@ -291,14 +320,14 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
     let crop = slots.iter().find(|entry| entry.slot == selected_slot);
     let grade = crop
         .and_then(|entry| entry.planted)
-        .and_then(|(_, tea)| tea.preview_harvest().ok());
+        .and_then(|(_, tea)| harvest_purities(tea));
     let leaves = match grade {
-        Some(crop) => tr!(
+        Some([now, ..]) => tr!(
             speech,
             "plots-leaves-grade",
             item = item,
             count = count,
-            purity = u32::from(crop.purity)
+            purity = u32::from(now)
         ),
         None => tr!(speech, "plots-leaves", item = item, count = count),
     };
@@ -430,6 +459,21 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 y += 46;
             }
 
+            if let Some([_, bare, covered]) = grade {
+                let alternatives = tr!(
+                    speech,
+                    "plots-shade-purity",
+                    bare = u32::from(bare),
+                    covered = u32::from(covered)
+                );
+                p.spawn(hud::row(
+                    alternatives,
+                    13.,
+                    LIME,
+                    [16, HEIGHT - 66],
+                    WIDTH - 32,
+                ));
+            }
             p.spawn(hud::row(
                 speech.label("plots-actions-select"),
                 13.,
@@ -454,6 +498,147 @@ mod tests {
     use crate::live::RegionJournal;
     use crate::live::tests::{client, client_in, frame};
     use elnath_core::agronomy::Cultivar;
+
+    #[test]
+    fn plots_reach_matches_simulation_at_and_just_beyond_the_circle() {
+        use elnath_core::{REGION_GENERATOR, REGION_SCHEMA, Region, Settlement, WorldBundle};
+        use elnath_sim::Simulation;
+
+        // A flat, dry region lets us put spawn at precise mm offsets without
+        // collisions, rounding movement, or editing a checkpoint.
+        let mut region = Region {
+            schema: REGION_SCHEMA,
+            generator: REGION_GENERATOR,
+            id: crate::REGION,
+            side: 9,
+            spacing_mm: 4_000,
+            heights_mm: vec![0; 81],
+            water_mm: vec![None; 81],
+            biome_weights: vec![[255, 0, 0, 0]; 81],
+            scatter: vec![],
+            settlement: Settlement {
+                centre: PositionMm([16_000, 0, 16_000]),
+                roads: vec![],
+                plaza: None,
+                buildings: vec![],
+            },
+        };
+        let simulation = |region| {
+            let mut sim = Simulation::new(&WorldBundle::new(region).unwrap(), 1).unwrap();
+            sim.enable_living();
+            sim
+        };
+        let site = simulation(region.clone()).plot_site_position(0).unwrap();
+        for (dx, dz) in [
+            (0, 0),
+            (2_499, 0),
+            (2_500, 0),
+            (2_500, 1),
+            (-2_500, -1),
+            (0, -2_501),
+            (1, -2_500),
+            (1_500, 2_000),
+            (1_501, 2_000),
+            (-1_500, 2_001),
+        ] {
+            region.settlement.centre = PositionMm([site.0[0] + dx, 0, site.0[2] + dz]);
+            let sim = simulation(region.clone());
+            assert_eq!(sim.plot_site_position(0), Some(site));
+            let actor = sim.actor(0).unwrap();
+            assert_eq!([actor.0[0] - site.0[0], actor.0[2] - site.0[2]], [dx, dz]);
+            let accepted = sim
+                .check(
+                    0,
+                    RegionIntent::TendPlot {
+                        plot: 0,
+                        action: PlotAction::Plant(Cultivar::Gokou),
+                    },
+                )
+                .is_ok();
+            assert_eq!(range_hint(actor, site).1, accepted, "{dx}, {dz}");
+        }
+
+        // Sweep both sides of the exact boundary in all quadrants. Vary Y
+        // independently: plots use horizontal distance only.
+        for x in -2_500i32..=2_500 {
+            let edge = (2_500i32.pow(2) - x * x).isqrt();
+            for z in [edge, edge + 1, -edge, -edge - 1] {
+                let actor = PositionMm([x, i32::MAX, z]);
+                assert_eq!(
+                    range_hint(actor, PositionMm([0; 3])).1,
+                    z.abs() == edge,
+                    "{x}, {z}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plots_cloth_preview_matches_immediate_harvest_across_shade_histories() {
+        assert_eq!(harvest_purities(TeaPlot::new(Cultivar::Gokou, 0)), None);
+        for cultivar in Cultivar::ALL {
+            for (half, heavy) in [
+                (0, 0),
+                (6, 0),
+                (7, 0),
+                (18, 0),
+                (18, 13),
+                (18, 14),
+                (18, 18),
+            ] {
+                for shade in [0, 6_000, 8_000] {
+                    let tea = TeaPlot::from_parts(
+                        18,
+                        7_000,
+                        shade,
+                        8_000,
+                        10_000,
+                        cultivar,
+                        GrowthStage::FlushReady,
+                        half,
+                        heavy,
+                        0,
+                    )
+                    .unwrap();
+                    let expected = [shade, 0, 8_000].map(|density| {
+                        let mut copy = tea;
+                        copy.set_shade(density);
+                        copy.harvest(18).unwrap().purity
+                    });
+                    assert_eq!(harvest_purities(tea), Some(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plots_warmed_solo_refresh_and_shade_preview_allocate_nothing() {
+        let mut app = client();
+        tap(&mut app, KeyCode::KeyY);
+        let world = app.world_mut();
+        let mut refresh = IntoSystem::into_system(sync_panel);
+        refresh.initialize(world);
+        refresh.run((), world).unwrap();
+        refresh.run((), world).unwrap();
+        let mut tea = TeaPlot::new(Cultivar::Gokou, 0);
+        tea.advance_days(18, 4, 7_000, SHADE_CLOTH_BP);
+        let sim = world.resource::<RegionJournal>().sim();
+        assert!(sim.plot_site_position(0).is_some());
+        let uncached = crate::heap::allocs(|| {
+            for _ in 0..60 {
+                std::hint::black_box(sim.plot_sites());
+            }
+        });
+        let warmed = crate::heap::allocs(|| {
+            for i in 0..60 {
+                tea.set_shade(if i % 2 == 0 { 0 } else { SHADE_CLOTH_BP });
+                std::hint::black_box(harvest_purities(tea).unwrap());
+                refresh.run((), world).unwrap();
+            }
+        });
+        assert_eq!(uncached, 60);
+        assert_eq!(warmed, 0);
+    }
 
     fn tap(app: &mut App, key: KeyCode) {
         app.world_mut()
@@ -567,6 +752,29 @@ mod tests {
         let text = panel_texts(&mut app).join("\n");
         let graded = format!("Tea leaf 03  PICK {purity}%");
         assert!(text.contains(&graded), "{text}");
+        let [_, bare, covered] = harvest_purities(ripe).unwrap();
+        assert!(
+            text.contains(&format!("No cloth {bare}%    80% cloth {covered}%")),
+            "{text}"
+        );
+        super::super::tests::assert_steady(&mut app, sync_panel);
+
+        // Swap history without changing slot or pack. A just-removed cloth
+        // keeps its qualifying days until the next daily update.
+        let mut shaded = TeaPlot::new(Cultivar::Gokou, 0);
+        shaded.advance_days(18, 6, 7_000, SHADE_CLOTH_BP);
+        let restored = shaded.preview_harvest().unwrap().purity;
+        shaded.set_shade(0);
+        let bare = shaded.preview_harvest().unwrap().purity;
+        assert!(restored > bare);
+        snapshot.owner.board.plots.plots[0].1 = shaded;
+        app.insert_resource(snapshot.clone());
+        app.update();
+        let text = panel_texts(&mut app).join("\n");
+        assert!(
+            text.contains(&format!("No cloth {bare}%    80% cloth {restored}%")),
+            "{text}"
+        );
         super::super::tests::assert_steady(&mut app, sync_panel);
 
         snapshot.owner.board.plots = default();
