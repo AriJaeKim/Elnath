@@ -274,6 +274,17 @@ impl SvfGiMap {
         extent_m: f32,
         buildings: &[BuildingBox],
     ) -> Self {
+        Self::bake_with(origin_xz_m, extent_m, buildings, |p, dirs| {
+            horizon_slopes(p, dirs, buildings, BuildingBox::ray_entry_m)
+        })
+    }
+
+    fn bake_with(
+        origin_xz_m: Vec2,
+        extent_m: f32,
+        buildings: &[BuildingBox],
+        mut horizon: impl FnMut(Vec2, &[Vec2; SVF_AZIMUTH_RAYS]) -> [f32; SVF_AZIMUTH_RAYS],
+    ) -> Self {
         let origin = sanitize_vec2(origin_xz_m);
         let extent = if extent_m.is_finite() && extent_m > SVF_EPS {
             extent_m
@@ -297,7 +308,9 @@ impl SvfGiMap {
 
                 let sheltered = buildings.iter().any(|b| b.shelters_eave_xz(p));
                 let inside_wall = buildings.iter().any(|b| b.contains_wall_xz(p));
-                open_air.push((!inside_wall).then(|| sky_at(p, &ray_dirs, buildings, sheltered)));
+                open_air.push(
+                    (!inside_wall).then(|| sky_at(&ray_dirs, horizon(p, &ray_dirs), sheltered)),
+                );
 
                 let base = (z * SVF_MAP_SIDE_PX + x) * SVF_MAP_CHANNELS;
                 texels[base + 3] = encode_unorm8(if sheltered { 1.0 } else { 0.0 });
@@ -567,11 +580,41 @@ pub(crate) fn lantern_shelter_gain(sample: SvfGiSample) -> f32 {
     1.0 + 0.18 * shelter + 0.12 * occlusion
 }
 
-/// SVF and horizontal bent normal at a street-level point outside every wall.
-fn sky_at(
+/// Reject distant walls once per texel, then test only rays whose bounds
+/// overlap the wall. Work in ray-relative coordinates like ray_entry_m.
+fn horizon_slopes(
     p: Vec2,
     ray_dirs: &[Vec2; SVF_AZIMUTH_RAYS],
     buildings: &[BuildingBox],
+    mut trace: impl FnMut(&BuildingBox, Vec2, Vec2) -> Option<f32>,
+) -> [f32; SVF_AZIMUTH_RAYS] {
+    // Round outwards so a reciprocal/multiply rounded to the inclusive
+    // distance limit in the slab test cannot be culled at the endpoint.
+    const REACH_M: f32 = SVF_MAX_RAY_M * (1.0 + 4.0 * f32::EPSILON);
+    let mut slopes = [0.0_f32; SVF_AZIMUTH_RAYS];
+    for b in buildings {
+        let lo = b.min_xz_m - p;
+        let hi = b.max_xz_m - p;
+        if b.wall_height_m <= 0.0 || lo.max_element() > REACH_M || hi.min_element() < -REACH_M {
+            continue;
+        }
+        for (&dir, slope) in ray_dirs.iter().zip(&mut slopes) {
+            let end = dir * REACH_M;
+            if lo.cmpgt(end.max(Vec2::ZERO)).any() || hi.cmplt(end.min(Vec2::ZERO)).any() {
+                continue;
+            }
+            if let Some(hit_m) = trace(b, p, dir) {
+                *slope = slope.max(b.wall_height_m / hit_m.max(SVF_MIN_WALL_DIST_M));
+            }
+        }
+    }
+    slopes
+}
+
+/// SVF and horizontal bent normal at a street-level point outside every wall.
+fn sky_at(
+    ray_dirs: &[Vec2; SVF_AZIMUTH_RAYS],
+    slopes: [f32; SVF_AZIMUTH_RAYS],
     sheltered: bool,
 ) -> (f32, Vec2) {
     let inv_rays = 1.0 / SVF_AZIMUTH_RAYS as f32;
@@ -579,19 +622,7 @@ fn sky_at(
     let mut bent_xz_sum = Vec2::ZERO;
     let mut bent_y_sum = 0.0_f32;
 
-    for &dir in ray_dirs {
-        let mut max_slope = 0.0_f32;
-        for b in buildings {
-            if b.wall_height_m <= 0.0 {
-                continue;
-            }
-            if let Some(hit_m) = b.ray_entry_m(p, dir) {
-                let slope = b.wall_height_m / hit_m.max(SVF_MIN_WALL_DIST_M);
-                if slope > max_slope {
-                    max_slope = slope;
-                }
-            }
-        }
+    for (&dir, max_slope) in ray_dirs.iter().zip(slopes) {
         // Exact Lambertian horizon integral:
         // cos^2(alpha) = 1 / (1 + tan^2(alpha)), sin(alpha) = tan(alpha) * cos(alpha).
         let cos2 = 1.0 / (1.0 + max_slope * max_slope);
@@ -767,6 +798,59 @@ fn decode_rgba8(px: [u8; 4]) -> Vec4 {
 mod tests {
     use super::*;
     use std::hint::black_box;
+
+    #[test]
+    fn svf_pruning_preserves_every_baked_byte_and_skips_distant_walls() {
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let walls: Vec<_> = region
+            .settlement
+            .buildings
+            .iter()
+            .map(BuildingBox::from_building)
+            .collect();
+        assert_eq!(walls.len(), 16);
+        let mut before = 0;
+        let reference = SvfGiMap::bake_with(Vec2::ZERO, SVF_REGION_EXTENT_M, &walls, |p, dirs| {
+            // Original ray-major scan, independent of both broad-phase checks.
+            dirs.map(|dir| {
+                let mut slope = 0.0_f32;
+                for wall in &walls {
+                    if wall.wall_height_m <= 0.0 {
+                        continue;
+                    }
+                    before += 1;
+                    if let Some(hit) = wall.ray_entry_m(p, dir) {
+                        slope = slope.max(wall.wall_height_m / hit.max(SVF_MIN_WALL_DIST_M));
+                    }
+                }
+                slope
+            })
+        });
+        let mut after = 0;
+        let pruned = SvfGiMap::bake_with(Vec2::ZERO, SVF_REGION_EXTENT_M, &walls, |p, dirs| {
+            horizon_slopes(p, dirs, &walls, |wall, origin, dir| {
+                after += 1;
+                wall.ray_entry_m(origin, dir)
+            })
+        });
+        println!("SVF: {before} -> {after} ray-wall tests");
+        assert_eq!(reference.as_bytes(), pruned.as_bytes());
+        assert_eq!(pruned.as_bytes(), SvfGiMap::bake(&walls).as_bytes());
+        assert_eq!((before, after), (4_037_632, 123_264));
+        assert!(after * 100 <= before * 15);
+    }
+
+    #[test]
+    fn svf_ray_bounds_keep_inclusive_endpoint_hits() {
+        let dirs = azimuth_directions();
+        for (i, &dir) in dirs.iter().enumerate() {
+            let end = dir * SVF_MAX_RAY_M;
+            let wall = BuildingBox::new(end, end + dir.signum(), 4., 0.);
+            let hit = wall.ray_entry_m(Vec2::ZERO, dir);
+            let slopes = horizon_slopes(Vec2::ZERO, &dirs, &[wall], BuildingBox::ray_entry_m);
+            assert_eq!(slopes[i], hit.map_or(0., |d| 4. / d));
+        }
+    }
 
     #[test]
     fn bake_exact_64_kib_footprint_and_determinism() {
@@ -945,7 +1029,8 @@ mod tests {
             (Vec2::new(52.01, 49.99), Vec2::X, 0.6),
         ] {
             let sample = map.sample_world_xz(at);
-            let (svf, bent_xz) = sky_at(at, &rays, &wall, true);
+            let slopes = horizon_slopes(at, &rays, &wall, BuildingBox::ray_entry_m);
+            let (svf, bent_xz) = sky_at(&rays, slopes, true);
             assert!(
                 (sample.svf - svf).abs() < 0.06,
                 "SVF beside the wall at {at} is {}, open air there is {svf}",

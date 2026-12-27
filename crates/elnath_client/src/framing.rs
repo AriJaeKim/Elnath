@@ -39,6 +39,12 @@ const FULL_FOV_DEG: f32 = 38.;
 const BUST_FOV_DEG: f32 = 25.;
 const FACE_FOV_DEG: f32 = 17.;
 const BACK_FOV_DEG: f32 = 38.;
+/// Fraction of perspective removed at the head plane in telephoto mode.
+const TELEPHOTO_STRENGTH: f32 = 1. / 3.;
+/// Also covers the transition back to the fully extended 13 m chase boom.
+const MAX_PORTRAIT_DEPTH_M: f32 = 16.;
+/// Probe the extension at intervals shorter than a terrain cell.
+const PORTRAIT_GROUND_STEP_M: f32 = 0.25;
 /// Lateral offset of the left and right occlusion whisker feelers, in metres.
 const BOOM_WHISKER_OFFSET_M: f32 = 0.28;
 /// Clearance kept in front of an occluding wall, in metres.
@@ -403,6 +409,89 @@ pub(crate) fn boom(valley: &Valley, from: Vec3, back: Vec3, wanted: f32, nearest
     limit
 }
 
+/// Dolly along the placed lens axis, preserving scale at the head plane.
+/// H is axial depth, not the horizontal boom length (the shot can aim off-center).
+pub(crate) fn telephoto(
+    pose: Transform,
+    fov: f32,
+    head: Vec3,
+    strength: f32,
+    valley: &Valley,
+    spring: &mut BoomSpring,
+    dt: f32,
+) -> (Transform, f32) {
+    let original = (pose, fov);
+    // Even lerp(17°, 17°, t) can round one ULP below the Face target.
+    let min_fov = FACE_FOV_DEG.to_radians().next_down();
+    if !(strength > 0. && strength <= TELEPHOTO_STRENGTH)
+        || !(min_fov..=CHASE_FOV_DEG.to_radians()).contains(&fov)
+        || !pose.rotation.is_normalized()
+        || !dt.is_finite()
+    {
+        spring.reset();
+        return original;
+    }
+    let back = pose.rotation * Vec3::Z;
+    let depth = (pose.translation - head).dot(back);
+    let horizontal = back.xz().length();
+    if !(NEAREST_M..=MAX_PORTRAIT_DEPTH_M).contains(&depth) || horizontal < 1e-4 {
+        spring.reset();
+        return original;
+    }
+
+    // Sweep through the original eye along the actual optical axis. Starting
+    // at the eye itself would discard the wall margin on an already short boom.
+    let pivot = pose.translation - back * depth;
+    let wanted = strength * depth / (1. - strength);
+    let reach = (depth + wanted) * horizontal;
+    let limit = boom(valley, pivot, back, reach, NEAREST_M);
+    let wall_limit = if limit >= reach {
+        wanted
+    } else {
+        (limit / horizontal - depth).max(0.)
+    };
+    // Sweep to the actual spring endpoint. It can land on a crest between
+    // two clear probes even when the full extension is clear.
+    let mut pull = spring.reach(wanted, wall_limit, dt);
+    // Keep the optical axis fixed on slopes. Raising the eye would change it.
+    let clear = |distance| {
+        let eye: Vec3 = pose.translation + back * distance;
+        eye.y - valley.point(eye.xz()).y >= GROUND_CLEARANCE_M
+    };
+    let mut checked = 0.;
+    while checked < pull {
+        let mut next = (checked + PORTRAIT_GROUND_STEP_M).min(pull);
+        if !clear(next) {
+            for _ in 0..10 {
+                let mid = (checked + next) * 0.5;
+                if clear(mid) {
+                    checked = mid;
+                } else {
+                    next = mid;
+                }
+            }
+            // Stop outward velocity at the last clear point without advancing time.
+            spring.reach(wanted, checked, 0.);
+            pull = checked;
+            break;
+        }
+        checked = next;
+    }
+    if pull <= 0. {
+        return original;
+    }
+    let eye = pose.translation + back * pull;
+    // 1 - s = H / (H + b). Always use the actual, collision-limited b.
+    let corrected = 2. * ((fov * 0.5).tan() * depth / (depth + pull)).atan();
+    (
+        Transform {
+            translation: eye,
+            ..pose
+        },
+        corrected,
+    )
+}
+
 /// The signed shortest way round.
 fn wrap(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
@@ -431,6 +520,10 @@ pub(crate) struct Framing {
     shown_fov_rad: Option<f32>,
     /// Asymmetric occlusion hysteresis spring for K-studio camera compression.
     boom_spring: BoomSpring,
+    telephoto: bool,
+    from_strength: f32,
+    strength: f32,
+    telephoto_spring: BoomSpring,
 }
 
 impl Default for Framing {
@@ -450,6 +543,10 @@ impl Default for Framing {
             shown: None,
             shown_fov_rad: None,
             boom_spring: BoomSpring::default(),
+            telephoto: false,
+            from_strength: 0.,
+            strength: 0.,
+            telephoto_spring: BoomSpring::default(),
         }
     }
 }
@@ -457,8 +554,17 @@ impl Default for Framing {
 impl Framing {
     pub(crate) fn choose(&mut self, view: View) {
         self.view = view;
+        self.telephoto = false;
         self.orbit = 0.;
         self.zoom = 1.;
+        self.recut = true;
+    }
+
+    fn toggle_telephoto(&mut self) {
+        if self.view != View::Face {
+            self.choose(View::Face);
+        }
+        self.telephoto = !self.telephoto;
         self.recut = true;
     }
 
@@ -530,8 +636,14 @@ impl Framing {
         } else {
             CHASE_FOV_DEG.to_radians()
         };
+        let target_strength = if open && self.telephoto {
+            TELEPHOTO_STRENGTH
+        } else {
+            0.
+        };
         if std::mem::take(&mut self.recut) {
             self.from = self.shown.unwrap_or(game);
+            self.from_strength = self.strength;
             self.from_fov_rad = self.shown_fov_rad.unwrap_or(CHASE_FOV_DEG.to_radians());
             self.turn = 0.;
             self.progress = 0.;
@@ -544,7 +656,12 @@ impl Framing {
             let eased = t * t * (3. - 2. * t);
             self.shown = Some(self.from.blend(target, self.turn, eased));
             self.shown_fov_rad = Some(self.from_fov_rad.lerp(target_fov_rad, eased));
+            self.strength = self.from_strength.lerp(target_strength, eased);
         } else {
+            self.strength = target_strength;
+            if self.strength == 0. && self.telephoto_spring.current.is_some() {
+                self.telephoto_spring.reset();
+            }
             self.shown = open.then_some(target);
             self.shown_fov_rad = open.then_some(target_fov_rad);
             if !open {
@@ -707,6 +824,19 @@ impl Director<'_, '_> {
                     &mut self.framing.boom_spring,
                     dt,
                 );
+                let (transform, eff_fov) = if self.framing.strength > 0. {
+                    telephoto(
+                        transform,
+                        eff_fov,
+                        player.translation + Vec3::Y * HEAD_M * scale,
+                        self.framing.strength,
+                        valley,
+                        &mut self.framing.telephoto_spring,
+                        dt,
+                    )
+                } else {
+                    (transform, eff_fov)
+                };
                 self.set_fov(eff_fov);
                 Some(transform)
             }
@@ -1170,32 +1300,51 @@ fn clear_view(
 #[derive(Component)]
 pub(crate) struct ViewButton(pub View);
 
-pub(crate) fn buttons(parent: &mut ChildSpawnerCommands, speech: &Speech, top: i32) {
+#[derive(Component)]
+pub(crate) struct FramingButton;
+
+pub(crate) fn buttons(
+    parent: &mut ChildSpawnerCommands,
+    speech: &Speech,
+    top: i32,
+    telephoto_at: [i32; 2],
+) {
+    let mut button = |[x, y]: [i32; 2], width, label, view| {
+        let mut control = parent.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(x),
+                top: px(y),
+                width: px(width),
+                height: px(30),
+                ..default()
+            },
+            BackgroundColor(INK),
+            FramingButton,
+        ));
+        if let Some(view) = view {
+            control.insert(ViewButton(view));
+        }
+        control.observe(click).with_children(|button| {
+            button.spawn(row(label, 14., Color::WHITE, [6, 6], width - 11));
+        });
+    };
     for (i, (view, _, key)) in (0..).zip(View::ALL) {
-        parent
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(16 + i * 84),
-                    top: px(top),
-                    width: px(77),
-                    height: px(30),
-                    ..default()
-                },
-                BackgroundColor(INK),
-                ViewButton(view),
-            ))
-            .observe(click)
-            .with_children(|button| {
-                let label = format!("{} {}", i + 1, speech.label(key));
-                button.spawn(row(label, 14., Color::WHITE, [6, 6], 66));
-            });
+        let label = format!("{} {}", i + 1, speech.label(key));
+        button([16 + i * 84, top], 77, label, Some(view));
     }
+    // Nominal full-frame equivalent. A wall may shorten the effective lens.
+    button(
+        telephoto_at,
+        110,
+        format!("5 {} 120mm", speech.label("studio-view-face")),
+        None,
+    );
 }
 
 fn click(
     click: On<PointerClick>,
-    buttons: Query<&ViewButton>,
+    buttons: Query<Option<&ViewButton>, With<FramingButton>>,
     studio: Res<Studio>,
     mut framing: ResMut<Framing>,
 ) {
@@ -1203,16 +1352,26 @@ fn click(
         && click.button == PointerButton::Primary
         && let Ok(button) = buttons.get(click.entity)
     {
-        framing.choose(button.0);
+        if let Some(button) = button {
+            framing.choose(button.0);
+        } else {
+            framing.toggle_telephoto();
+        }
     }
 }
 
-/// Number keys pick a view and the strip marks it. Both rest while closed.
+type ButtonParts = (
+    Option<&'static ViewButton>,
+    &'static mut BackgroundColor,
+    &'static Children,
+);
+
+/// 1–4 select the stock views. 5 toggles telephoto and frames the face.
 pub(crate) fn choose(
     keys: Res<ButtonInput<KeyCode>>,
     studio: Res<Studio>,
     mut framing: ResMut<Framing>,
-    mut buttons: Query<(&ViewButton, &mut BackgroundColor, &Children)>,
+    mut buttons: Query<ButtonParts, With<FramingButton>>,
     mut labels: Query<&mut TextColor>,
 ) {
     if !studio.open {
@@ -1220,9 +1379,12 @@ pub(crate) fn choose(
     }
     if let Some((view, ..)) = View::ALL.into_iter().find(|v| keys.just_pressed(v.1)) {
         framing.choose(view);
+    } else if keys.just_pressed(KeyCode::Digit5) {
+        framing.toggle_telephoto();
     }
     for (button, mut plate, children) in &mut buttons {
-        let [back, ink] = if button.0 == framing.view {
+        let active = button.map_or(framing.telephoto, |button| button.0 == framing.view);
+        let [back, ink] = if active {
             [LIME, INK]
         } else {
             [Color::srgb_u8(36, 39, 55), Color::WHITE]
@@ -1608,7 +1770,7 @@ mod tests {
                 frame(&mut baseline, FRAME_MS);
                 assert!(app.world().resource::<Studio>().open);
             }
-            for key in [Digit1, Digit2, Digit3, Digit4, ArrowLeft, ArrowDown] {
+            for key in [Digit1, Digit2, Digit3, Digit4, Digit5, ArrowLeft, ArrowDown] {
                 tap(&mut app, key);
                 // The baseline shares the gameplay arrows but no number keys.
                 if matches!(key, ArrowLeft | ArrowDown) {
@@ -2403,6 +2565,52 @@ mod tests {
         assert_eq!(spring.reach(4., 2., 0.), 2.);
         assert_eq!(spring.reach(1., 1., 0.), 1.);
         assert_eq!(spring.reach(4., 4., 0.), 4.);
+    }
+
+    #[test]
+    fn telephoto_spring_recovery_clears_a_ridge_between_ground_probes() {
+        let mut valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 4, 2.),
+            houses: vec![],
+        };
+        // The crest at z = 4 m falls halfway between clear probes at 3.875 and 4.125 m.
+        valley.ground.data_mut()[6..9].fill(1.35);
+        let pose = Transform::from_xyz(1., 1.55, 3.375);
+        let head = pose.translation - Vec3::Z * 2.5;
+        let fov = FACE_FOV_DEG.to_radians();
+        let mut spring = BoomSpring::default();
+        spring.reach(1.25, 0., 0.); // Start fully compressed.
+        let mut min_gap = f32::INFINITY;
+        let mut place = |valley: &Valley| {
+            telephoto(
+                pose,
+                fov,
+                head,
+                TELEPHOTO_STRENGTH,
+                valley,
+                &mut spring,
+                1. / 60.,
+            )
+        };
+        for _ in 0..180 {
+            let (camera, lens) = place(&valley);
+            let eye = camera.translation;
+            min_gap = min_gap.min(eye.y - valley.point(eye.xz()).y);
+            assert_eq!(eye.xy(), pose.translation.xy());
+            let span = (eye.z - head.z) * (lens * 0.5).tan();
+            assert!((span - 2.5 * (fov * 0.5).tan()).abs() < 1e-6);
+        }
+        println!("Minimum ridge clearance during recovery: {min_gap:.6} m");
+        assert!((0.25..0.251).contains(&min_gap));
+
+        valley.ground.data_mut().fill(0.);
+        let first = place(&valley).0.translation.z;
+        assert!((3.875..4.).contains(&first));
+        for _ in 0..240 {
+            place(&valley);
+        }
+        assert!((place(&valley).0.translation.z - 4.625).abs() < 1e-5);
     }
 
     #[test]

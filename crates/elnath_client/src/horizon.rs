@@ -22,7 +22,7 @@ use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
 use elnath_core::{Region, RegionId, VerifiedBundle};
 use elnath_worldgen::{
     CLIENT_PREFETCH_WORKERS, DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE,
-    Prefetcher, RegionGenerator,
+    Prefetcher,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -130,10 +130,8 @@ impl Default for Horizon {
 impl Horizon {
     /// With 0 workers nothing is ever generated ahead or drawn.
     pub(crate) fn with_workers(workers: usize) -> Self {
-        let generator = RegionGenerator::default();
-        let generate = move |id| generator.generate(id).map_err(|error| error.to_string());
         Self {
-            prefetch: Mutex::new(Prefetcher::new(workers, MAX_IN_FLIGHT, generate)),
+            prefetch: Mutex::new(Prefetcher::for_horizon(workers, MAX_IN_FLIGHT)),
             tiles: BTreeMap::new(),
             enabled: workers > 0,
             #[cfg(test)]
@@ -870,7 +868,7 @@ mod tests {
                 panic!("cards carry a pose and a kind");
             };
             let mut carded: Vec<_> = (0..cards.count_vertices())
-                .step_by(4)
+                .step_by(impostor::CARD_VERTICES)
                 .map(|i| {
                     let site = TreeSite {
                         at: positions(cards)[i].into(),
@@ -885,7 +883,8 @@ mod tests {
             assert_eq!(planted, carded, "seed {seed}");
 
             // Real trees stand in for exactly the cards that collapse.
-            let swapped = kinds.iter().filter(|kind| kind[1] == REAL_TREE_M).count() / 4;
+            let swapped = kinds.iter().filter(|kind| kind[1] == REAL_TREE_M).count()
+                / impostor::CARD_VERTICES;
             assert!(swapped > 0 && swapped < planted.len());
             let real: Vec<_> = world
                 .query::<(&Transform, &VisibilityRange)>()
@@ -1231,13 +1230,14 @@ mod tests {
             for (i, site) in cached.sites.iter().enumerate() {
                 let near = outside((site.at + shift).xz()) <= REAL_TREE_MARGIN_M;
                 assert_eq!(tile.trees.contains_key(&i), near);
-                assert_eq!(kinds[4 * i][1], if near { REAL_TREE_M } else { 0. });
+                let first_vertex = impostor::CARD_VERTICES * i;
+                assert_eq!(kinds[first_vertex][1], if near { REAL_TREE_M } else { 0. });
                 let y = if full {
                     site.at.y
                 } else {
                     coarse_height(&cached.lod, site.at.xz())
                 };
-                assert_eq!(positions(cards)[4 * i][1], y);
+                assert_eq!(positions(cards)[first_vertex][1], y);
             }
             assert!(
                 snapshots

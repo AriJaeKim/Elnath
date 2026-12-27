@@ -516,15 +516,91 @@ struct Hold {
     typed: bool,
 }
 
+/// Menu edges are independent of the keyboard overlay. Reorder the right
+/// column to rebind. A face button must not be shared by two menu actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuAction {
+    Toggle,
+    Cancel,
+    Confirm,
+    Up,
+    Down,
+    Left,
+    Right,
+    Previous,
+    Next,
+}
+
+const MENU_BINDINGS: [(MenuAction, GamepadButton); 9] = {
+    use GamepadButton as B;
+    use MenuAction::*;
+    [
+        (Toggle, B::West),
+        (Cancel, B::East),
+        (Confirm, B::South),
+        (Up, B::DPadUp),
+        (Down, B::DPadDown),
+        (Left, B::DPadLeft),
+        (Right, B::DPadRight),
+        (Previous, B::LeftTrigger),
+        (Next, B::RightTrigger),
+    ]
+};
+
+impl MenuAction {
+    pub(crate) fn glyph(self, family: GlyphFamily) -> &'static str {
+        use crate::glyphs::glyph_label_for_binding;
+        use GamepadButton::*;
+        let button = MENU_BINDINGS.iter().find(|(a, _)| *a == self).unwrap().1;
+        // Share the face labels with hotbar prompts, omitting the chord prefix.
+        let face = |direction| {
+            glyph_label_for_binding(family, HotbarSlot::new(HotbarBank::Left, direction))
+                .and_then(|s| s.split_once('+'))
+                .map_or("--", |(_, label)| label)
+        };
+        match button {
+            South => face(HotbarDirection::South),
+            East => face(HotbarDirection::East),
+            West => face(HotbarDirection::West),
+            North => face(HotbarDirection::North),
+            LeftTrigger => match family {
+                GlyphFamily::Xbox => "LB",
+                GlyphFamily::Switch => "L",
+                _ => "L1",
+            },
+            RightTrigger => match family {
+                GlyphFamily::Xbox => "RB",
+                GlyphFamily::Switch => "R",
+                _ => "R1",
+            },
+            _ => "D-pad",
+        }
+    }
+}
+
 /// The controller in use and the keys its buttons hold down.
 #[derive(Resource, Default)]
 pub(crate) struct PadState {
     active: Option<Entity>,
+    menu: u16,
+    pub(crate) lost: bool,
     stick: Vec2,
     held: [Option<Hold>; PAD_BUTTONS.len()],
 }
 
 impl PadState {
+    pub(crate) fn menu_pressed(&self, action: MenuAction) -> bool {
+        self.menu & (1 << action as u8) != 0
+    }
+
+    fn read_menu(&mut self, pad: &Gamepad) {
+        for (action, button) in MENU_BINDINGS {
+            if pad.just_pressed(button) {
+                self.menu |= 1 << action as u8;
+            }
+        }
+    }
+
     /// Left stick past the deadzone, up positive, no longer than 1.
     pub fn stick(&self) -> Vec2 {
         self.stick
@@ -604,6 +680,7 @@ pub(crate) fn register(app: &mut App) {
 
 #[derive(SystemParam)]
 pub(crate) struct DesktopInput<'w, 's> {
+    owner: Option<Res<'w, crate::live::input_owner::InputOwner>>,
     primary: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     buttons: Option<Res<'w, ButtonInput<MouseButton>>>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
@@ -634,7 +711,9 @@ pub(crate) fn read_pad(
     // Drivers keep reporting in the background. Treat focus loss like unplugging
     // so shared keys, stick and trigger latches all follow the same release path.
     // Headless apps have no primary window.
-    let pad = if desktop.primary.iter().any(|window| !window.focused) {
+    state.menu = 0;
+    let blurred = desktop.primary.iter().any(|window| !window.focused);
+    let pad = if blurred {
         None
     } else {
         let current = state.active.and_then(|id| pads.get(id).ok());
@@ -648,6 +727,7 @@ pub(crate) fn read_pad(
     // Before the controller's keys go back in, so it cannot pass for a
     // keyboard.
     let typed = keys.get_just_pressed().next().is_some();
+    state.lost = blurred || (state.active.is_some() && id != state.active);
     state.overlay(&mut keys);
     if id != state.active {
         hotbar.0.reset_triggers();
@@ -685,10 +765,16 @@ pub(crate) fn read_pad(
     state.stick =
         scaled_radial_deadzone(x, y, DEFAULT_INNER_DEADZONE, DEFAULT_OUTER_DEADZONE).into();
     // Triggers first, so a chord works when both arrive in one frame.
-    hotbar.0.update_triggers(
+    let bank = hotbar.0.update_triggers(
         trigger(pad, GamepadButton::LeftTrigger2),
         trigger(pad, GamepadButton::RightTrigger2),
     );
+    if bank.is_none() && !state.lost {
+        state.read_menu(pad);
+    }
+    let menu = desktop.owner.as_ref().is_some_and(|o| o.civics())
+        || state.menu_pressed(MenuAction::Toggle)
+        || keys.just_pressed(KeyCode::KeyB);
     for (i, (button, direction, bare)) in PAD_BUTTONS.into_iter().enumerate() {
         let pressed = pad.just_pressed(button);
         // A hold ends with its button, not with the trigger.
@@ -696,6 +782,11 @@ pub(crate) fn read_pad(
             state.release(i, &mut keys);
         }
         if !pressed {
+            continue;
+        }
+        // Start and Select remain global. Never synthesize a jump or a
+        // hotbar chord for a menu edge, including its opening/closing frame.
+        if direction.is_some() && menu {
             continue;
         }
         let bound = direction.and_then(|direction| hotbar.0.dispatch(direction));
@@ -713,6 +804,60 @@ pub(crate) fn read_pad(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn civics_bindings_have_unique_actions_and_buttons() {
+        for (i, (action, button)) in MENU_BINDINGS.iter().enumerate() {
+            assert!(
+                !MENU_BINDINGS[..i]
+                    .iter()
+                    .any(|(a, b)| a == action || b == button)
+            );
+            assert!(!matches!(
+                button,
+                GamepadButton::Start
+                    | GamepadButton::Select
+                    | GamepadButton::LeftTrigger2
+                    | GamepadButton::RightTrigger2
+            ));
+        }
+        for (family, confirm, back) in [
+            (GlyphFamily::Xbox, "A", "B"),
+            (GlyphFamily::Switch, "B", "A"),
+            (GlyphFamily::PlayStation, "Cross", "Circle"),
+            (GlyphFamily::GenericGamepad, "South", "East"),
+        ] {
+            assert_eq!(MenuAction::Confirm.glyph(family), confirm);
+            assert_eq!(MenuAction::Cancel.glyph(family), back);
+        }
+    }
+
+    #[test]
+    fn civics_warmed_pad_normalization_is_allocation_free() {
+        let (mut app, id) = desk();
+        for key in [
+            GamepadButton::West,
+            GamepadButton::DPadRight,
+            GamepadButton::RightTrigger,
+        ] {
+            turn(&mut app, id, key, 1.);
+        }
+        app.update();
+        let world = app.world_mut();
+        let mut read = IntoSystem::into_system(read_pad);
+        read.initialize(world);
+        read.run((), world).unwrap();
+        let allocations = crate::heap::allocs(|| {
+            for _ in 0..1200 {
+                read.run((), world).unwrap();
+                let pad = world.resource::<PadState>();
+                for action in [MenuAction::Toggle, MenuAction::Right, MenuAction::Next] {
+                    assert!(pad.menu_pressed(action));
+                }
+            }
+        });
+        assert_eq!(allocations, 0);
+    }
 
     /// The device path a player uses: raw driver events through Bevy's own
     /// input systems, which clear the key edges every frame.

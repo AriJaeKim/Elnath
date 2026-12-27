@@ -203,6 +203,8 @@ const NOIR_GROUND_FILL = vec3<f32>(0.045, 0.06, 0.105);
 const NOIR_REFLECT_TINT = vec3<f32>(0.78, 0.88, 1.08);
 // Rings are smaller than a pixel beyond this distance in metres.
 const RING_FADE_M = vec2<f32>(7.0, 16.0);
+// Matches street::CROWN_CAMBER_M on the unit-scale carriageway.
+const CROWN_CAMBER_M = 0.025;
 const WET_F0 = 0.02;
 const PUDDLE_ROUGHNESS = 0.055;
 const RIPPLE_WET_MIN = 0.25;
@@ -238,14 +240,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let level = smoothstep(0.7, 0.95, face.y);
     // All mapped finishes use UV0 and the same ORM for both Bevy slots.
     // A moving SSAO silhouette must never change the shape of a puddle.
-    var mortar = 0.0;
     var orm_occlusion = 1.0;
     @if(VERTEX_UVS_A) {
         let orm_uv = (surface.material.uv_transform * vec3<f32>(aligned.uv, 1.0)).xy;
         orm_occlusion = textureSampleBias(occlusion_texture, occlusion_sampler, orm_uv, view.mip_bias).r;
-        if masonry.pooling > 0.0 {
-            mortar = 1.0 - orm_occlusion;
-        }
     }
 
     // Broad patches break up the repeat of the sheets.
@@ -256,15 +254,35 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let film = masonry.wet * mix(0.45, 1.0, smoothstep(-0.2, 0.7, face.y));
     var puddle = 0.0;
     var ring = vec2<f32>(0.0);
+    var near_cobble = 0.0;
     if masonry.wet > 0.0 && masonry.pooling > 0.0 && level > 0.0 {
-        let micro = wash(p.xz * 5.2);
-        let low = patches + 0.28 * wash(p.xz * 1.9) + 0.16 * micro + 0.48 * mortar;
-        let wet_ramp = smoothstep(0.0, 0.55, masonry.wet);
-        let mortar_pool = smoothstep(0.22, 0.58, mortar) * smoothstep(0.12, 0.65, masonry.wet);
-        let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (masonry.wet - 0.65)) * wet_ramp;
-        puddle = masonry.pooling * level * (1.0 - (1.0 - basin_pool) * (1.0 - 0.72 * mortar_pool));
-
         let near = 1.0 - smoothstep(RING_FADE_M.x, RING_FADE_M.y, distance_m);
+        near_cobble = select(0.0, near, masonry.pooling > 0.9);
+        let mortar = 1.0 - orm_occlusion;
+        let mid = wash(p.xz * 1.9);
+        let wet_ramp = smoothstep(0.0, 0.55, masonry.wet);
+        // Keep the old union for stone and distant paving only.
+        if near_cobble < 1.0 {
+            let micro = wash(p.xz * 5.2);
+            let low = patches + 0.28 * mid + 0.16 * micro + 0.48 * mortar;
+            let mortar_pool = smoothstep(0.22, 0.58, mortar) * smoothstep(0.12, 0.65, masonry.wet);
+            let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (masonry.wet - 0.65)) * wet_ramp;
+            puddle = masonry.pooling * level * (1.0 - (1.0 - basin_pool) * (1.0 - 0.72 * mortar_pool));
+        }
+        if near_cobble > 0.0 {
+            // Original across-road metres and tangent, before plaza alignment.
+            // A parabolic crown falls by |x * dy/dx| / 2. Flat crossings give zero.
+            var gutter = 0.0;
+            @if(VERTEX_UVS_A && VERTEX_TANGENTS) {
+                let fall_m = 0.5 * abs(in.uv.x * in.world_tangent.y) / max(length(in.world_tangent.xz), 1e-5);
+                gutter = smoothstep(0.25, 0.90, saturate(fall_m / CROWN_CAMBER_M));
+            }
+            // Joints and gutters lower one common waterline across adjacent setts.
+            let joint = smoothstep(0.08, 0.44, mortar);
+            let head = 0.80 * patches + 0.20 * mid + 0.30 * joint + 0.32 * gutter + 0.30 * masonry.wet - 0.78;
+            let pooled = masonry.pooling * level * wet_ramp * smoothstep(-0.07, 0.07, head);
+            puddle = mix(puddle, pooled, near_cobble);
+        }
         let ripple_weight = RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, masonry.wet);
         if ripple_weight > 0.001 {
             ring = rings(p.xz, globals.time) * ripple_weight;
@@ -312,6 +330,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     var pbr_ready = false;
     var pbr_input: LightingInput;
     let lamp_rough = max(rough * rough, 0.012);
+    var streak = NO_STREAK;
+    if near_cobble > 0.0 && puddle > 0.0 && rough < 0.38 {
+        let projected = v - n * dot(n, v);
+        let oblique = smoothstep(0.015, 0.15, dot(projected, projected));
+        let stretch = 1.0 + 0.60 * puddle * near_cobble * oblique * (1.0 - smoothstep(0.18, 0.38, rough));
+        streak = LampStreak(safe_normalize(projected, vec3<f32>(0.0)), stretch);
+    }
     for (var i = span.first_point_light_index_offset; i < span.first_spot_light_index_offset; i++) {
         let light_id = clusters::get_clusterable_object_id(i);
         let lamp = clustered_lights.data[light_id];
@@ -356,6 +381,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
                 lamp_rough,
                 facing,
                 vis,
+                streak,
             );
             lamps.pool += contrib.pool;
             lamps.gleam += contrib.gleam;

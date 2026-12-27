@@ -99,13 +99,20 @@ fn sky(ray: vec3<f32>) -> vec3<f32> {
     var color = heavens(ray, 0.0);
     // Overlapping ridgelines beyond the playable tile. Direction space keeps
     // the skyline continuous across the dome seam and during camera orbit.
+    // Even with all washes at 1, the fade ends at 0.402 - 0.082 * layer.
+    // Leave 0.001 headroom for rounding. Each later ridge is lower.
+    let ridge_ceiling = vec3<f32>(0.403, 0.321, 0.239);
     let d = safe_normalize2(ray.xz, vec2<f32>(1.0, 0.0));
     for (var i = 0; i < 3; i++) {
+        if y >= ridge_ceiling[i] {
+            break;
+        }
         let layer = f32(i);
         let q = d * (5.0 + 3.0 * layer) + 17.0 * layer;
-        let ridge = 0.124 + 0.21 * wash(q) + 0.05 * wash(q * 4.0)
+        let base = wash(q);
+        let ridge = 0.124 + 0.21 * base + 0.05 * wash(q * 4.0)
                     + 0.016 * wash(q * 14.0) - 0.082 * layer;
-        let slope = wash(q + vec2<f32>(0.14,0.0)) - wash(q);
+        let slope = wash(q + vec2<f32>(0.14,0.0)) - base;
         var rock = mix(vec3<f32>(0.27,0.33,0.40),vec3<f32>(0.13,0.19,0.22), layer * 0.45);
         rock += 0.05 * smoothstep(0.0,0.04,slope);
         rock = mix(rock, vec3<f32>(0.58,0.62,0.66), smoothstep(0.28,0.289,y + slope * 0.24 + wash(q * 9.0) * 0.033));

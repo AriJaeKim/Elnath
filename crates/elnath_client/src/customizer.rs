@@ -294,7 +294,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|parent| {
-            parent.spawn(row(speech.label("studio-title"), 20., LIME, [17, 16], 332));
+            parent.spawn(row(speech.label("studio-title"), 20., LIME, [17, 16], 212));
             parent.spawn(row(speech.label("studio-keys"), 14., AQUA, [18, 50], 331));
             for i in 0..5 {
                 parent.spawn((
@@ -310,7 +310,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands) {
                     Swatch(i),
                 ));
             }
-            crate::framing::buttons(parent, &speech, 101);
+            crate::framing::buttons(parent, &speech, 101, [235, 12]);
             for i in 0..LABELS.len() {
                 parent.spawn((
                     Node {

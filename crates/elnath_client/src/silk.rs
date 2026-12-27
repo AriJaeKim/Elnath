@@ -2421,6 +2421,189 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pile_sheen_selects_only_whole_wool_and_velvet_tokens_in_semi_pbr() {
+        use RenderStyleMode::{Endfield, Hybrid, Zzz};
+        let shader = include_str!("silk.wesl");
+        let eps = shader_f32("PILE_EPSILON");
+        let active = |style, kind, row: Vec4| {
+            let matches =
+                |r: f32, strength: f32| (row.y - r).abs() < eps && (row.z - strength).abs() < eps;
+            style != Zzz && kind == CLOTH && row.w == 0. && (matches(0.9, 0.85) || matches(0.8, 1.))
+        };
+        for style in [Hybrid, Endfield, Zzz] {
+            for (name, kind) in YURA {
+                let wool = matches!(
+                    name,
+                    "VH.Socks.wool" | "VH.Suit.wool" | "VH.JacketTrim.wool"
+                );
+                assert_eq!(
+                    active(style, kind, fabric(name, kind)),
+                    wool && style != Zzz,
+                    "{name}"
+                );
+            }
+            // Cloth::install passes bare "wool" for both the scarf and jacket.
+            for name in ["wool", "Jacket.Wool.001", "Trim.Velvet", "scarf-WOOL"] {
+                let (kind, _) = custom_surface(name);
+                assert_eq!(
+                    active(style, kind, fabric(name, kind)),
+                    style != Zzz,
+                    "{name}"
+                );
+            }
+            for name in ["ThreadWool.cotton", "velvety.cloth", "woolly", "cotton"] {
+                assert!(!active(style, CLOTH, fabric(name, CLOTH)), "{name}");
+            }
+            let wool = fabric("wool", CLOTH);
+            for kind in [LACE, SATIN, TIGHTS, METAL, HAIR, FACE, SKIN] {
+                assert!(!active(style, kind, wool));
+            }
+            assert!(!active(style, CLOTH, wool.with_w(0.001)));
+            assert!(!active(style, CLOTH, wool.with_y(0.8)));
+            assert!(!active(style, CLOTH, wool.with_z(1.)));
+        }
+        // The existing style and layout tests check semi_pbr and the 192-byte upload.
+        assert!(shader.contains("let pile = semi_pbr && pile_fabric();"));
+        assert!(
+            shader
+                .contains("abs(silk.fabric.yz - vec2<f32>(0.90, 0.85)) < vec2<f32>(PILE_EPSILON)")
+        );
+        assert!(
+            shader.contains("abs(silk.fabric.yz - vec2<f32>(0.80, 1.0)) < vec2<f32>(PILE_EPSILON)")
+        );
+        assert!(shader.contains("silk.kind == CLOTH && silk.fabric.w == 0.0 && (wool || velvet)"));
+        assert!(shader.contains("accent = specular + surface.fuzz * fuzz("));
+        assert_eq!(
+            shader.matches("lantern(in.clip.xy, in.point, n)").count(),
+            1
+        );
+        let bindings: Vec<u32> = shader
+            .split("@binding(")
+            .skip(1)
+            .map(|s| s.split_once(')').unwrap().0.parse().unwrap())
+            .collect();
+        assert_eq!(bindings, (0..=8).collect::<Vec<_>>());
+    }
+
+    // Read the shader's fit once per test. No second coefficient table to drift.
+    fn pile_coefficients() -> [[Vec3; 4]; 3] {
+        std::array::from_fn(|j| std::array::from_fn(|i| shader_vec3(&format!("LTC_C{j}{i}"))))
+    }
+
+    fn sheen_ltc(c: &[[Vec3; 4]; 3], x: f32, roughness: f32) -> Vec3 {
+        let u = 3.2 * x / (x + 0.6) - 1.;
+        let v = (roughness.clamp(0.6, 0.9) - 0.75) / 0.15;
+        let [row0, row1, row2] = c.map(|[a, b, c, d]| ((d * u + c) * u + b) * u + a);
+        let h = (row2 * v + row1) * v + row0;
+        let g = (1. - x).max(0.).sqrt().min(31_f32.sqrt() * (1. - x));
+        Vec3::new(
+            h.x.clamp(0.3, 0.85),
+            h.y.clamp(-0.2, 0.) * g,
+            h.z.clamp(0., 1.),
+        )
+    }
+
+    fn sheen_density(ltc: Vec3, x: f32, z: f32, vl: f32) -> f32 {
+        let [a, b, e] = ltc.to_array();
+        let radius = (1. - z * z).max(0.).sqrt();
+        let p = if x < 1. {
+            ((vl - x * z) / (1. - x * x).max(1e-8).sqrt()).clamp(-radius, radius)
+        } else {
+            0.
+        };
+        let s = (a * a * (1. - z * z) + (1. + b * b) * z * z + 2. * a * b * z * p).max(0.04);
+        let ratio = a / s;
+        e * ratio * ratio * (2. / std::f32::consts::TAU)
+    }
+
+    #[test]
+    fn pile_sheen_is_finite_at_grazing_and_normal_incidence() {
+        let c = pile_coefficients();
+        let cosines = [0., 1e-8, 0.5, 1. - f32::EPSILON, 1.];
+        for r in [0.6, 0.75, 0.8, 0.9] {
+            for x in cosines {
+                let viewer = sheen_ltc(&c, x, r);
+                assert!(viewer.is_finite() && (0. ..=1.).contains(&viewer.z));
+                if x == 1. {
+                    assert_eq!(viewer.y, 0.);
+                }
+                for z in cosines {
+                    for vl in [-1., 0., 1.] {
+                        let g = sheen_density(viewer, x, z, vl);
+                        assert!(g.is_finite() && g > 0., "{r} {x} {z} {vl}");
+                        if z == 0. {
+                            assert_eq!(g * z, 0.);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reciprocal_pile_sheen_is_passive_over_a_white_diffuse_base() {
+        use std::f32::consts::TAU;
+        const POLAR: usize = 64;
+        const AZIMUTH: usize = 128;
+        let shader = include_str!("silk.wesl");
+        let layer = shader
+            .split_once("    if pile {")
+            .unwrap()
+            .1
+            .split_once("\n    }")
+            .unwrap()
+            .0;
+        for term in [
+            "min(sheen_density(viewer, x, z, vl), sheen_density(light, z, x, vl))",
+            "1.0 - strength * max(viewer.z, light.z)",
+            "1.0 - strength * viewer.z",
+            "mix(shade * fill, sunny * direct, key)",
+            "lamp_color *= fill;",
+            "let pile_sun = sunny * wash * ao_tint;",
+            "specular * direct + pile_sun * ((0.5 * TAU) * strength * sheen * z * sunlight);",
+        ] {
+            assert!(layer.contains(term), "{term}");
+        }
+        let c = pile_coefficients();
+        for name in ["wool", "velvet"] {
+            let row = fabric(name, CLOTH);
+            let mut peak = 0_f64;
+            for view in 0..=32 {
+                let x = view as f32 / 32.;
+                let viewer = sheen_ltc(&c, x, row.y);
+                let fill = 1. - row.z * viewer.z;
+                let mut integral = 0_f64;
+                // Uniform midpoints in N.L and azimuth, so d(omega) = dz d(phi).
+                for i in 0..POLAR {
+                    let z = (i as f32 + 0.5) / POLAR as f32;
+                    let light = sheen_ltc(&c, z, row.y);
+                    let direct = 1. - row.z * viewer.z.max(light.z);
+                    assert!((0. ..=fill).contains(&direct) && fill <= 1.);
+                    let radius = ((1. - x * x) * (1. - z * z)).sqrt();
+                    for j in 0..AZIMUTH {
+                        let phi = TAU * (j as f32 + 0.5) / AZIMUTH as f32;
+                        let vl = x * z + radius * phi.cos();
+                        let gv = sheen_density(viewer, x, z, vl);
+                        let gl = sheen_density(light, z, x, vl);
+                        // Unit sun, wash, AO and visibility. Use the shader's
+                        // diffuse scale for both lobes before normalizing the furnace.
+                        let pile = (0.5 * TAU) * row.z * gv.min(gl) * z;
+                        integral += f64::from(direct * z + pile);
+                    }
+                }
+                // d(omega) / pi = 2 / sample_count for a white Lambertian.
+                integral *= 2. / (POLAR * AZIMUTH) as f64;
+                assert!(
+                    integral > 0. && integral <= 1.000001,
+                    "{name} {x} {integral}"
+                );
+                peak = peak.max(integral);
+            }
+            println!("{name} peak hemispherical reflectance {peak:.9}");
+        }
+    }
+
     /// CPU copies of Bevy's GGX terms with a Fresnel of 1, times N.L.
     fn ggx(n: Vec3, eye: Vec3, light: Vec3, alpha: f32) -> f32 {
         let sum = eye + light;

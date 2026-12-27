@@ -96,8 +96,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let day = mix(vec3<f32>(1.0), tint, 0.85);
     if paint.surface == WATER {
         let pool = water(p.xz, vertex.r, globals.time, shadow);
-        let near = 1.0 - smoothstep(7.0, 16.0, distance_m);
-        let tilt = pool.tilt + rings(p.xz, globals.time) * (0.2 * near * paint.wet);
+        let ring_end_m = 16.0;
+        var tilt = pool.tilt;
+        if paint.wet > 0.0 && distance_m < ring_end_m {
+            let near = 1.0 - smoothstep(7.0, ring_end_m, distance_m);
+            tilt += rings(p.xz, globals.time) * (0.2 * near * paint.wet);
+        }
         let ripple = normalize(vec3<f32>(tilt.x, 1.0, tilt.y));
         let facing = saturate(dot(ripple, v));
         let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);

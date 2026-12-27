@@ -45,13 +45,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/civics.en-US.ftl": {
-    "sha256": "3f3cbd2a9b0416b01649d80089eb9e4aa877df192debf26e2cf954263215b414",
+    "sha256": "157d480fe74bfb9f3e3bb201292ea62cb407058a7726cd3188c8fde7f497065c",
     "license": "MIT",
     "origin": "Original Elnath en-US civics panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/civics.ja-JP.ftl": {
-    "sha256": "8cd0f66fea658c4488b92ea5401d4751f2940c3ee11364cc36a307abebea44b3",
+    "sha256": "d5cd0153619848dbb9fed5dd1a1d8faf8d5d185c015e53f38e9935ebef839f1a",
     "license": "MIT",
     "origin": "Original Elnath ja-JP civics panel strings",
     "author": "Ariel"

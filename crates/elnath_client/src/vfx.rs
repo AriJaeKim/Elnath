@@ -329,6 +329,8 @@ pub struct SakugaPool {
     next_spawn_seq: u64,
     freeze_ticks: u16,
     rng: VfxRng,
+    #[cfg(test)]
+    slot_visits: usize,
 }
 
 impl SakugaPool {
@@ -343,6 +345,8 @@ impl SakugaPool {
             next_spawn_seq: 1,
             freeze_ticks: 0,
             rng: VfxRng::new(seed),
+            #[cfg(test)]
+            slot_visits: 0,
         }
     }
 
@@ -508,8 +512,15 @@ impl SakugaPool {
             self.freeze_ticks -= 1;
             return;
         }
+        if self.active_count == 0 {
+            return;
+        }
         let dt = dt_s.min(0.25);
         for slot in &mut self.slots {
+            #[cfg(test)]
+            {
+                self.slot_visits += 1;
+            }
             if !slot.active {
                 continue;
             }
@@ -537,27 +548,22 @@ impl SakugaPool {
     /// draw buckets inside the pre-allocated scratch buffer with zero allocations.
     pub fn build_draw_batches(&mut self) -> ([DrawBucketSlice; BUCKET_COUNT], &[SakugaQuad]) {
         self.draw_scratch.clear();
-        let mut slices = [
-            DrawBucketSlice {
-                bucket: SakugaBucket::AdditiveSpark,
-                start: 0,
-                len: 0,
-            },
-            DrawBucketSlice {
-                bucket: SakugaBucket::AlphaRibbon,
-                start: 0,
-                len: 0,
-            },
-            DrawBucketSlice {
-                bucket: SakugaBucket::DistortionRing,
-                start: 0,
-                len: 0,
-            },
-        ];
+        let mut slices = SakugaBucket::ALL.map(|bucket| DrawBucketSlice {
+            bucket,
+            start: 0,
+            len: 0,
+        });
+        if self.active_count == 0 {
+            return (slices, &self.draw_scratch);
+        }
 
         for bucket in SakugaBucket::ALL {
             let start = self.draw_scratch.len();
             for slot in &self.slots {
+                #[cfg(test)]
+                {
+                    self.slot_visits += 1;
+                }
                 if slot.active && slot.bucket == bucket {
                     debug_assert!(self.draw_scratch.len() < MAX_SAKUGA_PARTICLES);
                     self.draw_scratch.push(slot.to_quad());
@@ -835,10 +841,16 @@ fn step(time: Res<Time>, mut pool: ResMut<SakugaPool>) {
 
 fn draw(
     mut pool: ResMut<SakugaPool>,
+    mut was_active: Local<bool>,
     eye: Single<&Transform, (With<Chase>, Without<Sheet>)>,
     mut sheets: Query<(&Sheet, &Mesh3d, &mut Transform, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
+    // Draw one empty frame to hide sheets after expiry or a region clear.
+    if pool.active_count == 0 && !*was_active {
+        return;
+    }
+    *was_active = pool.active_count != 0;
     let (slices, quads) = pool.build_draw_batches();
     for (sheet, mesh, mut at, mut visibility) in &mut sheets {
         let slice = slices[sheet.0.index()];
@@ -1147,6 +1159,45 @@ mod tests {
         app.world_mut().resource_mut::<Valley>().set_changed();
         frame(&mut app, 16);
         assert_eq!(app.world().resource::<SakugaPool>().active_count(), 0);
+        assert!(sheets(&mut app).iter().all(|s| s.1 == Visibility::Hidden));
+    }
+
+    #[test]
+    fn idle_pool_skips_slots_and_resumes_after_hit_stop() {
+        let mut pool = SakugaPool::new(17);
+        let idle_second = |pool: &mut SakugaPool| {
+            let before = pool.slot_visits;
+            for _ in 0..60 {
+                pool.step(1. / 60.);
+                let (slices, quads) = pool.build_draw_batches();
+                assert!(quads.is_empty());
+                for (slice, bucket) in slices.iter().zip(SakugaBucket::ALL) {
+                    assert_eq!((slice.bucket, slice.start, slice.len), (bucket, 0, 0));
+                }
+            }
+            assert_eq!(pool.slot_visits, before);
+        };
+        idle_second(&mut pool);
+        assert_eq!(pool.burst(8, 2., default()), 8);
+        pool.step(1. / 60.);
+        assert_eq!(pool.build_draw_batches().1.len(), 8);
+        assert_eq!(pool.slot_visits, (1 + BUCKET_COUNT) * pool.capacity());
+        for _ in 0..3 {
+            pool.step(0.25);
+        }
+        assert_eq!(pool.active_count(), 0);
+        idle_second(&mut pool);
+
+        pool.trigger_hit_stop(2);
+        pool.step(1. / 60.);
+        assert_eq!(pool.freeze_ticks(), 1);
+        assert_eq!(pool.burst(pool.capacity(), 2., default()), pool.capacity());
+        pool.step(1. / 60.);
+        assert_eq!(pool.freeze_ticks(), 0);
+        assert!(pool.slots.iter().all(|slot| slot.age_s == 0.));
+        pool.step(1. / 60.);
+        assert!(pool.slots.iter().all(|slot| slot.age_s > 0.));
+        assert_eq!(pool.build_draw_batches().1.len(), MAX_SAKUGA_PARTICLES);
     }
 
     #[test]
