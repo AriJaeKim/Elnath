@@ -980,63 +980,11 @@ impl Scratch {
 }
 
 impl RegionalListing {
-    // The same public projection as Simulation::region_board, filled in place
-    // because that owned snapshot collects new vectors for populated boards.
     fn refresh(&mut self, sim: &Simulation) {
         self.commissions.clear();
         self.commissions
             .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
-        let living = sim.living();
-        let board = &mut self.board;
-        board.living_rev = living.rev;
-        board.wilds.ecology = living.wilds.ecology;
-        board.wilds.wildlife.clear();
-        board
-            .wilds
-            .wildlife
-            .extend(
-                living
-                    .wilds
-                    .states
-                    .active_deltas
-                    .iter()
-                    .map(|(&id, delta)| elnath_sim::WildlifeView {
-                        slot: id as u8,
-                        state: delta.state,
-                        threat_level: delta.threat_level,
-                        target_actor: delta.target_actor,
-                        alarm_active: delta.alarm_active,
-                    }),
-            );
-        board.plots.plots.clear();
-        board
-            .plots
-            .plots
-            .extend(living.plots.plots.iter().map(|(&k, &v)| (k, v)));
-        board.plots.owners.clear();
-        board
-            .plots
-            .owners
-            .extend(living.plots.owners.iter().map(|(&k, &v)| (k, v)));
-        board.duels.offers.clone_from(&living.duels.offers);
-        board.duels.active.clone_from(&living.duels.active);
-
-        let day = sim.clock().day;
-        let civics = &living.civics;
-        let arc = civics.arc.active();
-        board.civics.notices.clear();
-        board.civics.notices.extend(
-            civics
-                .notices
-                .cards()
-                .iter()
-                .filter(|card| !card.is_expired(day))
-                .copied(),
-        );
-        board.civics.latest_broadsheet = civics.broadsheets.latest().copied();
-        board.civics.arc_phase = arc.map(|a| a.phase);
-        board.civics.arc_outcome = arc.map(|a| a.outcome);
-        board.civics.arc_discovered_clues = arc.map_or(0, |a| a.discovered_mask);
+        sim.region_board_into(&mut self.board);
         self.ready = true;
         #[cfg(test)]
         {
