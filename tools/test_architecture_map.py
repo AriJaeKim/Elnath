@@ -1,6 +1,6 @@
 """Checks for tools/generate_architecture_map.py. Standard library only.
 
-    python -I -B -m unittest tools/test_architecture_map.py
+    python -I -B -m unittest discover -s tools -p test_architecture_map.py
 """
 
 import contextlib
@@ -29,7 +29,18 @@ def run_main(*argv: str) -> tuple[int, str]:
     return code, out.getvalue() + err.getvalue()
 
 
+def write_workspace(root: Path, files: dict[str, str]) -> None:
+    for rel, body in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
+
 class CommittedMap(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rendered = gen.generate(ROOT)
+
     def test_check_passes_on_committed_map(self):
         result = subprocess.run(
             [sys.executable, "-I", "-B", str(SCRIPT), "--check"],
@@ -40,10 +51,10 @@ class CommittedMap(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_generation_is_deterministic(self):
-        self.assertEqual(gen.generate(ROOT), gen.generate(ROOT))
+        self.assertEqual(self.rendered, gen.generate(ROOT))
 
     def test_map_covers_every_workspace_crate_and_binary(self):
-        text = gen.generate(ROOT)
+        text = self.rendered
         for crate in ("elnath_core", "elnath_sim", "elnath_worldgen", "elnath_client"):
             self.assertIn(f"| `{crate}` | `crates/{crate}` |", text)
         # elnath_client is a binary-only crate (no lib target or Library surface).
@@ -79,22 +90,29 @@ class CommittedMap(unittest.TestCase):
 class CheckMode(unittest.TestCase):
     def test_stale_missing_and_crlf_maps(self):
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "map.md"
-            code, output = run_main("--check", "--output", str(target))
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["app"]\n',
+                "app/Cargo.toml": '[package]\nname = "app"\n',
+                "app/src/main.rs": "fn main() {}\n",
+            })
+            target = root / "map.md"
+            args = ("--root", str(root), "--output", str(target))
+            code, output = run_main("--check", *args)
             self.assertEqual(code, 1, "a missing map must fail")
             self.assertIn("is stale", output)
 
-            code, _ = run_main("--output", str(target))
+            code, _ = run_main(*args)
             self.assertEqual(code, 0)
             self.assertNotIn(b"\r", target.read_bytes())
-            self.assertEqual(run_main("--check", "--output", str(target))[0], 0)
+            self.assertEqual(run_main("--check", *args)[0], 0)
 
             # A CRLF checkout of the same content is still current.
             target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
-            self.assertEqual(run_main("--check", "--output", str(target))[0], 0)
+            self.assertEqual(run_main("--check", *args)[0], 0)
 
             target.write_text(target.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
-            code, output = run_main("--check", "--output", str(target))
+            code, output = run_main("--check", *args)
             self.assertEqual(code, 1)
             self.assertIn("+++ generated", output)
 
@@ -134,10 +152,7 @@ class RustScanning(unittest.TestCase):
                     "#[cfg(test)]\nmod tests {\n    #[test]\n    fn bumps() {\n        super::tick();\n    }\n}\n"
                 ),
             }
-            for rel, body in files.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
+            write_workspace(root, files)
             text = gen.generate(root)
         tree = text.split("### `app` from `app::main`")[1].split("```text\n")[1].split("```")[0]
         self.assertEqual(
@@ -198,10 +213,7 @@ class RustScanning(unittest.TestCase):
                     "fn main() { app.add_plugins(sub::MyPlugin); }\n"
                 ),
             }
-            for rel, body in files.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
+            write_workspace(root, files)
             text = gen.generate(root)
         self.assertIn("| `app` | `crates/app` | yes | bin, build, example |", text)
         self.assertNotIn("#### `app`", text)
@@ -250,10 +262,7 @@ class RustScanning(unittest.TestCase):
                     "}\n"
                 ),
             }
-            for rel, body in files.items():
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(body, encoding="utf-8")
+            write_workspace(root, files)
             text = gen.generate(root)
         tree = text.split("### `app` from `app::main`")[1].split("```text\n")[1].split("```")[0]
         self.assertEqual(

@@ -131,6 +131,9 @@ pub struct Frames {
     /// Encounters ended by a disconnect, which no intent says: the atlas tick
     /// before the step that saw it, and the slot. In tick order.
     exits: Vec<(u64, u16)>,
+    /// Atlas tick immediately before the first step with deferred refunds.
+    /// Drain is irreversible and can start inside an otherwise identical run.
+    freeze_from: Option<u64>,
 }
 
 impl Frames {
@@ -159,6 +162,7 @@ impl Frames {
         });
         Self {
             runs: runs.collect(),
+            freeze_from: self.freeze_from.filter(|&tick| tick < ticks.end),
             exits: self
                 .exits
                 .iter()
@@ -195,7 +199,10 @@ pub fn replay(mut atlas: Atlas, frames: &Frames) -> Result<Atlas, &'static str> 
                 atlas.end_encounter(usize::from(slot));
                 next = exits.next();
             }
-            atlas.step(inputs)?;
+            let frozen = frames
+                .freeze_from
+                .is_some_and(|start| atlas.tick() >= start);
+            atlas.step_with_refund_policy(inputs, frozen, |_, _| {})?;
         }
     }
     Ok(atlas)
@@ -935,8 +942,7 @@ pub struct ZoneServer {
     /// The save's world and last durable generation. Without a save, an ID for
     /// this process and generation 0.
     revision: WorldRevision,
-    cached_digest: Option<String>,
-    cached_digest_tick: Option<u64>,
+    cached_digest: Option<(u64, String)>,
     digest_interval: u64,
     digest_dirty: bool,
     digest_computations: u64,
@@ -1002,6 +1008,7 @@ impl ZoneServer {
     pub fn metrics(&self) -> crate::ServerMetrics {
         let connected = self.seats.iter().filter(|s| s.link.is_some()).count();
         crate::ServerMetrics {
+            digest_tick: self.latest_digest().map(|(tick, _)| tick),
             revoked_connections: self.closed,
             ..self.meter.snapshot(connected)
         }
@@ -1056,6 +1063,13 @@ impl ZoneServer {
         self.digest_interval
     }
 
+    /// Last successful digest and its exact atlas tick, even between publications.
+    pub fn latest_digest(&self) -> Option<(u64, &str)> {
+        self.cached_digest
+            .as_ref()
+            .map(|(tick, digest)| (*tick, digest.as_str()))
+    }
+
     /// Number of full-atlas BLAKE3 digests computed by `publish` so far.
     pub fn digest_computations(&self) -> u64 {
         self.digest_computations
@@ -1091,10 +1105,13 @@ impl ZoneServer {
             }
         }
         frames.exits.extend_from_slice(exits);
+        if self.drain.order_book_frozen() {
+            frames.freeze_from.get_or_insert(self.atlas.tick() - 1);
+        }
     }
     /// Stop or resume stepping. Links, replication and owner state keep flowing.
     pub fn pause(&mut self, paused: bool) {
-        if paused && !self.paused && self.cached_digest_tick != Some(self.atlas.tick()) {
+        if paused && !self.paused {
             self.digest_dirty = true;
         }
         self.paused = paused;
@@ -1455,8 +1472,8 @@ impl ZoneServer {
             }
         }
         let atlas = &self.atlas;
-        let commits_frozen = self.drain.commits_frozen();
-        let mut frozen_rejected: u64 = 0;
+        let drain = &mut self.drain;
+        let book_frozen = drain.order_book_frozen();
         let inputs = &mut self.scratch.inputs;
         inputs.clear();
         inputs.extend(self.seats.iter_mut().enumerate().map(|(slot, seat)| {
@@ -1464,20 +1481,24 @@ impl ZoneServer {
                 return IDLE;
             };
             seat.started = hold.seq;
-            if commits_frozen
-                && matches!(
-                    hold.intent,
-                    RegionIntent::Buy { .. }
-                        | RegionIntent::Barter { .. }
-                        | RegionIntent::Expedition { .. }
-                )
-            {
-                frozen_rejected = frozen_rejected.saturating_add(1);
+            let refusal = match hold.intent {
+                RegionIntent::Expedition { .. } if drain.commits_frozen() => {
+                    Some("Shard draining: commits frozen")
+                }
+                // Even an unfunded post can prune and refund older cards.
+                RegionIntent::Buy { .. }
+                | RegionIntent::Barter { .. }
+                | RegionIntent::PostNotice { .. }
+                | RegionIntent::Gift(..)
+                    if book_frozen =>
+                {
+                    Some("Shard draining: order book frozen")
+                }
+                _ => None,
+            };
+            if let Some(reason) = refusal {
+                drain.record_frozen_order_rejected();
                 seat.help = None;
-                let reason = match hold.intent {
-                    RegionIntent::Expedition { .. } => "Shard draining: commits frozen",
-                    _ => "Shard draining: order book frozen",
-                };
                 seat.reject(tick, reason);
                 return IDLE;
             }
@@ -1490,20 +1511,20 @@ impl ZoneServer {
             seat.hold = (hold.ticks > 0).then_some(hold);
             hold.intent
         }));
-        for _ in 0..frozen_rejected {
-            self.drain.record_frozen_order_rejected();
-        }
-        let crossings = match self.atlas.step_with_replies(inputs, |slot, outcome| {
-            if let Err(reason) = outcome {
-                self.seats[slot].reject(tick, reason);
-            }
-        }) {
-            Ok(crossings) => crossings,
-            Err(fault) => {
-                self.fault = Some(fault);
-                return;
-            }
-        };
+        let crossings =
+            match self
+                .atlas
+                .step_with_refund_policy(inputs, book_frozen, |slot, outcome| {
+                    if let Err(reason) = outcome {
+                        self.seats[slot].reject(tick, reason);
+                    }
+                }) {
+                Ok(crossings) => crossings,
+                Err(fault) => {
+                    self.fault = Some(fault);
+                    return;
+                }
+            };
         for crossing in crossings {
             match crossing.outcome {
                 Ok(()) => self.digest_dirty = true,
@@ -1533,41 +1554,34 @@ impl ZoneServer {
             self.revision = saved;
         }
         let shown = Some((tick, self.revision));
-        let needs_recompute = self.cached_digest.is_none()
-            || self.digest_dirty
-            || tick == 0
-            || tick.is_multiple_of(self.digest_interval);
-        let refresh_digest = needs_recompute && self.cached_digest_tick != Some(tick);
-        if self.stamped != shown || refresh_digest {
-            let digest = if refresh_digest {
-                match self.atlas.digest() {
-                    Ok(digest) => {
-                        self.cached_digest = Some(digest.clone());
-                        self.cached_digest_tick = Some(tick);
-                        self.digest_computations = self.digest_computations.saturating_add(1);
-                        self.digest_dirty = false;
-                        Some(digest)
-                    }
-                    Err(_) => {
-                        self.fault = Some("Simulation state would not encode");
-                        None
-                    }
-                }
-            } else {
-                self.digest_dirty = false;
-                self.cached_digest.clone()
+        let refresh_digest = self.latest_digest().is_none_or(|(at, _)| {
+            at != tick && (self.digest_dirty || tick.is_multiple_of(self.digest_interval))
+        });
+        if refresh_digest {
+            let Ok(digest) = self.atlas.digest() else {
+                self.fault = Some("Simulation state would not encode");
+                return;
             };
-            if let Some(digest) = digest {
-                world.entity_mut(self.stamp).insert(ZoneStamp {
-                    tick,
-                    digest,
-                    bridge: self.atlas.bridge(),
-                    rules_digest: self.atlas.rules_digest(),
-                    world_id: self.revision.world_id,
-                    world_generation: self.revision.generation,
-                });
-                self.stamped = shown;
-            }
+            self.cached_digest = Some((tick, digest));
+            self.digest_computations = self.digest_computations.saturating_add(1);
+        }
+        self.digest_dirty = false;
+        if self.stamped != shown || refresh_digest {
+            // Protocol 13 uses this tick for input pacing. Only send a hash
+            // when it describes that tick, including a same-tick checkpoint.
+            let digest = self
+                .latest_digest()
+                .filter(|(at, _)| *at == tick)
+                .map_or_else(String::new, |(_, hash)| hash.to_owned());
+            world.entity_mut(self.stamp).insert(ZoneStamp {
+                tick,
+                digest,
+                bridge: self.atlas.bridge(),
+                rules_digest: self.atlas.rules_digest(),
+                world_id: self.revision.world_id,
+                world_generation: self.revision.generation,
+            });
+            self.stamped = shown;
         }
         let Self {
             atlas,
@@ -1977,7 +1991,6 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
             generation: 0,
         },
         cached_digest: None,
-        cached_digest_tick: None,
         digest_interval: 1,
         digest_dirty: false,
         digest_computations: 0,
@@ -2019,6 +2032,8 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
 mod tests {
     use super::*;
     use crate::WorldFence;
+
+    mod drain_freeze;
 
     #[test]
     fn aoi_roaming_matches_full_visibility_in_both_join_orders() {
@@ -3319,6 +3334,13 @@ mod tests {
         }
     }
 
+    fn wire_len(v: &impl serde::Serialize) -> usize {
+        let mut buf = [0u8; 4096];
+        bevy_replicon::postcard::to_slice(v, &mut buf)
+            .unwrap()
+            .len()
+    }
+
     #[test]
     fn live_zone_stamp_digest_recomputes_at_1hz_with_exact_60th_tick_parity() {
         let (mut app, mut zone) = zone_of(Atlas::new(42, 1, empty_land).unwrap());
@@ -3339,12 +3361,15 @@ mod tests {
 
         let mut last_recomputed_digest = tick0_digest;
         let mut expected_computations = 1u64;
+        let (mut previous_bytes, mut sampled_bytes) = (0, 0);
         for tick in 1..=240u64 {
             walk(&mut zone);
             assert_eq!(zone.atlas().tick(), tick);
             zone.publish(world);
             let stamp = world.get::<ZoneStamp>(zone.stamp).unwrap();
             assert_eq!(stamp.tick, tick);
+            let sampled = tick - tick % ZoneServer::DIGEST_CADENCE_TICKS;
+            assert_eq!(zone.metrics().digest_tick, Some(sampled));
             if tick.is_multiple_of(ZoneServer::DIGEST_CADENCE_TICKS) {
                 expected_computations += 1;
                 let exact = zone.atlas().digest().unwrap();
@@ -3355,12 +3380,17 @@ mod tests {
                 );
                 last_recomputed_digest = exact;
             } else {
-                // Steady-state intermediate ticks reuse the cached digest with zero recomputes.
-                assert_eq!(
-                    stamp.digest, last_recomputed_digest,
-                    "cached digest reused at tick {tick}"
-                );
+                assert!(stamp.digest.is_empty(), "stale digest at tick {tick}");
             }
+            assert_eq!(
+                zone.latest_digest(),
+                Some((sampled, last_recomputed_digest.as_str()))
+            );
+            previous_bytes += wire_len(&ZoneStamp {
+                digest: last_recomputed_digest.clone(),
+                ..stamp.clone()
+            });
+            sampled_bytes += wire_len(stamp);
             assert_eq!(
                 zone.digest_computations(),
                 expected_computations,
@@ -3369,6 +3399,8 @@ mod tests {
         }
         // Over 240 ticks (4 s), only tick 0 + 4 boundary ticks = 5 digests computed.
         assert_eq!(zone.digest_computations(), 5);
+        assert_eq!(previous_bytes - sampled_bytes, (240 - 4) * 64);
+        eprintln!("240 stamps in bytes: {previous_bytes} -> {sampled_bytes}");
 
         // Pausing mid-second triggers an immediate exact refresh without extra churn.
         walk(&mut zone);
@@ -3378,6 +3410,7 @@ mod tests {
         zone.pause(true);
         zone.publish(world);
         assert_eq!(zone.digest_computations(), 6);
+        assert_eq!(zone.metrics().digest_tick, Some(241));
         assert_eq!(
             world.get::<ZoneStamp>(zone.stamp).unwrap().digest,
             zone.atlas().digest().unwrap()
@@ -3389,18 +3422,36 @@ mod tests {
     }
 
     #[test]
+    fn off_cadence_digest_tick_survives_resume_until_the_next_sample() {
+        let (mut app, mut zone) = zone_of(Atlas::new(42, 1, empty_land).unwrap());
+        zone.stop_recording();
+        walk(&mut zone);
+        zone.pause(true);
+        zone.publish(app.world_mut());
+        let exact = zone.atlas().digest().unwrap();
+        zone.pause(false);
+        for tick in 2..ZoneServer::DIGEST_CADENCE_TICKS {
+            walk(&mut zone);
+            zone.publish(app.world_mut());
+            let stamp = app.world().get::<ZoneStamp>(zone.stamp).unwrap();
+            assert_eq!(stamp.tick, tick);
+            assert!(stamp.digest.is_empty());
+            assert_eq!(zone.metrics().digest_tick, Some(1));
+            assert_eq!(zone.latest_digest(), Some((1, exact.as_str())));
+        }
+        walk(&mut zone);
+        zone.publish(app.world_mut());
+        assert_eq!(zone.metrics().digest_tick, Some(60));
+        assert_eq!(zone.digest_computations(), 3);
+    }
+
+    #[test]
     fn owner_tick_ack_size_and_60_tick_walking_egress_reduction_with_client_parity() {
         use crate::{
             MAX_OWNER_TICK_ACK_BYTES, Owner, OwnerLedgerDelta, OwnerTickAck, ZoneView, client,
             credentials_with_rules, join_local, submit,
         };
-        use bevy_replicon::postcard;
         use bevy_time::TimeUpdateStrategy;
-
-        fn wire_len(v: &impl serde::Serialize) -> usize {
-            let mut buf = [0u8; 4096];
-            postcard::to_slice(v, &mut buf).unwrap().len()
-        }
 
         fn assert_owner_parity(client: &OwnerState, server: &OwnerState, context: &str) {
             use elnath_core::Skill::*;

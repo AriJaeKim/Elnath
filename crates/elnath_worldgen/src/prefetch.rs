@@ -1,6 +1,7 @@
 //! Generates and verifies regions on worker threads, ahead of the crossing
 //! that needs them. Results only ever fill a cache, so neither their timing nor
 //! a failure can change a world. Dropping a region here costs time alone.
+use super::{Grading, RegionGenerator, generate_region, terrain};
 use elnath_core::{RegionId, VerifiedBundle, WorldBundle};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -17,6 +18,7 @@ pub const SERVER_PREFETCH_WORKERS: usize = 1;
 pub const CLIENT_PREFETCH_WORKERS: usize = 2;
 /// Failed regions remembered. The one that failed first is forgotten beyond this.
 const MAX_FAILED: usize = 64;
+const INVALID_REGION: &str = "the region failed verification";
 
 type Finished = (RegionId, Option<VerifiedBundle>);
 
@@ -42,13 +44,37 @@ pub struct Prefetcher {
 }
 
 impl Prefetcher {
+    /// Generate horizon neighbours with a shared corner cache. The worker owns
+    /// the region until it is sealed, so there is no supplied digest to check.
+    pub fn for_horizon(workers: usize, capacity: usize) -> Self {
+        let generator = RegionGenerator::default();
+        Self::spawn(workers, capacity, move |id| {
+            let terrain = terrain::elevation(id, &generator.corners);
+            let region =
+                generate_region(id, terrain, Grading::Legacy).map_err(|error| error.to_string())?;
+            VerifiedBundle::from_owned(region).ok_or_else(|| INVALID_REGION.into())
+        })
+    }
+
     /// Start `workers` threads that call `generate`, with at most `capacity`
-    /// regions requested and not yet drained. With 0 workers every request is
+    /// regions requested and not yet drained. Each returned bundle is checked
+    /// against its ID and digest. With 0 workers every request is
     /// ignored. A thread that does not start is logged and done without.
     pub fn new<E: Display>(
         workers: usize,
         capacity: usize,
         generate: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
+    ) -> Self {
+        Self::spawn(workers, capacity, move |id| {
+            let bundle = generate(id).map_err(|error| error.to_string())?;
+            verify_supplied(id, bundle)
+        })
+    }
+
+    fn spawn(
+        workers: usize,
+        capacity: usize,
+        generate: impl Fn(RegionId) -> Result<VerifiedBundle, String> + Send + Sync + 'static,
     ) -> Self {
         // Both channels hold everything in flight, so neither side ever blocks
         // on a full one.
@@ -153,17 +179,17 @@ impl Prefetcher {
 
 /// Runs until the [`Prefetcher`] is dropped. A drop does not wait. A worker
 /// finishes the region it is on and then finds nobody to send it to.
-fn work<E: Display>(
+fn work(
     queue: &Mutex<Receiver<RegionId>>,
     done: &SyncSender<Finished>,
-    generate: &(impl Fn(RegionId) -> Result<WorldBundle, E> + ?Sized),
+    generate: &impl Fn(RegionId) -> Result<VerifiedBundle, String>,
 ) {
     loop {
         // One idle worker waits in `recv` and the others wait for the lock.
         let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(id) = next else { return };
         // The closure owns nothing that outlives a panic half-changed.
-        let made = catch_unwind(AssertUnwindSafe(|| make(id, generate)));
+        let made = catch_unwind(AssertUnwindSafe(|| generate(id)));
         let bundle = made
             .unwrap_or_else(|_| Err("the worker panicked".into()))
             .inspect_err(|reason| eprintln!("prefetch of {id:?} failed: {reason}"))
@@ -174,15 +200,11 @@ fn work<E: Display>(
     }
 }
 
-fn make<E: Display>(
-    id: RegionId,
-    generate: &(impl Fn(RegionId) -> Result<WorldBundle, E> + ?Sized),
-) -> Result<VerifiedBundle, String> {
-    let bundle = generate(id).map_err(|error| error.to_string())?;
+fn verify_supplied(id: RegionId, bundle: WorldBundle) -> Result<VerifiedBundle, String> {
     if bundle.region.id != id {
         return Err("the generator returned another region".into());
     }
-    VerifiedBundle::new(bundle).ok_or_else(|| "the region failed verification".into())
+    VerifiedBundle::new(bundle).ok_or_else(|| INVALID_REGION.into())
 }
 
 #[cfg(test)]
@@ -195,6 +217,53 @@ mod tests {
     fn id(x: usize) -> RegionId {
         let x = i32::try_from(x).unwrap();
         RegionId { seed: 7, x, z: 0 }
+    }
+
+    #[test]
+    fn supplied_bundles_keep_their_id_and_integrity_errors() {
+        let original = crate::generate(id(0)).unwrap();
+        let check = |bundle| verify_supplied(id(0), bundle);
+        assert_eq!(*check(original.clone()).unwrap(), original);
+
+        let mut wrong = original.clone();
+        wrong.region.id = id(1);
+        assert_eq!(
+            check(wrong).unwrap_err(),
+            "the generator returned another region"
+        );
+        let mut stale = original.clone();
+        stale.region.heights_mm[0] -= 1;
+        assert_eq!(check(stale).unwrap_err(), "the region failed verification");
+        let mut damaged = original;
+        damaged.blake3.clear();
+        assert_eq!(
+            check(damaged).unwrap_err(),
+            "the region failed verification"
+        );
+    }
+
+    #[test]
+    fn fresh_and_rehashed_regions_must_pass_the_same_structural_checks() {
+        let original = crate::generate(id(0)).unwrap();
+        let reject = |damage: fn(&mut elnath_core::Region)| {
+            let mut region = original.region.clone();
+            damage(&mut region);
+            assert!(VerifiedBundle::from_owned(region.clone()).is_none());
+            assert!(VerifiedBundle::new(WorldBundle::new(region).unwrap()).is_none());
+        };
+        reject(|r| r.schema += 1);
+        reject(|r| r.generator += 1);
+        reject(|r| r.spacing_mm = 0);
+        reject(|r| r.heights_mm.clear());
+        reject(|r| r.water_mm.clear());
+        reject(|r| r.biome_weights.clear());
+        reject(|r| r.water_mm[0] = Some(r.heights_mm[0]));
+        reject(|r| {
+            r.side = 1;
+            r.heights_mm.truncate(1);
+            r.water_mm.truncate(1);
+            r.biome_weights.truncate(1);
+        });
     }
 
     /// Request one region and wait for it to fail. False if it was skipped.

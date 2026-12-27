@@ -307,6 +307,8 @@ pub struct RulesRegistry {
     pub primitives: BTreeMap<SkillPrimitiveId, SkillPrimitiveDef>,
 }
 
+static BUILTIN: OnceLock<RulesRegistry> = OnceLock::new();
+
 fn hash_str(hasher: &mut blake3::Hasher, text: &str) {
     hasher.update(&(text.len() as u32).to_le_bytes());
     hasher.update(text.as_bytes());
@@ -315,7 +317,6 @@ fn hash_str(hasher: &mut blake3::Hasher, text: &str) {
 impl RulesRegistry {
     /// Cached built-in MVP rules registry.
     pub fn builtin() -> &'static Self {
-        static BUILTIN: OnceLock<RulesRegistry> = OnceLock::new();
         BUILTIN.get_or_init(Self::mvp)
     }
 
@@ -756,6 +757,18 @@ impl RulesRegistry {
     /// integers, length-prefixed UTF-8 strings, explicit enum tags, and sorted
     /// IDs. Infallible and allocation-free.
     pub fn rules_digest(&self) -> RulesDigest {
+        // Only the immutable singleton can reuse a digest. Even an equal clone
+        // has public, mutable fields and may change between calls.
+        if BUILTIN.get().is_some_and(|rules| std::ptr::eq(self, rules)) {
+            return builtin_rules_digest();
+        }
+        self.canonical_digest()
+    }
+
+    fn canonical_digest(&self) -> RulesDigest {
+        #[cfg(test)]
+        tests::FULL_HASHES.set(tests::FULL_HASHES.get() + 1);
+
         let mut hasher = blake3::Hasher::new();
         hasher.update(RULES_DIGEST_DOMAIN);
         hasher.update(&self.schema.to_le_bytes());
@@ -835,7 +848,7 @@ impl RulesRegistry {
 /// Canonical digest of [`RulesRegistry::builtin`], cached after first call.
 pub fn builtin_rules_digest() -> RulesDigest {
     static DIGEST: OnceLock<RulesDigest> = OnceLock::new();
-    *DIGEST.get_or_init(|| RulesRegistry::builtin().rules_digest())
+    *DIGEST.get_or_init(|| RulesRegistry::builtin().canonical_digest())
 }
 
 pub fn is_builtin_rules_digest(digest: &RulesDigest) -> bool {
@@ -1044,7 +1057,101 @@ impl<'de> Deserialize<'de> for Disciplines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skill_forge::{ForgeError, TechniqueScroll, signature_bladesmith_crescent};
     use proptest::prelude::*;
+
+    thread_local! {
+        pub(super) static FULL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn concurrent_builtin_digest_matches_canonical() {
+        let expected = RulesRegistry::mvp().canonical_digest();
+        let start = std::sync::Barrier::new(8);
+        let computations = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|i| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        let digest = if i % 2 == 0 {
+                            builtin_rules_digest()
+                        } else {
+                            RulesRegistry::builtin().rules_digest()
+                        };
+                        assert_eq!(digest, expected);
+                        FULL_HASHES.get()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .sum::<usize>()
+        });
+        // Other tests in this process may have already warmed the singleton.
+        assert!(computations <= 1);
+        eprintln!("Concurrent built-in initializations: {computations}");
+    }
+
+    #[test]
+    fn warm_scroll_validation_skips_only_builtin_rules_hashes() {
+        let builtin = RulesRegistry::builtin();
+        let mut custom = builtin.clone();
+        let decoded = RulesRegistry::from_json(&builtin.to_json().unwrap()).unwrap();
+        let expected = builtin.canonical_digest();
+        assert_eq!(
+            rules_digest_hex(&expected),
+            "7e2e222bddd6641860fcb1d0a06aa71416dde8853ddffdf1837fc8f50d633534"
+        );
+        assert_eq!(builtin.rules_digest(), expected);
+        assert_eq!(
+            builtin.rules_digest_prefix(),
+            rules_digest_prefix(&expected)
+        );
+        let scroll = TechniqueScroll::inscribe(
+            signature_bladesmith_crescent(),
+            crate::Maker::Actor(0),
+            1,
+            builtin,
+        )
+        .unwrap();
+        let compiled = scroll.validate(builtin).unwrap();
+        // Each of 128 four-slot belts checks the binding and recompiles each scroll.
+        for (registry, expected_hashes) in [(&custom, 1024), (builtin, 0)] {
+            FULL_HASHES.set(0);
+            for _ in 0..128 * 4 {
+                assert_eq!(scroll.validate(registry), Ok(compiled));
+            }
+            assert_eq!(FULL_HASHES.get(), expected_hashes);
+        }
+        FULL_HASHES.set(0);
+        assert_eq!(decoded.rules_digest(), expected);
+        assert_eq!(FULL_HASHES.get(), 1);
+
+        let recipe = &custom.recipes[&RECIPE_BLADE];
+        let stamp = CraftStamp::new(recipe.id, recipe.discipline, builtin);
+        assert!(stamp.valid(recipe.output, &custom));
+        custom
+            .recipes
+            .get_mut(&RECIPE_BLADE)
+            .unwrap()
+            .duration_ticks += 1;
+        assert_eq!(custom.validate(), Ok(()));
+        assert_ne!(custom.rules_digest(), expected);
+        assert_eq!(custom.rules_digest(), custom.canonical_digest());
+        assert!(!stamp.valid(custom.recipes[&RECIPE_BLADE].output, &custom));
+        assert_eq!(
+            scroll.validate(&custom),
+            Err(ForgeError::RulesDigestMismatch)
+        );
+        let mut damaged = scroll;
+        damaged.tick_inscribed += 1;
+        assert_eq!(
+            damaged.validate(builtin),
+            Err(ForgeError::ScrollDigestMismatch)
+        );
+    }
 
     #[test]
     fn builtin_registry_is_valid_deterministic_and_includes_mvp_entries() {

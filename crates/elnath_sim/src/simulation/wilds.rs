@@ -15,7 +15,6 @@ use crate::pve::{
     MAX_PACK_SIZE, PerceivedThreat, PerceptionWindow, WildSpecies, WildlifeInstance,
     WildlifeMember, WildlifePack, WildlifeProfile, WildlifeSnapshot, WildlifeState,
 };
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -46,8 +45,6 @@ const PATH_SAMPLE_MM: i128 = 250;
 const MAX_COORD_MM: i32 = 1_000_000;
 /// Number of line-of-travel dry/non-sanctuary samples checked when scoring a refuge.
 const REFUGE_PATH_SAMPLES: i32 = 6;
-/// Fixed thread-local memoization slots for pure region spawn tables.
-const SPAWN_CACHE_SLOTS: usize = 4;
 
 const MIX_HOME_X: u64 = 0x9E37_79B9_7F4A_7C15;
 const MIX_HOME_Z: u64 = 0xBF58_476D_1CE4_E5B9;
@@ -136,8 +133,7 @@ struct WildlifeHome {
     profile: WildlifeProfile,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SpawnTable {
+pub(super) struct SpawnTable {
     entries: [Option<WildlifeHome>; MAX_WILDS_CREATURES],
     len: usize,
 }
@@ -160,38 +156,6 @@ impl SpawnTable {
     fn iter(&self) -> impl Iterator<Item = WildlifeHome> + '_ {
         self.entries[..self.len].iter().flatten().copied()
     }
-}
-
-struct SpawnCache {
-    slots: [Option<(String, SpawnTable)>; SPAWN_CACHE_SLOTS],
-    next_evict: usize,
-}
-
-impl SpawnCache {
-    const fn new() -> Self {
-        Self {
-            slots: [None, None, None, None],
-            next_evict: 0,
-        }
-    }
-
-    fn get(&self, region_hash: &str) -> Option<SpawnTable> {
-        self.slots
-            .iter()
-            .flatten()
-            .find(|(hash, _)| hash == region_hash)
-            .map(|(_, table)| *table)
-    }
-
-    fn insert(&mut self, region_hash: &str, table: SpawnTable) {
-        let slot = self.next_evict % SPAWN_CACHE_SLOTS;
-        self.next_evict = self.next_evict.wrapping_add(1);
-        self.slots[slot] = Some((region_hash.to_owned(), table));
-    }
-}
-
-thread_local! {
-    static SPAWN_CACHE: RefCell<SpawnCache> = const { RefCell::new(SpawnCache::new()) };
 }
 
 /// SplitMix64 hash over `(region.seed, region.x, region.z, index, domain_mix)`.
@@ -381,12 +345,20 @@ const REFUGE_DIRS: [[i32; 2]; 8] = [
     [707, -707],
 ];
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SPAWN_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn compute_spawn_table(
     region: RegionId,
     terrain: &Terrain,
     shore: &Shore,
     sanctuary: &Sanctuary,
 ) -> SpawnTable {
+    #[cfg(test)]
+    SPAWN_BUILDS.set(SPAWN_BUILDS.get() + 1);
+
     let biome = elnath_worldgen::classify_biome(region.seed, region.x, region.z);
     let width = terrain.width_mm;
     let margin = WILDLIFE_EDGE_MARGIN_MM.min((width / 4).max(EDGE_MARGIN_MM));
@@ -454,20 +426,15 @@ fn compute_spawn_table(
     table
 }
 
-/// Pure, memoized lookup of the region's deterministic spawn table.
-fn spawn_table(
+/// Ticks and read-only views share the same table, including empty results.
+fn spawn_table<'a>(
+    cache: &'a OnceLock<SpawnTable>,
     region: RegionId,
-    region_hash: &str,
     terrain: &Terrain,
     shore: &Shore,
     sanctuary: &Sanctuary,
-) -> SpawnTable {
-    if let Some(cached) = SPAWN_CACHE.with(|cache| cache.borrow().get(region_hash)) {
-        return cached;
-    }
-    let table = compute_spawn_table(region, terrain, shore, sanctuary);
-    SPAWN_CACHE.with(|cache| cache.borrow_mut().insert(region_hash, table));
-    table
+) -> &'a SpawnTable {
+    cache.get_or_init(|| compute_spawn_table(region, terrain, shore, sanctuary))
 }
 
 /// Resolves a creature's current XZ position from `moved`, falling back to `home_xz`
@@ -720,14 +687,13 @@ pub(super) fn tick(
     sanctuary: &Sanctuary,
     paths: &mut [Option<HomePaths>; MAX_WILDS_CREATURES],
     region: RegionId,
-    region_hash: &str,
+    spawns: &OnceLock<SpawnTable>,
     encoded: &mut Fragment,
-    _tick: u64,
 ) {
     if living.rev == 0 {
         return;
     }
-    let table = spawn_table(region, region_hash, terrain, shore, sanctuary);
+    let table = spawn_table(spawns, region, terrain, shore, sanctuary);
     if table.len == 0 {
         return;
     }
@@ -941,20 +907,23 @@ impl Simulation {
         }))
     }
 
+    fn wilds_spawn_table(&self) -> &SpawnTable {
+        spawn_table(
+            &self.wild_spawns,
+            self.region,
+            &self.terrain,
+            &self.shore,
+            &self.sanctuary,
+        )
+    }
+
     /// Read-only hydrated wildlife pack for this region. Empty at `living_rev == 0`.
     pub fn wilds_pack(&self) -> WildlifePack {
         let mut pack = WildlifePack::new();
         if self.state.living.rev == 0 {
             return pack;
         }
-        let table = spawn_table(
-            self.region,
-            &self.state.region_hash,
-            &self.terrain,
-            &self.shore,
-            &self.sanctuary,
-        );
-        for home in table.iter() {
+        for home in self.wilds_spawn_table().iter() {
             let pos = current_xz(
                 home,
                 &self.state.living.wilds,
@@ -985,13 +954,7 @@ impl Simulation {
         if self.state.living.rev == 0 {
             return Vec::new();
         }
-        let table = spawn_table(
-            self.region,
-            &self.state.region_hash,
-            &self.terrain,
-            &self.shore,
-            &self.sanctuary,
-        );
+        let table = self.wilds_spawn_table();
         let mut out = Vec::with_capacity(table.len);
         for home in table.iter() {
             let pos = current_xz(

@@ -523,24 +523,19 @@ class Workspace:
             stack += [d["name"] for d in self.by_name[current].deps if d["name"] in self.by_name]
         return frozenset(seen)
 
-    def _visible(self, caller: Fn) -> list[Fn]:
-        out = []
-        same_crate = self.by_name[caller.crate]
+    def _visible_by_name(self, sf: SourceFile) -> dict[str, list[Fn]]:
+        """Keep workspace order within each name. Only this file sees its test helpers."""
+        visible: dict[str, list[Fn]] = {}
+        crates = self.closure[sf.crate]
+        bin_only = sf.target == "bin" and not self.by_name[sf.crate].has_lib
         for fn in self.fns:
-            if fn.file == caller.file:
-                out.append(fn)
-            elif fn.test_scope or fn.crate not in self.closure[caller.crate]:
-                continue
-            elif fn.target == "lib":
-                out.append(fn)
-            elif (
-                fn.crate == caller.crate
-                and fn.target == "bin"
-                and caller.target == "bin"
-                and not same_crate.has_lib
-            ):
-                out.append(fn)
-        return out
+            if fn.file != sf.rel:
+                if fn.test_scope or fn.crate not in crates:
+                    continue
+                if fn.target != "lib" and not (bin_only and fn.crate == sf.crate and fn.target == "bin"):
+                    continue
+            visible.setdefault(fn.name, []).append(fn)
+        return visible
 
     def _add(self, caller: Fn, callee: Fn, via: str = "") -> None:
         if callee.key != caller.key and all(k != callee.key for k, _ in self.edges[caller.key]):
@@ -559,9 +554,10 @@ class Workspace:
 
     def _resolve(self) -> None:
         for sf in self.files:
+            visible = self._visible_by_name(sf) if any(fn.body for fn in sf.fns) else {}
             for caller in sf.fns:
                 if caller.body:
-                    self._resolve_body(sf, caller)
+                    self._resolve_body(sf, caller, visible)
             for m in SERDE_FN_RE.finditer(sf.text):
                 attr = m.group(0)
                 owner, _, name = m.group(1).rpartition("::")
@@ -584,15 +580,14 @@ class Workspace:
                                     self.attr_callers.setdefault(fn.key, []).append(note)
         self._resolve_schedules()
 
-    def _resolve_body(self, sf: SourceFile, caller: Fn) -> None:
+    def _resolve_body(self, sf: SourceFile, caller: Fn, visible: dict[str, list[Fn]]) -> None:
         start, end = caller.body
-        visible = self._visible(caller)
         for m in CALL_RE.finditer(sf.clean, start, end):
             name = m.group(1)
             before = sf.clean[max(start, m.start() - 120) : m.start()].rstrip()
             if re.search(r"\bfn$", before):
                 continue
-            named = [f for f in visible if f.name == name]
+            named = visible.get(name)
             if not named:
                 continue
             if before.endswith("."):
@@ -630,7 +625,7 @@ class Workspace:
             close_idx = match_delim(sf.clean, open_idx, "(", ")")
             body = sf.clean[open_idx + 1 : close_idx]
             for type_name in dict.fromkeys(re.findall(r"\b([A-Z]\w*)\b", body)):
-                builds = [f for f in visible if f.owner == type_name and f.name == "build"]
+                builds = [f for f in visible.get("build", ()) if f.owner == type_name]
                 for callee in self._nearest(caller, builds):
                     self._add(caller, callee, "plugin")
         for m in PATH_VALUE_RE.finditer(sf.clean, start, end):
@@ -643,24 +638,27 @@ class Workspace:
             seg, name = m.group(1), m.group(2)
             if name in RUST_KEYWORDS:
                 continue
+            named = visible.get(name)
+            if not named:
+                continue
             aliased = sf.crate_aliases.get(seg, seg)
             if aliased in self.by_name:
-                found = [f for f in visible if not f.owner and f.crate == aliased and f.target == "lib" and f.name == name]
+                found = [f for f in named if not f.owner and f.crate == aliased and f.target == "lib"]
             elif seg == "crate":
-                free = [f for f in visible if not f.owner and f.crate == caller.crate and f.name == name]
+                free = [f for f in named if not f.owner and f.crate == caller.crate]
                 roots = [f for f in free if PurePosixPath(f.file).name in ("lib.rs", "main.rs")]
                 found = roots if len(roots) == 1 else self._nearest(caller, free)
             else:
                 found = [
                     f
-                    for f in visible
-                    if not f.owner and f.crate == caller.crate and f.name == name and PurePosixPath(f.file).stem == seg
+                    for f in named
+                    if not f.owner and f.crate == caller.crate and PurePosixPath(f.file).stem == seg
                 ]
             if len(found) == 1:
                 self._add(caller, found[0])
         for m in MAP_CALLBACK_RE.finditer(sf.clean, start, end):
             name = m.group(1) or m.group(2)
-            for callee in self._nearest(caller, [f for f in visible if not f.owner and f.name == name]):
+            for callee in self._nearest(caller, [f for f in visible.get(name, ()) if not f.owner]):
                 self._add(caller, callee)
         for m in BIN_ENV_RE.finditer(sf.text, start, end):
             for crate in self.crates:

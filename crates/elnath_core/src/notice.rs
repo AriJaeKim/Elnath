@@ -338,6 +338,24 @@ impl NoticeBoard {
 
     /// Validate and post a notice card after pruning expired notices.
     pub fn post(&mut self, card: NoticeCard, current_day: u64) -> Result<(), NoticeError> {
+        self.post_inner(card, current_day, true)
+    }
+
+    /// Insert after the caller has handled expiry. Unsettled refunds still need their cards.
+    pub fn post_preserving_expired(
+        &mut self,
+        card: NoticeCard,
+        current_day: u64,
+    ) -> Result<(), NoticeError> {
+        self.post_inner(card, current_day, false)
+    }
+
+    fn post_inner(
+        &mut self,
+        card: NoticeCard,
+        current_day: u64,
+        prune: bool,
+    ) -> Result<(), NoticeError> {
         card.validate()?;
         if card.posted_day > current_day {
             return Err(NoticeError::PostedInFuture {
@@ -351,7 +369,9 @@ impl NoticeBoard {
                 expiry_day: card.expiry_day,
             });
         }
-        self.prune_expired(current_day);
+        if prune {
+            self.prune_expired(current_day);
+        }
         if self.cards.iter().any(|existing| existing.id == card.id) {
             return Err(NoticeError::DuplicateNoticeId(card.id));
         }

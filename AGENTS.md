@@ -2,11 +2,11 @@
 
 ## Character & Model Fidelity (Paramount)
 
-3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion until they reach 1:1 parity with flagship anime games (ZZZ / HoYoverse). Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
+3D character models are the foundation of how users and AI interact with Elnath. Keep refining models, texturing, shaders, human anatomy, flesh and physics emulation, and motion toward 1:1 parity with **Silver Palace**, the primary graphical benchmark for a semi-PBR Victorian-noir anime hybrid. Use `RenderStyleMode::Hybrid` by default and keep ZZZ cel shading optional through `RenderStyleMode::Zzz`. Keep characters highly customizable. Support modular, private, local mature/adult layers while keeping the public MIT repository strictly SFW.
 
 ### Visual fidelity benchmark: Silver Palace
 
-**Silver Palace** (a UE5 high-detail Victorian-anime action RPG) is the project-wide benchmark for visual fidelity and detailing, alongside ZZZ / HoYoverse. It applies to characters, clothing, motion, rendering and the world. Judge visual work against all of:
+**Silver Palace** (a UE5 high-detail Victorian-anime action RPG) sets the project-wide standard for visual fidelity and detail. It applies to characters, clothing, motion, rendering and the world. Judge visual work against all of:
 
 - **Anatomy:** character models and the facial silhouette, eyes, nose, mouth, hands and feet.
 - **Layered clothing:** piping, lace, embroidery, seams and hardware; realistic sheer tights by denier with Fresnel skin show-through; distinct PBR wool, silk, leather and metal.

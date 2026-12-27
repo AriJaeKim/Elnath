@@ -1,7 +1,7 @@
 //! Argus v1. All observations live outside the simulation and its save format.
 use crate::{
     BuildingKind, Commission, Goal, LocalEvent, LotId, NpcId, PositionMm, RegionId, RegionIntent,
-    Simulation, Task, WorldBundle, WorldClock,
+    Simulation, Task, VerifiedBundle, WorldBundle, WorldClock,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,6 +91,27 @@ impl EntityPage {
         if bundle.blake3 != sim.region_hash() || !bundle.verify() {
             return Err("Inspection bundle does not match simulation");
         }
+        Self::collect_page(sim, bundle, cursor, limit)
+    }
+
+    fn read_verified(
+        sim: &Simulation,
+        bundle: &VerifiedBundle,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<Self, &'static str> {
+        if bundle.blake3 != sim.region_hash() {
+            return Err("Inspection bundle does not match simulation");
+        }
+        Self::collect_page(sim, bundle, cursor, limit)
+    }
+
+    fn collect_page(
+        sim: &Simulation,
+        bundle: &WorldBundle,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<Self, &'static str> {
         let root = std::iter::once(Entity::Region {
             clock: sim.clock(),
             plaza: sim.plaza(),
@@ -418,7 +439,7 @@ impl PlaytestPlan {
     fn execute<E>(
         &self,
         source: &impl Fn(RegionId) -> Result<WorldBundle, E>,
-        mut observe: impl FnMut(&Simulation, &WorldBundle, &[RegionIntent]) -> Result<(), String>,
+        mut observe: impl FnMut(&Simulation, &VerifiedBundle, &[RegionIntent]) -> Result<(), String>,
     ) -> Result<String, String> {
         let p = &self.0;
         let id = RegionId {
@@ -430,7 +451,8 @@ impl PlaytestPlan {
         if bundle.region.id != id {
             return Err("Unexpected region".into());
         }
-        let mut sim = Simulation::new(&bundle, p.actors)?;
+        let bundle = VerifiedBundle::new(bundle).ok_or("Invalid region or population")?;
+        let mut sim = Simulation::from_verified(&bundle, p.actors)?;
         let mut steps = p.steps.iter().peekable();
         observe(&sim, &bundle, &[])?;
         for tick in 1..=p.max_ticks {
@@ -455,7 +477,7 @@ impl PlaytestPlan {
         let state_hash = self.execute(&source, |sim, bundle, inputs| {
             receipts.record(sim, inputs);
             if p.hierarchy_ticks.binary_search(&sim.tick()).is_ok() {
-                hierarchy.push(EntityPage::read(sim, bundle, p.cursor, p.limit)?);
+                hierarchy.push(EntityPage::read_verified(sim, bundle, p.cursor, p.limit)?);
             }
             if p.log_ticks.binary_search(&sim.tick()).is_ok() {
                 logs.push(receipts.query(&p.filter, p.cursor, p.limit));
@@ -487,6 +509,102 @@ impl PlaytestPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heap::allocated;
+    use elnath_worldgen::generate;
+    use std::sync::Arc;
+
+    #[test]
+    fn resident_playtest_reuses_one_verification_per_execution() {
+        let id = RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        };
+        let world = generate(id).unwrap();
+        assert!(!world.region.settlement.buildings.is_empty());
+        let (valid, verification) = allocated(|| world.verify());
+        assert!(valid && verification.bytes > 0);
+
+        // The old path checked both simulations, both nav bakes and each page.
+        for (probes, old_checks) in [(0, 4), (3, 7), (32, 36)] {
+            let mut plan = PlaytestPlan::builtin();
+            plan.0.steps.clear();
+            plan.0.log_ticks.clear();
+            plan.0.max_ticks = MAX_PROBES as u64;
+            plan.0.hierarchy_ticks = (0..probes as u64).collect();
+            let generations = std::cell::Cell::new(0);
+            let source = |requested| {
+                assert_eq!(requested, id);
+                generations.set(generations.get() + 1);
+                Ok::<_, ()>(world.clone())
+            };
+            // Warm unrelated caches before measuring the two identical timelines.
+            plan.run_playtest(source).unwrap();
+            generations.set(0);
+            let (report, optimized) = allocated(|| plan.run_playtest(source).unwrap());
+            assert_eq!(generations.get(), 2);
+
+            // Reproduce the original public paths. Match VerifiedBundle's Arc
+            // allocation so only the extra region hash buffers differ.
+            let ((pages, hashes), original) = allocated(|| {
+                let mut pages = Vec::new();
+                let hashes = [true, false].map(|observe| {
+                    let bundle = Arc::new(source(id).unwrap());
+                    let mut sim = Simulation::new(&bundle, 1).unwrap();
+                    for tick in 0..=plan.0.max_ticks {
+                        if tick != 0 {
+                            sim.step(&[]).unwrap();
+                        }
+                        if observe && plan.0.hierarchy_ticks.contains(&tick) {
+                            pages.push(EntityPage::read(&sim, &bundle, 0, MAX_PAGE_LIMIT).unwrap());
+                        }
+                    }
+                    sim.digest().unwrap()
+                });
+                (pages, hashes)
+            });
+            assert_eq!(hashes[0], hashes[1]);
+            assert_eq!(report.state_hash, hashes[0]);
+            assert_eq!(report.hierarchy.len(), probes);
+            assert_eq!(
+                serde_json::to_vec(&report.hierarchy).unwrap(),
+                serde_json::to_vec(&pages).unwrap()
+            );
+
+            let saved = old_checks - 2;
+            assert_eq!(original.calls, optimized.calls + saved * verification.calls);
+            assert_eq!(original.bytes, optimized.bytes + saved * verification.bytes);
+        }
+    }
+
+    #[test]
+    fn verified_execution_keeps_checkpoint_bytes_and_checks_page_identity() {
+        let plan = PlaytestPlan::builtin();
+        let world = generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let mut baseline = Simulation::new(&world, 1).unwrap();
+        let mut other = world.region.clone();
+        other.id.x += 1;
+        let other = VerifiedBundle::new(WorldBundle::new(other).unwrap()).unwrap();
+        plan.execute(&generate, |sim, _, inputs| {
+            if sim.tick() != 0 {
+                baseline.step(inputs)?;
+            }
+            if plan.0.hierarchy_ticks.contains(&sim.tick()) {
+                assert_eq!(sim.save().unwrap(), baseline.save().unwrap());
+                assert_eq!(
+                    EntityPage::read_verified(sim, &other, 0, 1).unwrap_err(),
+                    "Inspection bundle does not match simulation"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn page_clamps_both_ends_and_handles_overflow() {

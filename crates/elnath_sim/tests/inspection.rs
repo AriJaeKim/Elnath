@@ -73,6 +73,16 @@ fn pages_use_live_slots_and_never_change_checkpoints() {
     forged.region.id.x = 1;
     assert!(EntityPage::read(&many, &forged, 0, 1).is_err());
     assert!(EntityPage::read(&many, &WorldBundle::new(forged.region).unwrap(), 0, 1).is_err());
+
+    let bytes = observed.save().unwrap();
+    let restored = Simulation::restore(&bundle, &bytes).unwrap();
+    assert_eq!(restored.save().unwrap(), bytes);
+    let mut damaged: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    damaged[1]["tick"] = 61.into();
+    assert!(matches!(
+        Simulation::restore(&bundle, &serde_json::to_vec(&damaged).unwrap()),
+        Err("Checkpoint digest mismatch")
+    ));
 }
 
 #[test]
@@ -150,6 +160,38 @@ fn log_filters_precede_pagination_and_probes_see_only_committed_ticks() {
         1,
     );
     assert_eq!((last.items[0].tick, last.next_cursor), (4, None));
+}
+
+#[test]
+fn playtest_checks_coordinates_and_integrity_on_both_passes() {
+    let plan = PlaytestPlan::parse(br#"{"seed":42,"max_ticks":1,"steps":[]}"#).unwrap();
+    for bad_pass in 1..=2 {
+        for wrong_id in [false, true] {
+            let calls = Cell::new(0);
+            let error = plan
+                .run_playtest(|mut id| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == bad_pass && wrong_id {
+                        id.x += 1;
+                    }
+                    let mut world = generate(id)?;
+                    if calls.get() == bad_pass && !wrong_id {
+                        world.region.settlement.buildings[0].resident.name.push('!');
+                    }
+                    Ok::<_, Box<dyn std::error::Error>>(world)
+                })
+                .unwrap_err();
+            assert_eq!(calls.get(), bad_pass);
+            assert_eq!(
+                error,
+                if wrong_id {
+                    "Unexpected region"
+                } else {
+                    "Invalid region or population"
+                }
+            );
+        }
+    }
 }
 
 #[test]

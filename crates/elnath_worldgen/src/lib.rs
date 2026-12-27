@@ -25,6 +25,7 @@ pub use lod::{
 };
 pub use nav::{
     LotReachability, MAX_CLEARANCE_MM, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport,
+    SearchScratch,
 };
 pub use prefetch::{CLIENT_PREFETCH_WORKERS, Prefetcher, SERVER_PREFETCH_WORKERS};
 
@@ -32,6 +33,7 @@ use elnath_core::{
     Biome, PositionMm, REGION_GENERATOR, REGION_SCHEMA, Region, RegionId, ScatterZone,
     VerifiedBundle, WorldBundle,
 };
+use settlement::Grading;
 use symbios_ground::{HeightMap, SplatMapper, SplatRule, derive_tile_seed};
 use terrain::CornerCache;
 
@@ -60,10 +62,9 @@ struct Ground {
 }
 
 impl Ground {
-    fn new(id: RegionId, corners: &CornerCache) -> Self {
-        let mut terrain = terrain::elevation(id, corners);
+    fn new(id: RegionId, mut terrain: HeightMap, grading: Grading) -> Self {
         let seed = derive_tile_seed(id.seed, id.x, id.z);
-        let site = settlement::grade(&mut terrain, seed);
+        let site = settlement::grade(&mut terrain, seed, grading);
         // Grading precedes all derived rasters, including the normals used for splatting.
         let mut mapper = SplatMapper::default();
         // The default rock threshold is rarely reached on eroded hills.
@@ -92,7 +93,7 @@ impl Ground {
 
 /// Generates any region from its ID alone.
 pub fn generate(id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
-    generate_with(id, &CornerCache::new(0))
+    RegionGenerator::new(0).generate(id)
 }
 
 /// Opt in to reachable reed, clay and ore on distinct interior samples.
@@ -107,9 +108,11 @@ pub fn generate_reachable(id: RegionId) -> Result<WorldBundle, Box<dyn std::erro
 /// Generates a verified region paired with its navigation bake, deterministic
 /// [`BiomeProfile`], dry [`SpawnResolution`] and [`LandmarkReport`].
 ///
-/// The underlying [`WorldBundle`] is bit-identical to [`generate`].
+/// Opts in to retrying a disconnected settlement apron. A repair or rejected
+/// site can change the region digest. Use [`generate`] for existing saves.
+/// Returns an error if any landmark constraint fails, including border access.
 pub fn generate_constrained(id: RegionId) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
-    generate_constrained_with(id, &CornerCache::new(0))
+    RegionGenerator::new(0).generate_constrained(id)
 }
 
 /// [`generate`] with a memory of recent erosion. Side by side, two regions share
@@ -127,7 +130,7 @@ impl RegionGenerator {
     }
 
     pub fn generate(&self, id: RegionId) -> Result<WorldBundle, Box<dyn std::error::Error>> {
-        generate_with(id, &self.corners)
+        generate_with(id, terrain::elevation(id, &self.corners), Grading::Legacy)
     }
 
     /// [`generate_reachable`] reusing this generator's eroded corner cache.
@@ -143,23 +146,30 @@ impl RegionGenerator {
         &self,
         id: RegionId,
     ) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
-        generate_constrained_with(id, &self.corners)
+        constrain(generate_with(
+            id,
+            terrain::elevation(id, &self.corners),
+            Grading::Connected,
+        )?)
     }
 }
 
-fn generate_constrained_with(
-    id: RegionId,
-    corners: &CornerCache,
-) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
-    let raw = generate_with(id, corners)?;
+fn constrain(raw: WorldBundle) -> Result<ConstrainedRegion, Box<dyn std::error::Error>> {
     let bundle = VerifiedBundle::new(raw).ok_or("Generated region failed verification")?;
     let nav = NavBake::bake_verified(&bundle)?;
-    let biome = BiomeProfile::for_region(id);
+    let biome = BiomeProfile::for_region(bundle.region.id);
     let constraints = LandmarkConstraints::for_biome(&biome);
     let validation = validate_landmarks_verified(&bundle, &nav, &constraints);
     let spawn = validation
         .spawn
         .ok_or("No dry walkable spawn available in generated region")?;
+    if !validation.is_valid() {
+        return Err(format!(
+            "Generated region failed landmark validation: {:?}",
+            validation.violations
+        )
+        .into());
+    }
     Ok(ConstrainedRegion {
         bundle,
         nav,
@@ -177,8 +187,17 @@ impl Default for RegionGenerator {
 
 fn generate_with(
     id: RegionId,
-    corners: &CornerCache,
+    terrain: HeightMap,
+    grading: Grading,
 ) -> Result<WorldBundle, Box<dyn std::error::Error>> {
+    Ok(WorldBundle::new(generate_region(id, terrain, grading)?)?)
+}
+
+fn generate_region(
+    id: RegionId,
+    terrain: HeightMap,
+    grading: Grading,
+) -> Result<Region, Box<dyn std::error::Error>> {
     let Ground {
         terrain,
         seed,
@@ -186,7 +205,7 @@ fn generate_with(
         heights_mm,
         water_mm,
         biome_weights,
-    } = Ground::new(id, corners);
+    } = Ground::new(id, terrain, grading);
     let settlement = settlement::place(id, seed, site, &terrain)?;
     let mut scatter: Vec<_> = [
         (Biome::Grass, "meadow_grass", "fallen_log"),
@@ -233,7 +252,7 @@ fn generate_with(
             }
         }
     }
-    Ok(WorldBundle::new(Region {
+    Ok(Region {
         schema: REGION_SCHEMA,
         generator: REGION_GENERATOR,
         id,
@@ -244,5 +263,5 @@ fn generate_with(
         biome_weights,
         scatter,
         settlement,
-    })?)
+    })
 }

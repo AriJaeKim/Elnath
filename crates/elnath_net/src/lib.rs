@@ -133,12 +133,13 @@ pub enum Who {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
-/// The server's tick, rules digest, and BLAKE3 digest of its whole simulation after that tick.
+/// Current public state. Protocol 13 has one tick, also used for movement pacing.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneStamp {
     /// The same public board for every admitted seat, even outside pose AOI.
     pub bridge: elnath_sim::BridgeState,
     pub tick: u64,
+    /// Whole-atlas BLAKE3 after this exact tick. Empty between digest samples.
     pub digest: String,
     /// Canonical BLAKE3 digest of the zone's active rules registry.
     pub rules_digest: RulesDigest,

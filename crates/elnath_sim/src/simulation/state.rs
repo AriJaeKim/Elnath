@@ -108,6 +108,7 @@ impl Simulation {
             terrain,
             navigator: Navigator::new(bake),
             routes: residents.iter().map(|_| RouteMemo::default()).collect(),
+            wild_spawns: OnceLock::new(),
             wild_paths: Default::default(),
             region: bundle.region.id,
             plaza,

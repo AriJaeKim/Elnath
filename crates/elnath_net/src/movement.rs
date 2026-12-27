@@ -12,6 +12,12 @@ const CORRECTION_SECONDS: f32 = 0.075;
 const DELAY_TICKS: f64 = 3.;
 const HISTORY: usize = 120;
 const REMOTE_SAMPLES: usize = 16;
+// 255 other seats, 16 residents and 8 wildlife. A reserve, not an admission cap.
+const REMOTE_CAPACITY: usize = 255 + 16 + 8;
+const REMOTE_MAX_GAP_TICKS: u64 = 12;
+const REMOTE_TELEPORT_MM: f64 = 1_000.;
+const REMOTE_CHORD_MM: f64 = 5.;
+const REMOTE_BEND_MM: f64 = 13.;
 const MAX_FRAME_TICKS: f64 = 15.;
 
 fn saturate(mm: i64) -> i32 {
@@ -145,14 +151,155 @@ impl Prediction {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Knot {
+    tick: u64,
+    at: PositionMm,
+}
+
+impl Knot {
+    fn edge(self, next: Self) -> Option<(f64, [f64; 3])> {
+        let ticks = next.tick - self.tick;
+        let delta = std::array::from_fn(|i| f64::from(next.at.0[i]) - f64::from(self.at.0[i]));
+        (ticks <= REMOTE_MAX_GAP_TICKS && dot(delta, delta) <= REMOTE_TELEPORT_MM.powi(2))
+            .then_some((ticks as f64, delta))
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+// PCHIP's weighted harmonic mean of the two secants, in mm/tick.
+fn tangent(h0: f64, d0: f64, h1: f64, d1: f64) -> f64 {
+    let (v0, v1) = (d0 / h0, d1 / h1);
+    if v0 * v1 <= 0. {
+        return 0.;
+    }
+    let (w0, w1) = (2. * h1 + h0, h1 + 2. * h0);
+    (w0 + w1) / (w0 / v0 + w1 / v1)
+}
+
+#[derive(Clone, Copy)]
+enum Segment {
+    Linear,
+    // Hermite endpoint derivatives scaled to the unit interval.
+    Cubic { left: [f64; 3], right: [f64; 3] },
+}
+
+impl Segment {
+    fn cubic(p: Knot, a: Knot, b: Knot, n: Knot) -> Option<Self> {
+        let (before, incoming) = p.edge(a)?;
+        let (span, chord) = a.edge(b)?;
+        let (after, outgoing) = b.edge(n)?;
+        let length_sq = dot(chord, chord);
+        if length_sq == 0. {
+            return None;
+        }
+        let left = std::array::from_fn(|i| span * tangent(before, incoming[i], span, chord[i]));
+        let right = std::array::from_fn(|i| span * tangent(span, chord[i], after, outgoing[i]));
+
+        // The offset from linear is t(1-t) times a convex blend of
+        // (left - chord) and (chord - right). Bound both total bend and
+        // perpendicular drift for the entire segment, including mm rounding.
+        let rounding = 3_f64.sqrt() / 2.;
+        for slope in [left, right] {
+            let error = std::array::from_fn(|i| slope[i] - chord[i]);
+            let total_sq = dot(error, error);
+            let lateral_sq = total_sq - dot(error, chord).powi(2) / length_sq;
+            if total_sq > (4. * (REMOTE_BEND_MM - rounding)).powi(2)
+                || lateral_sq > (4. * (REMOTE_CHORD_MM - rounding)).powi(2)
+            {
+                return None;
+            }
+        }
+        Some(Self::Cubic { left, right })
+    }
+}
+
+#[derive(Default)]
+struct Track {
+    previous: Option<Knot>,
+    ring: [Knot; REMOTE_SAMPLES - 1],
+    head: usize,
+    len: usize,
+    segment: Option<Segment>,
+}
+
+impl Track {
+    fn knot(&self, index: usize) -> Knot {
+        self.ring[(self.head + index) % self.ring.len()]
+    }
+
+    fn advance(&mut self) {
+        self.previous = Some(self.knot(0));
+        self.head = (self.head + 1) % self.ring.len();
+        self.len -= 1;
+        self.segment = None;
+    }
+
+    fn push(&mut self, knot: Knot) {
+        if self.len == self.ring.len() {
+            self.advance();
+        }
+        let tail = (self.head + self.len) % self.ring.len();
+        self.ring[tail] = knot;
+        self.len += 1;
+    }
+
+    fn seek(&mut self, cursor: f64) {
+        while self.len > 1 && self.knot(1).tick as f64 <= cursor {
+            self.advance();
+        }
+        // Decide only inside A..B. A late N must never change an in-flight line.
+        if self.segment.is_none() && self.len > 1 && cursor > self.knot(0).tick as f64 {
+            let cubic = match self.previous {
+                Some(p) if self.len >= 3 => {
+                    Segment::cubic(p, self.knot(0), self.knot(1), self.knot(2))
+                }
+                _ => None,
+            };
+            self.segment = Some(cubic.unwrap_or(Segment::Linear));
+        }
+    }
+
+    fn sample(&self, cursor: f64) -> PositionMm {
+        let a = self.knot(0);
+        let Some(segment) = self.segment else {
+            return a.at;
+        };
+        let b = self.knot(1);
+        let t = ((cursor - a.tick as f64) / (b.tick - a.tick) as f64).clamp(0., 1.);
+        match segment {
+            Segment::Linear => lerp(a.at, b.at, t as f32),
+            Segment::Cubic { left, right } => PositionMm(std::array::from_fn(|i| {
+                let start = f64::from(a.at.0[i]);
+                let delta = f64::from(b.at.0[i]) - start;
+                let offset = (1. - t) * (left[i] - delta) + t * (delta - right[i]);
+                (start + t * delta + t * (1. - t) * offset).round() as i32
+            })),
+        }
+    }
+}
+
 /// One delayed render cursor for every visible remote body. Never extrapolate.
 /// Forget a body's history immediately on AOI exit, including a same-ID rejoin.
-#[derive(Default)]
 pub struct RemotePoses {
     cursor: f64,
     latest: Option<u64>,
     refill_ticks: f64,
-    tracks: BTreeMap<Who, VecDeque<(u64, PositionMm)>>,
+    tracks: Vec<(Who, Track)>,
+}
+
+impl Default for RemotePoses {
+    fn default() -> Self {
+        Self {
+            cursor: 0.,
+            latest: None,
+            refill_ticks: 0.,
+            tracks: Vec::with_capacity(REMOTE_CAPACITY),
+        }
+    }
 }
 
 impl RemotePoses {
@@ -165,22 +312,24 @@ impl RemotePoses {
     ) {
         let initial = self.latest.is_none();
         if self.latest.is_none_or(|last| tick >= last) {
-            self.tracks
-                .retain(|who, _| poses.contains_key(who) && *who != local);
+            // Both lists are ordered. Remove departures before inserting newcomers
+            // so even a full AOI replacement can reuse the same allocation.
+            let mut visible = poses.keys().peekable();
+            self.tracks.retain(|(who, _)| {
+                while visible.next_if(|key| *key < who).is_some() {}
+                *who != local && visible.peek() == Some(&who)
+            });
         }
         if self.latest.is_none_or(|last| tick > last) {
             if self.latest.is_none() {
                 self.cursor = tick as f64 - DELAY_TICKS;
             }
             self.latest = Some(tick);
-            for (&who, &at) in poses {
-                if who != local {
-                    let track = self.tracks.entry(who).or_default();
-                    if track.len() == REMOTE_SAMPLES {
-                        track.pop_front();
-                    }
-                    track.push_back((tick, at));
+            for (index, (&who, &at)) in poses.iter().filter(|(who, _)| **who != local).enumerate() {
+                if self.tracks.get(index).is_none_or(|entry| entry.0 != who) {
+                    self.tracks.insert(index, (who, Track::default()));
                 }
+                self.tracks[index].1.push(Knot { tick, at });
             }
         }
         let latest = self.latest.unwrap() as f64;
@@ -198,24 +347,22 @@ impl RemotePoses {
         if self.cursor >= latest {
             self.refill_ticks = DELAY_TICKS;
         }
-        for track in self.tracks.values_mut() {
-            while track.len() > 1 && track[1].0 as f64 <= self.cursor {
-                track.pop_front();
-            }
+        for (_, track) in &mut self.tracks {
+            track.seek(self.cursor);
         }
     }
 
     pub fn sample(&self, who: Who) -> Option<PositionMm> {
-        let track = self.tracks.get(&who)?;
-        let (start, a) = track[0];
-        Some(if let Some(&(end, b)) = track.get(1) {
-            let alpha = (self.cursor - start as f64) / (end - start) as f64;
-            lerp(a, b, alpha.clamp(0., 1.) as f32)
-        } else {
-            a
-        })
+        let index = self
+            .tracks
+            .binary_search_by_key(&who, |entry| entry.0)
+            .ok()?;
+        Some(self.tracks[index].1.sample(self.cursor))
     }
 }
+
+#[cfg(test)]
+mod pchip_tests;
 
 #[cfg(test)]
 mod tests {

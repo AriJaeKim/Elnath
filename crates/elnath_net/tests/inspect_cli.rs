@@ -43,6 +43,26 @@ fn builtin_replays_the_two_gather_fixture_on_stdout() {
 }
 
 #[test]
+fn maximum_hierarchy_probes_preserve_exact_report_bytes() {
+    let dir = scratch();
+    let path = dir.join("plan.json");
+    let plan = json!({
+        "seed": 42, "max_ticks": 32, "steps": [],
+        "hierarchy_ticks": (0..32).collect::<Vec<_>>()
+    });
+    fs::write(&path, plan.to_string()).unwrap();
+    let output = cli().arg("--inspect-playtest").arg(&path).output().unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    // Entire pre-optimization CLI response, including the trailing newline.
+    assert_eq!(
+        blake3::hash(&output.stdout).to_hex().as_str(),
+        "5ee535bc68b891988131e6b9b23d0552cabc4ee9535a5d6a97f1326732af46d0"
+    );
+}
+
+#[test]
 fn custom_plan_matches_direct_steps_and_preserves_existing_output() {
     let dir = scratch();
     let path = dir.join("plan.json");

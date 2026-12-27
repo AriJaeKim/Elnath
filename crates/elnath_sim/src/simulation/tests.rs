@@ -1041,4 +1041,5 @@ fn checkpoint_pins_rules_digest_and_rejects_mismatched_rulesets() {
 }
 
 mod economy_invariants;
+mod spawn_cache;
 mod stall_turnover;
