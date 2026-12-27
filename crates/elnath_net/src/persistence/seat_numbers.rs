@@ -133,8 +133,9 @@ impl fmt::Display for SeatFileError {
             }
             Self::PendingWithoutAtlas => {
                 return f.write_str(
-                    "The first checkpoint was interrupted before the atlas was saved. Use a fresh \
-                     save path or remove the unused .mark and .seats files before restarting",
+                    "A checkpoint is pending, but the atlas is missing. Preserve .mark and .seats. \
+                     Either recover the matching atlas or use a fresh save path. Remove unused \
+                     companion files only if this world was never saved",
                 );
             }
             Self::PendingMismatch => {
@@ -786,6 +787,47 @@ mod tests {
             assert_eq!(error, SeatFileError::GenerationMismatch);
             assert_eq!(fs::read(&file.path).unwrap(), good);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_atlas_during_a_later_checkpoint_preserves_recovery_history() {
+        let (dir, save) = scratch("missing-pending-atlas");
+        let (mut file, _) = open_at(&save, None, SEED, 2).unwrap();
+        let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();
+        let first = atlas.save().unwrap();
+        file.commit(&first, numbers(1), || Ok(fs::write(&save, &first)?))
+            .unwrap();
+
+        atlas.step(&[elnath_sim::RegionIntent::Gather; 2]).unwrap();
+        let next = atlas.save().unwrap();
+        file.commit(&next, numbers(2), || {
+            Err(io::Error::other("before atlas rename").into())
+        })
+        .unwrap_err();
+        assert_eq!(file.newest, 2);
+        assert!(GenerationMark::read(&save).unwrap().is_pending());
+        fs::remove_file(&save).unwrap();
+        let mark = beside(&save, ".mark");
+        let pending = fs::read(&mark).unwrap();
+        let seats = fs::read(&file.path).unwrap();
+
+        let error = crate::load_zone(&save, SEED, 2).err().unwrap().to_string();
+        assert!(error.contains("Preserve .mark and .seats"), "{error}");
+        assert!(error.contains("recover the matching atlas"), "{error}");
+        assert!(error.contains("fresh save path"), "{error}");
+        assert!(
+            error.contains("only if this world was never saved"),
+            "{error}"
+        );
+        assert!(!save.exists());
+        assert_eq!(fs::read(&mark).unwrap(), pending);
+        assert_eq!(fs::read(&file.path).unwrap(), seats);
+
+        fs::write(&save, next).unwrap();
+        let recovered = crate::load_zone(&save, SEED, 2).unwrap().1;
+        assert_eq!(recovered.revision().generation, 2);
+        assert_eq!(recovered.numbers, numbers(2));
         fs::remove_dir_all(dir).unwrap();
     }
 
