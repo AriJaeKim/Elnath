@@ -54,7 +54,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Reuse resident A* scratch space and waypoint buffers (Polymath 5.1) and per-simulation wildlife spawn tables. Check replay parity, zero heap allocations on warmed replans and zero warm table rebuilds.
 - [x] Preserve legacy generation hashes. Opt into a dry border route with `generate_constrained`. The 1,000 mm ridge measurement is fixture-specific.
 - [x] Test `Prefetcher::for_horizon` in worldgen (48 → 24 hashes for 24 neighbors).
-- [x] **Live & Wired** ? `Horizon::with_workers` uses `Prefetcher::for_horizon`. Verify warm and disabled crossings against the same save bytes.
+- [x] **Live & Wired** — `Horizon::with_workers` uses `Prefetcher::for_horizon`. Verify warm and disabled crossings against the same save bytes.
 - [x] Add bounded PCHIP to remote poses (Polymath 5.4). The 50% p95 improvement covers smooth ramps, excluding abrupt 0/75 mm starts and stops.
 - [x] Index visible functions and share architecture map fixtures (Slot 3 #9 and #10). Verify byte parity.
 - [x] Reduce warm built-in rules hashes (1,024 → 0) and 32-page CLI verifications (36 → 2) in Wave H0. These are operation counts.
@@ -65,10 +65,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Skip hidden sky ridges and dry or distant lake rings. Reduce plaza Voronoi roots from nine to two per layer (0 ULP on CPU only).
 - [x] Prune grass footprint comparisons by 99.45% and sky visibility ray tests by 96.95% on the measured town. Clear 453 step footprints and tighten both tree impostor species.
 - [x] Toggle Face 120mm with Studio key 5 or its button. Keep 0.25 m terrain clearance during spring recovery.
-- [x] Test tight-inclusion vertex?face and edge?edge queries on 20,000 seeded sweeps.
+- [x] Test tight-inclusion vertex–face and edge–edge queries on 20,000 seeded sweeps.
 - [ ] Integrate CCD into cloth separation and measure contact quality and solver cost.
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
-- [x] Split F2?F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
+- [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [ ] Add in-game audio shortcut hints. Check physical controller use and device audio. Capture day/night and wet scenes, verify silhouettes and measure 1080p GPU p50/p95 before visual sign-off.
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
