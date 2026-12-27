@@ -1,7 +1,8 @@
 # Headless simulation, world generation, networking and tools
 
 - Date: 2026-12-27–28 JST
-- Tested commit: `88624f64753701554a22ed29de78784f95d25cca`
+- Original rollup tested commit: `88624f64753701554a22ed29de78784f95d25cca`
+- Resident replan tested commit: `ff12719be80d278de91282646fa987847423deb4` ([follow-up checks](#resident-replan-follow-up-2026-12-28-jst))
 - Base: `main` at `f5a696f6e2537770e0a302d1ed28c47be7b6c7d3`
 - Host: Windows x86-64, Ryzen 7 7800X3D, development and test profiles with debug information disabled
 
@@ -52,3 +53,32 @@ Provenance covered 898 crates and 60 assets. Privacy reported zero findings. All
 ## Limitations
 
 The Rust harness left opt-in profiles, long stress runs and environment-dependent tests ignored. Two Rust attempts stopped at the CPU guard. A base refresh after PR #152 superseded a third partial run. The completed run used a 20% host CPU cap. Python 3.14 discovery reported one import error in 432 results because isolated Python lacked Pillow. The complete Python run used Python 3.12.14 with Pillow 13.0.0. All partial results are excluded. Slice timings and operation counts are documented in the linked reports. No new release benchmarks ran. No desktop build, client tests, cross-frontend save exercise, GPU run, live WAN session or human playtest ran. Shader checks were static. Client integration and visual validation remain deferred.
+
+## Resident replan follow-up (2026-12-28 JST)
+
+- Tested commit: `ff12719be80d278de91282646fa987847423deb4` on `5d3934306cce2962ef6eaf45abedc615443ca20c`
+- Same host and profiles as above, one Cargo job, incremental compilation off, no compiler wrapper and one Rust test thread.
+
+| Command | Passed | Failed | Skipped |
+|---|---:|---:|---|
+| `cargo fmt --all -- --check` | pass (exit 0) | — | — |
+| `cargo clippy -p elnath_core -p elnath_worldgen -p elnath_sim -p elnath_net --all-targets -- -D warnings` | pass (exit 0) | — | — |
+| `cargo test -p elnath_worldgen -p elnath_sim --all-targets` | 619 | 0 | 25 marked `#[ignore]` |
+| `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0) | — | — |
+| `python -I -B tools/audit_provenance.py` | pass (exit 0) | — | — |
+| `python -I -B tools/audit_privacy.py` | pass (exit 0) | — | — |
+| `git diff --check` | pass (exit 0) | — | — |
+| `git diff --check f5a696f6e2537770e0a302d1ed28c47be7b6c7d3..HEAD` | pass (exit 0) | — | — |
+
+The 46 target summaries and individual test lines agree on 619 passed, 0 failed and 25 ignored. No tests were filtered. The map was regenerated before the commit.
+
+### Performance and replay
+
+- [The original A* run](2026-12-27-sim-polymath51-gen-stamped-astar.md) counted one allocation per successful warmed search. In `warm_errands_reuse_the_path_without_allocating`, the thread-local heap counter recorded **zero allocations** on each of 256 successful seed-42 errands and 256 budget failures. Each success matched the fresh path. Each failure cleared the output.
+- `a_spent_budget_is_no_route` measured `Navigator::next` directly. A longer detour, an exhausted budget and a successful retry each made zero heap requests after warm-up. On first grid use each resident reserves 1,025 waypoints (8,200 bytes of coordinate storage) to cover the full expansion budget. Straight walks need no buffer.
+- `reused_search_matches_fresh_paths_and_exact_budgets_across_64_seeds` covered both directions and budget boundaries. `resident_replay_matches_fresh_routes_across_64_seeds` compared checkpoint bytes and replay digests after 120 ticks per seed, including restore. The aggregate stayed `5c52f1a5da9d2e44f3be8d7c59d26aa5106dcbb3dc83d96100b646cd161a28c9`.
+- All five resident navigation integration tests and all four `zero_drift` hash tests passed.
+
+### Scope
+
+The existing A* search serves both allocating and buffer-reusing callers. Search storage stays outside saves and replay. The follow-up changed no dependencies, presentation code or save schema. It did not repeat the core or network tests, Python suite, release timing, desktop, GPU or human checks. The benchmark alignment is documentation only.
