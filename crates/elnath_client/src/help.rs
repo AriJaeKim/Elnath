@@ -18,7 +18,9 @@ Usage: elnath_client [play options] [appearance options] [capture options]
        elnath_client --help | --version";
 
 /// Printed after `CLI_USAGE` by `--help`. Names inputs, never their values.
-pub(crate) const CLI_OPTIONS: &str = "\
+pub(crate) fn cli_help() -> String {
+    format!(
+        "{CLI_USAGE}\n\n\
 Desktop client for Elnath. Each option may be given once.
 
 Play:
@@ -29,7 +31,7 @@ Play:
   --connect-token-file <path>      Loopback connect token file (standalone)
 
 Appearance & audio:
-  --avatar <file.vrm>              Player VRM override (default: yura.vrm)
+  --avatar <file.vrm>              Player VRM override (default: {default_avatar})
   --profile <file.json>            v1 character profile JSON (max 64 KiB)
   --overlay <external.vrm>         Local overlay VRM outside Git checkouts
   --voice-pcm <file.pcm>           Local mono PCM voice playback
@@ -65,10 +67,9 @@ Inspection:
 
 Other:
   -h, --help                       Print this help and exit
-  -V, --version                    Print the version and network protocol and exit";
-
-pub(crate) fn cli_help() -> String {
-    format!("{CLI_USAGE}\n\n{CLI_OPTIONS}")
+  -V, --version                    Print the version and network protocol and exit",
+        default_avatar = crate::avatar::YURA.file
+    )
 }
 
 pub(crate) fn cli_version() -> String {

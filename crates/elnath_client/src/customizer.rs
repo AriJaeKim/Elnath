@@ -444,12 +444,12 @@ impl RigCaps<'_, '_> {
                     }
                     if let Some(mat_name) = mat_name {
                         let raw = mat_name.0.as_str();
-                        let group = raw.split_once('.').map_or(raw, |(g, _)| g);
-                        match group {
-                            "jacket" | "outerwear" => caps[11] = true,
-                            "scarf" | "accessories" => caps[12] = true,
-                            "headgear" => caps[13] = true,
-                            _ => {}
+                        use crate::fitting::Layer;
+                        match Layer::from_material(raw) {
+                            Some(Layer::Jacket) => caps[11] = true,
+                            Some(Layer::Scarf) => caps[12] = true,
+                            Some(Layer::Headgear) => caps[13] = true,
+                            None => {}
                         }
                         if crate::fitting::colors(crate::silk::paint_name(raw), default_palette)
                             .is_some()
@@ -739,6 +739,25 @@ mod tests {
                 text.contains('/'),
                 expected_active,
                 "Partial rig row {i}: {text}"
+            );
+        }
+        partial.world_mut().spawn((
+            ChildOf(root),
+            GltfMaterialName("Seraphina-Scarf/Fabric_001".into()),
+        ));
+        partial
+            .world_mut()
+            .spawn((ChildOf(root), GltfMaterialName("M_Headgear Gold".into())));
+        // Reopening refreshes Studio's cached capabilities for this rig.
+        partial.world_mut().resource_mut::<Studio>().open = false;
+        partial.update();
+        partial.world_mut().resource_mut::<Studio>().open = true;
+        partial.update();
+        for (i, text, ..) in read_rows(&mut partial) {
+            assert_eq!(
+                text.contains('/'),
+                matches!(i, 0 | 1 | 2 | 6 | 11..=13),
+                "{text}"
             );
         }
     }

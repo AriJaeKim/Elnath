@@ -63,9 +63,15 @@ The [client layer](../../crates/elnath_client/src/hand_pose.rs) adapts the digit
 
 ### Local VRM conventions
 
-Silk shades opaque skinned MToon parts on `--avatar`. It matches the final material name case-insensitively and ignores Blender number suffixes such as `.001`. Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Without an iris map, Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
+Silk shades opaque skinned MToon parts on `--avatar`. Silk and the palette split material names on dots, underscores, hyphens, spaces and slashes. They ignore case, empty words and numbers such as Blender's `.001`. The last recognized word wins, so `Mat_Iris_L` uses `iris`. Three rules take priority, in order.
 
-Motion QA counts `hair` and numbered locks such as `CS.lock3.hair` as scalp cover. The palette reads the last word of a material name, so `CS.hand.skin` takes the skin color. Layer toggles read the prefix.
+- The `teeth` token always selects mouth detail, as in `CS.Teeth.ivory`.
+- `tights` or `hosiery` anywhere in a word selects hosiery, including `SheerTights` and `BlackHosiery_01`.
+- The `sole` token selects scuffed leather unless paired with `gold` or `jewel`. Aster's `sole` and `jacket.sole` also keep their jewel paint.
+
+Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Without an iris map, Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
+
+Motion QA counts `hair` and numbered locks such as `CS.lock3.hair` as scalp cover. Headgear such as `M_Headgear Gold` also counts. Clothing such as `coat.hair` does not.
 
 For iris depth and moving highlights, give `iris`, `tide` or `steel` an MToon `shadingShiftTexture` on UV0. Use a full 0-1 sheet per eye, with the pupil near the center. Mirrored U is fine. Pack linear data into a PNG (HDMF). Red paints the internal light, green controls depth (white is flat, black is deepest) and blue paints the surface ring. Keep the outer 10% of the iris radius white in green to anchor the outline. Set the shift scale to zero if other MToon viewers should ignore the map. Any shift map on these materials opts into this convention.
 
@@ -73,7 +79,7 @@ For a face shadow map, set the face material's MToon `shadingShiftTexture` on UV
 
 Enable MToon world-coordinate outlines with a positive width to opt into Silk's distance-scaled hull. With vertex colors, width scales linearly to the maximum stroke at 0.55 mm. `COLOR_0.a` then scales that stroke per vertex from zero to full width. Without vertex colors, 0.45 mm gives half the maximum stroke. Use lower alpha on fingertips, toes or the jaw. Eyes, `catchlight`, `lip`, `rose`, `ice`, `lash`, `brow`, `ink`, `gold` and `jade` always skip the hull. Cutouts and transparent materials keep MToon.
 
-Use lowercase material names for palette and layer controls. Prefix an optional primitive with `jacket.`, `scarf.` or `headgear.`, for example `jacket.primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Unprefixed body materials remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
+Layer controls use the first recognized layer word, even after an exporter prefix. Use `jacket`, `scarf` or `headgear`, for example `M_Jacket_Primary`. The aliases `outerwear` and `accessories` map to jacket and scarf. Body materials without a layer word remain visible. The client recognizes `skin`, `face`, `hair`, `highlight`, `iris`, `catchlight`, `primary` and `secondary`. Local MToon materials keep their authored colors at the default palette. A changed channel sets the per-instance color and shade while preserving alpha and textures.
 
 Name optional glTF morph targets `shoulders`, `hips`, `waist`, `chest`, `limbs` or `softness`. The editor leaves expression targets alone. Aster uses the same weights in its bind-space shader. Spring multipliers act on the rig's existing VRM spring joints. Aster has ribbon and ponytail chains only.
 

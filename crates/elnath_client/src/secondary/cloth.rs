@@ -1,6 +1,6 @@
 //! Humanoit cloth-sheet.js (MIT, see NOTICE). Pelvis-carried Verlet particles,
-//! pinned roots, warp / weft / cross bias and two-edge bend links. The solver
-//! uses XPBD multipliers at 120 Hz and welds sewn panel boundaries by index.
+//! pinned roots, warp / weft / cross bias, two-edge links and signed folds.
+//! XPBD runs at 120 Hz and welds sewn panel boundaries by index.
 use super::{
     clock::Anchor,
     corrective::{ELBOW, HAND},
@@ -21,7 +21,7 @@ use bevy::{
 };
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{ops::Range, sync::Mutex};
+use std::{collections::BTreeMap, ops::Range, sync::Mutex};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
@@ -73,6 +73,8 @@ struct Weave {
     damping: f32,
     // XPBD compliance of the two-edge bend links, in m/N.
     bend_alpha: f32,
+    // Angular compliance before weighting by the cut triangles (rad / N m).
+    angular_compliance: Option<f32>,
     // Free particle travel from its guide at unit hip scale.
     max_offset_m: f32,
 }
@@ -80,8 +82,10 @@ struct Weave {
 // Coat, pleated skirt and outerwear.
 const TAILORED: Weave = Weave {
     guide_k: 120.,
-    damping: 0.90,
+    // Bleed off the extra recoil from restoring the signed folds.
+    damping: 0.86,
     bend_alpha: 1.5e-4,
+    angular_compliance: Some(1.0),
     max_offset_m: 0.09,
 };
 // Scarf, ribbon and trim.
@@ -89,6 +93,7 @@ const LIGHT: Weave = Weave {
     guide_k: 196.,
     damping: 0.96,
     bend_alpha: 1.2e-3,
+    angular_compliance: None,
     max_offset_m: 0.105,
 };
 
@@ -184,6 +189,87 @@ struct Link {
     lambda: f32,
 }
 
+struct Bend {
+    // Shared edge a -> b, then opposite corners c and d in (a,b,c) and (b,a,d).
+    ids: [usize; 4],
+    rest_rad: f32,
+    alpha: f32,
+    lambda: f32,
+}
+
+// Signed rotation from the second normal to the first about the shared edge.
+// Unnormalized normals scale both atan2 arguments equally. Unlike acos, this
+// keeps a well-defined gradient even when the cut is perfectly flat.
+fn dihedral([a, b, c, d]: [Vec3; 4]) -> Option<(f32, [Vec3; 4])> {
+    let (edge, u, v) = (b - a, c - a, d - a);
+    let (n1, n2) = (edge.cross(u), v.cross(edge));
+    let l2 = edge.length_squared();
+    let (s1, s2) = (n1.length_squared(), n2.length_squared());
+    // Require an edge and two altitudes longer than a micrometre.
+    const MIN_LENGTH_SQ_M2: f32 = 1e-12;
+    if !((l2 + s1 + s2).is_finite()
+        && l2 > MIN_LENGTH_SQ_M2
+        && s1 > l2 * MIN_LENGTH_SQ_M2
+        && s2 > l2 * MIN_LENGTH_SQ_M2)
+    {
+        return None;
+    }
+    let length = l2.sqrt();
+    let angle = (edge / length).dot(n2.cross(n1)).atan2(n1.dot(n2));
+    let gc = n1 * (length / s1);
+    let gd = n2 * (length / s2);
+    let gb = -(gc * edge.dot(u) + gd * edge.dot(v)) / l2;
+    Some((angle, [-gb - gc - gd, gb, gc, gd]))
+}
+
+fn fold_error(angle: f32, rest: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let delta = angle - rest;
+    if delta > PI {
+        delta - TAU
+    } else if delta < -PI {
+        delta + TAU
+    } else {
+        delta
+    }
+}
+
+impl Bend {
+    fn project(&mut self, nodes: &mut [Node], scale: f32) {
+        let Some((angle, mut gradients)) = dihedral(self.ids.map(|i| nodes[i].p)) else {
+            return;
+        };
+        // Unit inverse masses except for pins. Limit the first-order angle
+        // change and the largest particle move with one shared multiplier.
+        let mut denom = 0.;
+        let mut peak_sq = 0_f32;
+        for (i, g) in self.ids.into_iter().zip(&mut gradients) {
+            if !nodes[i].free {
+                *g = Vec3::ZERO;
+            }
+            let sq = g.length_squared();
+            denom += sq;
+            peak_sq = peak_sq.max(sq);
+        }
+        if denom <= 0. || !denom.is_finite() {
+            return;
+        }
+        const MAX_TURN_RAD: f32 = 0.10;
+        const MAX_MOVE_M: f32 = 0.0005;
+        let limit = (MAX_TURN_RAD / denom).min(MAX_MOVE_M * scale / peak_sq.sqrt());
+        let dl =
+            (-fold_error(angle, self.rest_rad) - self.alpha * self.lambda) / (denom + self.alpha);
+        if !dl.is_finite() || limit <= 0. {
+            return;
+        }
+        let dl = dl.clamp(-limit, limit);
+        self.lambda += dl;
+        for (i, g) in self.ids.into_iter().zip(gradients) {
+            nodes[i].p += g * dl;
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, serde::Serialize)]
 pub(super) struct Stats {
     pub steps: u32,
@@ -212,6 +298,9 @@ pub(super) struct Cloth {
     nodes: Vec<Node>,
     display: Vec<Vec3>,
     links: Vec<Link>,
+    bends: Vec<Bend>,
+    #[cfg(test)]
+    bend_evals: usize,
     faces: Vec<Face>,
     // Face range of each layer, indexed by Layer.
     sheets: [Range<usize>; LAYERS.len()],
@@ -412,6 +501,35 @@ impl Cloth {
                 }
             }
             c.sheets[layer as usize] = sheet..c.faces.len();
+            if let Some(compliance) = weaves[layer as usize].angular_compliance {
+                // Match reversed half-edges in face order, including the welded
+                // skirt seam. Unmatched edges are the open boundaries.
+                let mut pending = BTreeMap::new();
+                for &[i, j, k] in &c.faces[sheet..] {
+                    for [a, b, opposite] in [[i, j, k], [j, k, i], [k, i, j]] {
+                        let Some(other) = pending.remove(&(b, a)) else {
+                            pending.insert((a, b), opposite);
+                            continue;
+                        };
+                        let ids = [a, b, opposite, other];
+                        let cut = ids.map(|id| c.nodes[id].local);
+                        let Some((rest_rad, _)) = dihedral(cut) else {
+                            continue;
+                        };
+                        // Discrete Shells uses the sum of the two triangle areas.
+                        let [p, q, r, s] = cut;
+                        let edge = q - p;
+                        let area = 0.5 * (edge.cross(r - p).length() + edge.cross(s - p).length());
+                        let weight = 3. * edge.length_squared() / area;
+                        c.bends.push(Bend {
+                            ids,
+                            rest_rad,
+                            alpha: compliance / (weight * H * H),
+                            lambda: 0.,
+                        });
+                    }
+                }
+            }
             let mut link = |a: usize, b: usize, compliance: f32| {
                 let length = c.nodes[a].local.distance(c.nodes[b].local);
                 c.links.push(Link {
@@ -947,6 +1065,16 @@ impl Cloth {
         best.map_or(p, |(_, v)| v)
     }
 
+    fn solve_bends(&mut self, scale: f32) {
+        for bend in &mut self.bends {
+            #[cfg(test)]
+            {
+                self.bend_evals += 1;
+            }
+            bend.project(&mut self.nodes, scale);
+        }
+    }
+
     pub fn step(&mut self, a: &[Anchor]) -> bool {
         if self.far {
             return true;
@@ -1000,6 +1128,9 @@ impl Cloth {
         for l in &mut self.links {
             l.lambda = 0.;
         }
+        for bend in &mut self.bends {
+            bend.lambda = 0.;
+        }
         let swept = Reach::new(&old, &body);
         for pass in 0..4 {
             for l in &mut self.links {
@@ -1016,6 +1147,7 @@ impl Cloth {
                 self.nodes[l.a].p += wa * change;
                 self.nodes[l.b].p -= wb * change;
             }
+            self.solve_bends(scale);
             for n in &mut self.nodes {
                 if n.free {
                     let target = n.target;
@@ -1470,6 +1602,257 @@ mod tests {
         c.shifts[0] = Vec3::Z * 0.020;
         c.prepare_display(&a, false);
         assert_eq!(c.reseeds, before + 2);
+    }
+
+    #[test]
+    fn tailored_hinges_preserve_the_cut_through_kicks_and_teleports() {
+        let mut cloth = Cloth::pattern();
+        let mut counts = [0; 4];
+        let mut seam = 0;
+        let mut edges = std::collections::BTreeSet::new();
+        for bend in &cloth.bends {
+            let [a, b, _, _] = bend.ids;
+            let layer = cloth.nodes[a].layer;
+            assert!(bend.ids.iter().all(|&i| cloth.nodes[i].layer == layer));
+            assert!(edges.insert((a.min(b), a.max(b))));
+            counts[layer as usize] += 1;
+            if layer == Layer::Skirt && a % COLS == 0 && b % COLS == 0 {
+                seam += 1;
+                let [_, _, c, d] = bend.ids.map(|i| i % COLS);
+                assert_eq!((c.min(d), c.max(d)), (1, COLS - 1));
+            }
+            let [p, q, r, s] = bend.ids.map(|i| cloth.nodes[i].local);
+            let edge = q - p;
+            let n1 = edge.cross(r - p);
+            let n2 = (s - p).cross(edge);
+            let expected = n2.angle_between(n1).copysign(edge.dot(n2.cross(n1)));
+            assert!((bend.rest_rad - expected).abs() < 0.001);
+            let alpha = (n1.length() + n2.length()) / (6. * edge.length_squared() * H * H);
+            assert!((bend.alpha / alpha - 1.).abs() < 1e-5);
+        }
+        assert_eq!(counts, [480, 0, 53, 53]);
+        assert_eq!(seam, 7);
+        let cut = |c: &Cloth| {
+            c.bends
+                .iter()
+                .map(|b| (b.ids, b.rest_rad.to_bits(), b.alpha.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        let original = cut(&cloth);
+        assert_eq!(original, cut(&Cloth::pattern()));
+        for pose in [
+            standing(),
+            swept(Sweep::KneeLift, 0.4),
+            swept(Sweep::Teleport, 1.1),
+        ] {
+            cloth.reset();
+            cloth.reseed(&pose);
+            assert!(cloth.step(&pose));
+            assert_eq!(original, cut(&cloth));
+        }
+    }
+
+    #[test]
+    fn signed_folds_match_finite_differences_through_flat_and_wrap() {
+        use std::f32::consts::PI;
+        let rotation = Quat::from_rotation_arc(Vec3::X, Vec3::new(-1., 2., 3.).normalize());
+        for theta in [0., 0.8, -0.8, PI - 0.0001, -PI + 0.0001] {
+            let cut = [
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::new(0.4, 1.2, 0.),
+                Vec3::new(0.8, -theta.cos(), theta.sin()),
+            ];
+            let (angle, gradients) = dihedral(cut).unwrap();
+            assert!(fold_error(angle, theta).abs() < 1e-6);
+            let posed = cut.map(|p| rotation * p + Vec3::new(0.3, -0.4, 1.2));
+            let (moved, g) = dihedral(posed).unwrap();
+            assert!(fold_error(moved, angle).abs() < 1e-6);
+            for i in 0..4 {
+                assert!(g[i].distance(rotation * gradients[i]) < 1e-5);
+                for axis in 0..3 {
+                    let at = |offset: f32| {
+                        let mut points = posed;
+                        points[i][axis] += offset;
+                        dihedral(points).unwrap().0
+                    };
+                    let derivative = fold_error(at(0.001), at(-0.001)) / 0.002;
+                    assert!((derivative - g[i][axis]).abs() < 0.0005);
+                }
+            }
+        }
+        assert!((fold_error(-PI + 0.01, PI - 0.01) - 0.02).abs() < 1e-6);
+        assert!((fold_error(PI - 0.01, -PI + 0.01) + 0.02).abs() < 1e-6);
+
+        // With only d free, the other three gradients must also be absent
+        // from the XPBD denominator. Cross the branch cut by the short arc.
+        let mut cloth = Cloth::pattern();
+        let mut bend = Bend {
+            ids: [0, 1, 2, 3],
+            rest_rad: -PI + 0.0001,
+            alpha: 1.,
+            lambda: 0.,
+        };
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Y + Vec3::Z * 0.0001];
+        for (n, p) in cloth.nodes.iter_mut().zip(points) {
+            n.p = p;
+        }
+        cloth.nodes[3].free = true;
+        bend.project(&mut cloth.nodes, 1.);
+        assert!((bend.lambda - 0.0001).abs() < 1e-6);
+        assert_eq!([0, 1, 2].map(|i| cloth.nodes[i].p), points[..3]);
+        assert!(cloth.nodes[3].p.z.abs() < 1e-6);
+    }
+
+    #[test]
+    fn bending_recovers_cut_curvature_after_twelve_steps() {
+        const STEPS: usize = 12;
+        const HEM_OFFSET_M: f32 = 0.012;
+        let mut on = Cloth::pattern();
+        let mut off = Cloth::pattern();
+        off.bends.clear();
+        let pose = standing();
+        for cloth in [&mut on, &mut off] {
+            cloth.reseed(&pose);
+            // Alternate rows along the sheet normal, tapering to zero at the pins.
+            for (i, node) in cloth.nodes.iter_mut().enumerate() {
+                let (cols, normal) = match node.layer {
+                    Layer::Skirt => (COLS, node.layer.outward(node.local)),
+                    Layer::Sleeve | Layer::Jacket => (4, Vec3::Z),
+                    Layer::Scarf => continue,
+                };
+                let row = (i / cols) % ROWS;
+                let sign = if row.is_multiple_of(2) { 1. } else { -1. };
+                node.p += normal * (sign * HEM_OFFSET_M * row as f32 / (ROWS - 1) as f32);
+                node.prev = node.p;
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..STEPS {
+                assert!(cloth.step(&pose));
+            }
+            println!(
+                "{} hinges, {:.1} us/step",
+                cloth.bends.len(),
+                start.elapsed().as_secs_f64() * 1e6 / STEPS as f64
+            );
+        }
+        let rms = |cloth: &Cloth, layer: Option<Layer>| {
+            let mut sum = 0.;
+            let mut count = 0;
+            for bend in &on.bends {
+                if layer.is_some_and(|l| cloth.nodes[bend.ids[0]].layer != l) {
+                    continue;
+                }
+                let (angle, _) = dihedral(bend.ids.map(|i| cloth.nodes[i].p)).unwrap();
+                sum += fold_error(angle, bend.rest_rad).powi(2);
+                count += 1;
+            }
+            (sum / count as f32).sqrt()
+        };
+        for (name, layer) in [
+            ("skirt", Some(Layer::Skirt)),
+            ("sleeve", Some(Layer::Sleeve)),
+            ("jacket", Some(Layer::Jacket)),
+            ("pooled", None),
+        ] {
+            let (baseline, result) = (rms(&off, layer), rms(&on, layer));
+            println!(
+                "{name} RMS rad {baseline:.7} -> {result:.7}, {:.2}% reduction",
+                100. * (1. - result / baseline)
+            );
+            assert!(result < baseline, "{name}");
+            if layer.is_none() {
+                assert!(result <= 0.70 * baseline);
+            }
+        }
+    }
+
+    #[test]
+    fn bend_projection_respects_pins_and_both_limits_or_skips_bad_faces() {
+        let mut cloth = Cloth::pattern();
+        let mut bend = Bend {
+            ids: [0, 1, 2, 3],
+            rest_rad: 0.,
+            alpha: 0.,
+            lambda: 0.,
+        };
+        let nodes = &mut cloth.nodes[..4];
+        for (i, n) in nodes.iter_mut().enumerate() {
+            n.free = i >= 2;
+        }
+        for bad in [Vec3::ZERO, Vec3::X * 2., Vec3::NAN, Vec3::INFINITY] {
+            for points in [
+                [Vec3::ZERO, Vec3::X, bad, Vec3::Y],
+                [Vec3::ZERO, Vec3::X, Vec3::Y, bad],
+                [Vec3::ZERO, Vec3::ZERO, Vec3::Y, Vec3::Z],
+            ] {
+                for (n, p) in nodes.iter_mut().zip(points) {
+                    n.p = p;
+                }
+                bend.project(nodes, 1.);
+                assert_eq!(bend.lambda, 0.);
+                for (n, p) in nodes.iter().zip(points) {
+                    assert_eq!(
+                        n.p.to_array().map(f32::to_bits),
+                        p.to_array().map(f32::to_bits)
+                    );
+                }
+            }
+        }
+        for size in [0.001, 0.1] {
+            let cut = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Y + Vec3::Z * 0.01].map(|p| p * size);
+            for (n, p) in nodes.iter_mut().zip(cut) {
+                n.p = p;
+            }
+            bend.lambda = 0.;
+            let (before, g) = dihedral(cut).unwrap();
+            bend.project(nodes, 0.8);
+            let after = dihedral(bend.ids.map(|i| nodes[i].p)).unwrap().0;
+            assert!(after.abs() < before.abs());
+            assert_eq!([nodes[0].p, nodes[1].p], [cut[0], cut[1]]);
+            let change = bend.lambda.abs() * (g[2].length_squared() + g[3].length_squared());
+            let travel = nodes
+                .iter()
+                .zip(cut)
+                .map(|(n, p)| n.p.distance(p))
+                .fold(0., f32::max);
+            assert!(change <= 0.100001 && travel <= 0.00040001);
+            assert!(change > 0.09999 || travel > 0.00039999);
+        }
+    }
+
+    #[test]
+    fn bends_skip_sleep_and_far_hold_then_resume_without_allocating() {
+        let mut cloth = Cloth::pattern();
+        let pose = standing();
+        for _ in 0..1200 {
+            assert!(cloth.step(&pose));
+            if cloth.stats.asleep {
+                break;
+            }
+        }
+        assert!(cloth.stats.asleep);
+        let asleep = cloth.bend_evals;
+        assert!(cloth.step(&pose));
+        assert_eq!(cloth.bend_evals, asleep);
+        cloth.wind = Vec3::X;
+        assert!(cloth.step(&pose));
+        assert_eq!(cloth.bend_evals, asleep + 4 * 586);
+        cloth.set_camera_distance(Some(HOLD_FAR_M + 1.));
+        let held = cloth.bend_evals;
+        assert!(cloth.step(&pose));
+        cloth.prepare_display(&pose, true);
+        assert_eq!(cloth.bend_evals, held);
+        cloth.set_camera_distance(None);
+        assert_eq!(
+            crate::heap::allocs(|| {
+                for _ in 0..12 {
+                    assert!(cloth.step(&pose));
+                }
+            }),
+            0
+        );
+        assert_eq!(cloth.bend_evals, held + 12 * 4 * 586);
     }
 
     #[test]
@@ -1995,8 +2378,6 @@ mod tests {
         let shipped = overshoot_mm(Cloth::pattern());
         println!("skirt, scarf, sleeve, jacket mm");
         println!("heavy {heavy:?}\nlight {light:?}\nshipped {shipped:?}");
-        // Measured mean mm, skirt / scarf / sleeve / jacket:
-        // tailored 2.93 / 5.56 / 20.56 / 8.78, light 6.48 / 13.85 / 33.61 / 20.58.
         for (h, l) in heavy.into_iter().zip(light) {
             assert!(h < 0.7 * l, "{heavy:?} {light:?}");
         }

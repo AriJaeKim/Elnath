@@ -587,6 +587,7 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "headgear.ribbon",
         "headgear.boot",
         "headgear.gold",
+        "M_Headgear Gold",
     ] {
         assert!(capped(name).iter().all(|r| r.1 == 1. && r.2), "{name}");
     }
@@ -599,6 +600,9 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "tights",
         "jacket.teal",
         "jacket.hair",
+        "coat.hair",
+        "outerwear.hair",
+        "accessories.hair",
         "boot.hair",
         "skirt.hair",
         "boot.lock.hair",
