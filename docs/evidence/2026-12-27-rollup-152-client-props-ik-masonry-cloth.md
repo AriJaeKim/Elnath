@@ -1,10 +1,33 @@
 # Carried props, tea and terrain IK, masonry and cloth
 
 - Date — 2026-12-27 JST
+- Forward projection tested — `c3cf09ba14a421454c484fa2e3a713d5fd763a99`
 - Review fix tested — `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
 - Original integration tested — `0a174586e61d268208f651a656aac8b055097fa5`
 - Base — `origin/main` at `a3c699892059f8d1a618b045c48b0a0029797896`
 - Host — Windows 11 Pro, Ryzen 7 7800X3D, Rust 1.100.1, unoptimized dev and test profiles
+
+## Forward projection on `c3cf09ba14a421454c484fa2e3a713d5fd763a99`
+
+The earlier bend ramp still allowed a jump when the **forward** direction became parallel to the lifted leg. `compensate_pelvis_drop` now eases the forward guide toward a lateral direction as the projection sine falls from 0.010 to 0.001. The bend ramp uses that same guide through a straight knee. Keeping the lateral direction in the projected forward hemisphere prevents the two from cancelling during a vertical lift. The sweeps hold the lateral ankle offset fixed. Crossing the leg’s forward plane sideways while the projection is weak can change the selected fallback side.
+
+With identity turns, hip at the origin, +Z forward, ankle (0, −64, 727) mm and knee (0.4, −31.219, 354.6285) mm, a lift of 63.27 → 63.28 mm moved the knee **45.224663 mm → 0.004854 mm**. Ankle errors after the fix were 0.000060 and 0.000120 mm. The extended `ik::tests::knee_and_ankle_stay_continuous_through_a_straight_leg` failed on `4211ac318859dd450f9c831bab6f86e406892773` with the new fixture. It checks every step against 2 mm knee travel and 0.1 mm ankle error.
+
+| Lift from 60 to 68 mm in 0.01 mm steps | Max knee step (mm) | Max ankle error (mm) |
+|---|---:|---:|
+| Reported case, 801 poses | 0.143097 | 0.00029841 |
+| Ankle 4 mm to the side, knee offset adjusted proportionally, 801 poses | 0.061853 | 0.00029871 |
+
+A separate unoptimized Rust probe used the solver source and the same 801 lifts. Across eight batches of 80,100 solves with inputs and results passed through `black_box`, median time was 2.217 µs before and 2.515 µs after on this near-parallel fixture. The runs were separate and subject to host load. The solver still uses stack values only.
+
+Cargo ran with one build job and one test thread, debug information disabled in dev and test, and an empty `RUSTC_WRAPPER`. An earlier locomotion run was stopped to add the offset fixture. The following checks cover the revised code.
+
+| Command | Passed | Failed | Ignored |
+|---|---:|---:|---:|
+| `cargo test -p elnath_client ik` | 42 | 0 | 0 |
+| `cargo test -p elnath_client locomotion` | 108 | 0 | 0 |
+
+The filters overlap. The prior straight-knee and oblique regressions measured 0.000748 and 1.306161 mm respectively. Composed turns reached 53.046867° at the hip and 90° at the knee. Stair stance errors stayed below 0.000507 mm ascending and 0.000477 mm descending. `cargo fmt --all -- --check`, `cargo clippy -p elnath_client --all-targets -- -D warnings`, `python -I -B tools/generate_architecture_map.py --check`, `python -I -B tools/audit_privacy.py`, `python -I -B tools/audit_provenance.py` and `git diff --check` exited 0. No full client run, GPU capture or human playtest for this follow-up.
 
 ## Review fixes on `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
 
@@ -34,6 +57,66 @@ A temporary test compiled the base `Arm` and its `hold` implementation verbatim 
 |---|---:|---:|---:|
 | Yura | 1.087424 | 3.023396 | +1.935973 |
 | Aster | 1.066357 | 2.584880 | +1.518524 |
+
+<details>
+<summary>Reproduce the paired tea timings</summary>
+
+The original temporary module was not committed. This reproduction uses the same fixtures, sample counts and pairing. In a clean checkout of `2c9d5369a28e10ee1c8fa995c0a988ecad622897`, save the Python below as `reproduce_tea.py` and run `python -I -B reproduce_tea.py` from the repository root with one build job, one test thread, dev and test debug information off and an empty `RUSTC_WRAPPER`. It temporarily adds the base method under a different name to the unchanged `Arm` type and restores the source on exit. The exact test command is
+
+```text
+cargo test -p elnath_client --bin elnath_client tea::tests::paired_tea_holds -- --exact --nocapture
+```
+
+Each rig prints the base median followed by the revised median in µs. The times vary with host load. The reproduction loop was smoke-tested in an isolated Rust test with both methods and the same fixtures. The table above retains the original run.
+
+```python
+from pathlib import Path
+import subprocess
+
+path = Path("crates/elnath_client/src/tea.rs")
+base = subprocess.check_output(["git", "show",
+    "a3c699892059f8d1a618b045c48b0a0029797896:" + path.as_posix()]).decode()
+old = base[base.index("impl Arm {"):base.index("\n}", base.index("impl Arm {")) + 2]
+test = r"""
+#[test]
+fn paired_tea_holds() {
+    use std::{hint::black_box, time::Instant};
+    for (name, fixture) in [("Yura", yura as fn(bool, f32) -> Arm), ("Aster", arm)] {
+        let hands = [fixture(false, 1.), fixture(true, 1.)];
+        let batch = |version: usize, n: usize| {
+            let hold = [Arm::base_hold, Arm::hold][version];
+            let start = Instant::now();
+            for i in 0..n {
+                let lift = black_box((i % 51) as f32 / 50.);
+                black_box(hold(black_box(&hands[0]), false, lift).unwrap());
+                black_box(hold(black_box(&hands[1]), true, lift).unwrap());
+            }
+            start.elapsed().as_secs_f64() * 1e6 / n as f64
+        };
+        let mut times = [[0.; 12]; 2];
+        for v in 0..2 { batch(v, 5100); }
+        for i in 0..12 {
+            for v in [i % 2, 1 - i % 2] { times[v][i] = batch(v, 51000); }
+        }
+        for mut row in times {
+            row.sort_by(f64::total_cmp);
+            println!("{name} {} us", (row[5] + row[6]) / 2.);
+        }
+    }
+}
+"""
+original = path.read_bytes()
+before, end = original.decode().rsplit("}", 1)
+assert not end.strip() and "fn paired_tea_holds" not in before
+try:
+    path.write_text(before + test + "}\n#[cfg(test)]\n" +
+                    old.replace("fn hold(", "fn base_hold(") + "\n", encoding="utf-8")
+    subprocess.run("cargo test -p elnath_client --bin elnath_client tea::tests::paired_tea_holds -- --exact --nocapture".split(), check=True)
+finally:
+    path.write_bytes(original)
+```
+
+</details>
 
 The table uses an uninterrupted rerun of the same binary. The CPU guard paused the initial build-and-test command, which measured 0.964205 → 2.641011 µs on Yura and 1.124875 → 2.737957 µs on Aster. Changes are calculated before rounding.
 
