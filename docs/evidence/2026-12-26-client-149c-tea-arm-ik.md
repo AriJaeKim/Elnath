@@ -53,3 +53,12 @@ the cup and saucer grip positions stayed within 1 mm of that reference.
 | `git diff --check` | 0 whitespace errors |
 
 CPU only. The checked-in architecture map still needs the rollup refresh.
+
+## Warmed hold timing on the rollup
+
+Against `a3c699892059f8d1a618b045c48b0a0029797896`, the median time for one
+two-hand hold at `2c9d5369a28e10ee1c8fa995c0a988ecad622897` rose from
+1.087424 to 3.023396 µs on Yura and from 1.066357 to 2.584880 µs on Aster.
+Both implementations ran in the same unoptimized test binary. See the
+[paired batches and method](2026-12-27-rollup-152-client-props-ik-masonry-cloth.md#warmed-tea-holds).
+The regenerated architecture map passed its check on the rollup.

@@ -1,11 +1,75 @@
 # Carried props, tea and terrain IK, masonry and cloth
 
 - Date — 2026-12-27 JST
-- Tested commit — `0a174586e61d268208f651a656aac8b055097fa5`
+- Review fix tested — `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
+- Original integration tested — `0a174586e61d268208f651a656aac8b055097fa5`
 - Base — `origin/main` at `a3c699892059f8d1a618b045c48b0a0029797896`
 - Host — Windows 11 Pro, Ryzen 7 7800X3D, Rust 1.100.1, unoptimized dev and test profiles
 
-## Inputs
+## Review fixes on `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
+
+The reviewed head was `cda3b7eb8d10b928930aad9970850bb856a3150e`. The figures in this section cover the follow-up. The original integration results below are retained against their own commit.
+
+### Knee continuity
+
+`locomotion::pose` → `leg_turns` → `compensate_pelvis_drop` now eases from projected forward to the transported bend with a cubic smoothstep over thigh-to-leg angle sines 0.001 through 0.010. Reflecting the backward component first prevents cancellation. A pole-only trial still jumped 108.30 mm when a backward knee straightened. Matching the unstable hinge could exceed the hip turn limit. The compensation pass now uses the shortest hip arc. Planted legs and arms still match the hinge.
+
+In the first completed focused run, 143 tests passed and the existing partial-release check measured 90.00001° at the knee. Constructing capped turns directly from the shortest axis and limit instead of interpolating by a rounded fraction restored the 90° limit without relaxing the test.
+
+With identity corrections, hip at the origin, +Z forward and 64 mm lift, the ankle started at (0, −700.8, −204.4) mm. The knee moved from (0.3, −341.8132, −99.4976) to (0.3, −341.816, −99.488) mm. The new test failed against the reviewed code at **138.00581 mm** of solved knee travel. It passed at **0.000747666 mm** after the fix. Ankle errors were 0.000066640 and 0.000084294 mm. Limits are 2 mm travel and 0.1 mm ankle error.
+
+A second test swept −4 to +4 mm in 0.01 mm steps on each axis below, including straight and both blend boundaries. Across 2,403 poses the largest step was 1.398907 mm. The prior oblique lift test still passed at 1.306161 mm travel.
+
+| Knee offset direction | Max travel (mm) | Max ankle error (mm) |
+|---|---:|---:|
+| Lateral | 1.398907 | 0.00024039 |
+| Forward | 0.000389 | 0.00024979 |
+| Oblique (0.6, 0, 0.8) | 0.466299 | 0.00024756 |
+
+### Warmed tea holds
+
+A temporary test compiled the base `Arm` and its `hold` implementation verbatim from `a3c699892059f8d1a618b045c48b0a0029797896` alongside the revised implementation in the same unoptimized client test binary. Both used the 1× `tea` fixtures for Yura and Aster (traveler). One sample solved left saucer and right cup, cycling the lift through 0, 0.02, …, 1. Inputs and results passed through `black_box`. Each implementation warmed up for 5,100 samples per rig. Twelve paired batches of 51,000 samples alternated which version ran first. The table gives median elapsed time per two-hand pose using `Instant`, excluding setup, Bevy scheduling, rendering and prop attachment.
+
+| Rig | Base µs | Revised µs | Change µs |
+|---|---:|---:|---:|
+| Yura | 1.087424 | 3.023396 | +1.935973 |
+| Aster | 1.066357 | 2.584880 | +1.518524 |
+
+The table uses an uninterrupted rerun of the same binary. The CPU guard paused the initial build-and-test command, which measured 0.964205 → 2.641011 µs on Yura and 1.124875 → 2.737957 µs on Aster. Changes are calculated before rounding.
+
+Both rigs took longer with the shared IK solver in this build. These local measurements include host scheduling noise. They do not measure release performance or whole-frame cost.
+
+<details>
+<summary>Elapsed milliseconds per batch in trial order</summary>
+
+| Rig and version | 12 batches (ms) |
+|---|---|
+| Yura base | 57.0386, 76.3418, 66.4117, 52.3009, 52.7552, 54.6006, 55.4468, 62.0974, 55.6610, 54.1644, 55.4704, 52.7374 |
+| Yura revised | 156.2901, 218.9440, 152.0963, 149.2057, 151.5845, 160.2198, 158.4439, 159.9188, 140.5039, 148.6201, 157.3539, 146.0324 |
+| Aster base | 50.8955, 50.6488, 50.9302, 54.3607, 57.0459, 54.9837, 54.4148, 55.2003, 51.7014, 54.2131, 54.4077, 57.4959 |
+| Aster revised | 142.7529, 124.3069, 130.6694, 127.7650, 144.1781, 141.6114, 126.6788, 135.2113, 140.5324, 132.9884, 128.5608, 127.0724 |
+
+</details>
+
+### Follow-up checks
+
+Cargo ran serially with one build job, one test thread, debug info off in dev and test, and an empty `RUSTC_WRAPPER`. Windows PowerShell dropped the empty variable on the first attempt. The focused run was stopped and the Cargo checks repeated with the empty value explicitly passed to child processes. Dependencies and build artifacts were cached.
+
+- `cargo test -p elnath_client -- ik locomotion` passed 144 with 0 failures, 0 ignored and 937 filtered out across four targets.
+- `cargo test -p elnath_client --bin elnath_client -- tea::tests walking_out_of_a_wave_hides_both_props_until_the_arm_is_free one_hand_grips_while_the_other_rests_or_waves` passed 12 with 0 failures and 0 ignored. The two greeting tests overlap the 144 above.
+- `cargo fmt --all -- --check`, `cargo clippy -p elnath_client --all-targets -- -D warnings`, `python -I -B tools/generate_architecture_map.py --check`, `python -I -B tools/audit_privacy.py` and `git diff --check` all exited 0. The stale map was regenerated before commit.
+- The full client suite, workspace Clippy, other audits, GPU capture and human playtest were not repeated for this follow-up.
+
+| Follow-up artifact | SHA-256 |
+|---|---|
+| Regression before the fix | `554714c93693b87c7f1ce6a607f43f316fac9280897e248b16ede9350f616532` |
+| IK and locomotion stdout | `1cea733abd137074621b2a29d82ebb8171cfda3294d8e3e6b6d50045c5ae1426` |
+| Client Clippy stderr | `b16800ac7d1a3f5d51d7c15b87e9b7779a2340df878285e9a1b5679503da6d51` |
+| Tea and greeting stdout | `65424b4b8278cb6d6a066c9ccfa6ceca47c3540c7534a79c5867ae96faeb4015` |
+| Uninterrupted benchmark stdout | `146a7d4dd88d23cefce26a4d12a5741bb2cefbfbebb59acf82b207671219e500` |
+| Temporary Rust timing module | `603c66396e74faeeab5d5df6dcbf54955a6b75e8af66a8614d666259fa3494ab` |
+
+## Original integration inputs
 
 | Reviewed slice | Remote tip |
 |---|---|
@@ -17,7 +81,7 @@
 
 All five tips are ancestors of the tested commit. The tea import conflict retained both the shared IK types and gameplay input ownership. The added and removed lines in `locomotion.rs` match the two contributing diffs, including multiplicity. The rollup regenerated the architecture map and corrected the feature, system, tool and backlog entries.
 
-## Commands
+## Original integration commands
 
 Cargo ran serially with `RUSTC_WRAPPER` empty, `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=1`. The focused run enabled `RUST_TEST_NOCAPTURE=1` to retain measurements. Early exploratory runs stopped at the CPU guard. The final checks used a local target with cached dependency artifacts and rebuilt the workspace crates.
 
