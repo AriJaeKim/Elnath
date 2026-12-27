@@ -601,6 +601,20 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "jacket.teal",
         "jacket.hair",
         "coat.hair",
+        "garment.hair",
+        "Hair_SheerTights",
+        "Hair_BlackHosiery",
+        "sleeve.hair",
+        "cape.hair",
+        "VH.Suit.hair",
+        "vest.hair",
+        "apron.hair",
+        "collar.hair",
+        "glove.hair",
+        "sock.hair",
+        "VH.Socks.hair",
+        "headgear.scarf.hair",
+        "headgear.jacket.hair",
         "outerwear.hair",
         "accessories.hair",
         "boot.hair",
@@ -614,6 +628,7 @@ fn clothing_near_a_bald_head_does_not_count_as_cover() {
         "unknown",
         "",
     ] {
+        assert_eq!(role(name), Role::Other, "{name}");
         assert!(capped(name).iter().all(|r| r.1 == 0. && !r.2), "{name}");
     }
 

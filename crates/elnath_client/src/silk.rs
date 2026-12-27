@@ -558,36 +558,50 @@ pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::sca
             return Role::Other;
         }
         Some(SKIN) => return Role::Skin,
-        None | Some(IRIS | LASH | SCLERA | DETAIL | HULL) => return Role::Other,
+        None | Some(IRIS | LASH | SCLERA | DETAIL | HULL | TIGHTS) => return Role::Other,
         _ => {}
     }
     let mut tokens = material_tokens(name);
-    match Layer::from_material(name) {
+    let headgear = match Layer::from_material(name) {
         Some(Layer::Jacket | Layer::Scarf) => return Role::Other,
         Some(Layer::Headgear) => {
-            // A bare layer label has no covering part.
+            // A bare label has no covering part. Check later layer names too.
             tokens.find(|word| word.eq_ignore_ascii_case("headgear"));
-            return if tokens.next().is_some() {
-                Role::Cover
-            } else {
-                Role::Other
-            };
+            let mut parts = tokens.peekable();
+            if parts.peek().is_none()
+                || parts.any(|part| {
+                    matches!(
+                        Layer::from_material(part),
+                        Some(Layer::Jacket | Layer::Scarf)
+                    )
+                })
+            {
+                return Role::Other;
+            }
+            true
         }
-        None => {}
-    }
-    let hair_part = tokens
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("hair"))
-        && tokens.next().is_some();
-    if kind != Some(HAIR) && !hair_part {
-        return Role::Other;
-    }
+        None => {
+            let hair_part = tokens
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("hair"))
+                && tokens.next().is_some();
+            if kind != Some(HAIR) && !hair_part {
+                return Role::Other;
+            }
+            false
+        }
+    };
     let clothing = material_tokens(name).any(|word| {
-        [
-            "boot", "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts",
-        ]
-        .iter()
-        .any(|item| word.eq_ignore_ascii_case(item))
+        // Aster uses boot as a leather paint on headgear.
+        (word.eq_ignore_ascii_case("boot") && !(headgear && kind == Some(LEATHER)))
+            || [
+                "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts", "garment", "suit",
+                "sleeve", "sleeves", "cape", "vest", "apron", "collar", "glove", "gloves", "sock",
+                "socks",
+            ]
+            .iter()
+            .any(|item| word.eq_ignore_ascii_case(item))
+            || paint_token(word).is_some_and(|paint| paint.kind == TIGHTS)
             || word
                 .get(.."padlock".len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("padlock"))
@@ -2018,6 +2032,9 @@ mod tests {
             assert_eq!(paint_name(name), expected);
         }
         assert_eq!(scalp_role("Fringe", Some(HAIR)), Role::Cover);
+        assert_eq!(scalp_role("Hair_Back", Some(TIGHTS)), Role::Other);
+        assert_eq!(scalp_role("SheerTights.hair", Some(HAIR)), Role::Other);
+        assert_eq!(scalp_role("Hair_BlackHosiery", Some(HAIR)), Role::Other);
         assert_eq!(scalp_role("Fringe", None), Role::Other);
         assert_eq!(scalp_role("M_Concha_001", Some(SKIN)), Role::Other);
     }
