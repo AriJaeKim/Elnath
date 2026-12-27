@@ -1299,6 +1299,8 @@ pub(crate) mod tests {
             rejected: None,
             mastery: Default::default(),
             board: Default::default(),
+            world_id: default(),
+            world_generation: 0,
             help: None,
         };
         crate::online::Snapshot {

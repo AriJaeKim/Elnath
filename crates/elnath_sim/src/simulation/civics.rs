@@ -202,7 +202,7 @@ pub const fn notice_bounty_coins(
         return 0;
     }
     let base_unit: u64 = match wanted {
-        ItemKind::Reed | ItemKind::Clay | ItemKind::Ore => 20,
+        ItemKind::Reed | ItemKind::Clay | ItemKind::Ore | ItemKind::TeaLeaf => 20,
         ItemKind::Pot | ItemKind::Blade | ItemKind::HerbalTonic | ItemKind::WayfarerRation => 50,
     };
     let per_unit = base_unit + (min_quality as u64);

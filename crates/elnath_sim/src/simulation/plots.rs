@@ -441,8 +441,12 @@ pub(super) fn check(
 }
 
 /// Applies a validated [`PlotAction`] to `plots`. Returns `true` if `plots` mutated.
+///
+/// A harvest puts one graded tea leaf in the pack of `crafter` and trains
+/// foraging. It leaves the crop standing if the pack has no room.
 pub(super) fn apply(
     plots: &mut Plots,
+    crafter: &mut Crafter,
     actor: usize,
     plot: u8,
     action: PlotAction,
@@ -503,16 +507,16 @@ pub(super) fn apply(
             true
         }
         PlotAction::Harvest => {
-            if plots.owners.get(&plot) != Some(&owner_id) {
+            // Something earlier in the tick may have filled the last slot.
+            if plots.owners.get(&plot) != Some(&owner_id) || crafter.inventory().is_full() {
                 return false;
             }
-            let Some(tea) = plots.plots.get_mut(&plot) else {
+            let Some(Ok(report)) = plots.plots.get_mut(&plot).map(|tea| tea.harvest(day_u32))
+            else {
                 return false;
             };
-            // G4 note: `ItemKind::TeaLeaf` is not yet in the shared item catalog,
-            // so harvest completes `TeaPlot::harvest` (after pack-room gating in
-            // `check`) without emitting an uncatalogued `ItemKind` variant.
-            tea.harvest(day_u32).is_ok()
+            crafter.harvest_tea(report.purity);
+            true
         }
     }
 }

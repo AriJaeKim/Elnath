@@ -5,7 +5,7 @@ use elnath_net::{
     DEFAULT_TOKEN_TTL_SECS, DrainPhase, GracefulShutdownSignal, Key, LOOPBACK_KEY,
     LOOPBACK_SEAT_KEY, LoginIssuer, LoginService, MAX_REVOCATION_ENTRIES,
     NETCODE_TOKEN_EXPIRE_SECS, PROTOCOL_ID, Refusal, RevocationList, SeatKey, SeatKeyRing,
-    SeatToken, TICK, ZoneServer,
+    SeatToken, TICK, WorldFence, WorldInstanceId, ZoneSave, ZoneServer,
     commit_worker::{CommitWorker, CommitWorkerConfig},
     enable_graceful_shutdown, enable_revocation_reload, load_caller_key_file,
     load_netcode_key_file, load_revocations, load_seat_key_file,
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 Usage: elnath_server [serve options]
        elnath_server --import-solo --save <path>
+       elnath_server --restore-backup --save <path>
        elnath_server --revoke-only --revocations <path> [revocation and seat key options]
        elnath_server --issue <seat|open> --client-id <u64> [--ttl-secs <n>] [--seat-key-file <path>]
        elnath_server --issue-connect --addr <127.0.0.1:port> --client-id <u64> [issue options]
@@ -41,11 +42,22 @@ Serve:
 Offline:
   --import-solo                    Prepare a solo --save for serving and exit.
                                    Stop all writers first. Keep any existing seat file.
+  --restore-backup                 Accept a --save and seat file restored from a backup
+                                   and exit. The save becomes a new world at generation 1,
+                                   so tokens fenced to the old one are refused.
+                                   Stop all writers first.
+
+World fence (serve with --save, --issue-connect, --serve-login):
+  --world-id <32 hex digits>       Refuse any other world. A server checks its save at
+                                   startup; an issued token makes the zone check
+  --min-generation <n>             Refuse a world with fewer commits than this, such as
+                                   an old backup
 
 Keys (files of 64 hex digits; without them the public development keys are used):
   --netcode-key-file <path>        Private handshake key (serve, --issue-connect,
                                    --serve-login)
-  --seat-key-file <path>           Private seat token key (except --import-solo)
+  --seat-key-file <path>           Private seat token key (except --import-solo,
+                                   --restore-backup)
   --previous-seat-key-file <path>  Also accept tokens from this key; needs --seat-key-file
                                    (serve, --revoke-only)
 
@@ -119,6 +131,8 @@ struct Options {
     netcode_key: Option<PathBuf>,
     issue: Option<Issue>,
     login: Option<Login>,
+    /// What the save must hold, or what issued connect tokens demand.
+    fence: WorldFence,
 }
 
 #[derive(Debug, PartialEq)]
@@ -126,6 +140,7 @@ enum Command {
     Help,
     Version,
     ImportSolo(PathBuf),
+    RestoreBackup(PathBuf),
     Run(Box<Options>),
 }
 
@@ -149,7 +164,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     let (mut revoke_token, mut revocations) = (None, None);
     let (mut serve_login, mut caller_key) = (None, None);
     let (mut issue_connect, mut revoke_only) = (false, false);
-    let mut import_solo = false;
+    let (mut import_solo, mut restore_backup) = (false, false);
+    let (mut world_id, mut min_generation) = (None, None);
     let mut flags = 0;
     while let Some(flag) = args.next() {
         flags += 1;
@@ -158,6 +174,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
             "--version" | "-V" => return Some(Command::Version),
             "--import-solo" if !import_solo => {
                 import_solo = true;
+                continue;
+            }
+            "--restore-backup" if !restore_backup => {
+                restore_backup = true;
                 continue;
             }
             _ => {}
@@ -205,6 +225,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
                     seat => Some(seat.parse::<u16>().ok().filter(|&s| s < 256)?),
                 })
             }
+            "--world-id" if world_id.is_none() => {
+                world_id = Some(value.parse::<WorldInstanceId>().ok()?)
+            }
+            "--min-generation" if min_generation.is_none() => {
+                min_generation = Some(value.parse::<u64>().ok().filter(|&g| g > 0)?)
+            }
             "--client-id" if client_id.is_none() => client_id = Some(value.parse().ok()?),
             "--ttl-secs" | "--ttl" if ttl.is_none() => {
                 ttl = Some(value.parse().ok().filter(|&t| t > 0)?)
@@ -212,9 +238,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
             _ => return None,
         }
     }
-    if import_solo {
-        // Only --save may accompany an offline import, in either order.
-        return (flags == 2).then_some(Command::ImportSolo(save?));
+    if import_solo || restore_backup {
+        // Only --save may accompany an offline command, in either order.
+        let save = save.filter(|_| flags == 2)?;
+        return Some(if import_solo {
+            Command::ImportSolo(save)
+        } else {
+            Command::RestoreBackup(save)
+        });
     }
     // Never implicitly trust the public fixture alongside a previous private key.
     if previous_seat_key.is_some() && seat_key.is_none() {
@@ -249,6 +280,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
             })
         }
         _ => return None,
+    };
+    // Elsewhere nothing would check the fence. A world without a save is new.
+    let fenced = world_id.is_some() || min_generation.is_some();
+    if fenced && !issue_connect && login.is_none() && save.is_none() {
+        return None;
+    }
+    let fence = WorldFence {
+        world_id: world_id.unwrap_or_default(),
+        min_generation: min_generation.unwrap_or_default(),
     };
     let connect = if issue_connect {
         if issue.is_some() {
@@ -323,6 +363,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
                 netcode_key,
                 issue,
                 login,
+                fence,
             }))
         },
     )
@@ -571,7 +612,7 @@ fn issue_metadata(token: &SeatToken) -> String {
 fn run_login(login: &Login, seat_key: SeatKey, options: &Options) -> Result<(), String> {
     let key = read_netcode_key(options.netcode_key.as_deref())?;
     let caller = load_caller_key_file(&login.caller_key)?;
-    let issuer = LoginIssuer::new(key, seat_key);
+    let issuer = LoginIssuer::new(key, seat_key).with_fence(options.fence);
     let mut service = LoginService::new(issuer, caller, login.zone, login.connect_ttl)?;
     let failed = |error| format!("Login service on {}: {error}", login.listen);
     let listener = TcpListener::bind(login.listen).map_err(failed)?;
@@ -595,7 +636,11 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
             return Ok(AppExit::Success);
         }
         Some(Command::ImportSolo(path)) => {
-            elnath_net::ZoneSave::import_solo(&path)?;
+            println!("Imported {}", ZoneSave::import_solo(&path)?);
+            return Ok(AppExit::Success);
+        }
+        Some(Command::RestoreBackup(path)) => {
+            println!("Restored as {}", ZoneSave::restore_backup(&path)?);
             return Ok(AppExit::Success);
         }
         Some(Command::Run(options)) => *options,
@@ -620,14 +665,16 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         let issued_at = unix_now();
         if let Some((addr, connect_ttl)) = connect {
             let key = read_netcode_key(options.netcode_key.as_deref())?;
-            let issued = LoginIssuer::new(key, seats).issue_connect_token(
-                addr.into(),
-                seat,
-                client_id,
-                issued_at,
-                ttl_secs,
-                connect_ttl,
-            )?;
+            let issued = LoginIssuer::new(key, seats)
+                .with_fence(options.fence)
+                .issue_connect_token(
+                    addr.into(),
+                    seat,
+                    client_id,
+                    issued_at,
+                    ttl_secs,
+                    connect_ttl,
+                )?;
             eprintln!(
                 "{} netcode={} seat={}",
                 issue_metadata(&issued.seat_token),
@@ -661,6 +708,7 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
     let (atlas, save) = match &options.save {
         Some(path) => {
             let (atlas, save) = elnath_net::load_zone(path, new_seed, new_players)?;
+            save.check_fence(options.fence)?;
             (atlas, Some(save))
         }
         None => (elnath_net::load_atlas(None, new_seed, new_players)?, None),
@@ -680,6 +728,7 @@ fn main() -> Result<AppExit, Box<dyn std::error::Error>> {
         .ok_or("Graceful shutdown is not enabled")?;
     install_ctrl_c_drain_handler(signal)?;
     if let Some(save) = save {
+        println!("Serving {}", save.revision());
         elnath_net::enable_zone_saves(&mut app, save);
     }
     if let Some((store, repairs)) = pg_world {
@@ -771,6 +820,70 @@ mod tests {
         ] {
             assert_eq!(command(args), None, "{args}");
         }
+    }
+
+    #[test]
+    fn backup_restore_requires_only_a_save_path() {
+        for args in ["--restore-backup --save w", "--save w --restore-backup"] {
+            assert_eq!(command(args), Some(Command::RestoreBackup("w".into())));
+        }
+        for args in [
+            "--restore-backup",
+            "--restore-backup --save",
+            "--restore-backup --save w --restore-backup",
+            "--restore-backup --import-solo --save w",
+            "--restore-backup --import-solo",
+            "--restore-backup --save w --seed 8",
+            "--restore-backup --save w --min-generation 2",
+            "--restore-backup --save w --revoke-only",
+        ] {
+            assert_eq!(command(args), None, "{args}");
+        }
+    }
+
+    #[test]
+    fn a_world_fence_applies_to_saves_and_connect_tokens_only() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let fence = WorldFence {
+            world_id: ID.parse().unwrap(),
+            min_generation: 7,
+        };
+        let flags = format!("--world-id {ID} --min-generation 7");
+        let login = "--serve-login 127.0.0.1:5001 --addr 127.0.0.1:5000 --caller-key-file c \
+                     --netcode-key-file n --seat-key-file s";
+        let connect = "--issue-connect --addr 127.0.0.1:5000 --client-id 1";
+        for mode in ["--save w", connect, login] {
+            assert_eq!(options(&format!("{mode} {flags}")).unwrap().fence, fence);
+            assert_eq!(options(mode).unwrap().fence, WorldFence::default());
+        }
+        assert_eq!(
+            options("--save w --min-generation 7").unwrap().fence,
+            WorldFence {
+                min_generation: 7,
+                ..Default::default()
+            }
+        );
+        for mode in [
+            "",
+            "--issue 1 --client-id 1",
+            "--revoke-only --revocations r --revoke-client 1:2",
+            "--import-solo --save w",
+        ] {
+            assert_eq!(command(&format!("{mode} {flags}")), None, "{mode}");
+        }
+        for bad in [
+            "--world-id",
+            "--world-id 01",
+            "--world-id 00000000000000000000000000000000",
+            "--world-id 0123456789ABCDEF0123456789ABCDEF",
+            "--min-generation 0",
+            "--min-generation -1",
+            "--min-generation x",
+            "--min-generation 1 --min-generation 2",
+        ] {
+            assert_eq!(command(&format!("--save w {bad}")), None, "{bad}");
+        }
+        assert_eq!(command(&format!("--save w {flags} --world-id {ID}")), None);
     }
 
     #[test]

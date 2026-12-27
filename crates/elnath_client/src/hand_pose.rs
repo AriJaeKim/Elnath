@@ -40,7 +40,7 @@ enum Preset {
     /// Napier power grip: full palmar wrap with physiological wrist dorsiflexion.
     Grip,
     /// Napier precision grip: pad-to-pad thumb-index pinch with relaxed ulnar
-    /// pinky cascade for delicate items (tonic, ration, pot).
+    /// pinky cascade for delicate items (tonic, ration, pot, tea leaf).
     Precision,
     OpenWave,
     Fist,
@@ -59,7 +59,8 @@ const fn grip_for_item(kind: elnath_core::ItemKind) -> Preset {
     match kind {
         elnath_core::ItemKind::HerbalTonic
         | elnath_core::ItemKind::WayfarerRation
-        | elnath_core::ItemKind::Pot => Preset::Precision,
+        | elnath_core::ItemKind::Pot
+        | elnath_core::ItemKind::TeaLeaf => Preset::Precision,
         elnath_core::ItemKind::Blade
         | elnath_core::ItemKind::Reed
         | elnath_core::ItemKind::Clay
@@ -1410,7 +1411,7 @@ mod tests {
     #[test]
     fn napier_precision_dispatch_and_ulnar_cascade() {
         use elnath_core::ItemKind::*;
-        for delicate in [HerbalTonic, WayfarerRation, Pot] {
+        for delicate in [HerbalTonic, WayfarerRation, Pot, TeaLeaf] {
             assert_eq!(grip_for_item(delicate), Preset::Precision, "{delicate:?}");
             let layer = Layer::default();
             let craft = Action {

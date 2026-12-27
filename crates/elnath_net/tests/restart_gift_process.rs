@@ -64,7 +64,7 @@ fn refuse_then_import(port: u16, save: &Path, reason: &str) {
     import.args(["--import-solo", "--save"]).arg(save);
     let (status, output, error) = output_within(&mut import, LIMIT);
     assert_eq!(status.and_then(|s| s.code()), Some(0), "{error}");
-    assert_eq!(output, "");
+    assert!(output.starts_with("Imported world "), "{output}");
     assert_eq!(fs::read(save).unwrap(), atlas);
 }
 

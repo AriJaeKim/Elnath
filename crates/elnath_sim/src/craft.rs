@@ -275,6 +275,14 @@ impl Crafter {
             self.practise_discipline(elnath_core::DISCIPLINE_FORAGING, 1);
         }
     }
+    /// One picked bundle of tea at `purity`. The caller has checked for room.
+    pub(crate) fn harvest_tea(&mut self, purity: u8) {
+        self.inventory
+            .add(Item::raw_with_purity(ItemKind::TeaLeaf, purity))
+            .expect("harvest checked the pack");
+        self.skills.practise(Skill::Foraging);
+        self.practise_discipline(elnath_core::DISCIPLINE_FORAGING, 1);
+    }
     /// Apply a combat stamina change (guard drain, guard break, or perfect
     /// evade refund) while preserving `Stamina::valid` and `Dodge::valid`.
     pub(crate) fn apply_combat_stamina(&mut self, next_current: u16) {
@@ -543,7 +551,8 @@ impl Crafter {
         }
     }
 
-    /// Two different slots, each holding a raw material other than `wanted`.
+    /// Two different slots, each holding a raw material other than `wanted`,
+    /// which must be one the ground yields.
     pub(crate) fn check_barter(
         &self,
         payment: [usize; BARTER_COST],
@@ -551,7 +560,7 @@ impl Crafter {
     ) -> Result<(), &'static str> {
         self.check_payment(&payment)?;
         let items = self.inventory.items();
-        if wanted.recipe().is_some() || payment.iter().any(|&slot| items[slot].kind == wanted) {
+        if !wanted.gatherable() || payment.iter().any(|&slot| items[slot].kind == wanted) {
             return Err("Choose a different raw material");
         }
         Ok(())
@@ -751,7 +760,16 @@ mod tests {
     fn buying_a_piece_costs_more_raw_materials_than_crafting_it() {
         use ItemKind::*;
         let mut recipes = 0;
-        for kind in [Reed, Clay, Ore, Pot, Blade, WayfarerRation, HerbalTonic] {
+        for kind in [
+            Reed,
+            Clay,
+            Ore,
+            Pot,
+            Blade,
+            WayfarerRation,
+            HerbalTonic,
+            TeaLeaf,
+        ] {
             let Some(recipe) = kind.recipe() else {
                 continue;
             };

@@ -532,6 +532,8 @@ fn two_clients_converge_on_the_authoritative_zone_through_a_reconnect() {
         tick: zone.atlas().tick(),
         digest: zone.atlas().digest().unwrap(),
         rules_digest: zone.atlas().rules_digest(),
+        world_id: zone.world_id(),
+        world_generation: zone.world_generation(),
     };
     assert_eq!(a.stamp.as_ref(), Some(&stamp));
     assert_eq!(b.stamp.as_ref(), Some(&stamp));
