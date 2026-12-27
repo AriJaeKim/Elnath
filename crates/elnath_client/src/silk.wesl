@@ -122,13 +122,17 @@ const RING_TILT: f32 = 0.25;
 const SHEEN_TILT: f32 = -0.12;
 const RING_TINT: vec3<f32> = vec3<f32>(1.0, 0.92, 0.76);
 // Share of the ring and sheen each style keeps on the crown. Hybrid trades the rest
-// for a share of the strand lobes, which add no more than it gave up.
+// for a share of the strand lobes, capped at every pixel by what it gave up there.
 const RING_KEEP: vec3<f32> = vec3<f32>(0.75, 1.0, 1.0);
 const HYBRID_STRAND_SHARE: f32 = 0.25;
 // Alignment with the bone axis over which the UV strand direction takes over.
 const STRAND_ALIGN: vec2<f32> = vec2<f32>(0.10, 0.45);
-// Change of v per pixel below which its direction is interpolation noise.
+// Change of u or v per pixel below which its direction is interpolation noise.
 const STRAND_SLOPE: vec2<f32> = vec2<f32>(1e-6, 8e-6);
+// Sine between the screen gradients of u and v below which the UVs are singular.
+const STRAND_SINE: vec2<f32> = vec2<f32>(0.01, 0.05);
+// Smallest UV area per pixel worth dividing by: the lower slopes times the lower sine.
+const STRAND_AREA: f32 = 1e-14;
 // Brightest channel of the hair highlight in cast shade and in open sun.
 const HAIR_LIMIT: vec2<f32> = vec2<f32>(0.10, 1.10);
 // Skin shade: slate where no sun reaches, rose next to the terminator.
@@ -653,29 +657,40 @@ fn ring_coverage(edge0: f32, edge1: f32, offset: f32, footprint: f32) -> f32 {
     return saturate(area * (span / footprint));
 }
 
-// Direction of a strand on the surface, from how v climbs across the pixel. The
-// surface gradient of v ignores u, so mirrored islands agree across their seam.
+// Direction of a strand on the surface: dP/dv, the way a point moves root to tip
+// while u holds still. `du` and `dv` are the screen derivatives of u and v. Skewed
+// UVs need both, since the gradient of v alone leans away from the strand.
 // Either sign is a strand; take the one nearer the bone axis. Fade to that axis
 // (already projected, so shorter near the pole) as the two turn perpendicular,
-// where the sign would flip, and wherever v is flat, collapsed or not finite.
-fn strand_tangent(dx: vec3<f32>, dy: vec3<f32>, slope: vec2<f32>, n: vec3<f32>, bone: vec3<f32>) -> vec3<f32> {
-    let climb = cross(dy, n) * slope.x + cross(n, dx) * slope.y;
+// where the sign would flip, and wherever the UVs are flat, singular or not finite.
+fn strand_tangent(dx: vec3<f32>, dy: vec3<f32>, du: vec2<f32>, dv: vec2<f32>, n: vec3<f32>, bone: vec3<f32>) -> vec3<f32> {
+    let det = du.x * dv.y - du.y * dv.x;
+    if bitcast<u32>(abs(det)) >= 0x7f800000u || abs(det) < STRAND_AREA {
+        return bone;
+    }
+    let edge = (dy * du.x - dx * du.y) / det;
+    let climb = edge - n * dot(n, edge);
     let size = max(abs(climb.x), max(abs(climb.y), abs(climb.z)));
     if any(bitcast<vec3<u32>>(abs(climb)) >= vec3<u32>(0x7f800000u)) || size <= 1e-20 {
         return bone;
     }
-    // Scale first. Metres times v per pixel is too small to square safely.
+    // Scale first so squaring the length cannot underflow or overflow.
     let along = normalize(climb / size);
     let agree = dot(along, bone);
+    let steep = min(max(abs(du.x), abs(du.y)), max(abs(dv.x), abs(dv.y)));
     let trust = smoothstep(STRAND_ALIGN.x, STRAND_ALIGN.y, abs(agree))
-        * smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, max(abs(slope.x), abs(slope.y)));
+        * smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, steep)
+        * smoothstep(STRAND_SINE.x, STRAND_SINE.y, abs(det) / length(du) / length(dv));
     return mix(bone, select(along, -along, agree < 0.0), trust);
 }
 
 fn strand_axis(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let axis = safe_normalize(up, vec3<f32>(0.0, 1.0, 0.0));
-    let slope = vec2<f32>(dpdx(uv.y), dpdy(uv.y));
-    return strand_tangent(dpdx(point), dpdy(point), slope, n, axis - n * dot(n, axis));
+    let a = dpdx(uv);
+    let b = dpdy(uv);
+    let du = vec2<f32>(a.x, b.x);
+    let dv = vec2<f32>(a.y, b.y);
+    return strand_tangent(dpdx(point), dpdy(point), du, dv, n, axis - n * dot(n, axis));
 }
 
 // Two hair lobes after Marschner. A crisp white-gold ring slides with the camera
@@ -716,15 +731,18 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     let rooted = select(1.0, 1.0 - smoothstep(0.12, 0.28, root_m), sheet && silk.custom != 0u);
     let crown = mix(0.12, 1.0, smoothstep(-0.02, 0.20, dot(n, up)) * rooted);
     let keep = RING_KEEP[style];
-    let shine = crown * (keep * (1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core))))
-        + 0.30 * (1.0 - crown * (1.0 - keep)) * base * inner;
+    let band = 1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core));
+    let shine = crown * (keep * band) + 0.30 * (1.0 - crown * (1.0 - keep)) * base * inner;
     let ring = RING_GAIN[style] * (1.0 + 0.25 * silk.wet) * shine * locks * seen * lit;
     if style != HYBRID {
         return ring;
     }
-    // The strands share the ring's half vector, crown, root fade and wetness.
-    let strands = strand_specular(n, strand, h, uv, base, spread, painted);
-    return ring + HYBRID_STRAND_SHARE * (1.0 + 0.25 * silk.wet) * crown * seen * lit * strands;
+    // The strands share the ring's half vector, crown, root fade and wetness. A high
+    // camera and sun slide the ring off the pole while the lobes stay, so spend only
+    // what the ring gave up at this pixel. No view can then outshine the ring alone.
+    let strands = HYBRID_STRAND_SHARE * strand_specular(n, strand, h, uv, base, spread, painted);
+    let given = RING_GAIN[style] * (1.0 - keep) * (band + 0.30 * base * inner) * locks;
+    return ring + (1.0 + 0.25 * silk.wet) * crown * seen * lit * min(strands, given);
 }
 
 // Fade procedural detail out before its period reaches two pixels.
