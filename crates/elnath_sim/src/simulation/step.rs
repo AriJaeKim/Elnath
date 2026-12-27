@@ -1,15 +1,14 @@
 //! Active frames and dormant catch-up share resident decisions.
 use super::*;
+use crate::market::WorkshopRound;
 
-/// Whether the stall takes the piece this resident may finish this second. See
-/// [`Market::has_turn`]. It goes through every peer, so only somebody about to
-/// finish one is looked up. Nobody else's decision reads the answer.
+/// Only finishing makers can need the trade's ranking this second.
 fn stall_turn(
     residents: &[Resident],
     places: &[Places],
     slot: usize,
     tick: u64,
-    market: &Market,
+    round: &mut WorkshopRound<'_>,
 ) -> bool {
     if !residents[slot].routine.finishing_goods() {
         return false;
@@ -18,7 +17,7 @@ fn stall_turn(
     let made = |resident: &Resident| resident.routine.goods_made;
     let peers = residents.iter().zip(places);
     let output = peers.filter(|(_, at)| at.trade == trade);
-    market.has_turn(
+    round.has_turn(
         trade,
         tick,
         made(&residents[slot]),
@@ -37,7 +36,7 @@ fn decide(
     time: DecisionTime<'_>,
     events: &mut LocalEvents,
     source: &mut NpcDecisionSource<'_>,
-    market: &mut Market,
+    round: &mut WorkshopRound<'_>,
     room: bool,
 ) -> bool {
     let DecisionTime {
@@ -62,7 +61,7 @@ fn decide(
     // round keep their pace, and neither material nor a finished piece is lost.
     let practised = routine.completed[Goal::Work as usize] != done.0[Goal::Work as usize];
     if routine.goods_made != done.2 {
-        market.stock(resident, trade, next);
+        round.stock(resident, trade, next, done.2);
     }
     if practised && done.1 > 0 {
         resident.skills.practise(trade);
@@ -353,8 +352,9 @@ impl Simulation {
             }
             let local = events.active();
             gathered.clear();
+            let mut round = market.workshop_round();
             for slot in 0..residents.len() {
-                let room = stall_turn(residents, places, slot, next, market);
+                let room = stall_turn(residents, places, slot, next, &mut round);
                 if decide(
                     &mut residents[slot],
                     places[slot].trade,
@@ -366,7 +366,7 @@ impl Simulation {
                     },
                     events,
                     &mut NpcDecisionSource::Authored,
-                    market,
+                    &mut round,
                     room,
                 ) {
                     gathered.push(slot);
@@ -802,10 +802,11 @@ impl Simulation {
         let Crowd { gathered, told, .. } = &mut self.crowd;
         gathered.clear();
         let errands = self.places.iter().zip(&mut self.routes);
+        let mut round = deciding.then(|| market.workshop_round());
         for (slot, (places, memo)) in errands.enumerate() {
-            let room = deciding && stall_turn(residents, &self.places, slot, next, market);
-            let resident = &mut residents[slot];
-            if deciding {
+            if let Some(round) = &mut round {
+                let room = stall_turn(residents, &self.places, slot, next, round);
+                let resident = &mut residents[slot];
                 let goal = resident.destination(places, &scene);
                 let arrived = within(resident.body.position, goal, ARRIVAL_MM);
                 if decide(
@@ -819,12 +820,13 @@ impl Simulation {
                     },
                     events,
                     &mut source,
-                    market,
+                    round,
                     room,
                 ) {
                     gathered.push(slot);
                 }
             }
+            let resident = &mut residents[slot];
             let from = resident.body.position;
             let goal = resident.destination(places, &scene);
             if within(from, goal, ARRIVAL_MM) {

@@ -1,5 +1,6 @@
 //! Village stalls on three seeds over 30, 90 and 365 days, with and without a
 //! regular customer. Only the hours between visits are compressed.
+use crate::market::SCAN_MAKERS;
 use crate::{
     BUY_COST, DAY_TICKS, Goal, ItemKind, ListingId, MARKET_CAPACITY, MAX_RESIDENT_SUPPLIES,
     RegionIntent::{self, Buy, Gather},
@@ -135,8 +136,10 @@ fn a_month_discards_far_less_and_replays_exactly(seed: u64) {
     assert!(ledger.sessions > 2 * ledger.made, "{ledger:?}");
     let (_, before) = USED_BEFORE.into_iter().find(|&(s, _)| s == seed).unwrap();
     assert!(ledger.made * 10 <= before, "{ledger:?}, before {before}");
-    // The same month again, then with a restart every few days.
+    // Compare the original scan, then restart the ranked run every few days.
+    SCAN_MAKERS.set(true);
     assert_eq!(month(&bundle, |_| false), (ledger, digests.clone()));
+    SCAN_MAKERS.set(false);
     assert_eq!(month(&bundle, |day| day % 4 == 1), (ledger, digests));
 }
 
@@ -247,9 +250,31 @@ fn every_maker_gets_a_turn_within_a_month_and_all_year() {
     let makers = std::thread::scope(|scope| {
         let villages = [7, 42, 99].map(|seed| {
             scope.spawn(move || {
-                let mut sim = Simulation::new(&village(seed), 0).unwrap();
-                for day in [30, 90, 365] {
+                let bundle = village(seed);
+                let mut sim = Simulation::new(&bundle, 0).unwrap();
+                let mut scan = Simulation::new(&bundle, 0).unwrap();
+                for day in 1..=365 {
+                    SCAN_MAKERS.set(true);
+                    scan.fast_forward(day * DAY_TICKS);
+                    SCAN_MAKERS.set(false);
                     sim.fast_forward(day * DAY_TICKS);
+                    // No sales and a multi-day shelf life: every listing appears
+                    // in at least one daily snapshot, in stocking order.
+                    assert_eq!(sim.market(), scan.market(), "seed {seed} day {day}");
+                    if !matches!(day, 30 | 90 | 365) {
+                        continue;
+                    }
+                    for (maker, reference) in sim.residents().iter().zip(scan.residents()) {
+                        assert_eq!(maker.routine.supplies, reference.routine.supplies);
+                        assert_eq!(maker.routine.goods_made, reference.routine.goods_made);
+                    }
+                    assert_eq!(sim.digest().unwrap(), scan.digest().unwrap());
+                    assert_eq!(sim.save().unwrap(), scan.save().unwrap());
+                    // Schema 1 atlas payload, including the cached encoding.
+                    assert_eq!(
+                        serde_json::to_vec(&sim.encoded_delta().unwrap()).unwrap(),
+                        serde_json::to_vec(&scan.delta()).unwrap()
+                    );
                     check_fair(&sim, &format!("seed {seed} day {day}"));
                     audit(&sim, 0);
                     let stores = sim.residents().iter().map(|r| r.routine.supplies);
