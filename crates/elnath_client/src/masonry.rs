@@ -2,7 +2,7 @@
 //! standard material supplies the maps, sun shadows, contact shadows and
 //! ambient occlusion. `masonry.wesl` adds rain, sky and house reflections and
 //! lamp light.
-use crate::{RegionVisual, Valley, atmosphere::Air, paint, scenery::Shade};
+use crate::{RegionVisual, Valley, atmosphere::Air, facade, paint, scenery::Shade};
 use bevy::{
     asset::{uuid::Uuid, uuid_handle},
     math::Affine2,
@@ -73,8 +73,9 @@ pub(crate) struct Weathered {
     /// Building opaque wall footprints `(min_x, min_z, max_x, max_z)` in world metres.
     #[uniform(100)]
     pub(crate) blocker_xz: [Vec4; MAX_WALL_BLOCKERS],
-    /// Building opaque wall spans `(min_y, max_y)` in world metres, then the brick
-    /// share that colours the wall's reflection in wet cobbles.
+    /// Building opaque wall spans `(min_y, max_y)` in world metres, then the height
+    /// where brick gives way to plaster in the wall's reflection. All-plaster houses
+    /// put it below their walls.
     #[uniform(100)]
     pub(crate) blocker_y: [Vec4; MAX_WALL_BLOCKERS],
 }
@@ -127,7 +128,7 @@ impl Sheet {
         let [albedo, normal, orm] = self.bytes;
         [
             paint::masonry_albedo(albedo),
-            paint::sheet(normal, false),
+            paint::masonry_normal(normal),
             paint::masonry_orm(orm, normal),
         ]
     }
@@ -342,9 +343,14 @@ pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>)
             base.x + w * 0.5,
             base.z + d * 0.5,
         );
-        // Only forges stand in brick.
-        let brick = f32::from(building.kind == BuildingKind::Forge);
-        let y = Vec4::new(base.y - WALL_FOOTING_M, base.y + eave_h, brick, 0.);
+        let floor = base.y - WALL_FOOTING_M;
+        // Only forges stand in brick, up to the string course.
+        let brick_top = if building.kind == BuildingKind::Forge {
+            base.y + facade::STRING_M
+        } else {
+            floor - 1.
+        };
+        let y = Vec4::new(floor, base.y + eave_h, brick_top, 0.);
         Some((xz, y, base.xz()))
     };
 
@@ -602,7 +608,7 @@ const FACADE_FOOT_M: f32 = 2.5;
 #[cfg(test)]
 const FACADE_FOOT_SHADE: f32 = 0.55;
 #[cfg(test)]
-const FACADE_PLASTER: Vec3 = Vec3::new(0.553, 0.479, 0.363);
+const FACADE_PLASTER: Vec3 = Vec3::new(0.566, 0.491, 0.358);
 #[cfg(test)]
 const FACADE_BRICK: Vec3 = Vec3::new(0.275, 0.093, 0.063);
 
@@ -627,15 +633,23 @@ fn facade_mirror(origin: Vec3, ray: Vec3, rough: f32, blockers: &WallBlockers) -
         let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
         let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
         let enter = ix[0].max(iy[0].max(iz[0]));
-        let chord = ix[1].min(iy[1].min(iz[1])) - enter;
-        if enter <= 0. || chord <= 0. || enter >= far_m {
+        let leave = ix[1].min(iy[1].min(iz[1]));
+        if enter <= 0. || leave <= enter || enter >= far_m {
             continue;
         }
+        let inner = origin + ray * (0.5 * (enter + leave));
+        let side = (inner.xz() - b_xz.xy()).min(b_xz.zw() - inner.xz());
+        let inset = side.min_element().min(b_y.y - inner.y);
         let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-        let cover = smoothstep_f32(0., feather, chord)
+        let cover = smoothstep_f32(0., feather, inset)
             * (1. - smoothstep_f32(FACADE_FADE_M[0], FACADE_FADE_M[1], enter));
         let foot = FACADE_FOOT_SHADE.lerp(1., smoothstep_f32(0., FACADE_FOOT_M, ray.y * enter));
-        let wall = (FACADE_PLASTER.lerp(FACADE_BRICK, b_y.z) * foot).extend(1.) * cover;
+        let tint = if origin.y + ray.y * enter < b_y.z {
+            FACADE_BRICK
+        } else {
+            FACADE_PLASTER
+        };
+        let wall = (tint * foot).extend(1.) * cover;
         if enter < near_m {
             (far, far_m) = (near, near_m);
             (near, near_m) = (wall, enter);
@@ -2833,8 +2847,8 @@ pub(crate) mod tests {
         };
         walls.xz[0] = Vec4::new(-9., -4., -4., 4.);
         walls.xz[1] = Vec4::new(4., -4., 9., 4.);
-        walls.y[0] = Vec4::new(-WALL_FOOTING_M, 4.5, 0., 0.);
-        walls.y[1] = Vec4::new(-WALL_FOOTING_M, 4.5, 1., 0.);
+        walls.y[0] = Vec4::new(-WALL_FOOTING_M, 4.5, -WALL_FOOTING_M - 1., 0.);
+        walls.y[1] = Vec4::new(-WALL_FOOTING_M, 4.5, facade::STRING_M, 0.);
         walls
     }
 
@@ -2886,7 +2900,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn packed_forges_mirror_brick_and_cottages_plaster() {
+    fn packed_forges_mirror_brick_below_the_string_course_and_plaster_above() {
         let bundle = elnath_worldgen::generate(RegionId {
             seed: 42,
             x: 0,
@@ -2896,8 +2910,95 @@ pub(crate) mod tests {
         let houses = &bundle.region.settlement.buildings;
         let walls = pack_wall_blockers(houses, None);
         assert_eq!(walls.count as usize, houses.len());
-        for (house, y) in houses.iter().zip(&walls.y) {
-            assert_eq!(y.z, f32::from(house.kind == BuildingKind::Forge));
+        let mut forges = 0;
+        for (i, house) in houses.iter().enumerate() {
+            let base = Vec3::from_array(house.base.metres());
+            let alone = single_blocker(walls.xz[i], walls.y[i]);
+            let west = Vec3::new(walls.xz[i].x - 3., base.y, base.z);
+            // The wall colour that a ray meets at a height above the house base.
+            let hue_at = |height: f32| {
+                let ray = Vec3::new(3., height, 0.).normalize();
+                let seen = facade_mirror(west, ray, 0.055, &alone);
+                assert!(seen.w > 0.99, "{height}: {seen}");
+                seen.x / seen.z
+            };
+            let forge = house.kind == BuildingKind::Forge;
+            forges += usize::from(forge);
+            let plaster = FACADE_PLASTER.x / FACADE_PLASTER.z;
+            let ground = if forge {
+                FACADE_BRICK.x / FACADE_BRICK.z
+            } else {
+                plaster
+            };
+            for (height, hue) in [
+                (0.1, ground),
+                (1.2, ground),
+                (2.39, ground),
+                (2.41, plaster),
+                (3., plaster),
+            ] {
+                if height + 0.5 < walls.y[i].y - base.y {
+                    assert!((hue_at(height) - hue).abs() < 1e-3, "{i} {height}");
+                }
+            }
+            if forge {
+                assert!(walls.y[i].y - base.y > 3.5, "the forge has an upper storey");
+            }
+        }
+        assert!(forges > 0 && forges < houses.len());
+    }
+
+    #[test]
+    fn mirrored_wall_tints_average_the_facade_kit() {
+        let linear = |rgb: u32| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            Vec3::from([r, g, b].map(|v| Srgba::gamma_function(v as f32 / 255.)))
+        };
+        let plaster =
+            facade::PLASTERS.into_iter().map(linear).sum::<Vec3>() / facade::PLASTERS.len() as f32;
+        // Both constants are rounded to three decimals.
+        for (tint, kit) in [
+            (FACADE_PLASTER, plaster),
+            (FACADE_BRICK, linear(facade::BRICK)),
+        ] {
+            assert!((tint - kit).abs().max_element() <= 0.000_51, "{tint} {kit}");
+        }
+    }
+
+    #[test]
+    fn mirrored_houses_fade_out_for_rays_parallel_to_a_wall() {
+        let walls = single_blocker(Vec4::new(4., -4., 9., 4.), Vec4::new(-0.5, 4.5, -1.5, 0.));
+        // The feather is at its steepest 1.5 / width. A tenth more covers f32 rounding.
+        let limit = |moved_m: f32| 1.1 * 1.5 / FACADE_EDGE_M * moved_m;
+        for rough in [0., 0.055, 0.2, 0.38] {
+            // Exactly parallel, then grazing the side wall from either side.
+            for drift in [0., 1e-7, 1e-5, 0.001, 0.01, -0.001, -0.01, -0.1] {
+                let ray = Vec3::new(1., 0.2, drift).normalize();
+                let cover = |z: f32| facade_mirror(Vec3::Z * z, ray, rough, &walls).w;
+                assert!(cover(0.) > 0.9, "{rough} {drift}");
+                assert!((cover(3.9999) - cover(4.0001)).abs() < limit(2e-4));
+                if drift >= 0. {
+                    assert!(cover(3.9999) < 1e-3, "{rough} {drift}");
+                    assert_eq!(cover(4.0001), 0.);
+                }
+                let mut last = cover(3.);
+                for i in 1..=20_000 {
+                    let z = 3. + i as f32 * 1e-4;
+                    let next = cover(z);
+                    assert!((next - last).abs() < limit(1e-4), "{rough} {drift} {z}");
+                    last = next;
+                }
+                assert_eq!(last, 0.);
+            }
+            // The eave fades the same way as a ray climbs past it.
+            let climb = |i: u32| {
+                let ray = Vec3::new(4., 4. + i as f32 * 1e-4, 0.).normalize();
+                facade_mirror(Vec3::ZERO, ray, rough, &walls).w
+            };
+            for i in 1..=6_000 {
+                assert!((climb(i) - climb(i - 1)).abs() < limit(1e-4), "{rough} {i}");
+            }
+            assert_eq!(climb(6_000), 0.);
         }
     }
 
@@ -3040,12 +3141,16 @@ pub(crate) mod tests {
             "slab_interval(origin.y, ray.y, b_y.x, b_y.y)",
             "slab_interval(origin.z, ray.z, b_xz.y, b_xz.w)",
             "let enter = max(ix.x, max(iy.x, iz.x));",
-            "let chord = min(ix.y, min(iy.y, iz.y)) - enter;",
-            "if enter <= 0.0 || chord <= 0.0 || enter >= far_m {",
+            "let leave = min(ix.y, min(iy.y, iz.y));",
+            "if enter <= 0.0 || leave <= enter || enter >= far_m {",
+            "let inner = origin + ray * (0.5 * (enter + leave));",
+            "let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);",
+            "let inset = min(min(side.x, side.y), b_y.y - inner.y);",
             "let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;",
-            "smoothstep(0.0, feather, chord) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter))",
+            "smoothstep(0.0, feather, inset) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter))",
             "mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter))",
-            "vec4<f32>(mix(FACADE_PLASTER, FACADE_BRICK, b_y.z) * foot, 1.0) * cover",
+            "let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);",
+            "let wall = vec4<f32>(tint * foot, 1.0) * cover;",
             "return near + far * (1.0 - near.a);",
         ] {
             assert_eq!(search.matches(term).count(), 1, "{term}");

@@ -39,7 +39,8 @@ struct Weathered {
     blocker_meta: vec4<u32>,
     // Building opaque wall footprints (min_x, min_z, max_x, max_z) in world metres.
     blocker_xz: array<vec4<f32>, 16>,
-    // Building opaque wall spans (min_y, max_y) in world metres, then the brick share.
+    // Building opaque wall spans (min_y, max_y) in world metres, then the height where
+    // brick gives way to plaster. All-plaster houses put it below their walls.
     blocker_y: array<vec4<f32>, 16>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;
@@ -203,7 +204,7 @@ const FACADE_SPREAD = 0.9;
 const FACADE_FOOT_M = 2.5;
 const FACADE_FOOT_SHADE = 0.55;
 // Linear average of the facade kit's plaster and brick tints.
-const FACADE_PLASTER = vec3<f32>(0.553, 0.479, 0.363);
+const FACADE_PLASTER = vec3<f32>(0.566, 0.491, 0.358);
 const FACADE_BRICK = vec3<f32>(0.275, 0.093, 0.063);
 
 // The houses that a unit ray from the paving meets, as premultiplied wall
@@ -231,16 +232,22 @@ fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> vec4<f32> {
         let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
         let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
         let enter = max(ix.x, max(iy.x, iz.x));
-        // The chord shrinks to zero at every silhouette but not at a corner
-        // between two visible walls, so the box itself never shows.
-        let chord = min(ix.y, min(iy.y, iz.y)) - enter;
-        if enter <= 0.0 || chord <= 0.0 || enter >= far_m {
+        let leave = min(ix.y, min(iy.y, iz.y));
+        if enter <= 0.0 || leave <= enter || enter >= far_m {
             continue;
         }
+        // How deep the middle of the chord sits inside the walls and eave. It
+        // shrinks to zero at every silhouette, also for rays parallel to a wall,
+        // but not at a corner between two visible walls. The buried footing is
+        // no silhouette.
+        let inner = origin + ray * (0.5 * (enter + leave));
+        let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);
+        let inset = min(min(side.x, side.y), b_y.y - inner.y);
         let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-        let cover = smoothstep(0.0, feather, chord) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));
+        let cover = smoothstep(0.0, feather, inset) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));
         let foot = mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter));
-        let wall = vec4<f32>(mix(FACADE_PLASTER, FACADE_BRICK, b_y.z) * foot, 1.0) * cover;
+        let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);
+        let wall = vec4<f32>(tint * foot, 1.0) * cover;
         if enter < near_m {
             far = near;
             far_m = near_m;
