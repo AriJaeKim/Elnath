@@ -1,33 +1,64 @@
 # Carried props, tea and terrain IK, masonry and cloth
 
 - Date — 2026-12-27 JST
-- Forward projection tested — `c3cf09ba14a421454c484fa2e3a713d5fd763a99`
+- Yaw and crossing tests — `7c784a3e0dee9c8c78116a289cfa6e13119bdfec`
+- First forward projection tests — `c3cf09ba14a421454c484fa2e3a713d5fd763a99`
 - Review fix tested — `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
 - Original integration tested — `0a174586e61d268208f651a656aac8b055097fa5`
 - Base — `origin/main` at `a3c699892059f8d1a618b045c48b0a0029797896`
 - Host — Windows 11 Pro, Ryzen 7 7800X3D, Rust 1.100.1, unoptimized dev and test profiles
 
-## Forward projection on `c3cf09ba14a421454c484fa2e3a713d5fd763a99`
+## Forward projection on `7c784a3e0dee9c8c78116a289cfa6e13119bdfec`
 
-The earlier bend ramp still allowed a jump when the **forward** direction became parallel to the lifted leg. `compensate_pelvis_drop` now eases the forward guide toward a lateral direction as the projection sine falls from 0.010 to 0.001. The bend ramp uses that same guide through a straight knee. Keeping the lateral direction in the projected forward hemisphere prevents the two from cancelling during a vertical lift. The sweeps hold the lateral ankle offset fixed. Crossing the leg’s forward plane sideways while the projection is weak can change the selected fallback side.
+The earlier check at `c3cf09ba14a421454c484fa2e3a713d5fd763a99` held yaw at 0° and lateral offset at 0 or 4 mm. At zero offset, lifting from 63.27 to 63.28 mm reduced knee travel from 45.224663 mm on `4211ac31` to 0.004854 mm. That result did not establish continuity at other headings. On `3349619d`, rounding in the lateral dot product flipped the selected side even during a vertical lift with **no lateral motion**. An actual sideways crossing also flipped it. The earlier 2.217 → 2.515 µs timing compared the two older implementations. This follow-up did not time the new guide.
 
-With identity turns, hip at the origin, +Z forward, ankle (0, −64, 727) mm and knee (0.4, −31.219, 354.6285) mm, a lift of 63.27 → 63.28 mm moved the knee **45.224663 mm → 0.004854 mm**. Ankle errors after the fix were 0.000060 and 0.000120 mm. The extended `ik::tests::knee_and_ankle_stay_continuous_through_a_straight_leg` failed on `4211ac318859dd450f9c831bab6f86e406892773` with the new fixture. It checks every step against 2 mm knee travel and 0.1 mm ankle error.
+### Why the guide stays on one side
 
-| Lift from 60 to 68 mm in 0.01 mm steps | Max knee step (mm) | Max ankle error (mm) |
-|---|---:|---:|
-| Reported case, 801 poses | 0.143097 | 0.00029841 |
-| Ankle 4 mm to the side, knee offset adjusted proportionally, 801 poses | 0.061853 | 0.00029871 |
+`locomotion::pose` supplies horizontal forward from a yaw rotation. In `leg_turns` → `compensate_pelvis_drop`, let the unit hip-to-target direction be `aim = h H + y Y`, where `H` is its horizontal heading and `Y` is up. Near horizontal, projected unit up is `U = h Y − y H`. Write unit forward as `a H + b L` with lateral axis `L`. Projecting forward perpendicular to the leg gives `−a y U + b L`.
 
-A separate unoptimized Rust probe used the solver source and the same 801 lifts. Across eight batches of 80,100 solves with inputs and results passed through `black_box`, median time was 2.217 µs before and 2.515 µs after on this near-parallel fixture. The runs were separate and subject to host load. The solver still uses stack values only.
+The correction adds `a (y + max(|y|, 0.01)) U` before projection when `y > −0.01`. The result is `a max(|y|, 0.01) U + b L`. Its length is at least 0.01 since `a² + b² = 1`. As `b` passes through zero, the lateral component changes continuously and the guide stays nonzero. A yaw rotation rotates the basis and preserves the coefficients. For `y ≤ −0.01` the original projection already has this form. The transported bend still blends over thigh-to-leg sines 0.001 to 0.010.
 
-Cargo ran with one build job and one test thread, debug information disabled in dev and test, and an empty `RUSTC_WRAPPER`. An earlier locomotion run was stopped to add the offset fixture. The following checks cover the revised code.
+### Sweeps
+
+`ik::tests::knee_and_ankle_stay_continuous_through_a_straight_leg` checks every step against 2 mm knee travel and every pose against 0.1 mm ankle error. Each row uses 801 poses at 0.01 mm intervals, hip at the origin and identity turns. For the lift rows the ankle starts at (0, −64, 727) mm and the knee at (0.4, −31.219, 354.6285) mm. The test rotates both points and +Z with `Quat::from_rotation_y`, then lifts from 60 to 68 mm. The 36.87° row uses the reported values directly, forward (0.6, 0, 0.8), ankle (436.2, −64, 581.6) mm and knee (213.0971, −31.219, 283.4628) mm.
+
+For the two lateral rows at 0° yaw, an ankle offset of x mm adds x × 354.6285 / 727 mm to the knee’s x coordinate. The crossing sweeps x from −4 to +4 mm at a constant 60 mm lift. An isolated Rust probe compiled the same test inputs against both solvers (old `3349619d`, new `7c784a3e`), collecting maxima and counting steps over 2 mm in place of stopping at the first knee failure.
+
+| Sweep | Old max step (mm) | Old steps > 2 mm | New max step (mm) | New max ankle error (mm) |
+|---|---:|---:|---:|---:|
+| 0° | 0.143097 | 0 | 0.005875 | 0.00030083 |
+| 1° | 0.143086 | 0 | 0.005882 | 0.00029827 |
+| 5° | 63.952492 | 60 | 0.005575 | 0.00029953 |
+| 17° | 63.984550 | 126 | 0.006226 | 0.00031610 |
+| 36.87° | 63.984901 | 80 | 0.005888 | 0.00034787 |
+| 45° | 63.980164 | 20 | 0.005893 | 0.00038221 |
+| 90° | 0.143093 | 0 | 0.005900 | 0.00029812 |
+| 0°, 4 mm offset | 0.061853 | 0 | 0.005791 | 0.00029858 |
+| 0°, sideways crossing | 45.149120 | 1 | 0.039042 | 0.00029883 |
+
+**Zero of 7,200 steps exceeded 2 mm** after the fix. At 36.87°, the 63.66 → 63.67 mm lift moved the knee 63.984894 → 0.004888 mm. At 0°, the earlier 63.27 → 63.28 mm pair now measures 0.004897 mm. The three existing straight-leg bend sweeps also passed, with a maximum step of 1.398907 mm across 2,403 poses.
+
+The old step counts depend on rounding. A separate probe built forward directly from sine and cosine instead of a quaternion. At 1° the old solver then exceeded 2 mm on 150 lift steps, versus zero in the table. The new solver stayed within both limits for both constructions. The same probe crossed the ankle sideways at all seven headings with the input knee **fixed**. Maximum travel was 0.120455 mm and maximum ankle error was 0.00033722 mm. These extra sweeps are outside the table counts.
+
+### Local checks
+
+Cargo used one build job and one test thread, an empty `RUSTC_WRAPPER` and no dev or test debug information. An earlier locomotion run was stopped to rename a test closure that the map generator mistook for a camera call. All checks below ran on the revised commit. The filters overlap.
 
 | Command | Passed | Failed | Ignored |
 |---|---:|---:|---:|
 | `cargo test -p elnath_client ik` | 42 | 0 | 0 |
 | `cargo test -p elnath_client locomotion` | 108 | 0 | 0 |
 
-The filters overlap. The prior straight-knee and oblique regressions measured 0.000748 and 1.306161 mm respectively. Composed turns reached 53.046867° at the hip and 90° at the knee. Stair stance errors stayed below 0.000507 mm ascending and 0.000477 mm descending. `cargo fmt --all -- --check`, `cargo clippy -p elnath_client --all-targets -- -D warnings`, `python -I -B tools/generate_architecture_map.py --check`, `python -I -B tools/audit_privacy.py`, `python -I -B tools/audit_provenance.py` and `git diff --check` exited 0. No full client run, GPU capture or human playtest for this follow-up.
+The near-straight knee moved 0.000748 mm and the oblique lift moved 1.306161 mm. Composed corrections reached 53.046867° at the hip and 90° at the knee. Maximum stair stance error was 0.000507 mm ascending and 0.000477 mm descending.
+
+`cargo fmt --all -- --check`, `cargo clippy -p elnath_client --all-targets -- -D warnings`, `python -I -B tools/generate_architecture_map.py --check`, `python -I -B tools/audit_privacy.py`, `python -I -B tools/audit_provenance.py` and `git diff --check` exited 0. No full client suite, GPU capture or human playtest for this follow-up.
+
+| Standard output | SHA-256 |
+|---|---|
+| IK | `d180922f16bb7595003639605ed9c4cdd76a3b3b679264f7bca84f7103930234` |
+| Locomotion | `6cd805c09843a1a7fdec3252afcd0b02bddd3994728a4de60d8fbee1a47bbba4` |
+| Paired sweep probe | `7654da25c825d588dc25828d6c0fbc63fb3f6850a633132933a2f6d05649821e` |
+| Supplemental probe | `16574a88b98e8586b68ae93ac8f9e05a29122952c612347839497aed8de19380` |
 
 ## Review fixes on `2c9d5369a28e10ee1c8fa995c0a988ecad622897`
 
