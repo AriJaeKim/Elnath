@@ -188,6 +188,11 @@ pub struct Atlas {
     source: Source,
     expedition: Expedition,
     regions: BTreeMap<RegionCoord, RegionEntry>,
+    /// Exact number of loaded slots with no occupants. Memory only, rebuilt
+    /// through load/occupy on restore. Only an excess needs an eviction scan.
+    dormant_loaded: usize,
+    #[cfg(test)]
+    trim_scans: usize,
     hash: OnceLock<String>,
     /// The region each actor stands in, by actor slot. Every region keeps a
     /// slot for every actor, so residents and maker stamps name the same
@@ -237,6 +242,9 @@ impl Atlas {
             living_rev: 0,
             source: Box::new(move |id| source(id).ok()),
             regions: BTreeMap::new(),
+            dormant_loaded: 0,
+            #[cfg(test)]
+            trim_scans: 0,
             hash: OnceLock::new(),
             actors: Vec::new(),
             barred: BTreeMap::new(),
@@ -357,10 +365,7 @@ impl Atlas {
     }
     /// Dormant regions currently held in memory.
     pub fn dormant_loaded(&self) -> usize {
-        self.regions
-            .values()
-            .filter(|entry| matches!(entry.slot, Slot::Loaded { occupants: 0, .. }))
-            .count()
+        self.dormant_loaded
     }
 
     /// Whether `target` stands in `actor`'s region, in view of `actor`.
@@ -653,6 +658,9 @@ impl Atlas {
                 } else {
                     self.regions.insert(at, RegionEntry::new(slot));
                 }
+                // Count before checking arrival: even a refused landing
+                // leaves this terrain loaded.
+                self.dormant_loaded += 1;
                 Ok(())
             }
             Err(reason) => {
@@ -694,6 +702,9 @@ impl Atlas {
             ..
         }) = self.regions.get_mut(&at)
         {
+            if *occupants == 0 && arrivals != 0 {
+                self.dormant_loaded -= 1;
+            }
             *occupants += arrivals;
         }
     }
@@ -705,6 +716,9 @@ impl Atlas {
         }) = self.regions.get_mut(&at)
         {
             *occupants -= 1;
+            if *occupants == 0 {
+                self.dormant_loaded += 1;
+            }
         }
     }
 
@@ -817,7 +831,9 @@ impl Atlas {
                 outcome,
             });
         }
-        self.trim(DORMANT_LOADED_MAX);
+        if self.dormant_loaded > DORMANT_LOADED_MAX {
+            self.trim(DORMANT_LOADED_MAX);
+        }
         Ok(crossings)
     }
 
@@ -865,9 +881,9 @@ impl Atlas {
     /// Keep at most `keep` dormant regions in memory. The longest-empty goes
     /// first. This changes memory use only, never a save or a digest.
     fn trim(&mut self, keep: usize) {
-        let loaded = |entry: &RegionEntry| matches!(entry.slot, Slot::Loaded { occupants: 0, .. });
-        if self.regions.values().filter(|entry| loaded(entry)).count() <= keep {
-            return;
+        #[cfg(test)]
+        {
+            self.trim_scans += 1;
         }
         let mut dormant: Vec<(u64, RegionCoord)> = self
             .regions
@@ -878,19 +894,23 @@ impl Atlas {
             })
             .collect();
         dormant.sort_unstable();
+        debug_assert_eq!(dormant.len(), self.dormant_loaded);
         let excess = dormant.len().saturating_sub(keep);
         for (_, at) in dormant.into_iter().take(excess) {
             if let Some(entry) = self.regions.get_mut(&at)
                 && let Slot::Loaded { sim, .. } = &entry.slot
             {
                 entry.slot = Slot::Stored(sim.delta().into_owned());
+                self.dormant_loaded -= 1;
             }
         }
     }
 
     /// Reduce every dormant region to its delta, dropping its terrain and physics.
     pub fn unload_dormant(&mut self) {
-        self.trim(0);
+        if self.dormant_loaded != 0 {
+            self.trim(0);
+        }
     }
 
     fn snapshot<D>(&self, regions: Vec<(RegionCoord, D)>) -> Save<'_, D, &Crafter> {
@@ -1107,6 +1127,8 @@ mod tests {
     use super::*;
     use crate::{DAY_SECONDS, ListingId, RegionIntent::*, TICKS_PER_SECOND};
     use elnath_worldgen::generate;
+
+    mod dormant;
 
     #[test]
     fn post_tick_atlas_rejects_empty_subsystems_and_invalid_memories() {

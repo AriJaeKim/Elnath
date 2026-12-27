@@ -2,9 +2,6 @@ use super::*;
 use elnath_core::notice::NoticeKind;
 use elnath_sim::{DAY_TICKS, MarketParticipant, OrderBook};
 
-#[allow(dead_code)]
-#[path = "../../../../elnath_sim/tests/support/village.rs"]
-mod village;
 use village::village;
 
 const FUNDS: u64 = 500;
@@ -157,6 +154,9 @@ fn frozen_midnight_defers_refund_across_replay_and_checkpoint() {
     let (_app, mut zone) = zone_of(atlas);
     zone.step();
     assert_eq!(zone.sim(0).unwrap().region_board().civics.notices, [card]);
+    let mut listing = RegionalListing::default();
+    listing.refresh(zone.sim(0).unwrap());
+    assert_eq!(listing.board.civics.notices, [card]);
     let checkpoint = zone.atlas.save().unwrap();
     let (_app, mut control) = zone_of(Atlas::restore(village, &checkpoint).unwrap());
     control.step();
@@ -174,6 +174,8 @@ fn frozen_midnight_defers_refund_across_replay_and_checkpoint() {
     freeze(&mut zone);
     zone.step();
     assert_eq!(zone.atlas.tick(), midnight);
+    listing.refresh(zone.sim(0).unwrap());
+    assert_eq!(listing.board, zone.sim(0).unwrap().region_board());
     assert_eq!(balance(&zone, 0), FUNDS - card.price_coins);
     let assert_hidden_and_held = |zone: &ZoneServer| {
         let sim = zone.sim(0).unwrap();

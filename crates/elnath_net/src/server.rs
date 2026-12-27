@@ -926,8 +926,123 @@ struct Scratch {
     /// `Frames::exits` of the current step.
     exits: Vec<(u64, u16)>,
     active: Vec<RegionCoord>,
+    /// Indexed by this publication's sorted active regions. Keep spare
+    /// entries when the active set shrinks so their buffers can be reused.
+    listings: Vec<RegionalListing>,
+    /// Fast path for consecutive eligible seats in the same region.
+    last_listing: Option<(RegionCoord, usize)>,
+}
+
+#[derive(Default)]
+struct RegionalListing {
+    ready: bool,
     commissions: Vec<Option<Commission>>,
     board: RegionBoard,
+    #[cfg(test)]
+    builds: usize,
+}
+
+impl Scratch {
+    fn begin_publication(&mut self) {
+        self.last_listing = None;
+        let count = self.active.len();
+        if self.listings.len() < count {
+            self.listings.resize_with(count, RegionalListing::default);
+        }
+        for listing in &mut self.listings[..count] {
+            listing.ready = false;
+        }
+    }
+
+    fn listing(
+        &mut self,
+        region: RegionCoord,
+        sim: &Simulation,
+    ) -> (&[Option<Commission>], &RegionBoard) {
+        let index = match self.last_listing {
+            Some((last, index)) if last == region => index,
+            _ => {
+                let index = self
+                    .active
+                    .binary_search(&region)
+                    .expect("active seat region");
+                let listing = &mut self.listings[index];
+                if !listing.ready {
+                    listing.refresh(sim);
+                }
+                self.last_listing = Some((region, index));
+                index
+            }
+        };
+        let listing = &self.listings[index];
+        (&listing.commissions, &listing.board)
+    }
+}
+
+impl RegionalListing {
+    // The same public projection as Simulation::region_board, filled in place
+    // because that owned snapshot collects new vectors for populated boards.
+    fn refresh(&mut self, sim: &Simulation) {
+        self.commissions.clear();
+        self.commissions
+            .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
+        let living = sim.living();
+        let board = &mut self.board;
+        board.living_rev = living.rev;
+        board.wilds.ecology = living.wilds.ecology;
+        board.wilds.wildlife.clear();
+        board
+            .wilds
+            .wildlife
+            .extend(
+                living
+                    .wilds
+                    .states
+                    .active_deltas
+                    .iter()
+                    .map(|(&id, delta)| elnath_sim::WildlifeView {
+                        slot: id as u8,
+                        state: delta.state,
+                        threat_level: delta.threat_level,
+                        target_actor: delta.target_actor,
+                        alarm_active: delta.alarm_active,
+                    }),
+            );
+        board.plots.plots.clear();
+        board
+            .plots
+            .plots
+            .extend(living.plots.plots.iter().map(|(&k, &v)| (k, v)));
+        board.plots.owners.clear();
+        board
+            .plots
+            .owners
+            .extend(living.plots.owners.iter().map(|(&k, &v)| (k, v)));
+        board.duels.offers.clone_from(&living.duels.offers);
+        board.duels.active.clone_from(&living.duels.active);
+
+        let day = sim.clock().day;
+        let civics = &living.civics;
+        let arc = civics.arc.active();
+        board.civics.notices.clear();
+        board.civics.notices.extend(
+            civics
+                .notices
+                .cards()
+                .iter()
+                .filter(|card| !card.is_expired(day))
+                .copied(),
+        );
+        board.civics.latest_broadsheet = civics.broadsheets.latest().copied();
+        board.civics.arc_phase = arc.map(|a| a.phase);
+        board.civics.arc_outcome = arc.map(|a| a.outcome);
+        board.civics.arc_discovered_clues = arc.map_or(0, |a| a.discovered_mask);
+        self.ready = true;
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -1624,7 +1739,7 @@ impl ZoneServer {
         }
         // The orders and the board are public, so every seat in a region receives
         // the same ones.
-        let mut listed = None;
+        scratch.begin_publication();
         for (slot, seat) in seats.iter_mut().enumerate() {
             let Some((region, at)) = atlas.whereabouts(slot) else {
                 continue;
@@ -1646,15 +1761,7 @@ impl ZoneServer {
             let Some(sim) = atlas.region(region) else {
                 continue;
             };
-            if listed != Some(region) {
-                listed = Some(region);
-                scratch.commissions.clear();
-                scratch
-                    .commissions
-                    .extend((0..sim.residents().len()).map(|i| sim.commission(i)));
-                scratch.board = sim.region_board();
-            }
-            let public = (scratch.commissions.as_slice(), &scratch.board);
+            let public = scratch.listing(region, sim);
             match seat.update_owner(atlas, sim, slot, (region, at), public, world_revision) {
                 Some(OwnerUpdate::Full(state)) => {
                     let cloned = state.clone();
@@ -2033,7 +2140,11 @@ mod tests {
     use super::*;
     use crate::WorldFence;
 
+    mod board_cache;
     mod drain_freeze;
+    #[allow(dead_code)]
+    #[path = "../../../../elnath_sim/tests/support/village.rs"]
+    mod village;
 
     #[test]
     fn aoi_roaming_matches_full_visibility_in_both_join_orders() {
@@ -2778,6 +2889,12 @@ mod tests {
         let now = built(&linked().0, &atlas, 0);
         assert!(now.mastery.mastery.active_recipe.is_some());
         assert_eq!(now.board.duels.active.len(), 1);
+        let mut listing = RegionalListing::default();
+        listing.refresh(atlas.region([0, 0]).unwrap());
+        assert_eq!(listing.board, now.board);
+        let active = listing.board.duels.active.as_ptr();
+        listing.refresh(atlas.region([0, 0]).unwrap());
+        assert_eq!(listing.board.duels.active.as_ptr(), active);
         assert_eq!((now.seq, now.remaining), (7, 9));
         assert!(now.help.is_some());
 
