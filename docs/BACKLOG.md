@@ -137,6 +137,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Register shipped rigs by file, isolate Yura's fallback maps and rose tips, and share exporter naming rules across shading, Studio and scalp checks ([multi-avatar P0](evidence/2026-12-27-client-seraphina-multi-avatar-p0.md)). Seraphina has synthetic coverage only.
   - [ ] Capture RTX 2080 Ti `AvatarPan` frame time and shimmer, compare hair and face shading across rigs and inspect tailored folds in motion. Human visual review remains open.
   - [ ] Weight cloth, hair and ribbon motion.
+    - [x] Limit [material-space shear](evidence/2026-12-27-client-polymath42-cloth-material-shear.md) on procedural cloth. Exercise acute angles and 144 Hz knee-lift layer crossings.
+    - [ ] Reduce ArmRun elongation and profile active cloth per motion. Check folds on rendered rigs.
     - [x] Restore signed cut angles on procedural skirt, sleeve and jacket panels ([586 hinges, CPU checks](evidence/2026-12-27-client-polymath24-signed-rest-angle-cloth.md)). The light scarf keeps distance links only.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
     - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
@@ -149,6 +151,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
     - [x] PR 2A: generate [Victorian PBR sheets](../assets/textures/README.md#victorian-pbr-sheets) for cobble, brick, plaster, timber and slate. Opt-in `--silver-palace-detail`, `--seed`, `--all` and procedural `wrought_iron_brass` trim added in `tools/generate_victorian_pbr_textures.py` ([evidence](evidence/2026-12-25-sp-victorian-pbr-gen-polish.md)).
     - [x] PR 2B: wire the sheets into `ExtendedMaterial<StandardMaterial, _>` with tangents, mips and a repeating sampler. Add rain film, puddles, lamp highlights, specular antialiasing, SSAO, contact shadows and a sky reflection. [Evidence](evidence/2026-12-24-silver-palace-world-pbr-noir.md). Hidden GPU runs only.
     - [x] PR 3: retone sky, haze, foliage and stone to muted slate and amber, add glow around gas lamps and set the final AgX grade. Enhanced with micro-puddle breakup, cool Dusk/Night noir blue-slate crevice contrast, amber core-to-rim gaslamp falloff, and cottage/forge roof rain occlusion ([evidence](evidence/sp-l2-noir-atmosphere-and-horizon-perf.md)). Hidden GPU runs only.
+    - [x] Skip [inactive masonry contact, puddle and lamp work](evidence/2026-12-27-lookdev-p0-masonry-touching-and-lamp-cull.md) while retaining the uniform layout.
+    - [ ] Capture wet and dry streets on GPU to compare contact edges, lamp rims and frame times.
     - [ ] Review wet streets, lamp glow and the new palette in motion with a human playtest.
     - [x] Stop lamp light and highlights at walls via analytical building wall blockers (`MAX_WALL_BLOCKERS = 16` in `masonry.rs`, `masonry.wesl`, and `gleam.wgsl` with perpendicular recess-depth exemption; Rollup N, [N1-A evidence](evidence/2026-12-25-wave-n1a-cobble-seam-and-lamp-occlusion.md)). Lamps still cast no shadow maps onto characters/props.
     - [x] Give Silk ambient occlusion and contact shadows with warm face protection, plus distance-gated head PCF and skip-when-unused sweep/portrait sampling (`silk.wesl`, [evidence](evidence/sp-l1-silk-ssao-and-perf.md)).
@@ -224,7 +228,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Review the new stride, starts, stops, takeoff and landing on both bundled rigs by eye, and listen to the footsteps after a stop. Lower the slide of a rested start (109.9 mm per metre) and of a key release of 5 to 16 ticks. Re-run the paired cloth and tissue captures, which follow the changed leg motion. Check the pelvis lag at a running takeoff.
   - [x] Pilot three [Handcraft](https://github.com/kevintngo/handcraft) (MIT) gestures on both wrists and optional VRM fingers. Check solo pickup and hold against replay, craft and social samples, and both [exported rigs](../assets/avatars/README.md#hand-poses).
   - [x] Add relaxed, grip, open and fist presets with separate left and right masks. Check joint limits, frame-rate independence, thumb clearance on both public rigs and replay equality on the CPU.
-  - [ ] Inspect finger clearance, grip timing and release on both public rigs and an external avatar in motion. Check connected owner gestures. Draw the gathered bundle and the forged tool in the hands. The grip points and the carry exist, the meshes do not.
+  - [x] Attach the [gathered reeds and forged hammer](evidence/2026-12-27-client-149b-visible-carried-props.md) to posed wrists with eased support and interruption handling.
+  - [ ] Inspect finger clearance, grip timing and release on both public rigs and an external avatar in motion. Check connected owner gestures.
   - [x] Port four coordinated full-body gestures from Ajian Motion's MIT composer to `ajian_gestures.rs`. CPU tests limit joint speed and its change per frame, foot slip, balance, bad input and heap use. See the [systems list](SYSTEMS.md#humanoid-motion) and the [run](evidence/2026-12-25-ajian-coordinated-gestures.md).
   - [x] Play the gestures from `locomotion::pose` for greetings, gifts, gathering, crafting and tea, on rigs without chest or neck bones and on 25% grades, and release them when the actor moves, jumps or dodges. Keep a carried load in hand while walking. See the [run](evidence/m1-hands-face-gestures-wiring.md).
   - [ ] Review the gestures, their release, the carry and the cup grip by eye on both public rigs and in connected play.
@@ -267,7 +272,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] One explicit enum action state machine (`elnath_sim::action_fsm`) runs the solo practice attacker and dummy: strike, dodge, guard, hitstop, flinch and tea break. The strike and arm timing match the old rules on every tested tick. [Evidence](evidence/m1-two-bone-ik-and-action-fsm.md).
   - [x] CPU-tested two-bone IK for legs and arms, and foot placement on slopes with a pelvis drop (`ik.rs`). Feet are now **Live & Wired** into `locomotion::pose` via Wave P2-D (`solve_feet_ground_ik` + world-space foot pinning); hand/arm IK remains unwired.
   - [x] Call `ik::solve_feet_ground_ik` from `locomotion.rs` with stance/release weighting and verify against `gait_continuity.rs` limits (landed in Wave P2-D; GPU capture & human slope/motion review remain open).
-  - [ ] Reach props and the potter's bench with `ik::solve_two_bone_ik` for shoulder, elbow and wrist, and move the tea break arms (`tea::Arm::hold`) onto it.
+  - [x] Use shared two-bone IK for the bundle and [tea arms](evidence/2026-12-26-client-149c-tea-arm-ik.md). Preserve [downhill knee direction and stair contact](evidence/2026-12-27-client-p1-locomotion-ik-knee-and-stairs.md) through release.
+  - [ ] Reach the potter's bench and review sleeve, palm and stair motion in play.
   - [ ] Settle the recovery cancel windows (product decision). A dodge cancels all 12 recovery ticks, as it already did. A guard cancels from tick 6, but no key guards the traveler yet.
   - `statig` was not adopted: the machine is one `Copy` enum with no handler hierarchy to share. No ozz-animation code or binding was added.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
