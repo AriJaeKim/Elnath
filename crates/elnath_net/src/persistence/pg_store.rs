@@ -207,6 +207,28 @@ fn classify(phase: Phase, code: Option<&SqlState>) -> Failure {
     }
 }
 
+/// Whether the session holds an invalid plan or statement name. The connection
+/// is alive, so only a new one can prepare the statement again.
+fn is_stale(failure: &Failure) -> bool {
+    matches!(
+        &failure.error,
+        StoreError::Rejected(code) if matches!(code.as_str(), "0A000" | "26000")
+    )
+}
+
+/// The caller drops a stale session, so the same work can succeed on the next
+/// one. Every such failure precedes COMMIT, so nothing was committed.
+fn retry_if_stale(failure: Failure) -> Failure {
+    if is_stale(&failure) {
+        Failure {
+            retry: true,
+            error: StoreError::Unavailable,
+        }
+    } else {
+        failure
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RetryPolicy {
     Standalone,
@@ -365,11 +387,13 @@ impl PgStore {
             // Take the lock before BEGIN. Otherwise the snapshot would predate
             // the previous writer. After a lost COMMIT this also makes the
             // retry wait until the old session has finished.
-            statements.execute(
-                client,
-                "SELECT pg_advisory_lock($1, $2)",
-                &[&LOCK_CLASS, &key],
-            )?;
+            statements
+                .execute(
+                    client,
+                    "SELECT pg_advisory_lock($1, $2)",
+                    &[&LOCK_CLASS, &key],
+                )
+                .map_err(|error| retry_if_stale(error.into()))?;
         }
         let result = with_retries(
             policy,
@@ -382,16 +406,10 @@ impl PgStore {
                 .and_then(|sql| client.query_one(sql, &[&LOCK_CLASS, &key]))
                 .and_then(|row| row.try_get(0))
                 .unwrap_or(false);
-        // A live connection can still hold an invalid plan or statement name.
-        let stale = matches!(
-            &result,
-            Err(Failure { error: StoreError::Rejected(code), .. })
-                if matches!(code.as_str(), "0A000" | "26000")
-        );
-        if released && !stale {
+        if released && !result.as_ref().is_err_and(is_stale) {
             *slot = Some(session);
         }
-        result
+        result.map_err(retry_if_stale)
     }
 }
 
@@ -738,6 +756,7 @@ mod fake_pg;
 
 #[cfg(test)]
 mod tests {
+    use super::super::commit_worker::{CommitRequest, CommitWorker, CommitWorkerConfig};
     use super::*;
     use std::net::TcpListener;
 
@@ -755,9 +774,52 @@ mod tests {
                     Err::<(), _>(classify(Phase::Statement, Some(&SqlState::from_code(code))))
                 })
                 .unwrap_err();
-            assert!(matches!(failure.error, StoreError::Rejected(state) if state == code));
+            if keep {
+                assert!(!failure.retry);
+                assert!(matches!(failure.error, StoreError::Rejected(state) if state == code));
+            } else {
+                assert!(failure.retry, "{code}");
+                assert!(matches!(failure.error, StoreError::Unavailable), "{code}");
+            }
             assert_eq!(store.client.lock().unwrap().is_some(), keep);
             store.snapshot().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_worker_commits_on_a_new_connection_after_a_statement_is_invalidated() {
+        let delivery = Delivery {
+            command: Command {
+                actor: Actor::A,
+                id: 1,
+                action: Intent::Deliver,
+            },
+            crate_id: 1,
+            receipt: Receipt {
+                carrier: Actor::A,
+                maker: Some(Actor::B),
+                tick: 8,
+            },
+        };
+        for code in ["0A000", "26000"] {
+            // The world lock runs before the transaction, the lookup inside it.
+            for statement in ["SELECT pg_advisory_lock(", SELECT_RECEIPT] {
+                let server = fake_pg::FakePg::start();
+                let store = PgStore::open_url(Some(server.url().into()), "world").unwrap();
+                let connections = server.connections();
+                server.fail_statement(statement, code);
+                let mut worker = CommitWorker::spawn(store, CommitWorkerConfig::default()).unwrap();
+                worker.try_submit(CommitRequest { delivery }).unwrap();
+                let report = worker.shutdown(Duration::from_secs(10));
+                let [outcome] = report.outcomes.as_slice() else {
+                    panic!("{report:?}")
+                };
+                assert_eq!(outcome.attempts, 2, "{code} {statement}");
+                assert_eq!(*outcome.result.as_ref().unwrap(), delivery.receipt);
+                assert_eq!(server.connections(), connections + 1);
+                assert_eq!(server.rows("operation_receipts"), 1);
+                assert_eq!(server.rows("ledger_postings"), 3);
+            }
         }
     }
 

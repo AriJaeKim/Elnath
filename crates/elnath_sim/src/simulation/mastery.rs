@@ -230,7 +230,7 @@ pub(super) fn check(
     actor: usize,
     recipe: RecipeId,
     step: CraftStep,
-    _option: StepOption,
+    option: StepOption,
     catalyst: Catalyst,
 ) -> Result<(), &'static str> {
     let registry = RulesRegistry::builtin();
@@ -287,6 +287,17 @@ pub(super) fn check(
             }
             if !session.valid(registry) {
                 return Err("Invalid craft session");
+            }
+            // The session may have cooled since the player chose this option.
+            // Skip the previews of a full view, because they replay the session.
+            let phase = MasteryView {
+                active_recipe: Some(session.recipe_id),
+                temp_dc: session.temp_dc,
+                window: classify_window(session),
+                ..MasteryView::default()
+            };
+            if !phase.phase_allows(step, option) {
+                return Err("That option does not fit the current craft phase");
             }
             Ok(())
         }
