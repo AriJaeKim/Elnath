@@ -1,5 +1,5 @@
 //! Acceptance suite for Live-Wiring Slice 2B: Ecology & Wildlife.
-use elnath_sim::ecology::{HarvestPressure, RegionEcology};
+use elnath_sim::ecology::{AbundanceTier, BiomeKind, HarvestPressure, RegionEcology};
 use elnath_sim::pve::{
     ALERT_TO_WARNING_TICKS, FLEE_COOLDOWN_TICKS, MAX_PACK_SIZE, MAX_PERCEIVED_ACTORS,
     PerceivedThreat, PerceptionWindow, WildlifeMember, WildlifeProfile, WildlifeState,
@@ -854,4 +854,285 @@ fn a_charge_aborts_when_perceive_shows_its_target_in_sanctuary() {
     let mut aborting = charging;
     aborting.step(&window(&charging, true));
     assert_eq!(aborting.delta.state, WildlifeState::Recover);
+}
+
+/// Reopen `sim` with one piece of its saved state replaced, through a sealed save.
+fn edited(bundle: &WorldBundle, sim: &Simulation, from: &str, to: &str) -> Simulation {
+    let save = String::from_utf8(sim.save().unwrap()).unwrap();
+    // A save is `["<hash>",<state>]`.
+    let state = &save[2 + sim.digest().unwrap().len() + 2..save.len() - 1];
+    assert_eq!(state.matches(from).count(), 1, "{from}");
+    let state = serde_json::value::RawValue::from_string(state.replace(from, to)).unwrap();
+    Simulation::restore(bundle, &seal(&state, 0).unwrap().1).unwrap()
+}
+
+fn pressure_json(pressure: HarvestPressure) -> String {
+    let pressure = serde_json::to_string(&pressure).unwrap();
+    format!("\"pressure_today\":{pressure}")
+}
+
+const ONE_GATHER: HarvestPressure = HarvestPressure {
+    flora_bp: 250,
+    prey_bp: 0,
+    predator_bp: 0,
+};
+
+fn reopen(bundle: &WorldBundle, sim: &Simulation) -> Simulation {
+    Simulation::restore(bundle, &sim.save().unwrap()).unwrap()
+}
+
+/// Complete one gather for actor 0.
+fn gather_once(sim: &mut Simulation) {
+    let held = sim.inventory(0).unwrap().items().len();
+    for _ in 0..sim.task_ticks(0, Task::Gather).unwrap() {
+        sim.step(&[RegionIntent::Gather]).unwrap();
+    }
+    assert_eq!(sim.inventory(0).unwrap().items().len(), held + 1);
+}
+
+/// Step a copy of `sim` across the coming midnight.
+fn midnight(bundle: &WorldBundle, sim: &Simulation) -> Simulation {
+    let mut night = reopen(bundle, sim);
+    let end = (sim.clock().day + 1) * DAY_TICKS;
+    night.fast_forward_dormant(end - 1);
+    night.step(&[]).unwrap();
+    assert_eq!(night.tick(), end);
+    night
+}
+
+#[test]
+fn preview_matches_real_midnight_grid() {
+    let biomes = [
+        (BiomeKind::MeadowValley, [6_578, 3_405]),
+        (BiomeKind::HighlandPine, [5_276, 2_719]),
+        (BiomeKind::RiversideStone, [5_366, 2_778]),
+        (BiomeKind::CoastalMist, [6_100, 3_158]),
+    ];
+    let (mut pairs, mut nights, mut saturated) = (0, 0, 0);
+    let mut losses = Vec::new();
+    for (biome, stops) in biomes {
+        let seed = (0..)
+            .find(|&seed| elnath_worldgen::classify_biome(seed, 1, 0) == biome)
+            .unwrap();
+        let bundle = open_wilderness(seed);
+        let mut fresh = Simulation::new(&bundle, 1).unwrap();
+        fresh.enable_living();
+        assert_eq!(fresh.wilds_biome(), biome);
+        // The second start is the morning after twenty gathers.
+        let mut gathered = reopen(&bundle, &fresh);
+        gather_once(&mut gathered);
+        let twenty = HarvestPressure {
+            flora_bp: 5_000,
+            ..ONE_GATHER
+        };
+        let worked = midnight(
+            &bundle,
+            &edited(
+                &bundle,
+                &gathered,
+                &pressure_json(ONE_GATHER),
+                &pressure_json(twenty),
+            ),
+        );
+
+        for (start, mut idle, stop_bp) in [(0, fresh, stops[0]), (1, worked, stops[1])] {
+            let mut busy = reopen(&bundle, &idle);
+            gather_once(&mut busy);
+            // The last tick of the day: the next step is midnight.
+            let last = (idle.clock().day + 1) * DAY_TICKS - 1;
+            idle.fast_forward_dormant(last);
+            busy.fast_forward_dormant(last);
+            let at = |flora_bp| match flora_bp {
+                // Zero pressure is left out of a save.
+                0 => reopen(&bundle, &idle),
+                _ => edited(
+                    &bundle,
+                    &busy,
+                    &pressure_json(ONE_GATHER),
+                    &pressure_json(HarvestPressure {
+                        flora_bp,
+                        ..ONE_GATHER
+                    }),
+                ),
+            };
+            assert_eq!(idle.wilds_tonight().unwrap()[0].flora_bp, stop_bp);
+
+            for gathers in 0..=40u16 {
+                let flora_bp = gathers * 250;
+                let more_bp = (flora_bp + 250).min(10_000);
+                let mut stop = at(flora_bp);
+                let mut one_more = at(more_bp);
+                let preview = stop.wilds_tonight().unwrap();
+                let case = format!("{biome:?} start {start} after {gathers}");
+                for (night, shown) in [&mut stop, &mut one_more].into_iter().zip(preview) {
+                    let undisturbed = night.wilds_ecology().is_none()
+                        && night.living().wilds.pressure_today.is_zero();
+                    let mut dormant = reopen(&bundle, night);
+                    night.step(&[]).unwrap();
+                    dormant.fast_forward_dormant(last + 1);
+                    assert_eq!(night.wilds_effective_ecology(), Some(shown), "{case}");
+                    assert_eq!(night.wilds_ecology(), dormant.wilds_ecology(), "{case}");
+                    // An undisturbed region still stores nothing.
+                    assert_eq!(night.wilds_ecology().is_none(), undisturbed, "{case}");
+                    assert!(night.living().wilds.pressure_today.is_zero());
+                    nights += 1;
+                }
+                let [stop, one_more] = preview.map(|e| e.bioindicators(biome).flora);
+                if stop >= AbundanceTier::Healthy && one_more < AbundanceTier::Healthy {
+                    // The gather that takes flora from healthy to sparse.
+                    losses.push((biome, start, gathers + 1));
+                }
+                saturated += usize::from(preview[0] == preview[1]);
+                pairs += 1;
+            }
+        }
+    }
+    assert_eq!((pairs, nights, saturated), (328, 656, 8));
+    assert_eq!(
+        losses,
+        [
+            (BiomeKind::MeadowValley, 0, 13),
+            (BiomeKind::HighlandPine, 0, 11),
+            (BiomeKind::RiversideStone, 0, 12),
+            (BiomeKind::CoastalMist, 0, 13),
+        ]
+    );
+}
+
+#[test]
+fn preview_obeys_rollover_and_dormancy() {
+    let bundle = open_wilderness(17);
+    let mut sim = Simulation::new(&bundle, 3).unwrap();
+    assert_eq!(
+        sim.wilds_tonight(),
+        None,
+        "living revision 0 has no ecology"
+    );
+    sim.enable_living();
+    let start = reopen(&bundle, &sim);
+
+    // Forty real gathers reach the cap, so the forty-first changes nothing.
+    let held = |sim: &Simulation| -> usize {
+        (0..3)
+            .map(|i| sim.inventory(i).unwrap().items().len())
+            .sum()
+    };
+    for round in 1..=13 {
+        while held(&sim) < 3 * round {
+            sim.step(&[RegionIntent::Gather; 3]).unwrap();
+        }
+    }
+    for (gathers, flora_bp) in [(39, 9_750), (40, 10_000), (41, 10_000)] {
+        while held(&sim) < gathers {
+            sim.step(&[RegionIntent::Gather]).unwrap();
+        }
+        assert_eq!(sim.living().wilds.pressure_today.flora_bp, flora_bp);
+        let [stop, one_more] = sim.wilds_tonight().unwrap();
+        assert_eq!(stop == one_more, gathers >= 40);
+        assert_eq!(midnight(&bundle, &sim).wilds_ecology(), Some(stop));
+    }
+
+    // Rest after a stripped day lets the seedbank recover; one gather stops it.
+    let morning = midnight(&bundle, &sim);
+    let [rest, one_more] = morning.wilds_tonight().unwrap();
+    assert!(morning.living().wilds.pressure_today.is_zero());
+    assert!(rest.flora_bp > 0 && one_more.flora_bp == 0);
+    assert_eq!(midnight(&bundle, &morning).wilds_ecology(), Some(rest));
+
+    // Partial and interrupted work add no pressure.
+    let mut worked = reopen(&bundle, &start);
+    let before = worked.wilds_tonight();
+    for _ in 0..30 {
+        worked.step(&[RegionIntent::Gather]).unwrap();
+    }
+    assert_eq!(worked.task(0), Some((Task::Gather, 30)));
+    assert_eq!(worked.wilds_tonight(), before);
+    worked.step(&[]).unwrap();
+    assert_eq!(worked.task(0), None);
+    assert_eq!(worked.wilds_tonight(), before);
+
+    // Work completed on the midnight tick counts for tonight. A tick later does not.
+    let ticks = u64::from(start.task_ticks(0, Task::Gather).unwrap());
+    for late in [0, 1] {
+        let mut sim = reopen(&bundle, &start);
+        sim.fast_forward_dormant(DAY_TICKS - ticks + late);
+        let [stop, one_more] = sim.wilds_tonight().unwrap();
+        assert_ne!(stop, one_more);
+        while sim.tick() < DAY_TICKS {
+            sim.step(&[RegionIntent::Gather]).unwrap();
+        }
+        assert_eq!(held(&sim), usize::from(late == 0));
+        let expected = if late == 0 { one_more } else { stop };
+        assert_eq!(sim.wilds_effective_ecology(), Some(expected));
+        if late == 1 {
+            sim.step(&[RegionIntent::Gather]).unwrap();
+            assert_eq!(held(&sim), 1);
+            assert_eq!(sim.living().wilds.pressure_today, ONE_GATHER);
+        }
+    }
+
+    // A full bag refuses the gather. The stocks it would have led to are still defined.
+    let mut full = reopen(&bundle, &start);
+    while !full.inventory(0).unwrap().is_full() {
+        gather_once(&mut full);
+    }
+    assert!(full.check(0, RegionIntent::Gather).is_err());
+    let [stop, one_more] = full.wilds_tonight().unwrap();
+    assert!(one_more.flora_bp < stop.flora_bp);
+    assert_eq!(midnight(&bundle, &full).wilds_ecology(), Some(stop));
+
+    // Any valid saved pressure previews exactly, not only whole gathers.
+    let mut once = reopen(&bundle, &start);
+    gather_once(&mut once);
+    for flora_bp in [137, 9_999] {
+        let odd = HarvestPressure {
+            flora_bp,
+            prey_bp: 731,
+            predator_bp: 59,
+        };
+        let odd = edited(
+            &bundle,
+            &once,
+            &pressure_json(ONE_GATHER),
+            &pressure_json(odd),
+        );
+        let [stop, one_more] = odd.wilds_tonight().unwrap();
+        assert_eq!(midnight(&bundle, &odd).wilds_ecology(), Some(stop));
+        let mut worked = reopen(&bundle, &odd);
+        gather_once(&mut worked);
+        assert_eq!(midnight(&bundle, &worked).wilds_ecology(), Some(one_more));
+    }
+
+    // A 30-day wake is tonight's preview and 29 days of rest.
+    let mut woken = reopen(&bundle, &once);
+    let mut expected = once.wilds_tonight().unwrap()[0];
+    expected.advance_days(29, once.wilds_biome(), HarvestPressure::default());
+    woken.fast_forward_dormant(30 * DAY_TICKS);
+    assert_eq!(woken.wilds_ecology(), Some(expected));
+
+    // Looking changes nothing: saves, digests, yield and practice stay identical.
+    let mut plain = reopen(&bundle, &start);
+    let mut watched = reopen(&bundle, &start);
+    let frames = 2 * ticks + 30;
+    let eve = DAY_TICKS - ticks;
+    for sim in [&mut plain, &mut watched] {
+        sim.fast_forward_dormant(eve);
+    }
+    for _ in 0..frames {
+        assert!(watched.wilds_tonight().is_some());
+        for sim in [&mut plain, &mut watched] {
+            sim.step(&[RegionIntent::Gather]).unwrap();
+        }
+        assert!(watched.wilds_tonight().is_some());
+        assert_eq!(watched.digest().unwrap(), plain.digest().unwrap());
+    }
+    assert!(plain.wilds_ecology().is_some(), "the run crossed midnight");
+    assert_eq!(watched.save().unwrap(), plain.save().unwrap());
+    assert_eq!(held(&watched), 2);
+    assert_eq!(
+        watched.inventory(0).unwrap().items(),
+        plain.inventory(0).unwrap().items()
+    );
+    assert_eq!(watched.skills(0), plain.skills(0));
+    assert_eq!(watched.disciplines(0), plain.disciplines(0));
 }
