@@ -1,7 +1,18 @@
 civics-panel-title = TOWN NOTICEBOARD
 civics-panel-header = POSTED NOTICES
-civics-panel-keys = B CLOSE   V CLUE   O RESOLVE   L POST   TAB CYCLE
-civics-panel-keys-online = B CLOSE   O RESOLVE   L POST   TAB CYCLE
+civics-panel-keys = B/Esc Close   V Clue   O Resolve   L Post
+civics-panel-keys-online = B/Esc Close   O Resolve   L Post
+civics-pad = D-pad Move   { $ok } Select   { $back } Close
+civics-pad-page = Left/Right Card   { $prev }/{ $next } Page   { $ok } Details
+civics-hint = Up/Down Focus   Left/Right/Tab Change   Enter OK
+civics-page = Left/Right Card   PgUp/PgDn Page   Enter Details
+civics-pad-hint = Up/Down Focus   Left/Right Change
+civics-range = { $first }-{ $last } of { $total }
+civics-lost = Card gone. Move to select
+civics-unavailable = Board unavailable
+civics-offline = No active session
+civics-detail = NOTICE DETAILS
+civics-expiry = Until Day { $day }
 civics-section-broadsheet = KAWARABAN BROADSHEET
 civics-broadsheet-issue = { $edition } #{ $issue }  /  Day { $day }
 civics-broadsheet-empty = No broadsheet published yet
@@ -24,16 +35,16 @@ kawaraban-edition-daily = DAILY GAZETTE
 kawaraban-edition-gogai = GOGAI EXTRA
 
 # Kawaraban broadsheet headline templates
-kawaraban-craft-masterwork = Artisan #{ $subject } forged quality { $value } masterwork
-kawaraban-shortage-started = Storm shortage declared ({ $value } supplies needed)
+kawaraban-craft-masterwork = Masterwork Q{ $value } by #{ $subject }
+kawaraban-shortage-started = Storm shortage ({ $value } supplies needed)
 kawaraban-shortage-cleared = Helper #{ $subject } relieved the town shortage
 kawaraban-dusk-gathering = Residents ({ $secondary }) gathered at the plaza at dusk
 kawaraban-bridge-repaired = Carrier #{ $subject } reopened the valley crossing
 kawaraban-market-record = Market set a new record of { $value } coins
-kawaraban-meibutsu-arrived = Distant omiyage arrived for resident #{ $subject } (+{ $value } bp)
-kawaraban-arc-resolved = Story arc #{ $subject } concluded peacefully ({ $value } clues)
+kawaraban-meibutsu-arrived = Omiyage for #{ $subject } (+{ $value } bp)
+kawaraban-arc-resolved = Story arc #{ $subject } ended ({ $value } clues)
 kawaraban-storm-shelter = Town ({ $secondary }) sheltered from the passing storm
-kawaraban-commission-done = Artisan #{ $subject } completed commission (value { $value })
+kawaraban-commission-done = Artisan #{ $subject } delivered ({ $value })
 kawaraban-festival-eve = Lanterns lit for festival eve ({ $value })
 kawaraban-gogai-bulletin = Urgent bulletin #{ $subject } (index { $value })
 

@@ -994,14 +994,16 @@ impl Fade {
 struct Clip {
     voice: Handle<Voice>,
     peak: f32,
+    bus: AudioBus,
 }
 
 impl Clip {
-    fn add(assets: &mut Assets<Voice>, pcm: Vec<f32>) -> Self {
+    fn add(assets: &mut Assets<Voice>, pcm: Vec<f32>, bus: AudioBus) -> Self {
         let peak = pcm.iter().fold(0_f32, |peak, x| peak.max(x.abs()));
         Self {
             voice: assets.add(Voice::pcm(pcm, SFX_RATE_HZ)),
             peak,
+            bus,
         }
     }
 }
@@ -1029,15 +1031,18 @@ struct Score(Handle<MusicBusSource>);
 /// The score, the ambience beds and dialogue are mixed outside it.
 const EFFECTS_BUDGET: f32 = 0.98;
 
-struct Effect {
-    peak: f32,
-    settings: PlaybackSettings,
-}
+#[derive(Component)]
+struct EffectPlayer;
 
-impl Effect {
-    fn loudest(&self) -> f32 {
-        self.peak * self.settings.volume.to_linear()
-    }
+struct Effect {
+    bus: AudioBus,
+    peak: f32,
+    // Authored settings, including the step's speed and gain.
+    settings: PlaybackSettings,
+    // Store base × retained attenuation together to preserve the original
+    // f32 rounding at unity. Never fold a user trim into this value.
+    limited_base: f32,
+    applied: f32,
 }
 
 struct Playing {
@@ -1057,10 +1062,10 @@ struct Voices {
 
 impl Voices {
     /// Free finished or discarded slots before admitting this frame's cues.
-    fn reap(&mut self, mut playing: impl FnMut(Entity) -> bool) {
+    fn reap(&mut self, mut playing: impl FnMut(&Playing) -> bool) {
         for player in &mut self.players {
             if let Some(voice) = player
-                && !playing(voice.entity)
+                && !playing(voice)
             {
                 self.governor.release(voice.id);
                 *player = None;
@@ -1108,13 +1113,16 @@ impl Voices {
         clip: &Clip,
         settings: PlaybackSettings,
     ) {
-        let player = (AudioPlayer(clip.voice.clone()), settings);
+        let player = (EffectPlayer, AudioPlayer(clip.voice.clone()), settings);
         if let Some(slot) = self.play(commands, priority, now_sample, tag, player)
             && let Some(playing) = &mut self.players[slot]
         {
             playing.effect = Some(Effect {
+                bus: clip.bus,
                 peak: clip.peak,
                 settings,
+                limited_base: settings.volume.to_linear(),
+                applied: settings.volume.to_linear(),
             });
         }
     }
@@ -1122,22 +1130,37 @@ impl Voices {
     /// Scales all one-shots down together when their peaks could add up past
     /// `EFFECTS_BUDGET`, and reports each new setting. A lowered voice keeps
     /// its gain to the end, so nothing swells when another voice finishes.
-    fn limit(&mut self, mut apply: impl FnMut(Entity, PlaybackSettings)) {
+    fn limit(&mut self, mix: &Mix, mut apply: impl FnMut(Entity, PlaybackSettings)) {
         let effects = self.players.iter().flatten();
         let sum: f32 = effects
             .filter_map(|p| p.effect.as_ref())
-            .map(Effect::loudest)
+            .map(|e| e.peak * (e.limited_base * mix.gain(e.bus)))
             .sum();
-        if sum <= EFFECTS_BUDGET {
-            return;
-        }
-        let scale = EFFECTS_BUDGET / sum;
-        for playing in self.players.iter_mut().flatten() {
-            if let Some(effect) = &mut playing.effect {
-                let settings = &mut effect.settings;
-                settings.volume = Volume::Linear(settings.volume.to_linear() * scale);
-                apply(playing.entity, *settings);
+        let scale = if sum > EFFECTS_BUDGET {
+            EFFECTS_BUDGET / sum
+        } else {
+            1.0
+        };
+        // When two rows move in opposite directions, lower running sinks
+        // before raising any of them. New players open from deferred settings.
+        let mut increases = [None; MAX_ACTIVE_VOICES];
+        for (slot, playing) in self.players.iter_mut().flatten().enumerate() {
+            if let Some(e) = &mut playing.effect {
+                e.limited_base *= scale;
+                let gain = e.limited_base * mix.gain(e.bus);
+                if gain == e.applied {
+                    continue;
+                }
+                if gain < e.applied {
+                    apply(playing.entity, e.settings.with_volume(Volume::Linear(gain)));
+                } else {
+                    increases[slot] = Some((playing.entity, &e.settings, gain));
+                }
+                e.applied = gain;
             }
+        }
+        for (entity, settings, gain) in increases.into_iter().flatten() {
+            apply(entity, settings.with_volume(Volume::Linear(gain)));
         }
     }
 }
@@ -1155,10 +1178,74 @@ fn priority(cue: Cue) -> VoicePriority {
     }
 }
 
+/// Session mix routing is independent of admission priority. In particular,
+/// Dodge is movement, and low-priority wildlife calls are warnings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AudioBus {
+    Environmental,
+    Movement,
+    Crafting,
+    Warning,
+}
+
+impl Cue {
+    fn bus(self) -> AudioBus {
+        match self {
+            Wind | Rain => AudioBus::Environmental,
+            Step | Jump | Land | Dodge => AudioBus::Movement,
+            Gather | Forge | Order | TeaSip => AudioBus::Crafting,
+            LightStrike | HeavyStrike | Guard => AudioBus::Warning,
+        }
+    }
+}
+
+impl Feedback {
+    fn bus(self) -> AudioBus {
+        match self {
+            CraftStart | CraftWork | CraftFinish | CraftFailure => AudioBus::Crafting,
+            CombatEnter | CombatExit | AlertRustle | WarningGrowl | ChargeSnap | AlarmCall => {
+                AudioBus::Warning
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BusControl {
+    pub level: u8,
+    pub muted: bool,
+}
+
+impl Default for BusControl {
+    fn default() -> Self {
+        Self {
+            level: 100,
+            muted: false,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct Mix {
     pub muted: bool,
     capture: bool,
+    buses: [BusControl; 4],
+}
+
+impl Mix {
+    pub(crate) fn bus_mut(&mut self, bus: AudioBus) -> &mut BusControl {
+        &mut self.buses[bus as usize]
+    }
+
+    // The master is applied separately so music and beds retain their fade.
+    pub(crate) fn gain(&self, bus: AudioBus) -> f32 {
+        let row = self.buses[bus as usize];
+        if row.muted {
+            0.0
+        } else {
+            f32::from(row.level.min(100)) / 100.0
+        }
+    }
 }
 
 #[derive(Component)]
@@ -1177,6 +1264,7 @@ pub fn register(app: &mut App, capture: bool) {
     app.add_audio_source::<Voice>().insert_resource(Mix {
         muted: capture,
         capture,
+        ..default()
     });
     crate::mp3::register(app);
     if !capture {
@@ -1266,19 +1354,19 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
             ),
         );
     }
-    let steps = Surface::ALL.map(|surface| Clip::add(&mut assets, synth_step(surface)));
+    let steps = Surface::ALL.map(|surface| Clip::add(&mut assets, synth_step(surface), Step.bus()));
     let cues = ALL.map(|cue| {
         if cue == Step {
             steps[Surface::DryCobble as usize].clone()
         } else {
-            Clip::add(&mut assets, synth(cue))
+            Clip::add(&mut assets, synth(cue), cue.bus())
         }
     });
     let rain_muffled = assets.add(Voice::pcm(synth_rain_muffled(), SFX_RATE_HZ));
     let nocturne = assets.add(Voice::pcm(synth_nocturne(), SFX_RATE_HZ));
     let bank = Bank {
         cues,
-        feedback: FEEDBACK.map(|cue| Clip::add(&mut assets, synth_feedback(cue))),
+        feedback: FEEDBACK.map(|cue| Clip::add(&mut assets, synth_feedback(cue), cue.bus())),
         steps,
         rain_muffled,
         nocturne,
@@ -1312,8 +1400,28 @@ fn toggle(
     mut mix: ResMut<Mix>,
     mut labels: Query<&mut Text, With<AudioLabel>>,
 ) {
-    if !mix.capture && keys.just_pressed(KeyCode::KeyM) {
-        mix.muted = !mix.muted;
+    if !mix.capture {
+        if keys.just_pressed(KeyCode::KeyM) {
+            mix.muted = !mix.muted;
+        }
+        // F2–F5 toggle a row. Hold Delete/Insert to lower/raise by 5%,
+        // or both to reset just that row. No gameplay bindings are consumed.
+        for (key, bus) in [
+            (KeyCode::F2, AudioBus::Environmental),
+            (KeyCode::F3, AudioBus::Movement),
+            (KeyCode::F4, AudioBus::Crafting),
+            (KeyCode::F5, AudioBus::Warning),
+        ] {
+            if keys.just_pressed(key) {
+                let row = mix.bus_mut(bus);
+                match (keys.pressed(KeyCode::Delete), keys.pressed(KeyCode::Insert)) {
+                    (true, true) => *row = BusControl::default(),
+                    (true, false) => row.level = row.level.saturating_sub(5),
+                    (false, true) => row.level = row.level.saturating_add(5).min(100),
+                    (false, false) => row.muted = !row.muted,
+                }
+            }
+        }
     }
     if mix.is_changed() || speech.is_changed() {
         for mut label in &mut labels {
@@ -1392,6 +1500,8 @@ pub fn confirmed_work(old: &OwnerState, new: &OwnerState, cues: &mut MessageWrit
     }
 }
 
+type MasterSink<'a, S> = (&'a mut S, Option<&'a Bed>, Has<Music>);
+
 fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mix: Res<Mix>,
     sky: Res<Sky>,
@@ -1399,7 +1509,7 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     player: Query<&Transform, With<Player>>,
     valley: Option<Res<Valley>>,
     mut fade: Local<Fade>,
-    mut sinks: Query<(&mut S, Option<&Bed>, Has<Music>)>,
+    mut sinks: Query<MasterSink<S>, Without<EffectPlayer>>,
 ) {
     let shelter = match (player.single().ok(), valley.as_deref()) {
         (Some(pose), Some(valley)) => shelter_factor(pose.translation, &valley.houses),
@@ -1417,7 +1527,7 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
                 BedKind::RainMuffled => gains.z,
                 BedKind::Nocturne => gains.w,
             };
-            sink.set_volume(Volume::Linear(gain));
+            sink.set_volume(Volume::Linear(gain * mix.gain(AudioBus::Environmental)));
             fade.silent(mix.muted)
         } else if music {
             sink.set_volume(Volume::Linear(fade.level));
@@ -1454,8 +1564,9 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mut step_count: Local<u32>,
 ) {
     let audible = !mix.muted && !beds.is_empty();
-    voices.reap(|entity| {
-        let Ok((sink, bed, music)) = playing.get(entity) else {
+    voices.reap(|voice| {
+        let entity = voice.entity;
+        let Ok((sink, bed, music)) = playing.get_mut(entity) else {
             return false;
         };
         if bed || music {
@@ -1463,7 +1574,15 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
         }
         // One-shots use resident clips and receive their sink by the next
         // frame. Discard stale players before a rapid unmute can revive them.
-        if !audible || sink.is_none_or(AudioSinkPlayback::empty) {
+        let suppressed = voice
+            .effect
+            .as_ref()
+            .is_some_and(|e| mix.gain(e.bus) == 0.0);
+        if !audible || suppressed || sink.as_deref().is_none_or(AudioSinkPlayback::empty) {
+            if let Some(mut sink) = sink {
+                sink.mute();
+                sink.stop();
+            }
             commands.entity(entity).try_despawn();
             return false;
         }
@@ -1476,6 +1595,10 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     }
     let now = (time.elapsed_secs_f64() * f64::from(SFX_RATE_HZ)) as u64;
     for &cue in feedback.read() {
+        let clip = &bank.feedback[cue as usize];
+        if mix.gain(clip.bus) == 0.0 {
+            continue;
+        }
         let priority = match cue {
             CombatEnter | CombatExit | WarningGrowl | ChargeSnap => VoicePriority::Combat,
             CraftStart | CraftWork | CraftFinish | CraftFailure | AlertRustle | AlarmCall => {
@@ -1487,7 +1610,7 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
             priority,
             now,
             ALL.len() as u32 + cue as u32,
-            &bank.feedback[cue as usize],
+            clip,
             PlaybackSettings::DESPAWN,
         );
     }
@@ -1521,6 +1644,9 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
         } else {
             (&bank.cues[*cue as usize], PlaybackSettings::DESPAWN)
         };
+        if mix.gain(clip.bus) == 0.0 {
+            continue;
+        }
         voices.play_effect(
             &mut commands,
             priority(*cue),
@@ -1530,7 +1656,7 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
             settings,
         );
     }
-    voices.limit(|entity, settings| match playing.get_mut(entity) {
+    voices.limit(&mix, |entity, settings| match playing.get_mut(entity) {
         Ok((Some(mut sink), ..)) => sink.set_volume(settings.volume),
         // Admitted this frame. Bevy opens its sink from these settings.
         _ => {
@@ -1983,6 +2109,7 @@ mod tests {
         register(&mut app, true);
         for cue in ALL {
             app.world_mut().write_message(cue);
+            live::press(&mut app, KeyCode::F3);
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .press(KeyCode::KeyM);
@@ -1994,6 +2121,7 @@ mod tests {
         let world = app.world_mut();
         assert!(world.contains_resource::<Assets<crate::mp3::Mp3Clip>>());
         assert!(world.resource::<Mix>().muted);
+        assert_eq!(world.resource::<Mix>().gain(AudioBus::Movement), 1.0);
         assert_eq!(world.query::<&AudioPlayer<Voice>>().iter(world).count(), 0);
         assert_eq!(world.query::<&Bed>().iter(world).count(), 0);
         assert!(!world.contains_resource::<Bank>());
@@ -2180,6 +2308,285 @@ mod tests {
     }
 
     type OneShot = (Without<Music>, Without<Bed>);
+
+    #[test]
+    fn each_bus_can_solo_its_cues_and_feedback_without_changing_priorities() {
+        use AudioBus::*;
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        let cases: [(AudioBus, &[Cue], &[Feedback]); 4] = [
+            (Environmental, &[Wind, Rain], &[]),
+            (Movement, &[Step, Jump, Land, Dodge], &[]),
+            (
+                Crafting,
+                &[Gather, Forge, Order, TeaSip],
+                &[CraftStart, CraftWork, CraftFinish, CraftFailure],
+            ),
+            (
+                Warning,
+                &[LightStrike, HeavyStrike, Guard],
+                &[
+                    CombatEnter,
+                    CombatExit,
+                    AlertRustle,
+                    WarningGrowl,
+                    ChargeSnap,
+                    AlarmCall,
+                ],
+            ),
+        ];
+        for (bus, cues, feedback) in cases {
+            let world = app.world_mut();
+            for (row, ..) in cases {
+                world.resource_mut::<Mix>().bus_mut(row).muted = row != bus;
+            }
+            for cue in ALL {
+                world.write_message(cue);
+            }
+            for cue in FEEDBACK {
+                world.write_message(cue);
+            }
+            live::frame(&mut app, 16);
+            let governor = &app.world().resource::<Voices>().governor;
+            assert_eq!(governor.active_count(), 5 + cues.len() + feedback.len());
+            for &cue in cues {
+                assert!(
+                    governor
+                        .active_slots()
+                        .any(|s| s.tag == cue as u32 && s.priority == priority(cue))
+                );
+            }
+            for &cue in feedback {
+                let tag = ALL.len() as u32 + cue as u32;
+                let slot = governor.active_slots().find(|s| s.tag == tag).unwrap();
+                if matches!(cue, AlertRustle | AlarmCall) {
+                    assert_eq!(slot.priority, VoicePriority::Ambience);
+                }
+            }
+            // Mute before the next update attaches sinks to these players.
+            app.world_mut().resource_mut::<Mix>().bus_mut(bus).muted = true;
+            live::frame(&mut app, 16);
+            assert!(heard::<OneShot>(&mut app).is_empty());
+            assert_eq!(app.world().resource::<Voices>().governor.active_count(), 5);
+        }
+    }
+
+    #[test]
+    fn split_controls_preserve_row_memory_and_master_override() {
+        use AudioBus::*;
+        use KeyCode::{Delete, F2, F3, F4, F5, Insert, KeyM};
+        let mut app = fake_mixer();
+        for _ in 0..50 {
+            live::frame(&mut app, 50);
+        }
+        let beds = heard::<With<Bed>>(&mut app);
+        assert!(beds.iter().any(|v| *v > 0.0));
+        let edit = |app: &mut App, keys: &[KeyCode]| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            for &key in keys {
+                live::press(app, key);
+            }
+            live::frame(app, 16);
+        };
+        let rows = [
+            (F2, Environmental),
+            (F3, Movement),
+            (F4, Crafting),
+            (F5, Warning),
+        ];
+        for (key, bus) in rows {
+            edit(&mut app, &[Delete, key]);
+            for (_, other) in rows {
+                assert_eq!(
+                    app.world().resource::<Mix>().gain(other),
+                    if bus == other { 0.95 } else { 1.0 }
+                );
+            }
+            if bus == Environmental {
+                assert_eq!(
+                    heard::<With<Bed>>(&mut app),
+                    beds.iter().map(|x| x * 0.95).collect::<Vec<_>>()
+                );
+            }
+            edit(&mut app, &[key]);
+            assert_eq!(app.world().resource::<Mix>().gain(bus), 0.0);
+            assert_eq!(heard::<With<Music>>(&mut app), [1.0]);
+            if bus == Environmental {
+                assert_eq!(heard::<With<Bed>>(&mut app), [0.0; 4]);
+            }
+            edit(&mut app, &[key]);
+            assert_eq!(app.world().resource::<Mix>().gain(bus), 0.95);
+            edit(&mut app, &[Insert, key]);
+            assert_eq!(app.world().resource::<Mix>().gain(bus), 1.0);
+        }
+        edit(&mut app, &[Delete, F3, F4]);
+        edit(&mut app, &[F4]);
+        edit(&mut app, &[KeyM]);
+        for _ in 0..20 {
+            for cue in ALL {
+                app.world_mut().write_message(cue);
+            }
+            for cue in FEEDBACK {
+                app.world_mut().write_message(cue);
+            }
+            live::frame(&mut app, 16);
+        }
+        assert_eq!(heard::<()>(&mut app), [0.0; 5]);
+        edit(&mut app, &[KeyM]);
+        edit(&mut app, &[Insert, Delete, F4]);
+        assert!(heard::<OneShot>(&mut app).is_empty());
+        let mix = app.world().resource::<Mix>();
+        assert_eq!(mix.gain(Movement), 0.95);
+        assert_eq!(mix.gain(Crafting), 1.0);
+    }
+
+    #[test]
+    fn split_gains_reach_pending_and_running_effects_without_compounding() {
+        use AudioBus::*;
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        for (bus, level) in [
+            (Environmental, 10),
+            (Movement, 20),
+            (Crafting, 30),
+            (Warning, 40),
+        ] {
+            app.world_mut().resource_mut::<Mix>().bus_mut(bus).level = level;
+        }
+        for cue in [Rain, Step, Dodge, Order] {
+            app.world_mut().write_message(cue);
+        }
+        app.world_mut().write_message(CraftFinish);
+        app.world_mut().write_message(AlarmCall);
+        live::frame(&mut app, 16);
+        let world = app.world();
+        let voices = world.resource::<Voices>();
+        let mut targets = Vec::new();
+        for slot in voices.governor.active_slots() {
+            let gain = match slot.tag {
+                MUSIC_TAG | BED_TAG => continue,
+                t if t == Rain as u32 => 0.1,
+                t if t == Step as u32 => 0.2 * step_variation(0).1,
+                t if t == Dodge as u32 => 0.2,
+                t if t == Order as u32 || t == ALL.len() as u32 + CraftFinish as u32 => 0.3,
+                t if t == ALL.len() as u32 + AlarmCall as u32 => 0.4,
+                _ => panic!("unexpected cue"),
+            };
+            let entity = voices
+                .players
+                .iter()
+                .flatten()
+                .find(|p| p.id == slot.id)
+                .unwrap()
+                .entity;
+            let settings = world.get::<PlaybackSettings>(entity).unwrap();
+            assert_eq!(settings.volume.to_linear(), gain);
+            if slot.tag == Step as u32 {
+                assert_eq!(settings.speed, step_variation(0).0);
+            }
+            targets.push((entity, slot.tag, gain));
+        }
+        assert_eq!(targets.len(), 6);
+        for level in [20, 10, 10, 20] {
+            app.world_mut()
+                .resource_mut::<Mix>()
+                .bus_mut(Movement)
+                .level = level;
+            live::frame(&mut app, 16);
+            for &(entity, tag, gain) in &targets {
+                let movement = tag == Step as u32 || tag == Dodge as u32;
+                let expected = if movement && level == 10 {
+                    gain * 0.5
+                } else {
+                    gain
+                };
+                assert_eq!(
+                    app.world().get::<FakeSink>(entity).unwrap().heard(),
+                    expected
+                );
+            }
+        }
+        // A zero level retires only this row. Returning to it never resumes old clips.
+        for level in [0, 30] {
+            app.world_mut()
+                .resource_mut::<Mix>()
+                .bus_mut(Crafting)
+                .level = level;
+            live::frame(&mut app, 16);
+            assert_eq!(heard::<OneShot>(&mut app).len(), 4);
+            assert_eq!(app.world().resource::<Voices>().governor.active_count(), 9);
+        }
+    }
+
+    #[test]
+    fn muted_flood_cannot_steal_or_age_slots_and_unmuted_edits_keep_the_budget() {
+        use AudioBus::*;
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        let mix = &mut *app.world_mut().resource_mut::<Mix>();
+        mix.bus_mut(Crafting).level = 5;
+        mix.bus_mut(Movement).muted = true;
+        mix.bus_mut(Warning).muted = true;
+        for _ in 0..11 {
+            app.world_mut().write_message(Order);
+        }
+        live::frame(&mut app, 16);
+        let slots = |app: &App| {
+            app.world()
+                .resource::<Voices>()
+                .governor
+                .active_slots()
+                .collect::<Vec<_>>()
+        };
+        let before = slots(&app);
+        assert_eq!(before.len(), 16);
+        for _ in 0..100 {
+            app.world_mut().write_message(Step);
+            app.world_mut().write_message(Dodge);
+            app.world_mut().write_message(Guard);
+            app.world_mut().write_message(WarningGrowl);
+        }
+        live::frame(&mut app, 16);
+        assert_eq!(slots(&app), before);
+        for level in [100, 25, 100] {
+            app.world_mut()
+                .resource_mut::<Mix>()
+                .bus_mut(Crafting)
+                .level = level;
+            live::frame(&mut app, 16);
+            let clips = effects(&mut app);
+            assert_eq!(clips.len(), 11);
+            let peak = mixed_peak(&clips);
+            assert!(peak <= EFFECTS_BUDGET + 1e-6);
+            assert!((peak - EFFECTS_BUDGET * f32::from(level) / 100.0).abs() < 1e-5);
+        }
+        app.world_mut().resource_mut::<Mix>().bus_mut(Warning).muted = false;
+        app.world_mut().write_message(Guard);
+        live::frame(&mut app, 16);
+        assert_eq!(slots(&app).len(), 16);
+        assert!(slots(&app).iter().any(|s| s.tag == Guard as u32));
+        let mix = &mut *app.world_mut().resource_mut::<Mix>();
+        mix.bus_mut(Crafting).muted = true;
+        mix.bus_mut(Movement).muted = false;
+        app.world_mut().write_message(Step);
+        live::frame(&mut app, 16);
+        assert_eq!(slots(&app).len(), 7);
+        let world = app.world();
+        let step = world
+            .resource::<Voices>()
+            .players
+            .iter()
+            .flatten()
+            .find(|p| p.effect.as_ref().is_some_and(|e| e.bus == Movement))
+            .unwrap();
+        let settings = world.get::<PlaybackSettings>(step.entity).unwrap();
+        assert_eq!(
+            (settings.speed, settings.volume.to_linear()),
+            step_variation(100)
+        );
+    }
 
     #[test]
     fn craft_and_wildlife_cues_follow_resolved_steps_and_individual_edges() {

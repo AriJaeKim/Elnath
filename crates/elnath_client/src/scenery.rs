@@ -5,6 +5,7 @@ use super::{
     garden::Brush,
     masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
+    room::{self, Glazing},
     street::{self, PropKind},
     water::{DEFAULT_SNOW_SSS, WaterOptics},
 };
@@ -330,7 +331,7 @@ pub fn spawn(
     valley: &Valley,
     centre: Vec3,
     region: &Region,
-    paper: &Handle<StandardMaterial>,
+    glazing: impl Into<Glazing>,
 ) {
     commands.spawn((
         crate::RegionVisual,
@@ -455,6 +456,7 @@ pub fn spawn(
         Stuff::Iron,
     ]
     .map(|stuff| masonry.add(stuff.material()));
+    let Glazing { paper, room } = glazing.into();
     let finishes = Finishes {
         stone,
         brick,
@@ -462,7 +464,7 @@ pub fn spawn(
         slate,
         timber,
         iron,
-        paper: paper.clone(),
+        paper,
     };
     let mut curb_mesh = curb_brush.finish();
     if curb_mesh.count_vertices() > 0 {
@@ -478,9 +480,13 @@ pub fn spawn(
     for house in &valley.houses {
         let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
         let Facade { near, far } = Facade::build(house);
-        for (parts, range) in [
-            (near, VisibilityRange::abrupt(0., FACADE_LOD_M)),
-            (far, VisibilityRange::abrupt(FACADE_LOD_M, f32::MAX)),
+        for (parts, range, window) in [
+            (
+                near,
+                VisibilityRange::abrupt(0., FACADE_LOD_M),
+                room.as_ref(),
+            ),
+            (far, VisibilityRange::abrupt(FACADE_LOD_M, f32::MAX), None),
         ] {
             for part in parts {
                 let mut entity = commands.spawn((
@@ -490,7 +496,14 @@ pub fn spawn(
                     base,
                     range.clone(),
                 ));
-                finishes.wear(&mut entity, part.finish);
+                if part.finish == Finish::Glass
+                    && let Some(handle) = window
+                    && let Some(tag) = room::footprint(house.size_mm)
+                {
+                    entity.insert((MeshMaterial3d(handle.clone()), tag, NotShadowCaster));
+                } else {
+                    finishes.wear(&mut entity, part.finish);
+                }
             }
         }
     }
@@ -943,6 +956,88 @@ pub fn lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_near_facade_glass_gets_one_room_material_and_a_tag() {
+        use bevy::mesh::MeshTag;
+        use room::RoomMaterial;
+        let region = &elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let valley = Valley::new(region);
+        assert!(!valley.houses.is_empty());
+        let mut paper_assets = Assets::<StandardMaterial>::default();
+        let paper = paper_assets.add(StandardMaterial::default());
+        let mut rooms = Assets::<RoomMaterial>::default();
+        let shared = rooms.add(room::window(paper_assets.get(&paper).unwrap()));
+        let mut counts = Vec::new();
+        for room in [None, Some(shared.clone())] {
+            let mut world = World::new();
+            let mut meshes = Assets::default();
+            spawn(
+                &mut world.commands(),
+                &mut meshes,
+                (&mut Assets::default(), &mut Assets::default()),
+                &valley,
+                Vec3::from_array(region.settlement.centre.metres()),
+                region,
+                Glazing {
+                    paper: paper.clone(),
+                    room: room.clone(),
+                },
+            );
+            world.flush();
+            let mut glass = 0;
+            let mut mapped = 0;
+            let mut triangles = 0;
+            for entity in world.query::<EntityRef>().iter(&world) {
+                let Some(mesh) = entity.get::<Mesh3d>() else {
+                    continue;
+                };
+                let mesh = meshes.get(&mesh.0).unwrap();
+                triangles += mesh
+                    .indices()
+                    .map_or_else(|| mesh.count_vertices(), |indices| indices.len())
+                    / 3;
+                let window = entity.get::<MeshMaterial3d<RoomMaterial>>();
+                if entity
+                    .get::<Name>()
+                    .is_none_or(|name| name.as_str() != "facade glass")
+                {
+                    assert!(window.is_none());
+                    continue;
+                }
+                glass += 1;
+                assert!(entity.contains::<NotShadowCaster>());
+                let plain = entity.get::<MeshMaterial3d<StandardMaterial>>();
+                if room.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
+                    mapped += 1;
+                    assert_eq!(window.unwrap().0, shared);
+                    assert!(plain.is_none());
+                    let at = entity.get::<Transform>().unwrap().translation;
+                    let house = valley
+                        .houses
+                        .iter()
+                        .find(|house| Vec3::from_array(house.base.metres()) == at)
+                        .unwrap();
+                    let [w, _, d] = house.size_mm;
+                    assert_eq!(entity.get::<MeshTag>().unwrap().value, w | (d << 16));
+                } else {
+                    assert_eq!(plain.unwrap().0, paper);
+                    assert!(window.is_none() && !entity.contains::<MeshTag>());
+                }
+            }
+            assert_eq!(glass, 2 * valley.houses.len());
+            assert_eq!(
+                mapped,
+                if room.is_some() {
+                    valley.houses.len()
+                } else {
+                    0
+                }
+            );
+            counts.push((world.entities().len(), triangles));
+        }
+        assert_eq!(counts[0], counts[1]);
+    }
 
     #[test]
     fn three_cascades_end_inside_the_haze() {

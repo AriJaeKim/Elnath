@@ -324,6 +324,9 @@ pub fn pool(radius: f32) -> Mesh {
     pool.finish()
 }
 
+const GRASS_CELL_M: f32 = 0.5;
+const GRASS_PAVING_MARGIN_M: f32 = 0.48;
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct GrassAssets<'w> {
     styles: ResMut<'w, Assets<bevy_grass::GrassStyle>>,
@@ -339,7 +342,6 @@ impl GrassAssets<'_> {
         cached: Option<&bevy_grass::GrassField>,
     ) {
         use bevy_grass::{GrassField, GrassFieldOverrides, GrassStyle};
-        const CELL_M: f32 = 0.5;
         let span = (region.side - 1) as f32 * valley.ground.scale();
         let center = Vec2::splat(span * 0.5);
         let field = cached.cloned().unwrap_or_else(|| {
@@ -354,10 +356,13 @@ impl GrassAssets<'_> {
             style.blade.tip_color = Color::srgb(0.47, 0.54, 0.32);
             style.variation.patch_color = Color::srgb(0.88, 0.87, 0.66);
             style.ground_tint.color = Color::srgb(0.27, 0.32, 0.22);
+            let mask = GrassMask::new(valley, region, span);
             GrassField::new(Vec2::splat(span), style, &mut self.styles)
-                .with_ground_from_fn(&mut self.images, CELL_M, |p| valley.point(p + center).y)
-                .with_density_from_fn(&mut self.images, CELL_M, |p| {
-                    density(valley, region, p + center)
+                .with_ground_from_fn(&mut self.images, GRASS_CELL_M, |p| {
+                    valley.point(p + center).y
+                })
+                .with_density_from_fn(&mut self.images, GRASS_CELL_M, |p| {
+                    mask.density(valley, region, p + center)
                 })
         });
         commands.spawn((
@@ -373,26 +378,86 @@ impl GrassAssets<'_> {
     }
 }
 
-pub(crate) fn paved(region: &Region, xz: Vec2, margin_m: f32) -> bool {
+fn paving_bounds(region: &Region, margin_m: f32) -> impl Iterator<Item = (Vec2, Vec2)> {
     region
         .settlement
         .roads
         .iter()
         .chain(&region.settlement.plaza)
-        .any(|p| {
-            let delta = (xz - Vec3::from_array(p.centre.metres()).xz()).abs();
-            delta
-                .cmple(Vec2::from_array(
-                    p.size_xz_mm.map(|mm| mm as f32 / 2000. + margin_m),
-                ))
-                .all()
+        .map(move |p| {
+            let center = Vec3::from_array(p.centre.metres()).xz();
+            let half = Vec2::from_array(p.size_xz_mm.map(|mm| mm as f32 / 2000. + margin_m));
+            (center, half)
         })
 }
 
-fn density(valley: &Valley, region: &Region, xz: Vec2) -> f32 {
-    if paved(region, xz, 0.48) || !valley.clear(xz) {
-        return 0.;
+pub(crate) fn paved(region: &Region, xz: Vec2, margin_m: f32) -> bool {
+    paving_bounds(region, margin_m).any(|(center, half)| (xz - center).abs().cmple(half).all())
+}
+
+/// Rasterize each footprint only over its own cells on a cold field build.
+/// The mask is discarded once bevy_grass has sampled the density image.
+struct GrassMask {
+    side: usize,
+    blocked: Vec<bool>,
+    #[cfg(test)]
+    tests: usize,
+}
+
+impl GrassMask {
+    fn new(valley: &Valley, region: &Region, span: f32) -> Self {
+        let side = (span / GRASS_CELL_M).ceil() as usize;
+        let mut mask = Self {
+            side,
+            blocked: vec![false; side * side],
+            #[cfg(test)]
+            tests: 0,
+        };
+        for (center, half) in paving_bounds(region, GRASS_PAVING_MARGIN_M) {
+            mask.stamp(center, half);
+        }
+        // facade::door gives cottages and forges the same three 1.55 m
+        // treads ending 0.89 m past +Z. Include the bilinear filter support.
+        const STEP_HALF_M: Vec2 = Vec2::new(1.55 / 2., 0.89 / 2.);
+        for (center, half) in valley.house_bounds() {
+            mask.stamp(center, half + Valley::HOUSE_CLEARANCE_M);
+            let steps = center + Vec2::Y * (half.y + STEP_HALF_M.y);
+            mask.stamp(steps, STEP_HALF_M + GRASS_CELL_M);
+        }
+        mask
     }
+
+    fn stamp(&mut self, center: Vec2, half: Vec2) {
+        // Round outwards, then use the same inclusive centre test as paved/clear.
+        let lo = ((center - half) / GRASS_CELL_M).floor().as_uvec2();
+        let hi = ((center + half) / GRASS_CELL_M)
+            .ceil()
+            .as_uvec2()
+            .min(UVec2::splat(self.side as u32));
+        for z in lo.y..hi.y {
+            for x in lo.x..hi.x {
+                let p = (Vec2::new(x as f32, z as f32) + 0.5) * GRASS_CELL_M;
+                #[cfg(test)]
+                {
+                    self.tests += 1;
+                }
+                if (p - center).abs().cmple(half).all() {
+                    self.blocked[z as usize * self.side + x as usize] = true;
+                }
+            }
+        }
+    }
+
+    fn density(&self, valley: &Valley, region: &Region, xz: Vec2) -> f32 {
+        let cell = (xz / GRASS_CELL_M).as_uvec2();
+        if self.blocked[cell.y as usize * self.side + cell.x as usize] {
+            return 0.;
+        }
+        ground_density(valley, region, xz)
+    }
+}
+
+fn ground_density(valley: &Valley, region: &Region, xz: Vec2) -> f32 {
     let cell = (xz / valley.ground.scale()).floor().as_uvec2();
     let side = usize::from(region.side);
     let i = cell.y as usize * side + cell.x as usize;
@@ -690,15 +755,8 @@ mod tests {
     fn grass_avoids_paving_houses_and_wet_corners() {
         let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
         let side = usize::from(region.side);
-        let valley = Valley {
-            id: region.id,
-            houses: region.settlement.buildings.clone(),
-            ground: bevy_symbios_ground::HeightMap::new(
-                side,
-                side,
-                region.spacing_mm as f32 / 1000.,
-            ),
-        };
+        let valley = Valley::new(&region);
+        let mask = GrassMask::new(&valley, &region, (side - 1) as f32 * valley.ground.scale());
         region.biome_weights.fill([255, 0, 0, 0]);
         region.water_mm.fill(None);
         for p in region
@@ -708,20 +766,111 @@ mod tests {
             .chain(&region.settlement.plaza)
         {
             assert_eq!(
-                density(&valley, &region, Vec3::from_array(p.centre.metres()).xz()),
+                mask.density(&valley, &region, Vec3::from_array(p.centre.metres()).xz()),
                 0.
             );
         }
         for house in &valley.houses {
             assert_eq!(
-                density(&valley, &region, Vec3::from_array(house.base.metres()).xz()),
+                mask.density(&valley, &region, Vec3::from_array(house.base.metres()).xz()),
                 0.
             );
         }
         let verge = Vec2::splat(0.25);
-        assert_eq!(density(&valley, &region, verge), 1.);
+        assert_eq!(mask.density(&valley, &region, verge), 1.);
         region.water_mm[side + 1] = Some(7000);
-        assert_eq!(density(&valley, &region, verge), 0.);
+        assert_eq!(mask.density(&valley, &region, verge), 0.);
+    }
+
+    #[test]
+    fn grass_mask_matches_brute_force_at_every_town_texel() {
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let valley = Valley::new(&region);
+        assert_eq!(valley.houses.len(), 16);
+        let span = (region.side - 1) as f32 * valley.ground.scale();
+        let mask = GrassMask::new(&valley, &region, span);
+        let mut paving_tests = 0;
+        let mut house_tests = 0;
+        let mut changed = 0;
+        for z in 0..mask.side {
+            for x in 0..mask.side {
+                let p = (Vec2::new(x as f32, z as f32) + 0.5) * GRASS_CELL_M;
+                // Preserve the old short-circuits when counting actual comparisons.
+                let blocked = paving_bounds(&region, 0.48)
+                    .inspect(|_| paving_tests += 1)
+                    .any(|(c, h)| (p - c).abs().cmple(h).all())
+                    || valley
+                        .house_bounds()
+                        .inspect(|_| house_tests += 1)
+                        .any(|(c, h)| !(p - c).abs().cmpgt(h + Valley::HOUSE_CLEARANCE_M).any());
+                let old = if blocked {
+                    0.
+                } else {
+                    ground_density(&valley, &region, p)
+                };
+                let on_steps = valley.houses.iter().any(|house| {
+                    let offset = p - Vec3::from_array(house.base.metres()).xz();
+                    let depth = offset.y - house.size_mm[2] as f32 / 2000.;
+                    offset.x.abs() <= 0.775 + GRASS_CELL_M
+                        && (-GRASS_CELL_M..=0.89 + GRASS_CELL_M).contains(&depth)
+                });
+                let expected = if on_steps { 0. } else { old };
+                let actual = mask.density(&valley, &region, p);
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{p:?}");
+                changed += usize::from(actual != old);
+            }
+        }
+        let before = paving_tests + house_tests;
+        println!(
+            "grass: {paving_tests} paving + {house_tests} house = {before} -> {} tests, {changed} texels cleared",
+            mask.tests
+        );
+        assert_eq!((before, mask.tests), (1_411_862, 7_704));
+        assert!(before >= mask.tests + 1_300_000);
+        assert!(changed > 0);
+    }
+
+    #[test]
+    fn grass_bilinear_samples_are_clear_across_cottage_and_forge_doorsteps() {
+        let mut doorsteps = 0;
+        let mut cottages = 0;
+        let mut overlaps = 0;
+        for seed in 0..64 {
+            let region = elnath_worldgen::generate(elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            })
+            .unwrap()
+            .region;
+            let valley = Valley::new(&region);
+            let span = (region.side - 1) as f32 * valley.ground.scale();
+            let mask = GrassMask::new(&valley, &region, span);
+            for house in &valley.houses {
+                doorsteps += 1;
+                cottages += usize::from(house.kind == elnath_core::BuildingKind::Cottage);
+                // Union of all four bilinear taps over the continuous tread rectangle.
+                let front = Vec3::from_array(house.base.metres()).xz()
+                    + Vec2::Y * (house.size_mm[2] as f32 / 2000.);
+                let lo = ((front + Vec2::new(-0.775, 0.01)) / GRASS_CELL_M - 0.5).floor();
+                let hi = ((front + Vec2::new(0.775, 0.89)) / GRASS_CELL_M - 0.5).ceil();
+                let mut was_grassy = false;
+                for z in lo.y as usize..=hi.y as usize {
+                    for x in lo.x as usize..=hi.x as usize {
+                        let p = (Vec2::new(x as f32, z as f32) + 0.5) * GRASS_CELL_M;
+                        was_grassy |= !paved(&region, p, 0.48)
+                            && valley.clear(p)
+                            && ground_density(&valley, &region, p) > 0.;
+                        assert_eq!(mask.density(&valley, &region, p), 0., "{seed} {p:?}");
+                    }
+                }
+                overlaps += usize::from(was_grassy);
+            }
+        }
+        println!(
+            "grass: {overlaps}/{doorsteps} doorsteps with positive taps -> 0, including {cottages} cottages"
+        );
+        assert_eq!((doorsteps, cottages), (453, 303));
+        assert!(overlaps > 0);
     }
 
     #[test]

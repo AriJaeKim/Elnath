@@ -40,6 +40,9 @@ pub const LIMITER_KNEE_LINEAR: f32 = 0.65;
 pub const TRUE_PEAK_OVERSAMPLE_FACTOR: usize = 4;
 /// Taps per polyphase branch of the 48-tap ITU-R BS.1770-4 Annex 2 FIR interpolator.
 pub const TRUE_PEAK_TAPS_PER_PHASE: usize = 12;
+/// Largest phase L1 norm is 2.02283. A full window at or below this
+/// magnitude reconstructs below 0.607, safely inside the 0.65 knee.
+const QUIET_SAMPLE_MAX: f32 = 0.30;
 
 /// Standardized 48-tap (4 polyphase branches x 12 taps) ITU-R BS.1770-4 Annex 2 Table 3
 /// 4x oversampling FIR filter coefficients for 48 kHz -> 192 kHz true-peak reconstruction.
@@ -384,8 +387,10 @@ pub fn soft_limit_headroom(sample: f32) -> f32 {
 /// with zero heap allocations.
 #[derive(Clone, Copy, Debug)]
 pub struct TruePeakDetector4x {
-    history: [f32; TRUE_PEAK_TAPS_PER_PHASE],
+    history: [f32; 2 * TRUE_PEAK_TAPS_PER_PHASE],
     write_pos: usize,
+    #[cfg(test)]
+    fir_windows: usize,
 }
 
 impl Default for TruePeakDetector4x {
@@ -399,9 +404,23 @@ impl TruePeakDetector4x {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            history: [0.0; TRUE_PEAK_TAPS_PER_PHASE],
+            history: [0.0; 2 * TRUE_PEAK_TAPS_PER_PHASE],
             write_pos: 0,
+            #[cfg(test)]
+            fir_windows: 0,
         }
+    }
+
+    /// Store both copies so every newest-first window is contiguous.
+    #[inline]
+    fn push_sanitized(&mut self, s: f32) {
+        self.write_pos = if self.write_pos == 0 {
+            TRUE_PEAK_TAPS_PER_PHASE - 1
+        } else {
+            self.write_pos - 1
+        };
+        self.history[self.write_pos] = s;
+        self.history[self.write_pos + TRUE_PEAK_TAPS_PER_PHASE] = s;
     }
 
     /// Push one 48 kHz PCM sample and return the maximum of `|sample|` and all four
@@ -409,23 +428,17 @@ impl TruePeakDetector4x {
     #[inline]
     pub fn push_and_peak(&mut self, sample: f32) -> f32 {
         let s = sanitize_sample(sample);
-        self.write_pos = if self.write_pos == 0 {
-            TRUE_PEAK_TAPS_PER_PHASE - 1
-        } else {
-            self.write_pos - 1
-        };
-        self.history[self.write_pos] = s;
-
+        self.push_sanitized(s);
+        #[cfg(test)]
+        {
+            self.fir_windows += 1;
+        }
+        let window = &self.history[self.write_pos..self.write_pos + TRUE_PEAK_TAPS_PER_PHASE];
         let mut peak = s.abs();
         for phase in &ITU_BS1770_4X_POLYPHASE_COEFFS {
             let mut acc = 0.0_f32;
-            let mut idx = self.write_pos;
-            for &coeff in phase {
-                acc += coeff * self.history[idx];
-                idx += 1;
-                if idx == TRUE_PEAK_TAPS_PER_PHASE {
-                    idx = 0;
-                }
+            for (&coeff, &value) in phase.iter().zip(window) {
+                acc += coeff * value;
             }
             peak = peak.max(acc.abs());
         }
@@ -454,6 +467,7 @@ pub fn measure_true_peak_4x(samples: &[f32]) -> f32 {
 #[derive(Clone, Copy, Debug)]
 struct TruePeakLimiter {
     detector: TruePeakDetector4x,
+    quiet_run: usize,
     delay_ring: [f32; TRUE_PEAK_LOOKAHEAD_SAMPLES],
     delay_pos: usize,
     g_req_ring: [f32; TRUE_PEAK_MIN_GAIN_WINDOW_SAMPLES],
@@ -468,6 +482,7 @@ impl TruePeakLimiter {
     const fn new() -> Self {
         Self {
             detector: TruePeakDetector4x::new(),
+            quiet_run: 0,
             delay_ring: [0.0; TRUE_PEAK_LOOKAHEAD_SAMPLES],
             delay_pos: 0,
             g_req_ring: [1.0; TRUE_PEAK_MIN_GAIN_WINDOW_SAMPLES],
@@ -491,12 +506,24 @@ impl TruePeakLimiter {
             self.delay_pos = 0;
         }
 
-        let peak = self.detector.push_and_peak(s);
-        let g_req = if peak <= LIMITER_KNEE_LINEAR {
+        self.quiet_run = if s.abs() <= QUIET_SAMPLE_MAX {
+            (self.quiet_run + 1).min(TRUE_PEAK_TAPS_PER_PHASE)
+        } else {
+            0
+        };
+        // Only the requested gain is known. A previous transient can still
+        // be in the delay, hold or release, and the next tap needs this sample.
+        let g_req = if self.quiet_run == TRUE_PEAK_TAPS_PER_PHASE {
+            self.detector.push_sanitized(s);
             1.0
         } else {
-            let limited = soft_limit_headroom(peak) * TRUE_PEAK_CEILING_SAFETY;
-            (limited / peak).clamp(0.0, 1.0)
+            let peak = self.detector.push_and_peak(s);
+            if peak <= LIMITER_KNEE_LINEAR {
+                1.0
+            } else {
+                let limited = soft_limit_headroom(peak) * TRUE_PEAK_CEILING_SAFETY;
+                (limited / peak).clamp(0.0, 1.0)
+            }
         };
 
         self.g_req_ring[self.g_req_pos] = g_req;
@@ -1127,6 +1154,133 @@ impl Source for MusicBusSource {
 mod tests {
     use super::*;
     use crate::heap;
+
+    /// Pre-optimization mono reference. Always walk the wrapping ring and
+    /// evaluate all phases, including during silence and release.
+    #[derive(Default)]
+    struct ReferencePeak {
+        history: [f32; TRUE_PEAK_TAPS_PER_PHASE],
+        pos: usize,
+    }
+
+    impl ReferencePeak {
+        fn push(&mut self, sample: f32) -> f32 {
+            let s = sanitize_sample(sample);
+            self.pos = (self.pos + self.history.len() - 1) % self.history.len();
+            self.history[self.pos] = s;
+            let mut peak = s.abs();
+            for phase in ITU_BS1770_4X_POLYPHASE_COEFFS {
+                let mut idx = self.pos;
+                let mut acc = 0.0_f32;
+                for coeff in phase {
+                    acc += coeff * self.history[idx];
+                    idx += 1;
+                    if idx == self.history.len() {
+                        idx = 0;
+                    }
+                }
+                peak = peak.max(acc.abs());
+            }
+            peak
+        }
+    }
+
+    // Reuse only the state layout. Keep this independent of process_sample.
+    fn reference_output(state: &mut TruePeakLimiter, sample: f32, peak: f32) -> f32 {
+        let delayed = state.delay_ring[state.delay_pos];
+        state.delay_ring[state.delay_pos] = sanitize_sample(sample);
+        state.delay_pos = (state.delay_pos + 1) % state.delay_ring.len();
+        state.g_req_ring[state.g_req_pos] = if peak <= LIMITER_KNEE_LINEAR {
+            1.0
+        } else {
+            (soft_limit_headroom(peak) * TRUE_PEAK_CEILING_SAFETY / peak).clamp(0.0, 1.0)
+        };
+        state.g_req_pos = (state.g_req_pos + 1) % state.g_req_ring.len();
+        let min = state.g_req_ring.iter().copied().fold(1.0, f32::min);
+        let released = state.g_env + (1.0 - state.g_env) * (1.0 - TRUE_PEAK_RELEASE_COEFF);
+        state.g_env = min.min(released);
+        state.g_min_ring[state.g_min_pos] = state.g_env;
+        state.g_min_pos = (state.g_min_pos + 1) % state.g_min_ring.len();
+        let sum = state.g_min_ring.iter().fold(0.0, |a, g| a + g);
+        let gain = (sum / state.g_min_ring.len() as f32).clamp(0.0, 1.0);
+        (delayed * gain).clamp(-HEADROOM_LINEAR, HEADROOM_LINEAR)
+    }
+
+    #[test]
+    fn mirrored_peaks_and_quiet_limiter_match_wrapping_stereo_bit_for_bit() {
+        assert_eq!(TRUE_PEAK_LOOKAHEAD_SAMPLES, 22);
+        let mut reference = [ReferencePeak::default(), ReferencePeak::default()];
+        let mut detector = [TruePeakDetector4x::new(); 2];
+        let mut expected = [TruePeakLimiter::new(); 2];
+        let mut actual = [TruePeakLimiter::new(); 2];
+        let mut seed = 0x5eed_f00d_u32;
+        for frame in 0..16_384_usize {
+            for channel in 0..2 {
+                let t = (frame + channel * 173) % 1024;
+                let sign = if t.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let s = match t {
+                    0..=127 => sign * QUIET_SAMPLE_MAX,
+                    128 | 140 | 153 => sign * 1.75,
+                    154..=255 => (t as f32 - 205.0) / 200.0,
+                    256..=383 => sign * QUIET_SAMPLE_MAX.next_up(),
+                    384..=511 => sign,
+                    512..=767 => (t as f32 - 640.0) / 128.0,
+                    768 => f32::NAN,
+                    769 => f32::INFINITY,
+                    770 => f32::NEG_INFINITY,
+                    771 => -0.0,
+                    772..=935 => {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let amplitude = if t < 900 { QUIET_SAMPLE_MAX } else { 1.0 };
+                        (seed as i32 as f32 / i32::MAX as f32) * amplitude
+                    }
+                    _ => 0.0,
+                };
+                let peak = reference[channel].push(s);
+                assert_eq!(
+                    detector[channel].push_and_peak(s).to_bits(),
+                    peak.to_bits(),
+                    "peak frame {frame} channel {channel}"
+                );
+                let output = reference_output(&mut expected[channel], s, peak);
+                assert_eq!(
+                    actual[channel].process_sample(s).to_bits(),
+                    output.to_bits(),
+                    "output frame {frame} channel {channel}"
+                );
+                assert_eq!(actual[channel].detector.history, detector[channel].history);
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_bound_skips_one_warm_stereo_second_and_resets_on_excursion() {
+        for phase in ITU_BS1770_4X_POLYPHASE_COEFFS {
+            let norm: f64 = phase.iter().map(|c| f64::from(c.abs())).sum();
+            // Allow a full epsilon per multiply and add along the longest path.
+            let rounding = (1.0 + f64::from(f32::EPSILON)).powi(2 * phase.len() as i32);
+            assert!(norm * f64::from(QUIET_SAMPLE_MAX) * rounding < f64::from(LIMITER_KNEE_LINEAR));
+        }
+        let mut stereo = [TruePeakLimiter::new(); 2];
+        for channel in &mut stereo {
+            for _ in 1..TRUE_PEAK_TAPS_PER_PHASE {
+                channel.process_sample(QUIET_SAMPLE_MAX);
+            }
+            assert_eq!(channel.detector.fir_windows, 11);
+        }
+        for _ in 0..MUSIC_RATE_HZ {
+            stereo[0].process_sample(QUIET_SAMPLE_MAX);
+            stereo[1].process_sample(-QUIET_SAMPLE_MAX);
+        }
+        for channel in &mut stereo {
+            assert_eq!(channel.detector.fir_windows, 11);
+            channel.process_sample(-QUIET_SAMPLE_MAX.next_up());
+            for _ in 0..TRUE_PEAK_TAPS_PER_PHASE {
+                channel.process_sample(0.0);
+            }
+            assert_eq!(channel.detector.fir_windows, 11 + TRUE_PEAK_TAPS_PER_PHASE);
+        }
+    }
 
     fn stereo_impulse_stem(frames: usize, impulse_frame: usize, amp: f32) -> StemBuffer {
         let mut samples = vec![0.0_f32; frames * 2];

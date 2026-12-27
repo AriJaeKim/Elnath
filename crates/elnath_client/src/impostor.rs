@@ -350,7 +350,7 @@ fn bake() -> Sheets {
     }
 }
 
-/// Four corners per tree, all at its foot. The shader spreads them.
+/// All card vertices start at the tree's foot. The shader spreads them.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub(crate) struct Impostor {
     #[uniform(0)]
@@ -442,7 +442,7 @@ fn species_volumes() -> [Volume; SPECIES] {
 }
 
 /// Local-space bounding box enclosing every billboard corner of `trees` from
-/// any viewing direction, matching the quad expansion in `impostor.wesl`.
+/// any viewing direction. The original square still bounds both octagons.
 pub(crate) fn cards_aabb(trees: &[(TreeSite, f32)]) -> Option<Aabb> {
     if trees.is_empty() {
         return None;
@@ -468,29 +468,60 @@ pub(crate) fn cards_aabb(trees: &[(TreeSite, f32)]) -> Option<Aabb> {
     Some(Aabb::from_min_max(min, max))
 }
 
+/// Counterclockwise in the shader's right/up basis. Keep the original radius
+/// as the UV unit so trimming transparent corners never stretches a frame.
+const fn octagon(half_width_px: f32, half_edge_px: f32) -> [[f32; 2]; 8] {
+    let radius_px = FRAME_PX as f32 * 0.5;
+    let a = half_width_px / radius_px;
+    let b = half_edge_px / radius_px;
+    [
+        [-b, -a],
+        [b, -a],
+        [a, -b],
+        [a, b],
+        [b, a],
+        [-b, a],
+        [-a, b],
+        [-a, -b],
+    ]
+}
+
+// Precomputed from the union of all views, mirrored about both axes for
+// camera turns. Max (|x| or |y|, |x| + |y|) in base texels is (25.5, 35)
+// and (25, 32). Leave >= 1.5 texels beyond even the base texel edges.
+// The atlas test checks the actual mesh against every bake and mip.
+const OUTLINES: [[[f32; 2]; 8]; SPECIES] = [octagon(27.5, 11.), octagon(27., 11.)];
+pub(crate) const CARD_VERTICES: usize = OUTLINES[0].len();
+
 /// Every tree of a tile in one mesh, paired with an explicit local-space [`Aabb`]
 /// wide enough for the vertex-shader billboard expansion so off-screen tiles
 /// can be frustum-culled. Each tree comes with the camera distance, in metres,
 /// under which a real one replaces its card. Zero keeps the card.
 pub(crate) fn cards(trees: &[(TreeSite, f32)]) -> Option<(Mesh, Aabb)> {
     let bounds = cards_aabb(trees)?;
-    let corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
-    let (mut feet, mut poses, mut kinds) = (vec![], vec![], vec![]);
+    let vertices = trees.len() * CARD_VERTICES;
+    let mut feet = Vec::with_capacity(vertices);
+    let mut corners = Vec::with_capacity(vertices);
+    let mut poses = Vec::with_capacity(vertices);
+    let mut kinds = Vec::with_capacity(vertices);
+    let mut indices = Vec::with_capacity(trees.len() * (CARD_VERTICES - 2) * 3);
     for (site, near_m) in trees {
-        let species = if site.evergreen { 1. } else { 0. };
-        feet.extend([site.at.to_array(); 4]);
-        poses.extend([[site.scale, site.yaw]; 4]);
-        kinds.extend([[species, *near_m, 0., 0.]; 4]);
+        let species = usize::from(site.evergreen);
+        let base = feet.len() as u32;
+        feet.extend([site.at.to_array(); CARD_VERTICES]);
+        corners.extend(OUTLINES[species]);
+        poses.extend([[site.scale, site.yaw]; CARD_VERTICES]);
+        kinds.extend([[species as f32, *near_m, 0., 0.]; CARD_VERTICES]);
+        for i in 1..CARD_VERTICES as u32 - 1 {
+            indices.extend([base, base + i, base + i + 1]);
+        }
     }
-    let indices = (0..trees.len() as u32)
-        .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
-        .collect();
     let mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, feet)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners.repeat(trees.len()))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, poses)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
     .with_inserted_indices(Indices::U32(indices));
@@ -568,6 +599,22 @@ mod tests {
             assert_eq!(image.data.as_ref().unwrap().len(), texels * 4);
         }
         let pigment = sheets.pigment.data.as_ref().unwrap();
+        let (mesh, _) = cards(&sample_trees()).unwrap();
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing card coordinates");
+        };
+        let edges: [[_; CARD_VERTICES]; SPECIES] = std::array::from_fn(|species| {
+            let outline = &uvs[species * CARD_VERTICES..];
+            std::array::from_fn(|i| {
+                let v = Vec2::from(outline[i]);
+                let edge = Vec2::from(outline[(i + 1) % CARD_VERTICES]) - v;
+                (v, edge.perp().normalize())
+            })
+        });
+        let mut covered = [0; SPECIES];
+        let mut nonzero_base = [0; SPECIES];
+        let mut clearance = [f32::INFINITY; SPECIES];
         let cut = (LEAF_CUT * 255.) as u8;
         let mut reference = [0.; GRID * GRID * SPECIES];
         let mut start = 0;
@@ -581,9 +628,38 @@ mod tests {
                 let alpha = |x: usize, y: usize| {
                     pigment[start + ((row * side + y) * stride + column * side + x) * 4 + 3]
                 };
-                let solid = (0..side * side)
-                    .filter(|i| alpha(i % side, i / side) > cut)
-                    .count();
+                let species = column / GRID;
+                let mut solid = 0;
+                for y in 0..side {
+                    for x in 0..side {
+                        let a = alpha(x, y);
+                        if a > cut {
+                            solid += 1;
+                        } else if mip > 0 || a == 0 {
+                            continue;
+                        }
+                        if mip == 0 {
+                            nonzero_base[species] += 1;
+                        }
+                        let centre = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let p = (centre / side as f32 - 0.5) * Vec2::new(2., -2.);
+                        for &(v, inward) in &edges[species] {
+                            let distance = inward.dot(p - v) * (FRAME_PX as f32 * 0.5);
+                            // Include the entire base texel square, even below cutoff.
+                            let extent = if mip == 0 {
+                                inward.abs().element_sum() * 0.5
+                            } else {
+                                0.
+                            };
+                            clearance[species] = clearance[species].min(distance - extent);
+                            assert!(
+                                distance - extent >= 1.5,
+                                "mip {mip} frame {frame} at {x},{y}"
+                            );
+                        }
+                    }
+                }
+                covered[species] += solid;
                 let share = solid as f64 / (side * side) as f64;
                 if mip == 0 {
                     *base = share;
@@ -625,22 +701,102 @@ mod tests {
             assert!(mean <= 0.5, "mip {mip} mean error {mean} pp");
             start += stride * side * GRID * 4;
         }
+        println!(
+            "covered {covered:?}, nonzero base {nonzero_base:?}, min padding (px) {clearance:?}"
+        );
+    }
+
+    fn sample_trees() -> [(TreeSite, f32); SPECIES] {
+        let site = TreeSite {
+            at: Vec3::new(3., 7., 11.),
+            scale: 0.73,
+            yaw: 2.,
+            evergreen: false,
+        };
+        [
+            (site, 0.),
+            (
+                TreeSite {
+                    at: -site.at,
+                    evergreen: true,
+                    ..site
+                },
+                40.,
+            ),
+        ]
     }
 
     #[test]
     fn cards_carry_each_tree_once() {
         assert!(cards(&[]).is_none());
-        let site = TreeSite {
-            at: Vec3::new(3., 7., 11.),
-            scale: 0.73,
-            yaw: 2.,
-            evergreen: true,
-        };
-        let (mesh, bounds) = cards(&[(site, 0.), (site, 40.)]).unwrap();
-        assert_eq!(mesh.count_vertices(), 8);
-        assert_eq!(mesh.indices().unwrap().len(), 12);
-        assert!(mesh.indices().unwrap().iter().all(|i| i < 8));
+        let trees = sample_trees();
+        let (mesh, bounds) = cards(&trees).unwrap();
         assert!(bounds.half_extents.min_element() > 0.);
+        let (
+            Some(VertexAttributeValues::Float32x3(feet)),
+            Some(VertexAttributeValues::Float32x2(uvs)),
+            Some(VertexAttributeValues::Float32x2(poses)),
+            Some(VertexAttributeValues::Float32x4(kinds)),
+        ) = (
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+            mesh.attribute(Mesh::ATTRIBUTE_UV_1),
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+        )
+        else {
+            panic!("missing card attributes");
+        };
+        assert_eq!(mesh.count_vertices(), trees.len() * CARD_VERTICES);
+        for (species, (site, near)) in trees.into_iter().enumerate() {
+            let base = species * CARD_VERTICES;
+            for i in base..base + CARD_VERTICES {
+                assert_eq!(feet[i], site.at.to_array());
+                assert_eq!(poses[i], [site.scale, site.yaw]);
+                assert_eq!(kinds[i], [species as f32, near, 0., 0.]);
+                assert!(uvs[i].iter().all(|v| (-1.0..=1.0).contains(v)));
+            }
+        }
+    }
+
+    #[test]
+    fn tight_cards_preserve_frame_uvs_and_face_the_eye() {
+        let (mesh, _) = cards(&sample_trees()).unwrap();
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("missing card coordinates");
+        };
+        let mut indices = mesh.indices().unwrap().iter();
+        for species in 0..SPECIES {
+            let base = species * CARD_VERTICES;
+            let mut area = 0.;
+            for i in 1..CARD_VERTICES - 1 {
+                let triangle = [base, base + i, base + i + 1];
+                assert_eq!(std::array::from_fn(|_| indices.next().unwrap()), triangle);
+                let [a, b, c] = triangle.map(|j| Vec2::from(uvs[j]));
+                // The original card occupies [-1,1]², with area four.
+                area += (b - a).perp_dot(c - a) / 8.;
+                for row in 0..GRID {
+                    for column in 0..GRID {
+                        let eye = direction(column, row);
+                        let [right, up] = axes(eye);
+                        let [p, q, r] = [a, b, c].map(|uv| {
+                            let point = right * uv.x + up * uv.y;
+                            let frame = Vec2::new(point.dot(right), -point.dot(up)) * 0.5 + 0.5;
+                            let expected = uv * Vec2::new(0.5, -0.5) + 0.5;
+                            assert!(point.is_finite() && frame.distance(expected) < 1e-5);
+                            point
+                        });
+                        assert!((q - p).cross(r - p).normalize().distance(eye) < 1e-5);
+                    }
+                }
+            }
+            println!(
+                "species {species}: area {area}, reduction {}%",
+                (1. - area) * 100.
+            );
+            assert!(area <= 0.61);
+        }
+        assert_eq!(indices.next(), None);
     }
 
     #[test]

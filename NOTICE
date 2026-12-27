@@ -68,6 +68,16 @@ is_grounded_at_contact_manifold, handle_slopes, split_into_components,
 compute_hit_info and decompose_hit from src/control/character_controller.rs
 of Rapier 0.36.1. The changes are listed at the top of that file.
 
+---
+
+Multiple-scattering sheen by Zeltner et al. (tizian/ltc-sheen, Apache-2.0)
+https://github.com/tizian/ltc-sheen/tree/92624114a8ffc433389256f79a10332e54ba17f6
+
+The LTC coefficients in crates/elnath_client/src/silk.wesl are a polynomial
+refit of ltc_table_sheen_volume.npy for roughness 0.60 to 0.90.
+
+The following Apache License applies to both Rapier and ltc-sheen.
+
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

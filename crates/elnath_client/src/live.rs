@@ -3883,7 +3883,7 @@ pub(crate) mod tests {
         };
         use KeyCode::*;
         use Touch::*;
-        /// Action keys pressed, in order. The stick has no key.
+        /// Gameplay action keys in order. The stick and menu edges use no overlay keys.
         #[derive(Resource, Default)]
         struct Pressed(Vec<KeyCode>);
         let mut keyboard = client();
@@ -3895,7 +3895,7 @@ pub(crate) mod tests {
                 (|keys: Res<ButtonInput<KeyCode>>, mut pressed: ResMut<Pressed>| {
                     pressed.0.extend(
                         keys.get_just_pressed()
-                            .filter(|key| !matches!(key, KeyW | KeyA | KeyS | KeyD)),
+                            .filter(|key| !matches!(key, KeyW | KeyA | KeyS | KeyD | KeyB)),
                     );
                 })
                 .after(bevy::input::InputSystems),
@@ -3947,11 +3947,21 @@ pub(crate) mod tests {
                 (ShiftLeft, Chord(RT, DPadDown), 4),
             ],
         );
-        // Without a trigger a face button other than South does nothing.
-        for button in [North, East, West] {
+        // Without a trigger, North and East are idle during gameplay.
+        for button in [North, East] {
             pad_hold(&mut gamepad, id, Button(button), 1);
             frame(&mut keyboard, 250);
             frame(&mut keyboard, 17);
+        }
+        // Bare West toggles Civics directly. Close it before testing the rebound hotbar.
+        for open in [true, false] {
+            hold(&mut keyboard, KeyB, 1);
+            pad_hold(&mut gamepad, id, Button(West), 1);
+            for app in [&keyboard, &gamepad] {
+                let owner = app.world().resource::<input_owner::InputOwner>();
+                assert_eq!(owner.civics(), open);
+                assert_eq!(owner.gameplay(), !open);
+            }
         }
         // Actions without a slot by default work once bound.
         let mut hotbar = gamepad.world_mut().resource_mut::<HotbarResource>();

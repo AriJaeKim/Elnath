@@ -1227,6 +1227,183 @@ mod tests {
         );
     }
 
+    // The dome and the lake share world.wgsl's hash, including for negative cells.
+    fn world_hash(p: Vec2) -> f32 {
+        let mut q = (Vec3::new(p.x, p.y, p.x) * Vec3::new(0.1031, 0.1030, 0.0973)).fract_gl();
+        q += Vec3::splat(q.dot(Vec3::new(q.y, q.z, q.x) + 33.33));
+        ((q.x + q.y) * q.z).fract()
+    }
+
+    fn wash(p: Vec2) -> f32 {
+        let i = p.floor();
+        let f = p - i;
+        let t = f * f * (3.0 - 2.0 * f);
+        lerp(
+            lerp(world_hash(i), world_hash(i + Vec2::X), t.x),
+            lerp(world_hash(i + Vec2::Y), world_hash(i + Vec2::ONE), t.x),
+            t.y,
+        )
+    }
+
+    #[test]
+    fn world_ridge_cutoffs_preserve_skyline_and_cloud_weights() {
+        let src = include_str!("world.wgsl");
+        let ceilings = [0.403_f32, 0.321, 0.239];
+        let [a, b, c] = ceilings;
+        assert!(src.contains(&format!("let ridge_ceiling = vec3<f32>({a}, {b}, {c});")));
+        let (_, guard) = src.split_once("if y >= ridge_ceiling[i] {").unwrap();
+        assert!(guard.trim_start().starts_with("break;"));
+        assert!(src.contains("let base = wash(q);"));
+        assert!(src.contains("let slope = wash(q + vec2<f32>(0.14,0.0)) - base;"));
+        assert_eq!(src.matches("wash(q)").count(), 1);
+
+        let height = |i: usize, base: f32, mid: f32, fine: f32| {
+            0.124 + 0.21 * base + 0.05 * mid + 0.016 * fine - 0.082 * i as f32
+        };
+        // Bound even a peak that the sampled azimuths never hit.
+        for (i, ceiling) in ceilings.into_iter().enumerate() {
+            assert!(height(i, 1.0, 1.0, 1.0) + 0.002 < ceiling);
+        }
+        for azimuth in 0..1024 {
+            let d = Vec2::from_angle(TAU * azimuth as f32 / 1024.0);
+            let ridges = [0, 1, 2].map(|i| {
+                let layer = i as f32;
+                let q = d * (5.0 + 3.0 * layer) + 17.0 * layer;
+                let base = wash(q);
+                let side = wash(q + Vec2::new(0.14, 0.0));
+                assert_eq!(side - base, side - wash(q));
+                height(i, base, wash(q * 4.0), wash(q * 14.0))
+            });
+            for (ridge, ceiling) in ridges.into_iter().zip(ceilings) {
+                for boundary in [ridge, ridge + 0.001, ridge + 0.002, ceiling] {
+                    for y in [boundary.next_down(), boundary, boundary.next_up()] {
+                        // A break must preserve every subsequent blend as well.
+                        let weight = |h: f32| 1.0 - smoothstep(h, h + 0.002, y);
+                        let mut guarded = [0.0; 3];
+                        for i in 0..3 {
+                            if y >= ceilings[i] {
+                                break;
+                            }
+                            guarded[i] = weight(ridges[i]);
+                        }
+                        assert_eq!(guarded, ridges.map(weight), "azimuth {azimuth}, y={y}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn lake_rings(p: Vec2, time: f32) -> Vec2 {
+        let mut slope = Vec2::ZERO;
+        for layer in [0.0_f32, 1.0] {
+            let q = p * (3.4 + 1.7 * layer) + 11.3 * layer;
+            let cell = q.floor();
+            let seed = world_hash(cell + 3.7 * layer);
+            let beat = time * (0.9 + 0.5 * seed) + seed * 7.0;
+            let turn = beat.floor();
+            let age = beat - turn;
+            let drop = Vec2::splat(0.3)
+                + 0.4 * Vec2::new(world_hash(cell + turn), world_hash(cell.yx() - turn));
+            let offset = q - cell - drop;
+            let reach = offset.length();
+            let front = reach - 0.3 * age;
+            let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
+            let ring = (front * 60.0).sin() * (-900.0 * front * front).exp() * envelope;
+            slope += offset / reach.max(0.01) * ring;
+        }
+        slope
+    }
+
+    #[test]
+    fn forward_lake_rings_preserve_normals_and_reflections_through_the_fade() {
+        use elnath_sim::Weather;
+        let src = include_str!("forward.wesl");
+        let (before, guard) = src
+            .split_once("if paint.wet > 0.0 && distance_m < ring_end_m {")
+            .unwrap();
+        let (guard, after) = guard.split_once('}').unwrap();
+        assert!(before.contains("let ring_end_m = 16.0;"));
+        assert!(before.contains("var tilt = pool.tilt;"));
+        assert!(guard.contains("tilt += rings(p.xz, globals.time) * (0.2 * near * paint.wet);"));
+        assert!(guard.contains("smoothstep(7.0, ring_end_m, distance_m)"));
+        assert!(after.contains("let ray = reflect(-v, ripple);"));
+
+        let pool = Vec2::new(0.021, -0.034);
+        let view = Vec3::new(0.4, 0.3, -0.8).normalize();
+        let optics = |tilt: Vec2| {
+            let n = Vec3::new(tilt.x, 1.0, tilt.y).normalize();
+            (n, (-view).reflect(n))
+        };
+        // A visible wavefront so skipping a near wet sample would fail.
+        let p = Vec2::splat(0.1);
+        let rings = lake_rings(p, 0.2);
+        assert!(rings.length() > 0.001);
+        for weather in [Weather::Clear, Weather::Rain, Weather::Storm] {
+            let wet = sky(TimeOfDay::Morning, weather).wet;
+            for d in [1.0_f32, 7.0, 11.5, 15.99, 16.0, 64.0] {
+                for distance in [d.next_down(), d, d.next_up()] {
+                    let near = 1.0 - smoothstep(7.0, 16.0, distance);
+                    let reference = pool + rings * (0.2 * near * wet);
+                    let mut tilt = pool;
+                    if wet > 0.0 && distance < 16.0 {
+                        tilt += lake_rings(p, 0.2) * (0.2 * near * wet);
+                    }
+                    assert_eq!(tilt, reference);
+                    assert_eq!(optics(tilt), optics(reference));
+                    if wet > 0.0 && distance <= 11.5 {
+                        assert_ne!(optics(tilt), optics(pool));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn squared_voronoi_matches_linear_reference_in_10000_cells() {
+        let src = include_str!("water.wesl");
+        let (_, body) = src.split_once("fn voronoi_edge(").unwrap();
+        let (body, _) = body.split_once("\n}").unwrap();
+        assert!(body.contains("let dist_sq = dot(diff, diff);"));
+        assert_eq!(body.matches("sqrt(").count(), 2);
+        for dist in ["d1_sq", "d2_sq"] {
+            assert!(body.contains(&format!("sqrt(max({dist}, MIN_DENOM * MIN_DENOM))")));
+        }
+        assert!(body.contains("clamp(d2 - d1, 0.0, 1.0)"));
+
+        for y in -50..50 {
+            for x in -50..50 {
+                let cell = Vec2::new(x as f32, y as f32);
+                // Include the exact feature point and cell seams as well as interiors.
+                let p = match (x + y) % 10 {
+                    0 => cell + (Vec2::splat(0.15) + voronoi_hash2(cell) * 0.70),
+                    1 => cell,
+                    _ => cell + voronoi_hash2(cell + 17.0),
+                };
+                let base = p.floor();
+                let f = p - base;
+                let mut first = 64.0_f32;
+                let mut second = 64.0_f32;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        let offset = Vec2::new(ox as f32, oy as f32);
+                        let jitter = Vec2::splat(0.15) + voronoi_hash2(base + offset) * 0.70;
+                        let sq = (offset + jitter - f).length_squared();
+                        if sq < first {
+                            second = first;
+                            first = sq;
+                        } else if sq < second {
+                            second = sq;
+                        }
+                    }
+                }
+                let linear = |sq: f32| sq.max(MIN_DENOM * MIN_DENOM).sqrt();
+                let edge = (linear(second) - linear(first)).clamp(0.0, 1.0);
+                let actual = 1.0 - smoothstep(0.0, CAUSTIC_EDGE_WIDTH, edge);
+                assert_eq!(actual.to_bits(), voronoi_edge(p).to_bits(), "p={p:?}");
+            }
+        }
+    }
+
     #[test]
     fn shore_caustics_fade_smoothly_with_depth_rain_and_night() {
         // Find a bright filament sample point in shallow water.
@@ -1435,6 +1612,7 @@ mod tests {
     fn hour_and_haze_match_the_world_shader() {
         let world = include_str!("world.wgsl");
         let water = include_str!("water.wesl");
+        let room = include_str!("room.wesl");
         let body = |src: &'static str, name: &str| {
             let from = src.find(&format!("fn {name}(")).expect("function");
             let to = src[from..].find("\n}").expect("closing brace");
@@ -1442,13 +1620,18 @@ mod tests {
         };
         for name in ["slate", "hour"] {
             assert_eq!(body(water, name), body(world, name));
+            assert_eq!(body(room, name), body(world, name));
         }
+        assert!(body(room, "through_glass").contains("* hour()"));
         for name in ["NOON_FOG", "HAZE_CHROMA", "HAZE_LEVEL"] {
             let line = world
                 .lines()
                 .find(|line| line.starts_with(&format!("const {name} = ")))
                 .expect("constant");
             assert!(water.lines().any(|l| l == line), "{line}");
+            if name != "HAZE_LEVEL" {
+                assert!(room.lines().any(|l| l == line), "{line}");
+            }
         }
         assert!(world.contains(&format!("const HAZE_LEVEL = {HAZE_LEVEL};")));
         assert!(water.contains(&format!(

@@ -1071,10 +1071,6 @@ pub(crate) mod tests {
             assert!(gleam_shader.contains(snippet), "{snippet}");
         }
 
-        let smoothstep = |lo: f32, hi: f32, x: f32| -> f32 {
-            let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
-            t * t * (3. - 2. * t)
-        };
         let geometry = masonry_shader
             .split_once("var lit = apply_pbr_lighting")
             .unwrap()
@@ -1108,11 +1104,14 @@ pub(crate) mod tests {
         );
         assert!(geometry.contains("smoothstep(0.22, 0.58, mortar)"));
         let eval_puddle = |wet: f32, orm_red: f32, low_noise: f32| -> f32 {
-            let low = low_noise + 0.48 * (1. - orm_red);
-            let wet_ramp = smoothstep(0., 0.55, wet);
-            let mortar_pool = smoothstep(0.22, 0.58, 1. - orm_red) * smoothstep(0.12, 0.65, wet);
-            let basin_pool = smoothstep(0.58, 0.88, low + 0.36 * (wet - 0.65)) * wet_ramp;
-            1. - (1. - basin_pool) * (1. - 0.72 * mortar_pool)
+            Basin {
+                patches: low_noise,
+                mid: 0.,
+                micro: 0.,
+                mortar: 1. - orm_red,
+                gutter: 0.,
+            }
+            .mask(wet, 1., 1., 16.)
         };
         let eval_rough = |base_rough: f32, wet: f32, puddle: f32| -> f32 {
             let mut r = base_rough.lerp((base_rough * 0.48).max(0.18), wet);
@@ -1120,8 +1119,8 @@ pub(crate) mod tests {
             r.max(PUDDLE_ROUGHNESS)
         };
         let eval_ripple_weight = |wet: f32, puddle: f32, distance_m: f32| -> f32 {
-            let near = 1. - smoothstep(7., 16., distance_m);
-            RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, wet)
+            let near = 1. - smoothstep_f32(7., 16., distance_m);
+            RIPPLE_STRENGTH * near * puddle * smoothstep_f32(RIPPLE_WET_MIN, 0.85, wet)
         };
 
         let sample = |orm: f32, ssao: f32| {
@@ -1224,6 +1223,399 @@ pub(crate) mod tests {
         assert_eq!((mat.extension.wet, mat.extension.nocturne), (0.7, 1.0));
     }
 
+    // Mirror world.wgsl's floor-based fract, including negative world coordinates.
+    fn wash(p: Vec2) -> f32 {
+        fn hash(p: Vec2) -> f32 {
+            let q = Vec3::new(p.x * 0.1031, p.y * 0.1030, p.x * 0.0973);
+            let q = q - q.floor();
+            let q = q + q.dot(q.yzx() + 33.33);
+            ((q.x + q.y) * q.z).fract()
+        }
+        let i = p.floor();
+        let f = p - i;
+        let t = f * f * (Vec2::splat(3.) - f * 2.);
+        hash(i)
+            .lerp(hash(i + Vec2::X), t.x)
+            .lerp(hash(i + Vec2::Y).lerp(hash(i + Vec2::ONE), t.x), t.y)
+    }
+
+    fn gutter(across_m: f32, tangent: Vec3) -> f32 {
+        let fall_m = 0.5 * (across_m * tangent.y).abs() / tangent.xz().length().max(1e-5);
+        smoothstep_f32(0.25, 0.90, fall_m / crate::street::CROWN_CAMBER_M)
+    }
+
+    struct Basin {
+        patches: f32,
+        mid: f32,
+        micro: f32,
+        mortar: f32,
+        gutter: f32,
+    }
+
+    impl Basin {
+        fn mask(&self, wet: f32, pooling: f32, level: f32, distance_m: f32) -> f32 {
+            if wet <= 0. || pooling <= 0. || level <= 0. {
+                return 0.;
+            }
+            let near = if pooling > 0.9 {
+                1. - smoothstep_f32(7., 16., distance_m)
+            } else {
+                0.
+            };
+            let ramp = smoothstep_f32(0., 0.55, wet);
+            let mut pool = 0.;
+            if near < 1. {
+                let low = self.patches + 0.28 * self.mid + 0.16 * self.micro + 0.48 * self.mortar;
+                let joints =
+                    smoothstep_f32(0.22, 0.58, self.mortar) * smoothstep_f32(0.12, 0.65, wet);
+                let basin = smoothstep_f32(0.58, 0.88, low + 0.36 * (wet - 0.65)) * ramp;
+                pool = pooling * level * (1. - (1. - basin) * (1. - 0.72 * joints));
+            }
+            if near > 0. {
+                let joint = smoothstep_f32(0.08, 0.44, self.mortar);
+                let head = 0.80 * self.patches
+                    + 0.20 * self.mid
+                    + 0.30 * joint
+                    + 0.32 * self.gutter
+                    + 0.30 * wet
+                    - 0.78;
+                pool = pool.lerp(
+                    pooling * level * ramp * smoothstep_f32(-0.07, 0.07, head),
+                    near,
+                );
+            }
+            pool
+        }
+    }
+
+    #[test]
+    fn cobble_fill_keeps_dry_walls_stone_and_distance_limits() {
+        let shader = include_str!("masonry.wesl");
+        assert!(shader.contains(&format!(
+            "const CROWN_CAMBER_M = {};",
+            crate::street::CROWN_CAMBER_M
+        )));
+        let (_, wet) = shader
+            .split_once("if masonry.wet > 0.0 && masonry.pooling > 0.0 && level > 0.0 {")
+            .unwrap();
+        let (fill, rest) = wet.split_once("albedo *=").unwrap();
+        assert!(!fill.contains("textureSample") && rest.contains("rough = steadied("));
+        for term in [
+            "near_cobble = select(0.0, near, masonry.pooling > 0.9)",
+            "abs(in.uv.x * in.world_tangent.y)",
+            "0.80 * patches + 0.20 * mid + 0.30 * joint + 0.32 * gutter + 0.30 * masonry.wet - 0.78",
+            "mix(puddle, pooled, near_cobble)",
+            "ring = rings(",
+        ] {
+            assert!(fill.contains(term), "{term}");
+        }
+        assert_eq!(gutter(1.34, Vec3::X), 0.);
+        assert_eq!(gutter(1.34, Vec3::ZERO), 0.);
+        assert_eq!(gutter(1.34, Vec3::new(0., -0.037, 1.)), 1.);
+        for mortar in [0., 0.08, 0.26, 0.44, 1.] {
+            for gutter in [0., 0.5, 1.] {
+                let b = Basin {
+                    patches: 0.29,
+                    mid: 0.45,
+                    micro: 0.7,
+                    mortar,
+                    gutter,
+                };
+                for d in [
+                    0.,
+                    7_f32.next_down(),
+                    7.,
+                    7_f32.next_up(),
+                    11.5,
+                    16_f32.next_down(),
+                    16.,
+                    16_f32.next_up(),
+                ] {
+                    let mut previous = 0.;
+                    for i in 0..=40 {
+                        let w = i as f32 / 40.;
+                        let p = b.mask(w, 1., 1., d);
+                        assert!((0.0..=1.0).contains(&p) && p >= previous - 1e-6);
+                        previous = p;
+                        assert_eq!(b.mask(w, 1., 0., d), 0.);
+                        assert_eq!(b.mask(w, 0., 1., d), 0.);
+                        let old = b.mask(w, 1., 1., 20.);
+                        assert_eq!(b.mask(w, 0.5, 1., d), old * 0.5);
+                        let close = b.mask(w, 1., 1., 0.);
+                        let expected = old.lerp(close, 1. - smoothstep_f32(7., 16., d));
+                        assert!((p - expected).abs() < 1e-6);
+                    }
+                    assert_eq!(b.mask(0., 1., 1., d), 0.);
+                }
+            }
+        }
+    }
+
+    // Four-neighbor flood fill. Do not join pixels across the window edges.
+    fn regions(mut wet: Vec<bool>, width: usize) -> (usize, usize) {
+        let len = wet.len();
+        let mut stack = Vec::new();
+        let mut count = 0;
+        let mut largest = 0;
+        for start in 0..wet.len() {
+            if !std::mem::take(&mut wet[start]) {
+                continue;
+            }
+            count += 1;
+            stack.push(start);
+            let mut size = 0;
+            while let Some(i) = stack.pop() {
+                size += 1;
+                let mut visit = |j: usize| {
+                    if std::mem::take(&mut wet[j]) {
+                        stack.push(j);
+                    }
+                };
+                if !i.is_multiple_of(width) {
+                    visit(i - 1);
+                }
+                if i % width + 1 < width {
+                    visit(i + 1);
+                }
+                if i >= width {
+                    visit(i - width);
+                }
+                if i + width < len {
+                    visit(i + width);
+                }
+            }
+            largest = largest.max(size);
+        }
+        (count, largest)
+    }
+
+    fn mortar_at(orm: &image::RgbImage, local_m: Vec2) -> f32 {
+        let size = orm.width() as i32;
+        let texel = local_m * (size as f32 / 1.6) - 0.5;
+        let f = texel - texel.floor();
+        let base = texel.floor().as_ivec2();
+        let red = |x, y| {
+            let p = (base + IVec2::new(x, y)).rem_euclid(IVec2::splat(size));
+            orm.get_pixel(p.x as u32, p.y as u32)[0] as f32 / 255.
+        };
+        1. - red(0, 0)
+            .lerp(red(1, 0), f.x)
+            .lerp(red(0, 1).lerp(red(1, 1), f.x), f.y)
+    }
+
+    #[test]
+    fn rain_connects_cobble_pools_across_road_windows() {
+        const WIDTH: usize = 268;
+        const HEIGHT: usize = 800;
+        let orm = image::load_from_memory(SHEETS[0].bytes[2])
+            .unwrap()
+            .into_rgb8();
+        let mesh = crate::street::crowned_road(Vec2::new(2.68, 12.), &[]);
+        let pos = floats::<3>(&mesh, Mesh::ATTRIBUTE_POSITION);
+        let tangents = floats::<4>(&mesh, Mesh::ATTRIBUTE_TANGENT);
+        // Sample a full-height transverse row of the actual tessellated crown.
+        let row = pos
+            .iter()
+            .position(|p| p[1] == crate::street::CROWN_CAMBER_M)
+            .unwrap();
+        let row = pos[..row]
+            .iter()
+            .rposition(|p| p[2] != pos[row][2])
+            .unwrap()
+            + 1;
+        let mut samples = Vec::with_capacity(WIDTH * HEIGHT);
+        for z in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let local = (Vec2::new(x as f32, z as f32) + 0.5) * 0.01 - Vec2::new(1.34, 4.);
+                let i = row + pos[row..].iter().position(|p| p[0] > local.x).unwrap() - 1;
+                let t = (local.x - pos[i][0]) / (pos[i + 1][0] - pos[i][0]);
+                let height = pos[i][1].lerp(pos[i + 1][1], t);
+                let tangent = Vec4::from(tangents[i]).lerp(Vec4::from(tangents[i + 1]), t);
+                samples.push((
+                    local,
+                    height,
+                    gutter(local.x, tangent.truncate()),
+                    mortar_at(&orm, local),
+                ));
+            }
+        }
+        let mut totals = [0_usize; 6];
+        let offsets = [
+            (0., 0.),
+            (4., 2.),
+            (-8., 1.),
+            (1., -7.),
+            (11., -4.),
+            (-5., 9.),
+            (15., 5.),
+            (-12., -12.),
+        ];
+        for (x, z) in offsets {
+            let mut old = Vec::with_capacity(samples.len());
+            let mut new = Vec::with_capacity(samples.len());
+            for &(local, height, gutter, mortar) in &samples {
+                let p = local + Vec2::new(x, z);
+                let b = Basin {
+                    patches: wash(p * 0.43 + height * 0.31),
+                    mid: wash(p * 1.9),
+                    micro: wash(p * 5.2),
+                    mortar,
+                    gutter,
+                };
+                old.push(b.mask(0.7, 1., 1., 16.) > 0.5);
+                new.push(b.mask(0.7, 1., 1., 7.) > 0.5);
+            }
+            let wet = |v: &[bool]| v.iter().filter(|&&p| p).count();
+            let (before, after) = (wet(&old), wet(&new));
+            let (a, largest_a) = regions(old, WIDTH);
+            let (b, largest_b) = regions(new, WIDTH);
+            assert!(b < a, "offset ({x}, {z}): {a} -> {b}");
+            for (sum, value) in totals
+                .iter_mut()
+                .zip([a, b, before, after, largest_a, largest_b])
+            {
+                *sum += value;
+            }
+        }
+        let [a, b, before, after, largest_a, largest_b] = totals;
+        println!("regions {a} -> {b}, wet {before} -> {after}, largest {largest_a} -> {largest_b}");
+        assert!(b * 2 < a);
+        assert!(before.abs_diff(after) < samples.len() * offsets.len() / 20);
+        assert!(largest_b as f64 / after as f64 > largest_a as f64 / before as f64);
+    }
+
+    fn lamp_streak(view: Vec3, n: Vec3, near_cobble: f32, puddle: f32, rough: f32) -> Vec4 {
+        if near_cobble <= 0. || puddle <= 0. || rough >= 0.38 {
+            return Vec4::W;
+        }
+        let projected = view - n * n.dot(view);
+        let oblique = smoothstep_f32(0.015, 0.15, projected.length_squared());
+        let stretch =
+            1. + 0.60 * puddle * near_cobble * oblique * (1. - smoothstep_f32(0.18, 0.38, rough));
+        projected.normalize_or_zero().extend(stretch)
+    }
+
+    fn streak_ratio(alpha: f32, nh: f32, th: f32, stretch: f32) -> f32 {
+        let rho = alpha / (alpha * stretch).min(1.);
+        let sin2 = 1. - nh * nh;
+        let axial = (alpha * nh).powi(2);
+        let q = sin2 + axial;
+        let denom = (q - (1. - rho * rho) * th * th).max(axial + rho * rho * sin2);
+        rho * (q / denom.max(1e-8)).powi(2)
+    }
+
+    #[test]
+    fn streak_redistributes_bounded_ggx_energy() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let stone = include_str!("masonry.wesl");
+        let gleam = include_str!("gleam.wgsl");
+        assert!(stone.contains("if near_cobble > 0.0 && puddle > 0.0 && rough < 0.38"));
+        assert!(stone.contains("0.60 * puddle * near_cobble * oblique"));
+        assert!(
+            gleam
+                .contains("gleam *= streak_ratio(alpha, nh, dot(streak.along, h), streak.stretch)")
+        );
+        assert!(
+            gleam
+                .split_once("fn lamplight(")
+                .unwrap()
+                .1
+                .contains("NO_STREAK,")
+        );
+        let v = (Vec3::X + Vec3::Y).normalize();
+        for (view, near, p, rough) in [
+            (Vec3::Y, 1., 1., 0.055),
+            (v, 0., 1., 0.055),
+            (v, 1., 0., 0.055),
+            (v, 1., 1., 0.38),
+        ] {
+            assert_eq!(lamp_streak(view, Vec3::Y, near, p, rough).w, 1.);
+        }
+        // Integrate D * cos(theta) over slope space scaled by isotropic alpha.
+        // r = tan(theta) gives radial density sin(2 theta), uniform azimuth.
+        const STEPS: usize = 128;
+        for alpha in [0.012_f32, 0.031, 0.14, 0.8, 1.] {
+            for stretch in [1., 1.3, 1.6] {
+                let rho = alpha / (alpha * stretch).min(1.);
+                assert_eq!(streak_ratio(alpha, 1., 0., stretch), rho);
+                assert!(streak_ratio(alpha, 0., 1., stretch) <= 4.09601);
+                let mut energy = 0_f64;
+                for i in 0..STEPS {
+                    let theta = (i as f32 + 0.5) * FRAC_PI_2 / STEPS as f32;
+                    let slope = alpha * theta.tan();
+                    let nh = (1. + slope * slope).sqrt().recip();
+                    for j in 0..STEPS {
+                        let phi = (j as f32 + 0.5) * TAU / STEPS as f32;
+                        let ratio = streak_ratio(alpha, nh, slope * nh * phi.cos(), stretch);
+                        assert!((rho - 1e-6..=rho.powi(-3) + 1e-5).contains(&ratio));
+                        if stretch == 1. {
+                            assert_eq!(ratio, 1.);
+                        }
+                        energy += f64::from(ratio * (2. * theta).sin());
+                    }
+                }
+                energy *= std::f64::consts::FRAC_PI_2 / (STEPS * STEPS) as f64;
+                println!("alpha {alpha}, stretch {stretch}, projected energy {energy:.7}");
+                assert!((energy - 1.).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn amber_streak_lengthens_without_widening_the_pool() {
+        let lamp = TestLamp {
+            pos: Vec3::Y * 2.66,
+            color: Vec3::new(1., 0.393, 0.073) * (4300. / (4. * std::f32::consts::PI)),
+            range_m: 9.5,
+        };
+        let blockers = WallBlockers::default();
+        let eye = Vec3::new(3., 1.5, 0.);
+        let mirror_x = 3. * 2.66 / (2.66 + 1.5);
+        let profile = |axis: Vec3| {
+            let mut values = Vec::new();
+            for step in -2500..=2500 {
+                let point = Vec3::X * mirror_x + axis * (step as f32 * 0.0001);
+                let view = (eye - point).normalize();
+                let eval = |streak| {
+                    eval_occluded_lamplight(
+                        &lamp,
+                        &TestSurface {
+                            point,
+                            face: Vec3::Y,
+                            normal: Vec3::Y,
+                            view,
+                            f0: Vec3::splat(0.02),
+                            roughness: 0.012,
+                            streak,
+                        },
+                        &blockers,
+                        true,
+                    )
+                };
+                let original = eval(Vec4::W);
+                let dry = eval(lamp_streak(view, Vec3::Y, 0., 0., 0.055));
+                assert_eq!(dry, original);
+                let wet = eval(lamp_streak(view, Vec3::Y, 1., 1., 0.055));
+                assert_eq!(original.0, wet.0);
+                values.push([original.1.x, wet.1.x]);
+            }
+            let measure = |k: usize| {
+                let peak = values.iter().map(|v| v[k]).fold(0_f32, f32::max);
+                let width_m = values.iter().filter(|v| v[k] >= 0.5 * peak).count() as f32 * 0.0001;
+                (width_m, peak)
+            };
+            [measure(0), measure(1)]
+        };
+        let [(length, peak), (longer, softer)] = profile(Vec3::X);
+        let [(width, _), (cross, _)] = profile(Vec3::Z);
+        println!(
+            "length {length:.4} -> {longer:.4} m, cross {width:.4} -> {cross:.4} m, peak {peak:.5} -> {softer:.5}"
+        );
+        assert!((1.59..1.62).contains(&(longer / length)));
+        assert!((cross - width).abs() <= 0.0002);
+        assert!((0.62..0.63).contains(&(softer / peak)));
+    }
+
     struct TestLamp {
         pos: Vec3,
         color: Vec3,
@@ -1237,6 +1629,7 @@ pub(crate) mod tests {
         view: Vec3,
         f0: Vec3,
         roughness: f32,
+        streak: Vec4,
     }
 
     fn single_blocker(xz: Vec4, y: Vec4) -> WallBlockers {
@@ -1262,7 +1655,6 @@ pub(crate) mod tests {
         const LAMP_POOL_GAIN: f32 = 0.009;
         const LAMP_CORE_TINT: Vec3 = Vec3::new(1.06, 0.98, 0.86);
         const LAMP_RIM_TINT: Vec3 = Vec3::new(1.14, 0.76, 0.42);
-        const GLEAM_LIMIT: f32 = 7.5;
 
         let delta = lamp.pos - surface.point;
         let d2 = delta.length_squared().max(0.001);
@@ -1289,19 +1681,32 @@ pub(crate) mod tests {
         let pool = glow * (0.22 + 0.78 * slope).max(0.);
         let mut gleam = Vec3::ZERO;
         if slope > 0. {
-            let h = (l + surface.view).normalize();
-            let alpha = (surface.roughness + 0.45 * LAMP_GLASS_M * inv_d).min(1.);
+            let h = (l + surface.view).normalize_or(surface.normal);
+            let alpha = (surface.roughness + 0.45 * LAMP_GLASS_M * inv_d).clamp(0.001, 1.);
             let a2 = alpha * alpha;
             let n_dot_h = surface.normal.dot(h).clamp(0., 1.);
-            let denom = (n_dot_h * a2 - n_dot_h) * n_dot_h + 1.;
+            let denom = 1. - n_dot_h * n_dot_h + (alpha * n_dot_h).powi(2);
             let d_ggx = a2 / (std::f32::consts::PI * denom * denom);
             let gv = slope * (facing * (facing - facing * a2) + a2).sqrt();
             let gl = facing * (slope * (slope - slope * a2) + a2).sqrt();
             let v_smith = 0.5 / (gv + gl).max(1e-6);
             let v_dot_h = surface.view.dot(h).clamp(0., 1.);
             let f_schlick = surface.f0 + (Vec3::ONE - surface.f0) * (1. - v_dot_h).powi(5);
-            gleam = (glow * std::f32::consts::PI * slope * d_ggx * v_smith * f_schlick)
-                .min(Vec3::splat(GLEAM_LIMIT));
+            gleam = glow * std::f32::consts::PI * slope * d_ggx * v_smith * f_schlick;
+            if surface.streak.w > 1. {
+                gleam *= streak_ratio(
+                    alpha,
+                    n_dot_h,
+                    surface.streak.truncate().dot(h),
+                    surface.streak.w,
+                );
+            }
+            // Single-light fixture, so the aggregate shoulder applies here.
+            let peak = gleam.max_element();
+            if peak > 4.5 {
+                let excess = peak - 4.5;
+                gleam = gleam / peak * (4.5 + 3. * (excess / (3. + excess)));
+            }
         }
         (pool, gleam)
     }
@@ -1324,6 +1729,7 @@ pub(crate) mod tests {
                 view: Vec3::new(0.6, 0.8, 0.),
                 f0: Vec3::splat(0.02),
                 roughness: 0.12,
+                streak: Vec4::W,
             };
             let eval =
                 |cull| eval_occluded_lamplight(&lamp, &surface, &WallBlockers::default(), cull);
@@ -1937,6 +2343,7 @@ pub(crate) mod tests {
                 view: view_dir,
                 f0,
                 roughness: wet_rough,
+                streak: Vec3::Z.extend(1.6),
             },
             &blockers,
             true,
@@ -2062,6 +2469,7 @@ pub(crate) mod tests {
                     view: Vec3::new(0., 0.45, -0.89).normalize(),
                     f0,
                     roughness: wet_rough,
+                    streak: Vec3::Z.extend(1.6),
                 },
                 &blockers,
                 true,

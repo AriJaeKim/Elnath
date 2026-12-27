@@ -2113,7 +2113,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_real_pointer_clicks_every_view_button_in_the_customizer() {
-        use crate::framing::{View, ViewButton};
+        use crate::framing::{FramingButton, View, ViewButton};
         use bevy::camera::{NormalizedRenderTarget, RenderTarget};
         use bevy::input::{
             ButtonState,
@@ -2132,13 +2132,13 @@ pub(crate) mod tests {
             .entity_mut(camera)
             .insert((target.clone(), bevy::ui::IsDefaultUiCamera));
         let target: NormalizedRenderTarget = target.normalize(None).unwrap();
-        let click = |app: &mut App, view: View, button: PointerButton| {
+        let click = |app: &mut App, view: Option<View>, button: PointerButton| {
             app.update();
             let world = app.world_mut();
             let at = world
-                .query::<(&ViewButton, &bevy::ui::UiGlobalTransform)>()
+                .query_filtered::<(Option<&ViewButton>, &bevy::ui::UiGlobalTransform), With<FramingButton>>()
                 .iter(world)
-                .find(|(button, _)| button.0 == view)
+                .find(|(button, _)| button.map(|b| b.0) == view)
                 .unwrap()
                 .1
                 .translation;
@@ -2175,12 +2175,12 @@ pub(crate) mod tests {
         };
         // The hidden panel takes no clicks.
         assert_eq!(
-            click(&mut app, View::Back, PointerButton::Primary),
+            click(&mut app, Some(View::Back), PointerButton::Primary),
             View::Full
         );
         toggle(&mut app);
         for view in [View::Back, View::Face, View::Bust, View::Full] {
-            assert_eq!(click(&mut app, view, PointerButton::Primary), view);
+            assert_eq!(click(&mut app, Some(view), PointerButton::Primary), view);
             app.update();
             let world = app.world_mut();
             for (button, plate) in world.query::<(&ViewButton, &BackgroundColor)>().iter(world) {
@@ -2188,9 +2188,20 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(
-            click(&mut app, View::Back, PointerButton::Secondary),
+            click(&mut app, Some(View::Back), PointerButton::Secondary),
             View::Full
         );
+        // The 120mm button toggles the lens while keeping Face selected.
+        for active in [true, false] {
+            assert_eq!(click(&mut app, None, PointerButton::Primary), View::Face);
+            app.update();
+            let world = app.world_mut();
+            let plate = world
+                .query_filtered::<&BackgroundColor, (With<FramingButton>, Without<ViewButton>)>()
+                .single(world)
+                .unwrap();
+            assert_eq!(plate.0 == LIME, active);
+        }
     }
 
     #[test]

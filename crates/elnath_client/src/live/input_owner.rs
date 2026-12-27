@@ -2,6 +2,7 @@
 //! Studio and Photo actually toggle later in Update. Both the outgoing and
 //! incoming mode reserve their transition frame, including the closing edge.
 use super::{Controls, QueuedIntent};
+use crate::input::{MenuAction, PadState};
 use crate::{customizer::Studio, framing::PhotoCameraRig, smoke::Capture};
 use bevy::{input::InputSystems, picking::PickingSystems, prelude::*};
 
@@ -26,11 +27,16 @@ enum Owner {
 pub(crate) struct InputOwner {
     current: Owner,
     generation: u64,
+    leaving_civics: bool,
 }
 
 impl InputOwner {
+    pub(crate) fn civics(&self) -> bool {
+        self.owns(PanelId::Civics)
+    }
+
     pub(crate) fn gameplay(&self) -> bool {
-        self.current == Owner::Gameplay
+        self.current == Owner::Gameplay && !self.leaving_civics
     }
 
     pub(super) fn gameplay_generation(&self) -> Option<u64> {
@@ -47,6 +53,7 @@ impl InputOwner {
         studio: bool,
         photo: bool,
         captured: bool,
+        pad: Option<&PadState>,
     ) -> Owner {
         use KeyCode::*;
         // Profile captures open Studio with K while the script holds F.
@@ -59,6 +66,12 @@ impl InputOwner {
         if photo || keys.just_pressed(F10) {
             return Owner::Photo;
         }
+        if self.civics()
+            && (keys.just_pressed(Escape)
+                || pad.is_some_and(|p| p.lost || p.menu_pressed(MenuAction::Cancel)))
+        {
+            return Owner::Gameplay;
+        }
         // Simultaneous toggles have a fixed priority, independent of ECS order.
         for (key, panel) in [
             (KeyB, PanelId::Civics),
@@ -66,7 +79,10 @@ impl InputOwner {
             (KeyP, PanelId::Focus),
             (KeyX, PanelId::Forge),
         ] {
-            if keys.just_pressed(key) {
+            if keys.just_pressed(key)
+                || (panel == PanelId::Civics
+                    && pad.is_some_and(|p| p.menu_pressed(MenuAction::Toggle)))
+            {
                 return if self.owns(panel) {
                     Owner::Gameplay
                 } else {
@@ -94,7 +110,7 @@ pub(super) fn register(app: &mut App) {
 }
 
 pub(crate) fn resolve(
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, pad): (Res<ButtonInput<KeyCode>>, Option<Res<PadState>>),
     studio: Res<Studio>,
     photo: Option<Res<PhotoCameraRig>>,
     capture: Option<Res<Capture>>,
@@ -107,7 +123,9 @@ pub(crate) fn resolve(
         studio.open,
         photo.is_some_and(|rig| rig.active),
         capture.is_some(),
+        pad.as_deref(),
     );
+    owner.leaving_civics = owner.civics() && next == Owner::Gameplay;
     if next != owner.current {
         owner.current = next;
         owner.generation = owner.generation.wrapping_add(1);
@@ -308,7 +326,7 @@ mod tests {
         chord(&mut app, &[Tab]);
         let civics = app.world().resource::<CivicsPanel>();
         assert!(civics.open);
-        assert_eq!((civics.path_index, civics.notice_index), (1, 1));
+        assert_eq!((civics.path_index, civics.notice_index), (0, 1));
         assert!(!app.world().resource::<PlotsPanelState>().open);
         let focus = app.world().resource::<FocusPanel>();
         assert!(!focus.open);
@@ -583,7 +601,7 @@ mod tests {
         keys.press(KeyY);
         let allocations = crate::heap::allocs(|| {
             for _ in 0..1000 {
-                std::hint::black_box(owner.next(&keys, false, false, false));
+                std::hint::black_box(owner.next(&keys, false, false, false, None));
             }
         });
         assert_eq!(allocations, 0);

@@ -1,8 +1,19 @@
 # Romaji for the built-in Latin HUD font.
 civics-panel-title = MACHI NO KEIJIBAN
 civics-panel-header = KEIJI ICHIRAN
-civics-panel-keys = B TOJIRU   V TEGAKARI   O KAIKETSU   L TOUKOU   TAB KIRIKAE
-civics-panel-keys-online = B TOJIRU   O KAIKETSU   L TOUKOU   TAB KIRIKAE
+civics-panel-keys = B/Esc Tojiru  V Chousa  O Kaiketsu   L Toukou
+civics-panel-keys-online = B/Esc Tojiru   O Kaiketsu   L Toukou
+civics-pad = D-pad Idou   { $ok } Kettei   { $back } Tojiru
+civics-pad-page = Hidari/Migi Keiji  { $prev }/{ $next } Peji  { $ok } Shousai
+civics-hint = Ue/Shita Idou  Hidari/Migi/Tab Henko  Enter OK
+civics-page = Hidari/Migi Keiji  PgUp/PgDn Peji  Enter Shousai
+civics-pad-hint = Ue/Shita Idou   Hidari/Migi Henko
+civics-range = { $first }-{ $last } / { $total } ken
+civics-lost = Keiji nashi. Erabinaosu
+civics-unavailable = Keiji o yomemasen
+civics-offline = Setsuzoku nashi
+civics-detail = KEIJI NO SHOUSAI
+civics-expiry = { $day } Nichime made
 civics-section-broadsheet = KAWARABAN
 civics-broadsheet-issue = { $edition } #{ $issue }  /  { $day } Nichime
 civics-broadsheet-empty = Mada hakkou sarete imasen
@@ -17,7 +28,7 @@ civics-arc-idle = Taiki chuu  /  Hiroba de V o oshite chousa
 civics-arc-idle-online = Taiki chuu
 civics-action-investigate = [V] Tegakari #{ $clue } o shiraberu
 civics-action-investigate-online = Onrain de wa tegakari o shirabemasen
-civics-action-resolve = [O] Monogatari o kaiketsu ({ $path })
+civics-action-resolve = [O] Kaiketsu ({ $path })
 civics-action-post = [L] { $kind } o toukou ({ $item })
 
 # Kawaraban broadsheet edition badges
@@ -25,16 +36,16 @@ kawaraban-edition-daily = NIKKAN KAWARABAN
 kawaraban-edition-gogai = GOUGAI
 
 # Kawaraban broadsheet headline templates
-kawaraban-craft-masterwork = Shokunin #{ $subject } ga hinshitsu { $value } no meisaku o kansei
+kawaraban-craft-masterwork = #{ $subject } no meisaku Q{ $value }
 kawaraban-shortage-started = Arashi de busshi busoku ({ $value } ko hitsuyou)
 kawaraban-shortage-cleared = Kyuujo #{ $subject } ga busshi busoku o kaishou
-kawaraban-dusk-gathering = Juumin ({ $secondary } nin) ga yuugata no hiroba ni shugo
+kawaraban-dusk-gathering = Juumin ({ $secondary } nin) ga yuuhi no hiroba ni shugo
 kawaraban-bridge-repaired = Unpan #{ $subject } ga tani no hashi o fukkyuu
 kawaraban-market-record = Ichiba de { $value } koin no shin kiroku
-kawaraban-meibutsu-arrived = Enpou no omiyage ga juumin #{ $subject } ni touchaku (+{ $value } bp)
-kawaraban-arc-resolved = Monogatari #{ $subject } ga heion ni kaiketsu ({ $value } tegakari)
+kawaraban-meibutsu-arrived = #{ $subject } ni omiyage (+{ $value } bp)
+kawaraban-arc-resolved = Monogatari #{ $subject } kanketsu ({ $value } ko)
 kawaraban-storm-shelter = Machi ({ $secondary } nin) ga arashi kara hinan
-kawaraban-commission-done = Shokunin #{ $subject } ga irai o tassei (kachi { $value })
+kawaraban-commission-done = #{ $subject } ga irai o tassei ({ $value })
 kawaraban-festival-eve = Matsuri zenyasai no akari ga tomoru ({ $value })
 kawaraban-gogai-bulletin = Kinkyuu gougai #{ $subject } (shisuu { $value })
 

@@ -1456,6 +1456,176 @@ fn spawn_blocker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::framing::{BoomSpring, telephoto};
+
+    #[test]
+    fn telephoto_preserves_the_head_plane_and_clamps_before_a_wall() {
+        let mut valley = Valley::new(&elnath_worldgen::generate(crate::REGION).unwrap().region);
+        let mut wall = valley.houses.remove(0);
+        valley.houses.clear();
+        valley.ground.data_mut().fill(0.);
+        let pose = Transform::from_xyz(0., 1.55, 2.453);
+        // Deliberately off-axis. Euclidean distance would give the wrong scale.
+        let head = Vec3::new(0.04, 1.41, 0.);
+        let fov = 17_f32.to_radians();
+        let mut spring = BoomSpring::default();
+        let mut place =
+            |valley: &Valley| telephoto(pose, fov, head, 1. / 3., valley, &mut spring, 1. / 60.);
+        let check_fit = |(camera, lens): (Transform, f32)| {
+            assert_eq!(camera.rotation, pose.rotation);
+            assert_eq!(camera.translation.xy(), pose.translation.xy());
+            let span = camera.translation.z * (lens * 0.5).tan();
+            assert!((span - 2.453 * (fov * 0.5).tan()).abs() < 1e-6);
+        };
+        let full = place(&valley);
+        check_fit(full);
+        assert!((full.1.to_degrees() - 11.380).abs() < 0.0005);
+        let pull = full.0.translation.z - pose.translation.z;
+        assert!((pull - 1.2265).abs() < 1e-6);
+        let deeper = Transform::from_xyz(0., 1.55, 2.460);
+        let (eye, _) = telephoto(
+            deeper,
+            fov,
+            head,
+            1. / 3.,
+            &valley,
+            &mut BoomSpring::default(),
+            0.,
+        );
+        assert!((eye.translation.z - deeper.translation.z - 1.230).abs() < 1e-6);
+
+        // Front at 3.5 m, less 0.45 m padding and 0.20 m boom margin.
+        wall.base = elnath_sim::PositionMm([0, 0, 4000]);
+        wall.size_mm = [2000, 3000, 1000];
+        valley.houses.push(wall);
+        let partial = place(&valley);
+        check_fit(partial);
+        assert!((partial.0.translation.z - 2.85).abs() < 1e-5);
+        assert!(full.1 < partial.1 && partial.1 < fov);
+        valley.houses[0].base = elnath_sim::PositionMm([0, 0, 3500]);
+        assert_eq!(place(&valley), (pose, fov));
+        valley.houses.clear();
+        let recovery = place(&valley);
+        check_fit(recovery);
+        assert!(partial.1 < recovery.1 && recovery.1 < fov);
+
+        // A ridge between two clear endpoints must stop the dolly too.
+        valley.ground = crate::HeightMap::new(3, 18, 0.25);
+        valley.ground.data_mut()[12 * 3..13 * 3].fill(2.);
+        let slope = telephoto(
+            pose,
+            fov,
+            head,
+            1. / 3.,
+            &valley,
+            &mut BoomSpring::default(),
+            0.,
+        );
+        check_fit(slope);
+        assert!((2.75..3.).contains(&slope.0.translation.z));
+        assert!(slope.0.translation.y >= valley.point(slope.0.translation.xz()).y + 0.25);
+    }
+
+    #[test]
+    fn telephoto_rejects_unsafe_inputs_and_allocates_nothing() {
+        let valley = Valley::new(&elnath_worldgen::generate(crate::REGION).unwrap().region);
+        let pose = Transform::from_xyz(0., 1.5, 2.46);
+        let fov = 17_f32.to_radians();
+        let mut spring = BoomSpring::default();
+        let mut place =
+            |strength, head| telephoto(pose, fov, head, strength, &valley, &mut spring, 1. / 60.);
+        for strength in [0., -0.1, 0.5, 1., f32::INFINITY, f32::NAN] {
+            assert_eq!(place(strength, Vec3::Y), (pose, fov));
+        }
+        for head in [Vec3::NAN, pose.translation, Vec3::Z * 3., -Vec3::Z * 100.] {
+            assert_eq!(place(1. / 3., head), (pose, fov));
+        }
+        for strength in [0., 1. / 3.] {
+            let start = Instant::now();
+            let allocations = crate::heap::allocs(|| {
+                for _ in 0..4096 {
+                    std::hint::black_box(place(std::hint::black_box(strength), Vec3::Y));
+                }
+            });
+            println!(
+                "4096 telephoto calls at s={strength}: {:?}",
+                start.elapsed()
+            );
+            assert_eq!(allocations, 0);
+        }
+    }
+
+    #[test]
+    fn studio_telephoto_is_opt_in_and_eases_back_to_the_original_lens() {
+        use crate::live::tests::{client, frame, press};
+        use KeyCode::*;
+        let mut app = client();
+        // Keep the subject bit-identical across samples. Interpolating even
+        // stationary feet at different fixed-tick fractions can shift one ULP.
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(player).remove::<crate::live::Motion>();
+        let read = |app: &mut App| {
+            let world = app.world_mut();
+            let (pose, Projection::Perspective(lens)) = world
+                .query_filtered::<(&Transform, &Projection), With<Chase>>()
+                .single(world)
+                .unwrap()
+            else {
+                panic!("expected perspective lens");
+            };
+            (*pose, lens.fov)
+        };
+        let tap = |app: &mut App, key| {
+            press(app, key);
+            frame(app, 16);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(key);
+        };
+        let settle = |app: &mut App| {
+            for _ in 0..22 {
+                frame(app, 16);
+            }
+            read(app)
+        };
+        tap(&mut app, KeyK);
+        let full = settle(&mut app);
+        tap(&mut app, Digit3);
+        let face = settle(&mut app);
+        assert_eq!(face.1.to_bits(), 17_f32.to_radians().to_bits());
+        tap(&mut app, Digit5);
+        let corrected = settle(&mut app);
+        assert!((corrected.1.to_degrees() - 11.380).abs() < 0.0005);
+        assert_eq!(face.0.rotation, corrected.0.rotation);
+        let offset = corrected.0.translation - face.0.translation;
+        assert!(offset.normalize().dot(*face.0.back()) > 0.99999);
+        tap(&mut app, Digit5);
+        let mut previous = corrected.1;
+        for _ in 0..15 {
+            frame(&mut app, 16);
+            let lens = read(&mut app).1;
+            assert!(previous < lens && lens < face.1);
+            previous = lens;
+        }
+        assert_eq!(settle(&mut app), face);
+        tap(&mut app, Digit5);
+        assert_eq!(settle(&mut app), corrected);
+        tap(&mut app, Digit1);
+        let first = read(&mut app).1;
+        assert!(corrected.1 < first && first < face.1);
+        assert_eq!(settle(&mut app), full);
+        tap(&mut app, Digit3);
+        assert_eq!(settle(&mut app), face);
+        tap(&mut app, Digit5);
+        assert_eq!(settle(&mut app), corrected);
+        tap(&mut app, KeyK);
+        assert!((corrected.1..face.1).contains(&read(&mut app).1));
+        assert_eq!(settle(&mut app).1.to_bits(), 55_f32.to_radians().to_bits());
+    }
 
     fn frame(paint: impl Fn(u32, u32) -> u8) -> RgbImage {
         RgbImage::from_fn(200, 200, |x, y| image::Rgb([paint(x, y); 3]))

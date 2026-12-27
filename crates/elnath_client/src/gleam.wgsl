@@ -96,6 +96,24 @@ fn lamp_in_range(d2: f32, lamp_color_inv_sq: vec4<f32>) -> bool {
     return d2 * lamp_color_inv_sq.w < 1.0 && any(lamp_color_inv_sq.rgb != vec3<f32>(0.0));
 }
 
+struct LampStreak {
+    along: vec3<f32>,
+    stretch: f32,
+}
+const NO_STREAK = LampStreak(vec3<f32>(0.0), 1.0);
+
+// Quotient of stretched and circular GGX distributions. The lower bound
+// uses (T.H)^2 <= 1 - (N.H)^2 to keep the grazing tail finite.
+fn streak_ratio(alpha: f32, nh: f32, th: f32, stretch: f32) -> f32 {
+    let rho = alpha / min(alpha * stretch, 1.0);
+    let sin2 = 1.0 - nh * nh;
+    let axial = (alpha * nh) * (alpha * nh);
+    let q = sin2 + axial;
+    let denom = max(q - (1.0 - rho * rho) * th * th, axial + rho * rho * sin2);
+    let relative = q / max(denom, 1e-8);
+    return rho * relative * relative;
+}
+
 fn lamp_eval(
     delta: vec3<f32>,
     d2: f32,
@@ -106,6 +124,7 @@ fn lamp_eval(
     roughness: f32,
     facing: f32,
     visibility: f32,
+    streak: LampStreak,
 ) -> Lamplight {
     let l = delta * inverseSqrt(d2);
     let slope = dot(n, l);
@@ -124,8 +143,12 @@ fn lamp_eval(
     if slope > 0.0 {
         let h = safe_normalize(l + v, n);
         let alpha = clamp(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 0.001, 1.0);
-        let lobe = D_GGX(alpha, saturate(dot(n, h))) * V_SmithGGXCorrelated(alpha, facing, slope);
+        let nh = saturate(dot(n, h));
+        let lobe = D_GGX(alpha, nh) * V_SmithGGXCorrelated(alpha, facing, slope);
         gleam = glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
+        if streak.stretch > 1.0 {
+            gleam *= streak_ratio(alpha, nh, dot(streak.along, h), streak.stretch);
+        }
     }
     return Lamplight(pool, gleam);
 }
@@ -154,6 +177,7 @@ fn lamplight(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
             roughness,
             facing,
             1.0,
+            NO_STREAK,
         );
         light.pool += contrib.pool;
         light.gleam += contrib.gleam;

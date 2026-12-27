@@ -47,6 +47,7 @@ mod photo_export;
 mod practice;
 mod qa;
 mod render_qa;
+mod room;
 mod scaffold;
 mod scenery;
 mod secondary;
@@ -515,6 +516,7 @@ fn main() -> AppExit {
         vfx::register(&mut app);
     }
     masonry::register(&mut app);
+    room::register(&mut app);
     detail::register(&mut app);
     cone::register(&mut app);
     svf_gi::register(&mut app);
@@ -698,6 +700,7 @@ type RegionAssets<'w> = (
     ResMut<'w, Assets<masonry::Masonry>>,
     garden::GrassAssets<'w>,
     ResMut<'w, Assets<StandardMaterial>>,
+    Option<ResMut<'w, Assets<room::RoomMaterial>>>,
     Option<ResMut<'w, Assets<cone::GaslampConeUniform>>>,
 );
 
@@ -705,7 +708,7 @@ type RegionAssets<'w> = (
 // The camera, traveler, gaze target and HUD persist across region changes.
 fn stream(
     mut commands: Commands,
-    (mut meshes, mut materials, mut masonry, grass, mut standard, mut cones): RegionAssets,
+    (mut meshes, mut materials, mut masonry, grass, mut standard, mut rooms, mut cones): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
     (journal, horizon): (Option<Res<RegionJournal>>, Option<ResMut<horizon::Horizon>>),
@@ -746,10 +749,10 @@ fn stream(
     }
     let centre = Vec3::from_array(region.settlement.centre.metres());
     let valley = Valley::new(region);
-    let paper = atmosphere::spawn(
+    let glazing = atmosphere::spawn(
         &mut commands,
         &mut meshes,
-        &mut standard,
+        (&mut standard, rooms.as_deref_mut()),
         cones.as_deref_mut(),
         &valley,
         centre,
@@ -768,7 +771,7 @@ fn stream(
         &valley,
         centre,
         region,
-        &paper,
+        glazing,
     );
     if let Some(journal) = journal {
         let sim = journal.sim();

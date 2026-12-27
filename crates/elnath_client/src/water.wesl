@@ -191,22 +191,25 @@ fn voronoi_hash2(cell: vec2<f32>) -> vec2<f32> {
 fn voronoi_edge(p: vec2<f32>) -> f32 {
     let base = floor(p);
     let f = fract(p);
-    var d1 = 8.0;
-    var d2 = 8.0;
+    var d1_sq = 64.0;
+    var d2_sq = 64.0;
     for (var oy = -1; oy <= 1; oy = oy + 1) {
         for (var ox = -1; ox <= 1; ox = ox + 1) {
             let neighbor = vec2<f32>(f32(ox), f32(oy));
             let jitter = 0.15 + 0.70 * voronoi_hash2(base + neighbor);
             let diff = neighbor + jitter - f;
-            let dist = sqrt(max(dot(diff, diff), MIN_DENOM * MIN_DENOM));
-            if dist < d1 {
-                d2 = d1;
-                d1 = dist;
-            } else if dist < d2 {
-                d2 = dist;
+            let dist_sq = dot(diff, diff);
+            if dist_sq < d1_sq {
+                d2_sq = d1_sq;
+                d1_sq = dist_sq;
+            } else if dist_sq < d2_sq {
+                d2_sq = dist_sq;
             }
         }
     }
+    // Both clamp and sqrt preserve order. Filament width uses linear distances.
+    let d1 = sqrt(max(d1_sq, MIN_DENOM * MIN_DENOM));
+    let d2 = sqrt(max(d2_sq, MIN_DENOM * MIN_DENOM));
     let edge = clamp(d2 - d1, 0.0, 1.0);
     return 1.0 - smoothstep(0.0, CAUSTIC_EDGE_WIDTH, edge);
 }

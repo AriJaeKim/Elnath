@@ -851,6 +851,55 @@ fn response() -> Response {
     return r;
 }
 
+// Multiple-scattering sheen, Zeltner et al. (SIGGRAPH 2022).
+// tizian/ltc-sheen at 92624114a8ffc433389256f79a10332e54ba17f6 (Apache-2.0).
+// Polynomial refit of ltc_table_sheen_volume.npy (stretch, shear, directional albedo)
+// for roughness 0.60..0.90. First index is the power of v, second of u.
+const LTC_C00: vec3<f32> = vec3<f32>(0.648695409, -0.118311338, 0.496951789);
+const LTC_C01: vec3<f32> = vec3<f32>(0.123618536, 0.0249970704, -0.29685244);
+const LTC_C02: vec3<f32> = vec3<f32>(-0.0385844521, 0.0000837661501, -0.0790393949);
+const LTC_C03: vec3<f32> = vec3<f32>(0.0218696576, -0.0164473951, 0.0132147688);
+const LTC_C10: vec3<f32> = vec3<f32>(0.137894094, 0.0346323475, 0.0783757493);
+const LTC_C11: vec3<f32> = vec3<f32>(-0.0331464149, -0.0335905552, 0.0702283829);
+const LTC_C12: vec3<f32> = vec3<f32>(-0.00721950037, -0.000523627969, -0.0142208543);
+const LTC_C13: vec3<f32> = vec3<f32>(-0.000521674869, 0.0172593389, -0.0272651147);
+const LTC_C20: vec3<f32> = vec3<f32>(-0.00820468552, 0.0237454381, -0.00875263847);
+const LTC_C21: vec3<f32> = vec3<f32>(-0.00480318442, 0.0096023269, -0.00978685077);
+const LTC_C22: vec3<f32> = vec3<f32>(0.00293663936, -0.00135053694, 0.0196176842);
+const LTC_C23: vec3<f32> = vec3<f32>(-0.00659403671, -0.00359028159, 0.0151633443);
+
+// Match only the two dry pile records from silk::fabric, including generated wool.
+const PILE_EPSILON: f32 = 0.0001;
+fn pile_fabric() -> bool {
+    let wool = all(abs(silk.fabric.yz - vec2<f32>(0.90, 0.85)) < vec2<f32>(PILE_EPSILON));
+    let velvet = all(abs(silk.fabric.yz - vec2<f32>(0.80, 1.0)) < vec2<f32>(PILE_EPSILON));
+    return silk.kind == CLOTH && silk.fabric.w == 0.0 && (wool || velvet);
+}
+
+fn sheen_ltc(x: f32, v: f32) -> vec3<f32> {
+    let u = 3.2 * x / (x + 0.6) - 1.0;
+    let row0 = ((LTC_C03 * u + LTC_C02) * u + LTC_C01) * u + LTC_C00;
+    let row1 = ((LTC_C13 * u + LTC_C12) * u + LTC_C11) * u + LTC_C10;
+    let row2 = ((LTC_C23 * u + LTC_C22) * u + LTC_C21) * u + LTC_C20;
+    let h = (row2 * v + row1) * v + row0;
+    let g = min(sqrt(max(1.0 - x, 0.0)), sqrt(31.0) * (1.0 - x));
+    return vec3<f32>(clamp(h.x, 0.30, 0.85), clamp(h.y, -0.20, 0.0) * g, saturate(h.z));
+}
+
+// Project L onto the view tangent without constructing a frame at normal incidence.
+fn sheen_density(ltc: vec3<f32>, x: f32, z: f32, vl: f32) -> f32 {
+    let a = ltc.x;
+    let b = ltc.y;
+    let radius = sqrt(max(1.0 - z * z, 0.0));
+    var p = 0.0;
+    if x < 1.0 {
+        p = clamp((vl - x * z) / sqrt(max(1.0 - x * x, 1e-8)), -radius, radius);
+    }
+    let s = max(a * a * (1.0 - z * z) + (1.0 + b * b) * z * z + 2.0 * a * b * z * p, 0.04);
+    let ratio = a / s;
+    return ltc.z * ratio * ratio * (2.0 / TAU);
+}
+
 // Charlie sheen (Estevez and Kulla) with Neubelt's visibility term. Loose fibers
 // stand off the cloth, so it brightens as the surface turns away.
 fn charlie(nh: f32, nv: f32, nl: f32, alpha: f32) -> f32 {
@@ -1088,6 +1137,16 @@ fn surface_crease(n: vec3<f32>, eye: vec3<f32>, distance_m: f32, style: u32) -> 
     return clamp(raw * saturate(silk.crease_strength) * CREASE_STYLE_GAIN[style] * dist_fade, 0.0, CREASE_MAX_DARKEN);
 }
 
+// Apply the same ink to the diffuse and the uncoated lantern color.
+fn surface_ink(dye: vec3<f32>, edge_shade: f32, crease: f32, shade: vec3<f32>) -> vec3<f32> {
+    let color = dye * edge_shade;
+    if crease > 0.0 {
+        let crease_tint = mix(shade * 0.45, vec3<f32>(0.08, 0.06, 0.11), 0.35);
+        return mix(color, color * crease_tint, crease);
+    }
+    return color;
+}
+
 // Brightest channel of the edge light. Past this, bloom outlines the whole body.
 const RIM_LIMIT: f32 = 0.70;
 
@@ -1265,6 +1324,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let semi_pbr = silk.style != ZZZ && silk.kind != IRIS && silk.kind != SCLERA
         && silk.kind != LASH && silk.kind != DETAIL
         && (silk.kind != HAIR || silk.style == ENDFIELD);
+    let pile = semi_pbr && pile_fabric();
     if semi_pbr {
         let diffuse = dot(n, sun);
         let wide = smoothstep(-0.32, 0.64, diffuse);
@@ -1294,6 +1354,10 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
                 key = wide;
                 let aniso = saturate(silk.fabric.z);
                 accent = mix(specular, specular * 0.45 + metal_aniso * wide * 0.75, aniso);
+            } else if pile {
+                key = wide;
+                // Replace Charlie. The reciprocal layer is composed after shadows.
+                accent = specular;
             } else {
                 key = wide;
                 if silk.kind == SKIN {
@@ -1374,7 +1438,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
     let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
-    let specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS)) * mix(0.35, 1.0, ao);
+    var specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS)) * mix(0.35, 1.0, ao);
     color *= mix(vec3<f32>(1.0), SCATTER_TINT, saturate(scatter));
 
     let surface_rim = rim_response(silk.kind);
@@ -1385,12 +1449,29 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     // Darken the shadow side before its rim so pale streets and noon sky
     // don't swallow the outline.
     let painted = portrait || silk.kind == LASH || silk.kind == DETAIL;
-    color *= 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
+    let edge_shade = 1.0 - select(EDGE_SHADE[style], 0.0, painted) * daylight * (1.0 - side) * smoothstep(0.30, 0.80, grazing);
     let crease = surface_crease(n, eye, distance_m, style);
-    if crease > 0.0 {
-        // Tint creases toward the material's own shadow hue instead of muddy grey.
-        let crease_tint = mix(shade * 0.45, vec3<f32>(0.08, 0.06, 0.11), 0.35);
-        color = mix(color, color * crease_tint, crease);
+    color = surface_ink(color, edge_shade, crease, shade);
+    var lamp_color = 0.12 + color;
+    if pile {
+        let x = saturate(dot(n, eye));
+        let z = saturate(dot(n, sun));
+        let vl = dot(eye, sun);
+        let v = (clamp(silk.fabric.y, 0.60, 0.90) - 0.75) / 0.15;
+        let strength = saturate(silk.fabric.z);
+        let viewer = sheen_ltc(x, v);
+        let light = sheen_ltc(z, v);
+        // Bound both directions by the smaller density and reserve the larger albedo.
+        let sheen = min(sheen_density(viewer, x, z, vl), sheen_density(light, z, x, vl));
+        let direct = 1.0 - strength * max(viewer.z, light.z);
+        let fill = 1.0 - strength * viewer.z;
+        let diffuse = base * mix(shade * fill, sunny * direct, key);
+        color = surface_ink(diffuse, edge_shade, crease, shade);
+        lamp_color *= fill;
+        // sunny already includes Lambert's 1/pi. Convert the BRDF to that scale
+        // and use the cloth's wash and AO without the painted accent's shadow floor.
+        let pile_sun = sunny * wash * ao_tint;
+        specular = specular * direct + pile_sun * ((0.5 * TAU) * strength * sheen * z * sunlight);
     }
     var lit = color * wash * ao_tint;
     // Sky light reaches upward-facing edges first, and a cast shadow leaves
@@ -1399,7 +1480,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         * mix(vec3<f32>(1.0), base, surface_rim.w) * mix(0.45, 1.0, ao);
     // Leave less room for the rim on surfaces that are already bright.
     let room = 1.0 / max(1.0 + dot(lit, LUMA), 1e-5);
-    lit += lantern(in.clip.xy, in.point, n) * (0.12 + color) + specular + glint;
+    lit += lantern(in.clip.xy, in.point, n) * lamp_color + specular + glint;
     var glow = rim * edge * surface_rim.x * RIM_GAIN[style] * room;
     glow *= min(1.0, RIM_LIMIT / max(max(glow.r, glow.g), max(glow.b, 0.001)));
     return vec4<f32>(mix(lit + glow, fog.base_color.rgb, mist(distance_m)), 1.0);

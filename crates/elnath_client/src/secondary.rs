@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod bench;
 pub(crate) mod bind;
+pub(crate) mod ccd;
 mod clock;
 mod cloth;
 mod contact;

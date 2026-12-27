@@ -4,6 +4,7 @@ use crate::{
     cone::{self, GaslampCone, GaslampConeUniform},
     detail::Effects,
     facade::EAVE_M,
+    room::{self, Glazing, RoomMaterial},
     scenery::{self, Shade},
     silk::RenderStyleMode,
     sound::MAX_FADE_STEP,
@@ -643,6 +644,7 @@ pub(crate) struct Palette {
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
     paper: Handle<StandardMaterial>,
+    room: Option<Handle<RoomMaterial>>,
     cone_mesh: Handle<Mesh>,
     cube: Handle<Mesh>,
     frame: Handle<StandardMaterial>,
@@ -684,6 +686,7 @@ fn spawn_pool(
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
         }),
+        room: None,
         cone_mesh,
         cube: meshes.add(Cuboid::default()),
         frame: materials.add(Color::srgb(0.23, 0.12, 0.15)),
@@ -711,19 +714,28 @@ fn spawn_pool(
     palette
 }
 
-/// Returns the lamp paper. Anything else wearing it glows with the lanterns.
+/// Share a single copy of the live lamp paper across all near windows.
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    (materials, rooms): (
+        &mut Assets<StandardMaterial>,
+        Option<&mut Assets<RoomMaterial>>,
+    ),
     mut cones: Option<&mut Assets<GaslampConeUniform>>,
     valley: &Valley,
     centre: Vec3,
     (pool, cached_svf): (Option<&Palette>, Option<&PlazaSvfGi>),
-) -> Handle<StandardMaterial> {
-    let palette = pool
+) -> Glazing {
+    let mut palette = pool
         .cloned()
         .unwrap_or_else(|| spawn_pool(commands, meshes, materials));
+    let room = rooms.map(|assets| {
+        palette
+            .room
+            .get_or_insert_with(|| assets.add(room::window(materials.get(&palette.paper).unwrap())))
+            .clone()
+    });
     let roofs = valley
         .houses
         .iter()
@@ -785,7 +797,7 @@ pub fn spawn(
     let paper = palette.paper.clone();
     commands.insert_resource(plaza_svf_gi);
     commands.insert_resource(palette);
-    paper
+    Glazing { paper, room }
 }
 
 fn fade(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {
@@ -812,7 +824,10 @@ fn illuminate(
     mut state: Local<Option<(f32, f32)>>,
     mut lights: Query<(Ref<Lantern>, &mut PointLight)>,
     palette: Res<Palette>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut materials, mut rooms): (
+        ResMut<Assets<StandardMaterial>>,
+        Option<ResMut<Assets<RoomMaterial>>>,
+    ),
 ) {
     let snap = suite.is_some();
     let level = fade(
@@ -848,6 +863,13 @@ fn illuminate(
             1.55 * gain,
             0.22 * gain,
         ));
+        if let Some(handle) = &palette.room
+            && let Some(mut window) = rooms
+                .as_deref_mut()
+                .and_then(|assets| assets.get_mut(handle))
+        {
+            window.base.emissive = paper.emissive;
+        }
     }
 }
 
@@ -1633,6 +1655,7 @@ mod tests {
                 move |mut commands: Commands,
                       mut meshes: ResMut<Assets<Mesh>>,
                       mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut rooms: Option<ResMut<Assets<RoomMaterial>>>,
                       mut cones: ResMut<Assets<GaslampConeUniform>>| {
                     let valley = Valley {
                         id: crate::REGION,
@@ -1643,7 +1666,7 @@ mod tests {
                     spawn(
                         &mut commands,
                         &mut meshes,
-                        &mut materials,
+                        (&mut materials, rooms.as_deref_mut()),
                         Some(&mut cones),
                         &valley,
                         at,
@@ -2059,7 +2082,7 @@ mod tests {
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                &mut materials,
+                (&mut materials, None),
                 Some(&mut cones),
                 &valley,
                 anchor,
@@ -2252,6 +2275,39 @@ mod tests {
     }
 
     #[test]
+    fn shared_room_tracks_capped_paper_without_steady_state_writes() {
+        let mut app = pool_app();
+        app.init_resource::<Assets<RoomMaterial>>()
+            .insert_resource(crate::qa::Suite::new("unused.vrm".into()))
+            .add_systems(Update, illuminate);
+        for hour in [TimeOfDay::Dusk, TimeOfDay::Night, TimeOfDay::Midday] {
+            app.insert_resource(Sky(phase(hour, Weather::Clear)));
+            app.update();
+            let world = app.world();
+            let palette = world.resource::<Palette>();
+            let paper = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&palette.paper)
+                .unwrap();
+            let rooms = world.resource_ref::<Assets<RoomMaterial>>();
+            assert_eq!(rooms.len(), 1);
+            let window = rooms.get(palette.room.as_ref().unwrap()).unwrap();
+            assert_eq!(window.base.emissive, paper.emissive);
+            assert_eq!(window.base.base_color, paper.base_color);
+            assert_eq!(window.base.alpha_mode, AlphaMode::Opaque);
+            assert_eq!(room::window(paper).base.emissive, paper.emissive);
+            let tick = rooms.last_changed();
+            app.update();
+            assert_eq!(
+                app.world()
+                    .resource_ref::<Assets<RoomMaterial>>()
+                    .last_changed(),
+                tick
+            );
+        }
+    }
+
+    #[test]
     fn gaslamps_emit_warm_amber_pools_with_stronger_night_contrast() {
         let mut app = pool_app();
         app.add_systems(Update, illuminate);
@@ -2417,7 +2473,7 @@ mod tests {
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                &mut materials,
+                (&mut materials, None),
                 Some(&mut cones),
                 &valley,
                 centre,
@@ -2675,7 +2731,7 @@ mod tests {
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                &mut materials,
+                (&mut materials, None),
                 Some(&mut cones),
                 &valley,
                 centre,

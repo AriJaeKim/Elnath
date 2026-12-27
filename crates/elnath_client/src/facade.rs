@@ -59,10 +59,49 @@ impl Facade {
     /// Dimensions come from the lot, and all variation comes from `building.id`.
     pub(crate) fn build(building: &Building) -> Self {
         let parts = pieces(building);
+        let mut near = batch(parts.iter());
+        if let Some(glass) = near.iter_mut().find(|part| part.finish == Finish::Glass) {
+            let [w, _, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
+            let ceiling = wall_height(building) - 0.20;
+            let count = glass.mesh.count_vertices();
+            let mut spans = Vec::with_capacity(count);
+            // Follow batch's source order. A whole solid gets one span, including
+            // its reveals, so interpolation can never cross storeys.
+            for part in parts.iter().filter(|part| part.finish == Finish::Glass) {
+                let span = pane_span(part, w, d, ceiling);
+                spans.extend(std::iter::repeat_n(span, part.mesh.count_vertices()));
+            }
+            assert_eq!(spans.len(), count);
+            glass.mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, spans);
+        }
         Self {
-            near: batch(parts.iter()),
+            near,
             far: batch(parts.iter().filter(|part| DISTANT.contains(&part.name))),
         }
+    }
+}
+
+fn pane_span(part: &Part, w: f32, d: f32, ceiling: f32) -> [f32; 2] {
+    if part.name != "window panes" {
+        return [0.; 2];
+    }
+    let (floor, top, reach) = if part.min_y_m > STRING_M {
+        (STRING_M, ceiling, ORIEL_M)
+    } else {
+        (PLINTH_TOP_M, STRING_M, 0.)
+    };
+    let points = part
+        .mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+        .as_float3()
+        .unwrap();
+    if points.iter().all(|&[x, y, z]| {
+        x.abs() < w / 2. && floor < y && y < top && -d / 2. < z && z < d / 2. + reach
+    }) {
+        [floor, top]
+    } else {
+        [0.; 2]
     }
 }
 
@@ -1873,6 +1912,96 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn near_room_spans_preserve_both_batches_and_exclude_unrelated_glass() {
+        let mut totals = [0usize; 3];
+        let mut kinds = [0; 3];
+        for house in houses() {
+            let parts = pieces(house);
+            let facade = Facade::build(house);
+            let two = two_storeys(house);
+            kinds[if house.kind == BuildingKind::Forge {
+                2
+            } else {
+                usize::from(two)
+            }] += 1;
+            for (near, actual, original) in [
+                (true, &facade.near, batch(parts.iter())),
+                (
+                    false,
+                    &facade.far,
+                    batch(parts.iter().filter(|p| DISTANT.contains(&p.name))),
+                ),
+            ] {
+                assert_eq!(actual.len(), original.len());
+                totals[0] += actual.len();
+                for (part, old) in actual.iter().zip(original) {
+                    assert_eq!(part.finish, old.finish);
+                    let count = old.mesh.count_vertices();
+                    assert_eq!(part.mesh.count_vertices(), count);
+                    assert_eq!(
+                        part.mesh
+                            .attribute(Mesh::ATTRIBUTE_POSITION)
+                            .unwrap()
+                            .as_float3(),
+                        old.mesh
+                            .attribute(Mesh::ATTRIBUTE_POSITION)
+                            .unwrap()
+                            .as_float3()
+                    );
+                    totals[1] += count / 3;
+                    let uv = part.mesh.attribute(Mesh::ATTRIBUTE_UV_1);
+                    if !near || part.finish != Finish::Glass {
+                        assert!(uv.is_none());
+                        continue;
+                    }
+                    let Some(VertexAttributeValues::Float32x2(spans)) = uv else {
+                        panic!("missing glass spans")
+                    };
+                    assert_eq!(spans.len(), count);
+                    totals[2] += spans.len();
+                    let [w, _, d] = house.size_mm.map(|mm| mm as f32 / 2000.);
+                    let h = wall_height(house);
+                    let mut counts = [0; 5];
+                    let mut remaining = spans.as_slice();
+                    for solid in parts.iter().filter(|part| part.finish == Finish::Glass) {
+                        let [lo, hi] = bounds(solid);
+                        let (index, expected) = match solid.name {
+                            "porch lamp" => (0, [0.; 2]),
+                            "door fanlight" => (1, [0.; 2]),
+                            "window panes" if lo.y > h => (2, [0.; 2]),
+                            "window panes" if hi.y < 2.40 => (3, [0.26, 2.40]),
+                            "window panes" => (4, [2.40, h - 0.20]),
+                            other => panic!("unexpected glass {other}"),
+                        };
+                        if index >= 3 {
+                            let reach = if index == 4 { 0.45 } else { 0. };
+                            assert!(lo.cmpgt(Vec3::new(-w, expected[0], -d)).all());
+                            assert!(hi.cmplt(Vec3::new(w, expected[1], d + reach)).all());
+                        }
+                        counts[index] += 1;
+                        let (span, rest) = remaining.split_at(solid.mesh.count_vertices());
+                        assert!(span.iter().all(|&pair| pair == expected));
+                        remaining = rest;
+                    }
+                    assert!(remaining.is_empty());
+                    assert_eq!(
+                        counts,
+                        if two {
+                            [1, 1, 0, 4, 8]
+                        } else {
+                            [1, 1, 1, 4, 0]
+                        }
+                    );
+                }
+            }
+        }
+        assert!(kinds.iter().all(|&n| n > 0));
+        println!(
+            "cottages (low, tall), forges: {kinds:?}; unchanged entities, triangles and new UV pairs: {totals:?}"
+        );
     }
 
     #[test]

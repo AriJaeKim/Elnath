@@ -3,6 +3,7 @@ use bevy::{
     animation::RepeatAnimation,
     asset::{AssetPath, io::AssetSourceBuilder},
     mesh::{VertexAttributeValues, skinning::SkinnedMesh},
+    platform::collections::HashSet,
     prelude::*,
 };
 use bevy_vrm1::prelude::*;
@@ -316,18 +317,32 @@ impl Model {
 
 type ChangedSkin = (With<SkinnedMesh>, Or<(Added<SkinnedMesh>, Changed<Mesh3d>)>);
 
+#[cfg(test)]
+#[derive(Resource, Default)]
+struct WeightChecks(usize);
+
 fn normalize_skins(
     parts: Query<(Entity, &Mesh3d), ChangedSkin>,
     parents: Query<&ChildOf>,
     avatars: Query<(), With<VrmHandle>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut checked: Local<HashSet<AssetId<Mesh>>>,
+    #[cfg(test)] mut checks: Option<ResMut<WeightChecks>>,
 ) {
+    // Each imported primitive owns one weight buffer, independent of the
+    // skeleton instance. Reuse storage, but recheck edits under the same ID.
+    checked.clear();
     for (part, handle) in &parts {
         if parents.iter_ancestors(part).any(|e| avatars.contains(e))
+            && checked.insert(handle.0.id())
             && let Some(mesh) = meshes.get(&handle.0)
             && let Ok(VertexAttributeValues::Float32x4(rows)) =
                 mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
             && rows.iter().any(|row| {
+                #[cfg(test)]
+                if let Some(checks) = &mut checks {
+                    checks.0 += 1;
+                }
                 let mut normalized = *row;
                 normalize_weights(&mut normalized);
                 normalized != *row
@@ -369,6 +384,74 @@ fn normalize_weights(row: &mut [f32; 4]) {
 #[cfg(test)]
 mod skin_tests {
     use super::*;
+
+    #[test]
+    fn shared_rigs_check_each_primitive_once_and_repair_later_corruption() {
+        let mut app = App::new();
+        app.add_plugins(bevy::app::TaskPoolPlugin::default())
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<WeightChecks>()
+            .add_message::<AssetEvent<Mesh>>()
+            .add_systems(
+                Update,
+                (
+                    bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed,
+                    normalize_skins,
+                )
+                    .chain(),
+            );
+        let parts = [42_464, 4].map(|count| {
+            let mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[0.25_f32; 4]; count]);
+            app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh)
+        });
+        for _ in 0..16 {
+            let root = app.world_mut().spawn(VrmHandle(default())).id();
+            for handle in &parts {
+                app.world_mut().spawn((
+                    ChildOf(root),
+                    Mesh3d(handle.clone()),
+                    SkinnedMesh {
+                        inverse_bindposes: default(),
+                        joints: vec![root],
+                    },
+                ));
+            }
+        }
+        let before = app.world().resource_ref::<Assets<Mesh>>().last_changed();
+        app.update();
+        assert_eq!(app.world().resource::<WeightChecks>().0, 42_468);
+        assert_eq!(
+            app.world().resource_ref::<Assets<Mesh>>().last_changed(),
+            before
+        );
+
+        // Report an edit under the same asset ID to all 16 users.
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        meshes.get_mut(&parts[1]).unwrap().insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![
+                [f32::NAN, -1., f32::INFINITY, 0.],
+                [0.; 4],
+                [f32::MAX; 4],
+                [0., 2., -1., 2.],
+            ],
+        );
+        app.world_mut()
+            .write_message(AssetEvent::Modified { id: parts[1].id() });
+        app.update();
+        assert_eq!(app.world().resource::<WeightChecks>().0, 42_469);
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let Some(VertexAttributeValues::Float32x4(rows)) = meshes
+            .get(&parts[1])
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        else {
+            panic!("missing joint weights")
+        };
+        assert_eq!(rows[..3], [[1., 0., 0., 0.]; 3]);
+        assert_eq!(rows[3], [0., 0.5, 0., 0.5]);
+    }
 
     #[test]
     fn skinned_avatar_normalizes_once_without_dirtying_a_shared_mesh() {
