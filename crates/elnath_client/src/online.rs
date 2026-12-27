@@ -5,7 +5,10 @@ use crate::{
     avatar::DressingRoom,
     dialogue::Conversation,
     fallback::Avatars,
-    live::{Controls, InputState, Motion, REACH_SQ_MM, Spending, sample},
+    live::{
+        Controls, GiftTarget, GiftView, InputState, Motion, REACH_SQ_MM, Request, Spending,
+        newest_gift, sample,
+    },
     scaffold::{OnboardingScaffold, PlayerAction},
 };
 use bevy::prelude::*;
@@ -69,6 +72,36 @@ impl Snapshot {
             })
             .min_by_key(|(_, d, _)| *d)
     }
+
+    /// What G would give `nearest`, and what the server says they asked for.
+    /// The order is unknown unless `usable` and the scene is of this region.
+    pub(crate) fn offer(
+        &self,
+        valley: &Valley,
+        nearest: Option<(usize, i64, RegionIntent)>,
+        usable: bool,
+    ) -> GiftView {
+        let day = self.clock().day;
+        let current = usable && self.region == valley.id;
+        let target = nearest.and_then(|(slot, ..)| {
+            let npc = &valley.houses.get(slot)?.resident;
+            let entry = self.owner.commissions.get(slot).copied();
+            Some(GiftTarget {
+                slot,
+                id: npc.id,
+                role: npc.background,
+                request: Request::sent(npc.background, day, entry.filter(|_| current)),
+            })
+        });
+        GiftView {
+            session: Some(self.owner.world_id),
+            region: self.region,
+            owner: self.owner.slot,
+            day,
+            target,
+            gift: newest_gift(&self.owner.inventory),
+        }
+    }
 }
 
 struct Connection {
@@ -78,6 +111,8 @@ struct Connection {
     seq: u32,
     /// What was sent that spends items and has no answer yet.
     spending: Spending,
+    /// The last tick at which `spending` was empty.
+    settled_tick: u64,
 }
 
 impl Drop for Connection {
@@ -165,6 +200,7 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
         sent_tick: 0,
         seq: 0,
         spending: default(),
+        settled_tick: 0,
     });
 }
 
@@ -268,6 +304,7 @@ pub(crate) fn finished<'a>(old: &OwnerState, new: &'a OwnerState) -> Option<&'a 
     new_item.then_some(item)
 }
 
+#[expect(clippy::too_many_arguments, reason = "one system, disjoint resources")]
 fn receive(
     valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
@@ -276,6 +313,7 @@ fn receive(
     mut exit: MessageWriter<AppExit>,
     mut sounds: MessageWriter<crate::sound::Cue>,
     mut scaffold: ResMut<OnboardingScaffold>,
+    mut controls: ResMut<Controls>,
 ) {
     link.client.update();
     // A paused world can keep the same stamp indefinitely. Netcode keeps
@@ -283,9 +321,18 @@ fn receive(
     if net::Owner::disconnected(&link.client) {
         error!("Lost the zone server");
         exit.write(AppExit::error());
+        controls.set_view_usable(false);
         return;
     }
-    if let Some(next) = Snapshot::read(&mut link.client)
+    let next = Snapshot::read(&mut link.client);
+    // An unchanged view stays usable: a paused world sends nothing new.
+    controls.set_view_usable(next.as_ref().is_some_and(|next| {
+        next.tick >= snapshot.tick
+            && next.region == valley.id
+            && next.owner.world_id == snapshot.owner.world_id
+            && next.owner.slot == snapshot.owner.slot
+    }));
+    if let Some(next) = next
         && next.tick >= snapshot.tick
         && (next.tick > snapshot.tick
             || next.owner != snapshot.owner
@@ -362,14 +409,21 @@ fn send(
     {
         return;
     }
-    let nearby = snapshot
-        .nearest(&valley)
+    if link.spending.is_empty() {
+        link.settled_tick = snapshot.tick;
+    }
+    let waited = snapshot.tick.saturating_sub(link.settled_tick);
+    link.spending.expire(snapshot.owner.seq, waited);
+    let nearest = snapshot.nearest(&valley);
+    let nearby = nearest
         .filter(|(_, d, _)| *d <= REACH_SQ_MM)
         .map(|(slot, _, action)| (valley.houses[slot].resident.id, action));
     let input = InputState {
         at: snapshot.me,
         pack: &snapshot.owner.inventory,
         nearby,
+        offer: snapshot.offer(&valley, nearest, controls.view_usable()),
+        settling: !link.spending.is_empty(),
     };
     let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
         conversation.rejection(snapshot.tick, reason);
