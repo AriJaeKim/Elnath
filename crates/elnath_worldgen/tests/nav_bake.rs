@@ -57,8 +57,12 @@ fn deterministic_artifact_rejects_corruption() {
     let mut bad = nav.clone();
     bad.side = usize::MAX;
     reject(bad);
+    let mut bad = nav.clone();
+    bad.schema = NavBake::TERRAIN_CLEARANCE_SCHEMA;
+    reject(bad);
     bundle.region.heights_mm[0] += 1;
     assert!(NavBake::bake(&bundle).is_err());
+    assert!(NavBake::bake_with_terrain_clearance(&bundle, 650).is_err());
     assert!(nav.reachability_report(&bundle.region).is_err());
 }
 
@@ -188,6 +192,100 @@ fn flat_region() -> Region {
 
 fn bake(region: Region) -> NavBake {
     NavBake::bake(&WorldBundle::new(region).unwrap()).unwrap()
+}
+
+#[test]
+fn terrain_clearance_preserves_standing_bytes_and_closes_a_narrow_bridge() {
+    let mut region = flat_region();
+    for x in [0, 1, 3, 4] {
+        region.water_mm[10 + x] = Some(1);
+    }
+    let bundle = WorldBundle::new(region).unwrap();
+    let from = [2, 0];
+    let to = [2, 4];
+    for mm in [1, 450] {
+        let legacy = NavBake::bake_with_clearance(&bundle, mm).unwrap();
+        let nav = NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&nav).unwrap(),
+            serde_json::to_vec(&legacy).unwrap()
+        );
+        assert_eq!(nav.find_path(from, to).unwrap().len(), 5);
+    }
+    for mm in [451, 650, 900, 1_999] {
+        let nav = NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap();
+        nav.verify().unwrap();
+        assert_eq!(nav.blocked_water_count, 15);
+        assert_eq!(nav.cells[12], NavCell::Water);
+        assert_eq!(nav.components[12], 0);
+        assert_ne!(nav.components[2], nav.components[22]);
+        assert_eq!(nav.find_path(from, to), None);
+        assert_eq!(nav.find_path_mm(from, to, usize::MAX), None);
+        assert_eq!(nav.find_path_mm([2, 1], [2, 1], 0), None);
+    }
+}
+
+#[test]
+fn wide_shoreline_detour_includes_diagonals_without_wrapping_at_borders() {
+    let mut region = flat_region();
+    region.water_mm[10] = Some(1);
+    let bundle = WorldBundle::new(region).unwrap();
+    for mm in [650, 900] {
+        let nav = NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap();
+        assert_eq!(
+            nav,
+            NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap()
+        );
+        assert_eq!(nav.blocked_water_count, 6);
+        for z in 1..=3 {
+            assert_eq!(nav.cells[z * 5 + 1], NavCell::Water);
+            assert_eq!(nav.cells[z * 5 + 4], NavCell::Walkable);
+        }
+        let route = nav.find_path_mm([0, 0], [0, 4], 25).unwrap();
+        assert_eq!(route.len(), 9);
+        for [x, z] in route {
+            assert!(x >= 4_000 || z == 0 || z == 8_000);
+        }
+    }
+}
+
+#[test]
+fn wide_actors_stand_back_from_both_sides_of_a_steep_step() {
+    let step = |rise_mm| {
+        let mut region = flat_region();
+        for row in region.heights_mm.as_chunks_mut::<5>().0 {
+            row[3..].fill(rise_mm);
+        }
+        WorldBundle::new(region).unwrap()
+    };
+    let level = step(1_000);
+    let cliff = step(1_001);
+    for mm in [650, 900] {
+        let gentle = NavBake::bake_with_terrain_clearance(&level, mm).unwrap();
+        assert!(gentle.find_path([0, 2], [4, 2]).is_some());
+        let nav = NavBake::bake_with_terrain_clearance(&cliff, mm).unwrap();
+        nav.verify().unwrap();
+        assert_eq!(nav.blocked_slope_count, 20);
+        assert_eq!(nav.find_path([0, 0], [1, 2]), None);
+        assert_eq!(nav.find_path_mm([4, 2], [4, 2], 0), None);
+        assert_eq!(nav.find_path([0, 0], [0, 4]).unwrap().len(), 5);
+    }
+}
+
+#[test]
+fn terrain_margin_rounds_up_on_fine_grids_and_water_wins_over_slope() {
+    let mut region = flat_region();
+    region.spacing_mm = 650;
+    region.water_mm[0] = Some(1);
+    region.heights_mm[7] = -326;
+    let bundle = WorldBundle::new(region).unwrap();
+    for (mm, water) in [(650, 4), (651, 9), (1_999, 25)] {
+        let nav = NavBake::bake_with_terrain_clearance(&bundle, mm).unwrap();
+        nav.verify().unwrap();
+        assert_eq!(nav.blocked_water_count, water);
+        assert_eq!(nav.cells[6], NavCell::Water);
+        assert_eq!(nav.find_path([2, 0], [2, 0]), None);
+    }
 }
 
 #[test]

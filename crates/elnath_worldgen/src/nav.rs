@@ -9,9 +9,8 @@ pub const NAV_SCHEMA: u32 = 1;
 // Match elnath_sim's obstacle::CLEARANCE_MM (300 mm capsule plus standing room)
 // and simulation::BENCH_GAP_MM. Worldgen cannot depend on the simulation.
 const CLEARANCE_MM: u32 = 450;
-/// Largest clearance for [`NavBake::bake_with_clearance`]: one millimetre short
-/// of the generator's sample spacing. Wider actors would also need water, slopes
-/// and the neighbouring region's buildings eroded, which this grid does not do.
+/// One millimetre short of the generator's sample spacing. Navigation only
+/// knows about hazards and buildings in the supplied region.
 pub const MAX_CLEARANCE_MM: u32 = super::SPACING_MM - 1;
 const BENCH_GAP_MM: u32 = 1_000;
 
@@ -123,26 +122,64 @@ fn components(cells: &[NavCell], side: usize) -> Vec<u32> {
     ids
 }
 
-/// Classify every sample. Each pass overwrites the ones it takes priority over.
-fn classify(region: &Region, max_rise_mm: u32, clearance_mm: u32) -> Vec<NavCell> {
+/// Expand terrain before placing buildings so a wall cannot hide a steep step.
+fn classify(region: &Region, max_rise_mm: u32, clearance_mm: u32, schema: u32) -> Vec<NavCell> {
     let side = usize::from(region.side);
     let mut cells = vec![NavCell::Walkable; side * side];
     mark_slopes(&mut cells, &region.heights_mm, side, max_rise_mm);
+    for (cell, water) in cells.iter_mut().zip(&region.water_mm) {
+        if water.is_some() {
+            *cell = NavCell::Water;
+        }
+    }
+    if schema == NavBake::TERRAIN_CLEARANCE_SCHEMA {
+        let radius = clearance_mm.div_ceil(region.spacing_mm) as usize;
+        expand_terrain(&mut cells, side, radius);
+    }
     for building in &region.settlement.buildings {
         let [bx, _, bz] = building.base.0;
         let [w, _, d] = building.size_mm;
         let covered = |centre, size| covered(centre, size, clearance_mm, side, region.spacing_mm);
         let columns = covered(bx, w);
         for z in covered(bz, d) {
-            cells[z * side..][columns.clone()].fill(NavCell::Building);
-        }
-    }
-    for (cell, water) in cells.iter_mut().zip(&region.water_mm) {
-        if water.is_some() {
-            *cell = NavCell::Water;
+            for cell in &mut cells[z * side..][columns.clone()] {
+                if *cell != NavCell::Water {
+                    *cell = NavCell::Building;
+                }
+            }
         }
     }
     cells
+}
+
+/// A square margin covers the actor disc, including corners between samples.
+/// Slide along rows then columns in linear time, even on fine custom grids.
+/// Read ahead before writing so newly blocked samples never seed another ring.
+fn expand_terrain(cells: &mut [NavCell], side: usize, radius: usize) {
+    for (line_stride, step) in [(side, 1), (1, side)] {
+        for line in 0..side {
+            let at = |i: usize| line * line_stride + i * step;
+            let (mut water_end, mut slope_end) = (0, 0);
+            let mut next = 0;
+            for i in 0..side {
+                while next < side.min(i + radius + 1) {
+                    match cells[at(next)] {
+                        NavCell::Water => water_end = next + radius + 1,
+                        NavCell::Slope => slope_end = next + radius + 1,
+                        _ => {}
+                    }
+                    next += 1;
+                }
+                cells[at(i)] = if i < water_end {
+                    NavCell::Water
+                } else if i < slope_end {
+                    NavCell::Slope
+                } else {
+                    NavCell::Walkable
+                };
+            }
+        }
+    }
 }
 
 /// Mark each steep step at its less shared endpoint (both on ties).
@@ -198,6 +235,10 @@ fn covered(
 }
 
 impl NavBake {
+    /// Wide bakes with water and steep-ground margins. Schema 1 remains
+    /// the replay-compatible policy for every legacy clearance.
+    pub const TERRAIN_CLEARANCE_SCHEMA: u32 = 2;
+
     /// Bake for the simulation's standing clearance of 450 mm.
     pub fn bake(bundle: &WorldBundle) -> Result<Self, &'static str> {
         Self::bake_with_clearance(bundle, CLEARANCE_MM)
@@ -205,14 +246,38 @@ impl NavBake {
 
     /// [`Self::bake`] without hashing a region that was already checked.
     pub fn bake_verified(bundle: &VerifiedBundle) -> Result<Self, &'static str> {
-        Self::bake_checked(bundle, CLEARANCE_MM)
+        Self::bake_checked(bundle, CLEARANCE_MM, NAV_SCHEMA)
     }
 
     /// Keep actors at least `clearance_mm` from building walls, from 1 to
     /// [`MAX_CLEARANCE_MM`]. Water and slope are judged at the samples alone.
+    /// For wide actors use [`Self::bake_with_terrain_clearance`].
     pub fn bake_with_clearance(
         bundle: &WorldBundle,
         clearance_mm: u32,
+    ) -> Result<Self, &'static str> {
+        Self::bake_policy(bundle, clearance_mm, NAV_SCHEMA)
+    }
+
+    /// As [`Self::bake_with_clearance`], but above 450 mm also keep a margin
+    /// around wet and steep samples. Round out to whole steps on both axes:
+    /// even a partial step can overlap terrain between samples. Margins stop
+    /// at the region boundary. No neighbouring region is inspected.
+    /// Both path queries use the resulting cells and connected components.
+    pub fn bake_with_terrain_clearance(
+        bundle: &WorldBundle,
+        clearance_mm: u32,
+    ) -> Result<Self, &'static str> {
+        if clearance_mm <= CLEARANCE_MM {
+            return Self::bake_with_clearance(bundle, clearance_mm);
+        }
+        Self::bake_policy(bundle, clearance_mm, Self::TERRAIN_CLEARANCE_SCHEMA)
+    }
+
+    fn bake_policy(
+        bundle: &WorldBundle,
+        clearance_mm: u32,
+        schema: u32,
     ) -> Result<Self, &'static str> {
         if !(1..=MAX_CLEARANCE_MM).contains(&clearance_mm) {
             return Err("Unsupported actor clearance");
@@ -220,10 +285,14 @@ impl NavBake {
         if !WorldBundle::verify(bundle) {
             return Err("Invalid world bundle");
         }
-        Self::bake_checked(bundle, clearance_mm)
+        Self::bake_checked(bundle, clearance_mm, schema)
     }
 
-    fn bake_checked(bundle: &WorldBundle, clearance_mm: u32) -> Result<Self, &'static str> {
+    fn bake_checked(
+        bundle: &WorldBundle,
+        clearance_mm: u32,
+        schema: u32,
+    ) -> Result<Self, &'static str> {
         let region = &bundle.region;
         let side = usize::from(region.side);
         let spacing_mm = region.spacing_mm;
@@ -232,7 +301,7 @@ impl NavBake {
         }
         // Offline walking policy: at most one millimetre up or down per two across.
         let max_slope_mm_per_step = spacing_mm / 2;
-        let cells = classify(region, max_slope_mm_per_step, clearance_mm);
+        let cells = classify(region, max_slope_mm_per_step, clearance_mm, schema);
         let [
             walkable_count,
             blocked_water_count,
@@ -240,7 +309,7 @@ impl NavBake {
             blocked_building_count,
         ] = cell_counts(&cells);
         let mut bake = Self {
-            schema: NAV_SCHEMA,
+            schema,
             region_id: region.id,
             region_digest: bundle.blake3.clone(),
             side,
@@ -259,11 +328,17 @@ impl NavBake {
         Ok(bake)
     }
 
+    fn valid_policy(&self) -> bool {
+        (1..=MAX_CLEARANCE_MM).contains(&self.agent_clearance_mm)
+            && (self.schema == NAV_SCHEMA
+                || (self.schema == Self::TERRAIN_CLEARANCE_SCHEMA
+                    && self.agent_clearance_mm > CLEARANCE_MM))
+    }
+
     pub fn verify(&self) -> Result<(), &'static str> {
-        if self.schema != NAV_SCHEMA
+        if !self.valid_policy()
             || !valid_grid(self.side, self.spacing_mm)
             || self.max_slope_mm_per_step != self.spacing_mm / 2
-            || !(1..=MAX_CLEARANCE_MM).contains(&self.agent_clearance_mm)
             || self.region_digest.len() != 64
             || !self
                 .region_digest
@@ -300,20 +375,24 @@ impl NavBake {
     /// without recomputing the JSON/BLAKE3 digest.
     pub(crate) fn matches_region(&self, region: &Region, clearance_mm: u32) -> bool {
         let side = usize::from(region.side);
-        if self.schema != NAV_SCHEMA
+        if !self.valid_policy()
             || self.region_id != region.id
             || !valid_grid(side, region.spacing_mm)
             || self.side != side
             || self.spacing_mm != region.spacing_mm
             || self.max_slope_mm_per_step != region.spacing_mm / 2
-            || !(1..=MAX_CLEARANCE_MM).contains(&clearance_mm)
             || self.agent_clearance_mm != clearance_mm
             || self.cells.len() != side * side
             || self.components.len() != side * side
         {
             return false;
         }
-        let expected_cells = classify(region, self.max_slope_mm_per_step, clearance_mm);
+        let expected_cells = classify(
+            region,
+            self.max_slope_mm_per_step,
+            clearance_mm,
+            self.schema,
+        );
         if self.cells != expected_cells {
             return false;
         }
