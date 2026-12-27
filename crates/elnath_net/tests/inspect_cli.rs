@@ -25,10 +25,11 @@ fn builtin_replays_the_two_gather_fixture_on_stdout() {
     assert_eq!(report["seed"], 42);
     assert_eq!(report["tick"], 180);
     assert_eq!(report["replay_verified"], true);
-    // Moves with where residents stand, so it changed when they took grid routes.
+    // Moves with where residents stand, so it changed when they took grid routes
+    // and when a body that has just left its support began to count coyote ticks.
     assert_eq!(
         report["state_hash"],
-        "6f4733141399b27506ee2102750ae55bd2f31baee4992e31e86b96f378f0cb7b"
+        "fa3eb4bf33a554d76c917036d035881561ad800105adaded1df2759b07993131"
     );
     assert_eq!(report["receipt_count"], 120);
     assert_eq!(report["by_kind"], json!({"gather":120}));

@@ -235,9 +235,9 @@ fn inscribed_technique_uses_compiled_timing_and_damage() {
 
         let mut damage_at = None;
         let mut spec = None;
-        let total = u64::from(skill.startup_ticks)
-            + u64::from(skill.active_ticks)
-            + u64::from(skill.recovery_ticks);
+        // The contact on the first active tick holds the swing for its hitstop.
+        let hitstop = u64::from(skill.hitstop_ticks);
+        let total = phase_ends(&skill)[2] + hitstop;
         for offset in 1..=total {
             let before = *sim.training_spirit(0).unwrap();
             let at = sim.actor(0).unwrap().0;
@@ -245,7 +245,7 @@ fn inscribed_technique_uses_compiled_timing_and_damage() {
             assert_eq!(sim.tick(), entered + offset);
             let fighter = sim.fighter(0).unwrap();
             let startup = u64::from(skill.startup_ticks);
-            let active_end = startup + u64::from(skill.active_ticks);
+            let active_end = startup + u64::from(skill.active_ticks) + hitstop;
             let expected = if offset < startup {
                 CombatActionState::Startup
             } else if offset < active_end {
@@ -441,7 +441,9 @@ fn a_technique_needs_its_compiled_stamina() {
     let mut refusals = 0;
     for _ in 0..1_200 {
         let fighter = sim.fighter(0).unwrap();
+        // A blow from the spirit holds even an idle fighter.
         let ready = fighter.cooldown_ticks == 0
+            && fighter.hitstop_ticks == 0
             && matches!(
                 fighter.action,
                 CombatActionState::Neutral | CombatActionState::Recovery { .. }
@@ -590,7 +592,7 @@ fn tampered_swing_is_rejected_on_restore() {
 
     // Strip the technique on the last active tick, when the phase counter
     // alone is also legal for an ordinary strike.
-    for _ in 1..skill.active_ticks {
+    for _ in 1..skill.active_ticks + skill.hitstop_ticks {
         sim.step(&[IDLE]).unwrap();
     }
     assert_eq!(sim.fighter(0).unwrap().phase_ticks, 1);
@@ -784,7 +786,8 @@ fn a_technique_locks_dodges_for_its_compiled_window() {
     let bundle = forge_bundle(16);
     for slots in [THRUST, SMASH] {
         let skill = compiled(slots);
-        let [_, active, _] = phase_ends(&skill);
+        // The contact holds the swing inside its active window.
+        let active = phase_ends(&skill)[1] + u64::from(skill.hitstop_ticks);
         let mut sim = armed(&bundle, slots);
         sim.step(&[technique(0)]).unwrap();
         let dodge = RegionIntent::Dodge([0, 1_000]);

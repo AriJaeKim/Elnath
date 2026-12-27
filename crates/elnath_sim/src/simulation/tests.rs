@@ -186,9 +186,9 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
     let stamina = |current: u16, delay: u8| json!({"current": current, "delay": delay});
     let dodge = |x: i16, elapsed: u8| json!({"direction": [x, 0], "elapsed": elapsed});
     for (stamina, dodge) in [
-        (stamina(420, 30), dodge(1, 1)),
-        (stamina(0, 10), dodge(i16::MIN, 21)),
-        (stamina(420, 9), Value::Null),
+        (stamina(420, 60), dodge(1, 1)),
+        (stamina(0, 18), dodge(i16::MIN, 43)),
+        (stamina(420, 17), Value::Null),
         (stamina(599, 0), Value::Null),
     ] {
         assert_eq!(with(stamina.clone(), dodge.clone()), Ok(()), "{stamina}");
@@ -197,14 +197,14 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
         // Over the cap, waiting while full, and a wait past the delay.
         (stamina(601, 0), Value::Null),
         (stamina(600, 1), Value::Null),
-        (stamina(420, 31), Value::Null),
+        (stamina(420, 61), Value::Null),
         // Not started, over, aimless, unpaid and out of step with the delay.
-        (stamina(420, 30), dodge(1, 0)),
-        (stamina(420, 9), dodge(1, 22)),
-        (stamina(420, 30), dodge(1, u8::MAX)),
-        (stamina(420, 30), dodge(0, 1)),
-        (stamina(421, 30), dodge(1, 1)),
-        (stamina(420, 29), dodge(1, 1)),
+        (stamina(420, 60), dodge(1, 0)),
+        (stamina(420, 17), dodge(1, 44)),
+        (stamina(420, 60), dodge(1, u8::MAX)),
+        (stamina(420, 60), dodge(0, 1)),
+        (stamina(421, 60), dodge(1, 1)),
+        (stamina(420, 59), dodge(1, 1)),
         (stamina(420, 0), dodge(1, 5)),
     ] {
         assert_eq!(
@@ -217,7 +217,7 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
     assert!(
         resealed(&bundle, |state| {
             let crafter = &mut state["crafters"][0];
-            crafter["stamina"] = stamina(420, 30);
+            crafter["stamina"] = stamina(420, 60);
             crafter["dodge"] = dodge(1, 1);
             crafter["task"] = json!("Gather");
             crafter["progress"] = json!(1);
@@ -239,16 +239,16 @@ fn restore_rejects_a_dodge_erased_before_its_recovery_ends() {
         })
     };
     let stamina = sim.stamina(0).unwrap();
-    assert_eq!((stamina.current(), stamina.regen_delay()), (420, 30));
+    assert_eq!((stamina.current(), stamina.regen_delay()), (420, 60));
     let mut refused = 0;
     while sim.dodge(0).is_some() {
         assert_eq!(erased(&sim), Err("Invalid checkpoint population"));
         sim.step(&[]).unwrap();
         refused += 1;
     }
-    assert_eq!(refused, 21);
+    assert_eq!(refused, 43);
     // The first tick after a real recovery holds the longest legal delay.
-    assert_eq!(sim.stamina(0).unwrap().regen_delay(), 9);
+    assert_eq!(sim.stamina(0).unwrap().regen_delay(), 17);
     assert_eq!(erased(&sim), Ok(()));
     Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
 }

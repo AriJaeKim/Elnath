@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_STAMINA: u16 = 600;
 pub const DODGE_COST: u16 = 180;
-/// Region ticks without spending before stamina returns: half a second.
-pub const STAMINA_REGEN_DELAY_TICKS: u8 = 30;
+/// Region ticks without spending before stamina returns: one second. §4 counts
+/// 30 ticks at 30 Hz, so the 60 Hz region waits 60.
+pub const STAMINA_REGEN_DELAY_TICKS: u8 = 60;
 /// Provisional. MECHANICS_LOCK leaves the rate on the 600 scale open. This is
 /// the earlier 1 per tick on a 100 scale: empty to full in 100 ticks.
 pub const STAMINA_REGEN_PER_TICK: u16 = 6;
@@ -86,7 +87,7 @@ mod tests {
         let mut stamina = Stamina::default();
         for left in [420, 240, 60] {
             stamina.spend(DODGE_COST).unwrap();
-            assert_eq!((stamina.current(), stamina.regen_delay()), (left, 30));
+            assert_eq!((stamina.current(), stamina.regen_delay()), (left, 60));
         }
         stamina.recover();
         let before = stamina;
@@ -106,8 +107,8 @@ mod tests {
         assert_eq!(stamina.current(), 426);
         // Spending again restarts the whole delay.
         stamina.spend(DODGE_COST).unwrap();
-        assert_eq!((stamina.current(), stamina.regen_delay()), (246, 30));
-        for _ in 0..30 + 58 {
+        assert_eq!((stamina.current(), stamina.regen_delay()), (246, 60));
+        for _ in 0..60 + 58 {
             stamina.recover();
             assert!(stamina.valid() && !stamina.is_idle());
         }
@@ -120,10 +121,10 @@ mod tests {
 
     #[test]
     fn impossible_values_are_invalid() {
-        for (current, delay) in [(601, 0), (600, 1), (0, 31), (u16::MAX, 0)] {
+        for (current, delay) in [(601, 0), (600, 1), (0, 61), (u16::MAX, 0)] {
             assert!(!Stamina { current, delay }.valid(), "{current} {delay}");
         }
-        for (current, delay) in [(600, 0), (0, 30), (599, 0)] {
+        for (current, delay) in [(600, 0), (0, 60), (599, 0)] {
             assert!(Stamina { current, delay }.valid(), "{current} {delay}");
         }
     }

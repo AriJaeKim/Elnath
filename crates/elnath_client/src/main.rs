@@ -50,6 +50,7 @@ mod render_qa;
 mod scaffold;
 mod scenery;
 mod secondary;
+mod shake;
 mod silk;
 mod smoke;
 mod sound;

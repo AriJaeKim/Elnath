@@ -8,8 +8,9 @@ use crate::combat::{
     POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS, StrikeSpec,
 };
 use crate::dodge::{DODGE_TICKS, MAX_DELAY_AFTER_DODGE};
-use crate::hitbox::{STRIKE_RECOVERY_TICKS, StrikeWeight, Target};
+use crate::hitbox::{HEAVY_HITSTOP_TICKS, STRIKE_RECOVERY_TICKS, StrikeWeight, Target};
 use crate::terrain::Body;
+use elnath_core::skill_forge::MAX_HITSTOP_TICKS;
 use elnath_core::skill_forge::{
     Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, SkillRecipe, SkillWeight, Trigger,
     compile_skill,
@@ -21,8 +22,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_FIGHTER_HP: u32 = 1_000;
 /// Baseline poise (*kuzushi*) threshold before stagger.
 pub const BASE_POISE_THRESHOLD: u32 = 100;
-/// Guard stance duration in 60 Hz ticks (long enough that stamina regen delay
-/// returns within `MAX_DELAY_AFTER_DODGE` when the stance ends naturally).
+/// Guard stance duration in 60 Hz ticks. Provisional, not from §4. A stamina
+/// delay that outlasts it is held by [`Fighter::combat_recovery_ticks`].
 pub const GUARD_STANCE_DURATION_TICKS: u8 = 22;
 /// Longest legal post-strike recovery including heavy whiff penalty.
 pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
@@ -30,11 +31,19 @@ pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
 const LIGHT_STRIKE_DAMAGE: u32 = 10;
 const HEAVY_STRIKE_DAMAGE: u32 = 15;
 
-/// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4).
-pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 6;
+/// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4:
+/// 6 at 30 Hz).
+pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 12;
 /// Longest [`Fighter::combat_recovery_ticks`]: a full stamina delay counted
 /// down to the longest one an actor may hold outside combat.
 pub const MAX_COMBAT_RECOVERY_TICKS: u8 = STAMINA_REGEN_DELAY_TICKS - MAX_DELAY_AFTER_DODGE;
+
+/// Longest hold any contact sets: a heavy strike's or the longest technique's.
+pub const LONGEST_HITSTOP_TICKS: u8 = if HEAVY_HITSTOP_TICKS > MAX_HITSTOP_TICKS {
+    HEAVY_HITSTOP_TICKS
+} else {
+    MAX_HITSTOP_TICKS
+};
 
 /// Training Spirit maximum HP (`MECHANICS_LOCK.md` §4).
 pub const SPIRIT_MAX_HP: u32 = 60;
@@ -42,18 +51,19 @@ pub const SPIRIT_MAX_HP: u32 = 60;
 pub const SPIRIT_POISE_THRESHOLD: u32 = 60;
 /// Training Spirit leash radius from its clearing marker, in millimetres (6 m).
 pub const SPIRIT_LEASH_MM: i64 = 6_000;
-/// Training Spirit approach speed per 60 Hz tick, in millimetres (60 mm/tick).
-pub const SPIRIT_APPROACH_SPEED_MM: i32 = 60;
+/// Training Spirit approach speed per 60 Hz tick, in millimetres (§4: 60 mm at
+/// 30 Hz, or 1.8 m/s).
+pub const SPIRIT_APPROACH_SPEED_MM: i32 = 30;
 /// Training Spirit engagement range to begin its telegraph, in millimetres (2 m).
 pub const SPIRIT_ENGAGE_RANGE_MM: i64 = 2_000;
-/// Training Spirit warning telegraph duration, in 60 Hz ticks.
-pub const SPIRIT_TELEGRAPH_TICKS: u8 = 30;
+/// Training Spirit warning telegraph duration, in 60 Hz ticks (§4: 30 at 30 Hz).
+pub const SPIRIT_TELEGRAPH_TICKS: u8 = 60;
 /// Training Spirit strike damage per active check.
 pub const SPIRIT_DAMAGE: u32 = 20;
 /// Training Spirit strike poise damage.
 pub const SPIRIT_POISE_DAMAGE: u32 = 35;
-/// Training Spirit post-strike recovery duration, in 60 Hz ticks.
-pub const SPIRIT_RECOVERY_TICKS: u8 = 45;
+/// Training Spirit post-strike recovery duration, in 60 Hz ticks (§4: 45 at 30 Hz).
+pub const SPIRIT_RECOVERY_TICKS: u8 = 90;
 
 /// Queued melee strike winding up during [`CombatActionState::Startup`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,15 +293,30 @@ pub struct Fighter {
     /// Set from the start to the end of a strike thrown by a technique.
     #[serde(default)]
     pub technique: Option<TechniqueSwing>,
+    /// Ticks this actor's action stays frozen after a contact. Each side of a
+    /// contact holds its own count, so one can be released before the other.
+    #[serde(default)]
+    pub hitstop_ticks: u8,
+    /// The same for the Training Spirit. Zero without one.
+    #[serde(default)]
+    pub spirit_hitstop_ticks: u8,
 }
 
-/// JSON omits an absent `technique`, so fights without one save as they did
-/// before techniques. Positional codecs always carry every field.
+/// JSON omits an absent `technique` and zero hitstop, so other fights save as
+/// they did before those fields. Positional codecs always carry every field.
 impl Serialize for Fighter {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let include_technique = !s.is_human_readable() || self.technique.is_some();
-        let mut out = s.serialize_struct("Fighter", 17 + usize::from(include_technique))?;
+        let positional = !s.is_human_readable();
+        let include_technique = positional || self.technique.is_some();
+        let include_hitstop = positional || self.hitstop_ticks > 0;
+        let include_spirit_hitstop = positional || self.spirit_hitstop_ticks > 0;
+        let mut out = s.serialize_struct(
+            "Fighter",
+            17 + usize::from(include_technique)
+                + usize::from(include_hitstop)
+                + usize::from(include_spirit_hitstop),
+        )?;
         out.serialize_field("hp", &self.hp)?;
         out.serialize_field("max_hp", &self.max_hp)?;
         out.serialize_field("poise_damage", &self.poise_damage)?;
@@ -314,6 +339,12 @@ impl Serialize for Fighter {
         out.serialize_field("combat_recovery_ticks", &self.combat_recovery_ticks)?;
         if include_technique {
             out.serialize_field("technique", &self.technique)?;
+        }
+        if include_hitstop {
+            out.serialize_field("hitstop_ticks", &self.hitstop_ticks)?;
+        }
+        if include_spirit_hitstop {
+            out.serialize_field("spirit_hitstop_ticks", &self.spirit_hitstop_ticks)?;
         }
         out.end()
     }
@@ -340,6 +371,8 @@ impl Default for Fighter {
             training_spirit: None,
             combat_recovery_ticks: 0,
             technique: None,
+            hitstop_ticks: 0,
+            spirit_hitstop_ticks: 0,
         }
     }
 }
@@ -403,6 +436,43 @@ impl Fighter {
         }
     }
 
+    /// A frozen actor starts nothing. Walking is not an action and goes on.
+    pub(crate) fn check_hitstop(&self) -> Result<(), &'static str> {
+        if self.hitstop_ticks > 0 {
+            Err("Held by hitstop")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Lengthen a hold to what this tick's contacts ask for, never adding up.
+    pub(crate) fn hold(count: &mut u8, contact_ticks: u8) {
+        *count = (*count).max(contact_ticks.min(LONGEST_HITSTOP_TICKS));
+    }
+
+    /// Use up one tick of each hold. Returns whether the actor and their spirit
+    /// were frozen on it.
+    pub(crate) fn spend_hitstop(&mut self) -> [bool; 2] {
+        [&mut self.hitstop_ticks, &mut self.spirit_hitstop_ticks].map(|count| {
+            let held = *count > 0;
+            *count = count.saturating_sub(1);
+            held
+        })
+    }
+
+    /// Whether a new strike or guard may cut the current action short. An
+    /// ordinary strike recovers in full. Techniques bring their own cooldown.
+    pub(crate) fn check_recovered(&self) -> Result<(), &'static str> {
+        match self.action {
+            CombatActionState::Recovery { .. }
+                if self.technique.is_none() && self.phase_ticks > 1 =>
+            {
+                Err("Still recovering from a strike")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether a dodge may start: from ready, or late in a strike's recovery.
     pub(crate) fn check_evade(&self) -> Result<(), &'static str> {
         self.check_control()?;
@@ -417,7 +487,7 @@ impl Fighter {
                 Err("Still recovering from a strike")
             }
             CombatActionState::Guard { .. } => Err("Already guarding"),
-            _ => Ok(()),
+            _ => self.check_hitstop(),
         }
     }
 
@@ -452,6 +522,9 @@ impl Fighter {
         if self.duel_id == Some(0)
             || self.cooldown_ticks > MAX_PRIMITIVE_COOLDOWN_TICKS
             || self.combat_recovery_ticks > MAX_COMBAT_RECOVERY_TICKS
+            || self.hitstop_ticks > LONGEST_HITSTOP_TICKS
+            || self.spirit_hitstop_ticks > LONGEST_HITSTOP_TICKS
+            || (self.spirit_hitstop_ticks > 0 && self.training_spirit.is_none())
         {
             return false;
         }

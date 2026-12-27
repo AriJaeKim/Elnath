@@ -612,7 +612,7 @@ fn a_dodge_crosses_a_border_and_survives_a_save_on_the_way() {
         assert_eq!((crossed[0].to, crossed[0].outcome), (HOME, Ok(())));
         let (home, left) = (atlas.region(HOME).unwrap(), atlas.region(EAST).unwrap());
         let dodge = home.dodge(0).unwrap();
-        assert_eq!((dodge.direction(), dodge.motion_ticks()), ([-1, 0], 8));
+        assert_eq!((dodge.direction(), dodge.motion_ticks()), ([-1, 0], 18));
         assert_eq!(home.stamina(0).unwrap().current(), MAX_STAMINA - DODGE_COST);
         // Nothing stays behind with the parked slot.
         assert_eq!(left.dodge(0), None);
@@ -625,13 +625,13 @@ fn a_dodge_crosses_a_border_and_survives_a_save_on_the_way() {
         }
         assert_eq!(live.digest().unwrap(), other.digest().unwrap(), "{tick}");
         // Mid-burst, first recovery tick, last one, ready, waiting and full.
-        if [2, 8, 18, 19, 40, 118].contains(&tick) {
+        if [2, 18, 40, 41, 50, 118].contains(&tick) {
             other = Atlas::restore(generate, &other.save().unwrap()).unwrap();
         }
     }
-    // The eight ticks left on arrival carry on into the new region.
+    // The eighteen ticks left on arrival carry on into the new region.
     let run = entered[0] - live.world_position(0).unwrap()[0];
-    assert!((1_100..=1_205).contains(&run), "{run}");
+    assert!((1_300..=1_355).contains(&run), "{run}");
     let home = live.region(HOME).unwrap();
     assert!(home.stamina(0).unwrap().is_idle() && home.dodge(0).is_none());
 }
@@ -660,7 +660,7 @@ fn expedition_turns_wait_for_a_dodge_to_recover() {
         assert_eq!(atlas.check(1, join), Ok(()));
         idle(&mut atlas, 1);
     }
-    assert_eq!((burst, recovery), (9, 12));
+    assert_eq!((burst, recovery), (19, 24));
     let revision = atlas.expedition_revision();
     let mut accepted = false;
     atlas

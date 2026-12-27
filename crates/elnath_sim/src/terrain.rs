@@ -9,7 +9,9 @@ use bevy_rapier3d::rapier::{
     parry::{bounding_volume::BoundingVolume, query::ShapeCastOptions, utils::Array2},
     prelude::*,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeStruct,
+};
 
 const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
 /// The movement capsule is the hitbox capsule.
@@ -52,14 +54,95 @@ pub(crate) fn validate_move(delta: [i16; 3], limit_mm: u32) -> Result<(), &'stat
 }
 
 /// Capsule centres are quantized after every sweep. No physics cache enters a save.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Body {
     pub position: PositionMm,
     vertical_qmm: i32,
     grounded: bool,
+    /// Ticks in which a body that walked off its support may still jump.
+    coyote_ticks: u8,
+}
+
+/// Ticks after walking off an edge in which a jump still counts: a tenth of a
+/// second.
+pub const COYOTE_TICKS: u8 = 6;
+
+/// JSON keeps the fields it always had and adds `coyote_ticks` only while it
+/// runs. Positional codecs carry one footing byte in place of the old boolean:
+/// 0 airborne, 1 grounded, and 1 more than the coyote ticks while they run.
+impl Serialize for Body {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let named = s.is_human_readable();
+        let coyote = named && self.coyote_ticks > 0;
+        let mut out = s.serialize_struct("Body", 3 + usize::from(coyote))?;
+        out.serialize_field("position", &self.position)?;
+        out.serialize_field("vertical_qmm", &self.vertical_qmm)?;
+        if named {
+            out.serialize_field("grounded", &self.grounded)?;
+        } else {
+            let footing = match self.coyote_ticks {
+                0 => u8::from(self.grounded),
+                ticks => ticks + 1,
+            };
+            out.serialize_field("grounded", &footing)?;
+        }
+        if coyote {
+            out.serialize_field("coyote_ticks", &self.coyote_ticks)?;
+        }
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "Body")]
+        struct Named {
+            position: PositionMm,
+            vertical_qmm: i32,
+            grounded: bool,
+            #[serde(default)]
+            coyote_ticks: u8,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename = "Body")]
+        struct Positional {
+            position: PositionMm,
+            vertical_qmm: i32,
+            grounded: u8,
+        }
+        let body = if d.is_human_readable() {
+            let named = Named::deserialize(d)?;
+            Self {
+                position: named.position,
+                vertical_qmm: named.vertical_qmm,
+                grounded: named.grounded,
+                coyote_ticks: named.coyote_ticks,
+            }
+        } else {
+            let positional = Positional::deserialize(d)?;
+            Self {
+                position: positional.position,
+                vertical_qmm: positional.vertical_qmm,
+                grounded: positional.grounded == 1,
+                coyote_ticks: positional.grounded.saturating_sub(1),
+            }
+        };
+        if body.footing_valid() {
+            Ok(body)
+        } else {
+            Err(D::Error::custom("body footing out of range"))
+        }
+    }
 }
 
 impl Body {
+    /// Coyote ticks run only for a body that left its support without jumping.
+    fn footing_valid(&self) -> bool {
+        self.coyote_ticks == 0
+            || (self.coyote_ticks <= COYOTE_TICKS && !self.grounded && self.vertical_qmm <= 0)
+    }
+
     pub(crate) fn grounded(&self) -> bool {
         self.grounded
     }
@@ -108,6 +191,7 @@ impl Terrain {
             && body.vertical_qmm.unsigned_abs() <= TERMINAL_QMM_PER_TICK as u32
             && !self.obstacles.embeds(body.position)
             && (!body.grounded || body.vertical_qmm == 0)
+            && body.footing_valid()
             && self.valid_height(body)
     }
 
@@ -273,6 +357,7 @@ impl Terrain {
             position: PositionMm([at.0[0], y, at.0[2]]),
             vertical_qmm: 0,
             grounded: true,
+            coyote_ticks: 0,
         })
     }
 
@@ -358,8 +443,11 @@ impl Terrain {
         if body.grounded && [dx, dy, dz] == [0; 3] {
             return;
         }
-        // Positive Y initiates a jump only from support. Airborne input cannot fly.
-        let vertical_qmm = if body.grounded && dy > 0 {
+        // Positive Y initiates a jump only from support, or just after walking
+        // off it. Other airborne input cannot fly.
+        let had_support = body.grounded;
+        let jumps = dy > 0 && (had_support || body.coyote_ticks > 0);
+        let vertical_qmm = if jumps {
             QMM_PER_MM * i32::from(dy)
         } else {
             (body.vertical_qmm - GRAVITY_QMM_PER_TICK_SQ + DIVE_QMM_PER_MM * i32::from(dy.min(0)))
@@ -394,6 +482,13 @@ impl Terrain {
         let supported = (translation.y * 1000.0 - vertical).abs() > 0.5;
         body.grounded = grounded && vertical_qmm <= 0 && supported;
         body.vertical_qmm = if body.grounded { 0 } else { vertical_qmm };
+        body.coyote_ticks = if body.grounded || jumps {
+            0
+        } else if had_support {
+            COYOTE_TICKS
+        } else {
+            body.coyote_ticks.saturating_sub(1)
+        };
         let end = start + translation;
         // Quantize out of the controller's skin. A centre rounded into it
         // makes the next sweep report contact at distance zero, and the
@@ -608,6 +703,102 @@ mod tests {
         }
     }
 
+    /// Walk off the 3 m roof of `BLOCK` in +X until the support is gone.
+    fn off_the_roof(terrain: &Terrain) -> Body {
+        let mut body = Body {
+            position: PositionMm([21_500, 3_000 + 850 + 20, 12_000]),
+            vertical_qmm: 0,
+            grounded: false,
+            coyote_ticks: 0,
+        };
+        while !body.grounded {
+            terrain.walk(&mut body, [0; 3]);
+            // Falling from a spawn is not walking off an edge.
+            assert_eq!(body.coyote_ticks, 0);
+        }
+        for _ in 0..60 {
+            terrain.walk(&mut body, [40, 0, 0]);
+            if !body.grounded {
+                return body;
+            }
+            assert_eq!(body.coyote_ticks, 0);
+        }
+        panic!("never left the roof: {body:?}");
+    }
+
+    #[test]
+    fn a_jump_counts_for_six_ticks_after_walking_off_an_edge() {
+        let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
+        let edge = off_the_roof(&terrain);
+        assert_eq!(edge.coyote_ticks, COYOTE_TICKS);
+        for late in 0..=COYOTE_TICKS {
+            let mut body = edge;
+            for passed in 0..late {
+                assert_eq!(body.coyote_ticks, COYOTE_TICKS - passed);
+                assert!(terrain.valid(body), "{body:?}");
+                terrain.walk(&mut body, [0; 3]);
+            }
+            let falling = body.vertical_qmm;
+            terrain.walk(&mut body, [0, 60, 0]);
+            let jumped = late < COYOTE_TICKS;
+            assert_eq!(body.vertical_qmm > 0, jumped, "{late} ticks late");
+            assert!(jumped || body.vertical_qmm < falling);
+            // Either way the chance is used up, so there is no second jump.
+            assert_eq!(body.coyote_ticks, 0);
+            let rising = body.vertical_qmm;
+            terrain.walk(&mut body, [0, 60, 0]);
+            assert!(body.vertical_qmm < rising);
+        }
+    }
+
+    #[test]
+    fn a_jump_and_a_landing_leave_no_coyote_ticks() {
+        let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
+        let mut body = terrain.spawn(PositionMm([4_000, 0, 4_000])).unwrap();
+        terrain.walk(&mut body, [0, 60, 0]);
+        assert!(!body.grounded && body.vertical_qmm > 0);
+        while !body.grounded {
+            assert_eq!(body.coyote_ticks, 0);
+            terrain.walk(&mut body, [0; 3]);
+        }
+        assert_eq!((body.coyote_ticks, body.vertical_qmm), (0, 0));
+    }
+
+    #[test]
+    fn footing_round_trips_and_impossible_footing_is_refused() {
+        let at = PositionMm([4_000, 850, 4_000]);
+        let body = |vertical_qmm, grounded, coyote_ticks| Body {
+            position: at,
+            vertical_qmm,
+            grounded,
+            coyote_ticks,
+        };
+        for good in [
+            body(0, true, 0),
+            body(-9, false, 0),
+            body(-9, false, 1),
+            body(-9, false, COYOTE_TICKS),
+        ] {
+            let json = serde_json::to_string(&good).unwrap();
+            assert_eq!(json.contains("coyote"), good.coyote_ticks > 0);
+            assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), good);
+        }
+        // Saves from before the field.
+        let old = r#"{"position":[4000,850,4000],"vertical_qmm":-9,"grounded":false}"#;
+        assert_eq!(
+            serde_json::from_str::<Body>(old).unwrap(),
+            body(-9, false, 0)
+        );
+        for bad in [
+            body(-9, false, COYOTE_TICKS + 1),
+            body(0, true, 1),
+            body(9, false, 1),
+        ] {
+            let json = serde_json::to_string(&bad).unwrap();
+            assert!(serde_json::from_str::<Body>(&json).is_err(), "{json}");
+        }
+    }
+
     #[test]
     fn a_refused_sweep_does_not_ground_a_falling_body() {
         let terrain = Terrain::new(&region(0, &[BLOCK])).unwrap();
@@ -619,6 +810,7 @@ mod tests {
             position: start,
             vertical_qmm: -400,
             grounded: false,
+            coyote_ticks: 0,
         };
         let from = Vector::from_array(start.metres());
         assert!(terrain.sweep(from, Vector::new(0.0, -0.1, 0.0)).is_none());

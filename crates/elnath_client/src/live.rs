@@ -376,12 +376,15 @@ impl Controls {
             }
         }
         let mut delta = (self.direction * MM_PER_TICK as f32).trunc();
-        // Keep the preview's wall sliding as an input constraint.
+        // Keep the preview's wall sliding as an input constraint. A dodge can
+        // end inside the clearance. Every step from there would be refused, so
+        // leave that wall to the simulation.
         let start = Vec3::from_array(state.at.metres()).xz();
-        if !valley.clear(start + Vec2::X * delta.x / 1000.) {
+        let outside = valley.clear(start);
+        if outside && !valley.clear(start + Vec2::X * delta.x / 1000.) {
             delta.x = 0.;
         }
-        if !valley.clear(start + delta / 1000.) {
+        if outside && !valley.clear(start + delta / 1000.) {
             delta.y = 0.;
         }
         Ok(RegionIntent::Move([delta.x as i16, 0, delta.y as i16]))

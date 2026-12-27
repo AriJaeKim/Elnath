@@ -5,13 +5,13 @@ use std::ops::RangeInclusive;
 
 /// Horizontal length of an unobstructed dodge.
 pub const DODGE_DISTANCE_MM: i64 = 1_500;
-/// Ticks of motion. MECHANICS_LOCK counts ten. It leaves open whether they
-/// were meant at 30 Hz, so this takes them on the 60 Hz region tick.
-pub const DODGE_TICKS: u8 = 10;
+/// Ticks of motion. MECHANICS_LOCK §4 counts ten at 30 Hz, a third of a second.
+/// This and the windows below are the same times on the 60 Hz region tick.
+pub const DODGE_TICKS: u8 = 20;
 /// Ticks after the motion before the actor may dodge or act again.
-pub const DODGE_RECOVERY_TICKS: u8 = 12;
+pub const DODGE_RECOVERY_TICKS: u8 = 24;
 /// Motion ticks, counted from zero, after which no swing touches the actor.
-const INVULNERABLE_OFFSETS: RangeInclusive<u8> = 2..=7;
+pub(crate) const INVULNERABLE_OFFSETS: RangeInclusive<u8> = 4..=15;
 const TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
 // Stamina never returns mid-dodge, so a save's delay pins the tick it is on.
 const _: () = assert!(TOTAL_TICKS <= STAMINA_REGEN_DELAY_TICKS);
@@ -48,8 +48,14 @@ impl Dodge {
     /// Ticks for which swings still pass through the actor, counting the
     /// current one. Zero before and after the window.
     pub fn invulnerable_ticks(&self) -> u8 {
+        Self::invulnerable_with(self.remaining_ticks())
+    }
+    /// [`Self::invulnerable_ticks`] of any dodge with this many
+    /// [`Self::remaining_ticks`], for callers that hold only the count.
+    pub fn invulnerable_with(remaining_ticks: u8) -> u8 {
         let (first, last) = (*INVULNERABLE_OFFSETS.start(), *INVULNERABLE_OFFSETS.end());
-        match self.elapsed.checked_sub(1) {
+        // The current tick's offset. A dodge that has not started has none.
+        match (TOTAL_TICKS - 1).checked_sub(remaining_ticks) {
             Some(offset) if offset >= first && offset <= last => last - offset + 1,
             _ => 0,
         }
@@ -108,9 +114,9 @@ mod tests {
                 for _ in 0..DODGE_TICKS {
                     let [dx, dy, dz] = dodge.advance().unwrap().map(i64::from);
                     assert_eq!(dy, 0);
-                    // 150 mm a tick, give or take the rounding of each axis.
+                    // 75 mm a tick, give or take the rounding of each axis.
                     let step = (dx * dx + dz * dz).isqrt();
-                    assert!((148..=151).contains(&step), "{x} {z}: {step}");
+                    assert!((73..=76).contains(&step), "{x} {z}: {step}");
                     total = [total[0] + dx, total[1] + dz];
                 }
                 let square = total[0].pow(2) + total[1].pow(2);
@@ -128,13 +134,26 @@ mod tests {
         let mut dodge = Dodge::new([0, 1]);
         let mut invulnerable = Vec::new();
         for offset in 0..TOTAL_TICKS {
-            assert_eq!(dodge.advance().is_some(), offset < 10);
-            assert_eq!(dodge.remaining_ticks(), 21 - offset);
-            assert_eq!(dodge.motion_ticks(), 9_u8.saturating_sub(offset));
+            assert_eq!(dodge.advance().is_some(), offset < 20);
+            assert_eq!(dodge.remaining_ticks(), 43 - offset);
+            assert_eq!(dodge.motion_ticks(), 19_u8.saturating_sub(offset));
             invulnerable.push(dodge.invulnerable_ticks());
         }
-        let mut expected = vec![0; 22];
-        expected[2..=7].copy_from_slice(&[6, 5, 4, 3, 2, 1]);
+        let mut expected = vec![0; 44];
+        expected[4..=15].copy_from_slice(&[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(invulnerable, expected);
+        // Neither an unstarted dodge nor a count no dodge has is protected.
+        assert_eq!(Dodge::new([0, 1]).invulnerable_ticks(), 0);
+        for remaining in [0, TOTAL_TICKS, TOTAL_TICKS + 1, u8::MAX] {
+            assert_eq!(Dodge::invulnerable_with(remaining), 0, "{remaining}");
+        }
+    }
+
+    #[test]
+    fn the_locked_dodge_keeps_its_time_at_60_hz() {
+        // §4 at 30 Hz: 10 motion, offsets 2 to 7, 12 recovery, 30 delay.
+        assert_eq!((DODGE_TICKS, DODGE_RECOVERY_TICKS), (2 * 10, 2 * 12));
+        assert_eq!(INVULNERABLE_OFFSETS, 2 * 2..=2 * 7 + 1);
+        assert_eq!(STAMINA_REGEN_DELAY_TICKS, 2 * 30);
     }
 }

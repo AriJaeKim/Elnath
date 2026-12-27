@@ -4,8 +4,9 @@ use super::{duels::Duels, sanctuary::Sanctuary, *};
 use crate::combat::{
     ActiveAttackContacts, ActorId, CombatActionState, CombatEvent, CombatFaction, CombatRuleset,
     CombatScratch, CombatantSnapshot, DEFAULT_CHIP_PERMILLE, EvadeWindow,
-    GUARD_BROKEN_DURATION_TICKS, HEAVY_GUARD_STAMINA_COST, STAGGER_DURATION_TICKS, StrikeSpec,
-    evade_window_from_dodge, position_mm_to_i64,
+    GUARD_BROKEN_DURATION_TICKS, HEAVY_GUARD_STAMINA_COST, PERFECT_EVADE_OFFSETS,
+    STAGGER_DURATION_TICKS, STANDARD_EVADE_OFFSETS, StrikeSpec, evade_window_from_dodge,
+    position_mm_to_i64,
 };
 use crate::fighter::{
     BASE_POISE_THRESHOLD, Fighter, GUARD_STANCE_DURATION_TICKS, MAX_FIGHTER_HP, PendingStrike,
@@ -228,9 +229,11 @@ fn check_ready(
     if guard && matches!(fighter.action, CombatActionState::Guard { .. }) {
         return Err("Already guarding");
     }
+    fighter.check_hitstop()?;
     if fighter.cooldown_ticks > 0 {
         return Err("Skill on cooldown");
     }
+    fighter.check_recovered()?;
     if target == Some(Target::Actor(actor)) && aim == [0; 2] {
         return Err("Skill aim needs a direction");
     }
@@ -509,7 +512,8 @@ pub(super) fn resolve(
             fighter.action = CombatActionState::Neutral;
             fighter.phase_ticks = 0;
             fighter.clear_strike();
-        } else {
+        } else if fighter.hitstop_ticks == 0 {
+            // A hitstop freezes the action, not the cooldown.
             match fighter.action {
                 CombatActionState::Startup => {
                     if fighter.phase_ticks > fighter.startup_ticks() {
@@ -616,8 +620,10 @@ pub(super) fn resolve(
             fighter.training_spirit = Some(TrainingSpirit::awake(marker, actor_body));
         }
 
-        // Advance awake Training Spirit AI (approach -> 30t telegraph -> 1t active -> 45t recovery).
-        if let Some(spirit) = fighter.training_spirit.as_mut() {
+        // Advance awake Training Spirit AI (approach -> 60t telegraph -> 1t active -> 90t recovery).
+        if fighter.spirit_hitstop_ticks == 0
+            && let Some(spirit) = fighter.training_spirit.as_mut()
+        {
             if spirit.staggered_ticks > 0 {
                 spirit.staggered_ticks -= 1;
             } else {
@@ -689,21 +695,27 @@ pub(super) fn resolve(
         snapshots.clear();
 
         for slot in 0..actor_count {
+            // A frozen strike touches nobody new until its owner is released.
+            let [held, spirit_held] = crafters[slot].fighter_mut().spend_hitstop();
             let crafter = &crafters[slot];
             let fighter = crafter.fighter();
             let pos = actors[slot].position;
             let stamina = crafter.stamina().current();
             let snapshot_action = if let Some(dodge) = crafter.dodge() {
                 match evade_window_from_dodge(dodge) {
-                    Some(EvadeWindow::Perfect) => CombatActionState::Dodge { offset: 2 },
-                    Some(EvadeWindow::Standard) => CombatActionState::Dodge { offset: 5 },
+                    Some(EvadeWindow::Perfect) => CombatActionState::Dodge {
+                        offset: *PERFECT_EVADE_OFFSETS.start(),
+                    },
+                    Some(EvadeWindow::Standard) => CombatActionState::Dodge {
+                        offset: *STANDARD_EVADE_OFFSETS.start(),
+                    },
                     None if dodge.motion_ticks() > 0 => CombatActionState::Dodge { offset: 0 },
                     None => CombatActionState::Recovery { punishable: false },
                 }
             } else {
                 fighter.action
             };
-            let active_strike = if snapshot_action == CombatActionState::Active {
+            let active_strike = if snapshot_action == CombatActionState::Active && !held {
                 fighter.active_strike
             } else {
                 None
@@ -744,7 +756,7 @@ pub(super) fn resolve(
                         SpiritPhase::Telegraph { .. } => (CombatActionState::Startup, None),
                         SpiritPhase::Active { facing, attack_id } => (
                             CombatActionState::Active,
-                            Some(spirit_strike_spec(attack_id, facing)),
+                            (!spirit_held).then(|| spirit_strike_spec(attack_id, facing)),
                         ),
                         SpiritPhase::Recovery { .. } => {
                             (CombatActionState::Recovery { punishable: true }, None)
@@ -789,7 +801,11 @@ pub(super) fn resolve(
                 fighter.poise_damage = outcome.poise_damage_taken;
                 fighter.combo_hits = outcome.combo_hits_received;
                 fighter.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
-                if fighter.action == CombatActionState::Active {
+                Fighter::hold(&mut fighter.hitstop_ticks, outcome.hitstop_ticks);
+                // A held strike was not resolved, so it keeps the contacts it has.
+                if fighter.action == CombatActionState::Active
+                    && outcome.active_contacts.attack_id.is_some()
+                {
                     fighter.active_contacts = outcome.active_contacts;
                 }
                 if outcome.staggered_ticks > 0 {
@@ -813,13 +829,17 @@ pub(super) fn resolve(
             } else if outcome.actor_id.0 >= SPIRIT_ACTOR_ID_BASE {
                 let slot = (outcome.actor_id.0 - SPIRIT_ACTOR_ID_BASE) as usize;
                 if slot < actor_count
-                    && let Some(spirit) = crafters[slot].fighter_mut().training_spirit.as_mut()
+                    && let fighter = crafters[slot].fighter_mut()
+                    && let Some(spirit) = fighter.training_spirit.as_mut()
                 {
+                    Fighter::hold(&mut fighter.spirit_hitstop_ticks, outcome.hitstop_ticks);
                     spirit.hp = outcome.hp;
                     spirit.poise_damage = outcome.poise_damage_taken;
                     spirit.combo_hits = outcome.combo_hits_received;
                     spirit.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
-                    if matches!(spirit.phase, SpiritPhase::Active { .. }) {
+                    if matches!(spirit.phase, SpiritPhase::Active { .. })
+                        && outcome.active_contacts.attack_id.is_some()
+                    {
                         spirit.active_contacts = outcome.active_contacts;
                     }
                     if outcome.staggered_ticks > 0 {

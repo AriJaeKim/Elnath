@@ -170,8 +170,8 @@ pub const HEAVY_FLINCH_TICKS: u8 = 18;
 pub const GUARD_CHIP_DIVISOR: u16 = 4;
 /// A guarded strike has this fraction of its hitstop and flinch, rounded down.
 pub const GUARD_IMPACT_DIVISOR: u8 = 2;
-/// §4: a strike's recovery, on a hit or a miss.
-pub const STRIKE_RECOVERY_TICKS: u8 = 12;
+/// §4: a strike's recovery, on a hit or a miss. 12 ticks at 30 Hz.
+pub const STRIKE_RECOVERY_TICKS: u8 = 24;
 /// §4: 2.5 m within a frontal 90° sector.
 pub const STRIKE_REACH_MM: u32 = 2_500;
 /// Cosine of 45° in thousandths.

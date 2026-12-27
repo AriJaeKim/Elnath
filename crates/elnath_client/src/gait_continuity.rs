@@ -1853,7 +1853,7 @@ fn a_live_use_skill_drives_the_player_arm_through_solo_sampling() {
             aim: [0, 1000],
         }])
         .unwrap();
-    for _ in 0..6 {
+    for _ in 0..12 {
         atlas.step(&[idle]).unwrap();
     }
     let journal = crate::RegionJournal::new(atlas);

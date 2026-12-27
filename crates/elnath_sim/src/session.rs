@@ -15,6 +15,10 @@
 //! - an `i16::MIN` aim that wakes a spirit, whose negation used to overflow;
 //! - a tea harvest, which used to leave the pack and foraging skill alone.
 //!
+//! BL-0539 doubled the combat windows to 60 Hz counts at every revision. A
+//! recording from before it that holds a dodge, a strike or a ledge jump can
+//! fail to load, on a refused input or as `Session digest mismatch`.
+//!
 //! No shipped caller records at revision 1 and no such recording is committed,
 //! so these rules have no version of their own.
 use crate::{

@@ -29,6 +29,7 @@
 //!    [`CombatEvent::Staggered`] with `>= 6` ticks of post-stagger immunity,
 //!    and integer `pushback_mm` on hit and block.
 
+use crate::dodge::INVULNERABLE_OFFSETS;
 use crate::hitbox::{
     CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, FULL_CIRCLE_COS_PERMILLE, GUARD_IMPACT_DIVISOR,
     HALF_CIRCLE_COS_PERMILLE, HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, LIGHT_FLINCH_TICKS,
@@ -70,9 +71,14 @@ pub const PUNISH_COUNTER_HITSTUN_BONUS_TICKS: u8 = 5;
 pub const CLASH_MIN_PUSHBACK_MM: u32 = 450;
 
 /// Dodge motion offsets (0-indexed) granting Perfect Evade vs Standard Evade.
-/// Together `2..=7` match `dodge::INVULNERABLE_OFFSETS`.
-pub const PERFECT_EVADE_OFFSETS: RangeInclusive<u8> = 2..=4;
-pub const STANDARD_EVADE_OFFSETS: RangeInclusive<u8> = 5..=7;
+/// Together `4..=15` match `dodge::INVULNERABLE_OFFSETS`.
+pub const PERFECT_EVADE_OFFSETS: RangeInclusive<u8> = 4..=9;
+pub const STANDARD_EVADE_OFFSETS: RangeInclusive<u8> = 10..=15;
+const _: () = assert!(
+    *PERFECT_EVADE_OFFSETS.start() == *INVULNERABLE_OFFSETS.start()
+        && *PERFECT_EVADE_OFFSETS.end() + 1 == *STANDARD_EVADE_OFFSETS.start()
+        && *STANDARD_EVADE_OFFSETS.end() == *INVULNERABLE_OFFSETS.end()
+);
 /// Stamina refunded on a Perfect Evade (clamped to `max_stamina`).
 pub const PERFECT_EVADE_STAMINA_REFUND: u16 = 120;
 
@@ -238,9 +244,9 @@ pub enum CombatFaction {
 /// Active evade window derived from dodge timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum EvadeWindow {
-    /// Dodge offset in `2..=4`: 0 damage, stamina refund, riposte ready.
+    /// Dodge offset in `4..=9`: 0 damage, stamina refund, riposte ready.
     Perfect,
-    /// Dodge offset in `5..=7`: 0 damage, normal cost.
+    /// Dodge offset in `10..=15`: 0 damage, normal cost.
     Standard,
 }
 
@@ -257,12 +263,12 @@ pub fn evade_window_for_offset(offset: u8) -> Option<EvadeWindow> {
 
 /// Bridge helper mapping an authoritative [`Dodge`] onto its [`EvadeWindow`].
 ///
-/// `Dodge::invulnerable_ticks()` returns `6, 5, 4` on offsets `2, 3, 4`
-/// (Perfect Evade) and `3, 2, 1` on offsets `5, 6, 7` (Standard Evade).
+/// `Dodge::invulnerable_ticks()` counts `12` down to `7` on offsets `4..=9`
+/// (Perfect Evade) and `6` down to `1` on offsets `10..=15` (Standard Evade).
 pub fn evade_window_from_dodge(dodge: Dodge) -> Option<EvadeWindow> {
     match dodge.invulnerable_ticks() {
-        4..=6 => Some(EvadeWindow::Perfect),
-        1..=3 => Some(EvadeWindow::Standard),
+        7..=12 => Some(EvadeWindow::Perfect),
+        1..=6 => Some(EvadeWindow::Standard),
         _ => None,
     }
 }
@@ -2056,8 +2062,8 @@ mod tests {
         attacker.action = CombatActionState::Active;
         attacker.active_strike = Some(StrikeSpec::heavy(5, [1, 0]));
 
-        // PerfectEvade on offsets 2..=4: 0 damage, +120 stamina refund, RiposteReady.
-        for offset in 2..=4 {
+        // PerfectEvade on offsets 4..=9: 0 damage, +120 stamina refund, RiposteReady.
+        for offset in 4..=9 {
             let mut defender = fighter(2, 1_500);
             defender.stamina = 300;
             defender.action = CombatActionState::Dodge { offset };
@@ -2078,7 +2084,7 @@ mod tests {
         // PerfectEvade stamina refund clamps at max_stamina.
         let mut near_full = fighter(2, 1_500);
         near_full.stamina = MAX_STAMINA - 20;
-        near_full.action = CombatActionState::Dodge { offset: 2 };
+        near_full.action = CombatActionState::Dodge { offset: 4 };
         let clamped = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, near_full]).unwrap();
         assert_eq!(clamped.outcomes[&ActorId(2)].stamina, MAX_STAMINA);
         assert!(clamped.events.contains(&CombatEvent::PerfectEvade {
@@ -2088,8 +2094,8 @@ mod tests {
             riposte_ready: true,
         }));
 
-        // StandardEvade on offsets 5..=7: 0 damage, 0 refund, no RiposteReady.
-        for offset in 5..=7 {
+        // StandardEvade on offsets 10..=15: 0 damage, 0 refund, no RiposteReady.
+        for offset in 10..=15 {
             let mut defender = fighter(2, 1_500);
             defender.stamina = 300;
             defender.action = CombatActionState::Dodge { offset };
@@ -2104,8 +2110,8 @@ mod tests {
             }));
         }
 
-        // Non-i-frame offsets (0, 1, 8, 9) take the hit.
-        for offset in [0, 1, 8, 9] {
+        // Offsets either side of the i-frames take the hit.
+        for offset in [0, 3, 16, 19] {
             let mut defender = fighter(2, 1_500);
             defender.action = CombatActionState::Dodge { offset };
             let res = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, defender]).unwrap();
@@ -2115,7 +2121,7 @@ mod tests {
             );
         }
 
-        // Verify bridge alignment with `dodge::Dodge` across all 22 ticks.
+        // Verify bridge alignment with `dodge::Dodge` across all 44 ticks.
         let mut dodge = Dodge::new([1, 0]);
         for offset in 0..(DODGE_TICKS + DODGE_RECOVERY_TICKS) {
             dodge.advance();
@@ -2536,7 +2542,7 @@ mod tests {
         ev_att.active_strike = Some(strike);
         let mut ev_def = fighter(2, 1_200);
         ev_def.stamina = 300;
-        ev_def.action = CombatActionState::Dodge { offset: 3 };
+        ev_def.action = CombatActionState::Dodge { offset: 8 };
 
         let e1 = resolve_combat_tick(CombatRuleset::PvpDuel, &[ev_att, ev_def]).unwrap();
         assert_eq!(e1.outcomes[&ActorId(2)].stamina, 420);
@@ -2544,8 +2550,8 @@ mod tests {
         ev_att = apply_outcome(&ev_att, &e1.outcomes[&ActorId(1)]);
         ev_def = apply_outcome(&ev_def, &e1.outcomes[&ActorId(2)]);
 
-        // Tick 2 still in PerfectEvade offset 4: no second stamina refund.
-        ev_def.action = CombatActionState::Dodge { offset: 4 };
+        // Tick 2 still in PerfectEvade offset 9: no second stamina refund.
+        ev_def.action = CombatActionState::Dodge { offset: 9 };
         let e2 = resolve_combat_tick(CombatRuleset::PvpDuel, &[ev_att, ev_def]).unwrap();
         assert_eq!(e2.outcomes[&ActorId(2)].stamina, 420);
         assert_eq!(e2.outcomes[&ActorId(2)].damage_taken, 0);
@@ -2785,7 +2791,7 @@ mod tests {
         };
         let mut c = fighter(3, 1_600);
         c.pos_mm[2] = 400;
-        c.action = CombatActionState::Dodge { offset: 3 };
+        c.action = CombatActionState::Dodge { offset: 5 };
         let roster = [c, a, b];
 
         // Duplicate ID rejection.

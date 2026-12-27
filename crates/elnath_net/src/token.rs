@@ -787,7 +787,8 @@ mod tests {
         // Protocol 6 had no market, protocol 7 numbered submissions per link,
         // protocol 8 paid one slot for a piece, protocol 9 lacked rules_digest,
         // protocol 10 lacked split owner egress channels/messages, protocol 11
-        // lacked the living-world views, and protocol 12 named no world.
+        // lacked the living-world views, protocol 12 named no world, and protocol 13
+        // ran the 30 Hz combat counts.
         for version in [
             0x454C_4E41_5448_0006,
             0x454C_4E41_5448_0007,
@@ -796,6 +797,7 @@ mod tests {
             0x454C_4E41_5448_000A,
             0x454C_4E41_5448_000B,
             0x454C_4E41_5448_000C,
+            0x454C_4E41_5448_000D,
         ] {
             let shipped = SeatToken::sign(&KEY, version, Some(5), 42, NOW, NOW + 10);
             assert_eq!(shipped.verify(&KEY, 42, NOW), Err(Refusal::WrongProtocol));

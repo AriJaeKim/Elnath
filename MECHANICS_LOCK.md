@@ -13,7 +13,7 @@ Approved by Ariel at 2026-12-23 06:23 JST ("looks good to me i approve"). IDs an
 | ID | Decision | Locked choice |
 |---|---|---|
 | #3 | Action combat or training posts? | One optional training-post encounter that tests both combat styles. The bridge repair stays noncombat. |
-| #4 | Dodge tuning? | The lock's 1.5 m over 10 ticks is the baseline (§4). |
+| #4 | Dodge tuning? | The lock's 1.5 m over a third of a second is the baseline: 20 ticks at 60 Hz (§4). |
 | #5 | Stamina scale: 600/120 or 100/30? | 600 max with a 180 dodge cost, keeping the 30% cost with finer steps. |
 | #6 | Who owns `V`? | Village requests keep `V`. Style switching moves to a free key. |
 | #7 | Day length: 4 minutes or longer? | Keep 240 s for now and tie daily reward caps to a longer period. |
@@ -23,7 +23,7 @@ Approved by Ariel at 2026-12-23 06:23 JST ("looks good to me i approve"). IDs an
 | #11 | Bevy default font (OFL-1.1)? | A named exception for that one font, with its license in `NOTICE`. |
 | #12 | `ffmpeg` for `--qa-video`? | Use the installed 7.1.1 by its explicit path, `C:/ffmpeg/bin/ffmpeg.exe`. Keep it out of the repo. |
 
-Parameters these approvals leave open: the free key for #6, the longer reward period for #7, and whether #4's 10 ticks mean this document's 30 Hz step (0.33 s) or the current 60 Hz simulation (0.17 s).
+Parameters these approvals leave open: the free key for #6 and the longer reward period for #7. BL-0539 settled the step for #4: the simulation runs at 60 Hz, so §4 states 60 Hz ticks and keeps the durations first written at 30 Hz.
 
 ## Open decisions
 
@@ -48,7 +48,7 @@ Use seed 42, world `test-01`, zone `valley`, rules and content revision 1. Tick 
 
 **Map and motion.** The board, cache, workbench, potter and apprentice are on the town side of a fork. Both trails reach the depot. Only the repaired bridge reaches the far-bank sign directly from town. Gate the sign on an actual post-repair crossing from town. Use separate collision barriers and a server path check. A proximity query through water or a wall cannot skip an edge.
 
-Use integer millimetres and a 30 Hz step. M0 moves along labelled segments with distance clamped to the endpoint. M1 uses a swept upright capsule (radius 350 mm, height 1,800 mm, step 300 mm, max slope 40°) against baked collision with the same route triggers. Cap horizontal travel at 150 mm/tick including diagonals. No sprint, jump, swim, fall damage or body blocking in this fixture. Stop at an invalid edge. Recover out-of-bounds positions to the last legal checkpoint with inventory intact. Require an unobstructed target within 2,000 mm for direct interaction. Each device may highlight farther objects.
+Use integer millimetres. Tick counts and speeds in sections other than §4 assume the original 30 Hz step. §4 is stated at the simulation's 60 Hz. M0 moves along labelled segments with distance clamped to the endpoint. M1 uses a swept upright capsule (radius 350 mm, height 1,800 mm, step 300 mm, max slope 40°) against baked collision with the same route triggers. Cap horizontal travel at 150 mm/tick including diagonals. No sprint, jump, swim, fall damage or body blocking in this fixture. Stop at an invalid edge. Recover out-of-bounds positions to the last legal checkpoint with inventory intact. Require an unobstructed target within 2,000 mm for direct interaction. Each device may highlight farther objects.
 
 ### The route decision
 
@@ -131,16 +131,18 @@ M0 real-model smoke covers both NPCs before and after repair, unknown contributo
 
 **M1 optional training clearing.** Enter alone from a safe branch with no cargo, pending exchange or active crossing. Exit always returns to the entrance. No repair prerequisite, PvP, durability loss, loot or lasting stat changes. Both controls drive the same server timeline. Compare completion, missed cues, accidental target changes, controller comfort and ability to explain a loss.
 
-| Rule | Proposed value in simulation ticks |
+| Rule | Proposed value in 60 Hz simulation ticks |
 |---|---|
-| Shared opponent | One training spirit, 60 HP, 6 m leash from its marker. Approach at 60 mm/tick until within 2 m. Telegraph for 30 ticks, check a 2.5 m frontal 90° sector once for 20 damage, recover for 45 ticks, repeat. Lock direction when the warning begins. |
-| Character | 100 HP, 600 stamina (decision #5). Regeneration starts after 30 ticks without spending. Its rate on the 600 scale is open (it was 1/tick on a 100 scale). No overheal or negative values. Use shape, caption and sound for warning, contact and recovery. |
-| Action | Aim manually. Strike has 6 startup, 3 active and 12 recovery ticks. Hit once per activation within 2.5 m and a frontal 90° sector for 10 damage. Queue in the last 6 recovery ticks for the next combo step, 10/10/15 damage, then reset. |
+| Shared opponent | One training spirit, 60 HP, 6 m leash from its marker. Approach at 30 mm/tick until within 2 m. Telegraph for 60 ticks, check a 2.5 m frontal 90° sector once for 20 damage, recover for 90 ticks, repeat. Lock direction when the warning begins. |
+| Character | 100 HP, 600 stamina (decision #5). Regeneration starts after 60 ticks without spending. Its rate on the 600 scale is open (it was 1/tick on a 100 scale). No overheal or negative values. Use shape, caption and sound for warning, contact and recovery. |
+| Action | Aim manually. Strike has 12 startup, 6 active and 24 recovery ticks. Hit once per activation within 2.5 m and a frontal 90° sector for 10 damage. Queue in the last 12 recovery ticks for the next combo step, 10/10/15 damage, then reset. |
 | Hybrid | Cycle visible targets within 8 m by angle, distance and ID. A selected strike turns the avatar toward its target at startup, without moving the camera. Same timings, contact checks and combo damage. Lose selection on occlusion or leaving range. No automatic pursuit or attacks. |
-| Evade | From ready or the last 6 recovery ticks spend 180 stamina (decision #5). Move up to 1.5 m over 10 ticks with collision. Invulnerable during offsets 2–7 inclusive, then 12 recovery ticks after motion. No queued strike survives the cancel. |
+| Evade | From ready or the last 12 recovery ticks spend 180 stamina (decision #5). Move up to 1.5 m over 20 ticks with collision. Invulnerable during offsets 4–15 inclusive, then 24 recovery ticks after motion. No queued strike survives the cancel. |
+| Hitstop | Each actor in a contact holds its own `hitstop_ticks`. While it is above zero that actor's action does not advance and it starts no new one. Everyone else, movement, cooldowns and the clock go on. |
+| Coyote time | A jump is accepted for 6 ticks after walking off a ledge, once. |
 | Outcome | Resolve movement, then collect simultaneous contacts from living actors, apply summed damage clamped to zero HP, then test defeat before victory on ties. End on defeat, victory, disconnect, exit or leash break. Reset both actors and timers. Prevent repeated contact events for one activation. |
 
-Start ready. After recovery, return to ready. Evade cancels a queued combo. The server timestamps starts, denies overlapping actions and checks current poses. No lag rewind for this PvE test. Record inputs at each timing boundary. A 6-tick startup entered at T first connects at T+6. Missing, evading or getting interrupted awards nothing. Cosmetic motion and model output never decide contact.
+Start ready. After recovery, return to ready. Evade cancels a queued combo. The server timestamps starts, denies overlapping actions and checks current poses. No lag rewind for this PvE test. Record inputs at each timing boundary. A 12-tick startup entered at T first connects at T+12. Missing, evading or getting interrupted awards nothing. Cosmetic motion and model output never decide contact.
 
 **M3 progression experiment.** The public receipt and inspection are the only M0 advancement. Later, one distinct completed contract gives one practice mark per credited role, unique by character, contract and role. Three maker marks unlock a cosmetic stamp, three delivery marks unlock a route journal. No power increase or gate on essential routes. A second submission of the same contract grants nothing. Show the next unlock and provenance on the workbench. Guilds may pool contributions to a separate public project only through signed deposits. Leaving preserves past credits. No shared withdrawal or guild-exclusive route in the trial.
 
@@ -165,7 +167,7 @@ Use one world step per 1,800 zone ticks. Advance only during simulated time, inc
 | Conflict and growth | Three consecutive unmet steps open one relief commission per faction and resource. Resolve on delivery. Three steps with ≥4 surplus units fund a visible stall costing four. Three steps with ≤1 surplus suspend new orders. Reset counters outside the band. No forced PvP, removal of occupied homes or orphaned commissions. |
 | Supply and prices | Keep the first repair currency-free. In the M3 trade fixture give town treasury 100 integer tokens once. Post at most one order for two units at 5 each, escrow 10, pay 5 per accepted unit and release unused escrow on cancellation. Cap total payout at funded stock. No vendor buyback. Bind offers to price, quantity, owner, version and 900-tick expiry. Recheck both capacities and balances at acceptance. |
 | Cancellation | Before delivery release reservations once. After partial delivery retain paid units and release remaining escrow only. If a giver moves or becomes unavailable, let the board honor the same contract ID and terms. If a migration cannot honor it, return reserved goods or compensate via a unique ledger entry before activation. |
-| Rewards | For initial generated encounters require HP 1–60, incoming single hit ≤20 and minimum interval 75 ticks per opponent, no stacking status or random currency. Check worst-case sustained incoming DPS ≤8. Roll one ordered loot table with integer weights totaling 10,000 including no-drop. First table gives a bound cosmetic at 1,000 and nothing at 9,000, once per eligible completion. Persist the roll. |
+| Rewards | For initial generated encounters require HP 1–60, incoming single hit ≤20 and minimum interval 150 ticks (60 Hz) per opponent, no stacking status or random currency. Check worst-case sustained incoming DPS ≤8. Roll one ordered loot table with integer weights totaling 10,000 including no-drop. First table gives a bound cosmetic at 1,000 and nothing at 9,000, once per eligible completion. Persist the roll. |
 | Exploit checks | Reject negative quantities, overflow, unfunded obligations and recipes yielding positive net currency or scarce materials from repeatable free cycles. Enumerate bounded fixture inventories, recipes, prices and resets. Fail closed on unbounded production outside declared sources. Test two actors accepting the last unit and cancellation racing payment. |
 
 
