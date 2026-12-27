@@ -2,10 +2,10 @@
 use super::*;
 use elnath_core::craft_session::{
     BP_SCALE, Catalyst, CraftSession, CraftSessionConfig, CulinaryFocus, DisciplineProcess,
-    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SessionStatus, StepOption, StepOutcome,
-    TemperColor,
+    InputPurities, MAX_SESSION_EVENTS, OrtonCone, SMITH_QUENCH_START_MIN_DC, SessionStatus,
+    StepOption, StepOutcome, TemperColor,
 };
-use elnath_core::{INVENTORY_SLOTS, MAX_RECIPE_INPUTS, Maker};
+use elnath_core::{INVENTORY_SLOTS, MAX_RECIPE_INPUTS, Maker, RECIPE_BLADE, RECIPE_POT};
 
 /// Physical window tags carried by [`MasteryView`] so the UI never recomputes
 /// discipline temperature or phase thresholds.
@@ -50,6 +50,26 @@ impl MasteryView {
         self.status == Some(SessionStatus::Active) && self.active_recipe.is_some()
     }
 
+    /// Filter recipe options whose meaning depends on the visible process phase.
+    pub fn phase_allows(&self, step: CraftStep, option: StepOption) -> bool {
+        match (self.active_recipe, step, option) {
+            (Some(RECIPE_BLADE), CraftStep::Temper, StepOption::Quench(_)) => {
+                self.temp_dc >= SMITH_QUENCH_START_MIN_DC
+            }
+            (Some(RECIPE_BLADE), CraftStep::Temper, StepOption::TargetTempDc(_)) => {
+                self.temp_dc < SMITH_QUENCH_START_MIN_DC && self.window == WINDOW_TEMPER
+            }
+            (Some(RECIPE_POT), CraftStep::Work, StepOption::TargetTempDc(_)) => {
+                // A centered, unfired pot reports heat before the first firing step.
+                matches!(
+                    self.window,
+                    WINDOW_HEAT | WINDOW_FIRE | WINDOW_CONE10 | WINDOW_OVERHEAT
+                )
+            }
+            _ => true,
+        }
+    }
+
     /// Integer completion percentage (`0..=100`) derived from `work_progress_bp`.
     pub fn progress_percent(&self) -> u8 {
         (self.work_progress_bp / 100).min(100) as u8
@@ -84,10 +104,15 @@ impl MasteryView {
 
     /// Whether the current physical window is a sweet-spot mastery band.
     pub fn is_sweet_window(&self) -> bool {
+        if self.window == WINDOW_TEMPER {
+            return matches!(
+                TemperColor::for_temp_dc(self.temp_dc),
+                TemperColor::PaleStraw | TemperColor::Purple | TemperColor::SpringBlue
+            );
+        }
         matches!(
             self.window,
             WINDOW_AUSTENITE
-                | WINDOW_TEMPER
                 | WINDOW_CONE10
                 | WINDOW_EXTRACT
                 | WINDOW_SEALED
@@ -140,12 +165,8 @@ fn classify_window(session: &CraftSession) -> u8 {
                 WINDOW_OVERHEAT
             } else if (7_800..=9_200).contains(&session.temp_dc) {
                 WINDOW_AUSTENITE
-            } else if s.martensite_bp > 0
-                && matches!(
-                    s.temper_color,
-                    TemperColor::PaleStraw | TemperColor::Purple | TemperColor::SpringBlue
-                )
-            {
+            } else if s.martensite_bp > 0 && session.temp_dc < SMITH_QUENCH_START_MIN_DC {
+                // Reheating is available before the first oxide color appears.
                 WINDOW_TEMPER
             } else if s.martensite_bp > 0 {
                 WINDOW_QUENCH
@@ -417,26 +438,30 @@ pub(super) fn tick(actors: &[Body], crafters: &mut [Crafter], obstacles: &Obstac
 }
 
 pub fn view(crafter: &Crafter) -> MasteryView {
-    let registry = RulesRegistry::builtin();
-    match crafter.craft_session() {
-        Some(session) => {
-            let (quality_preview, purity_preview) = match session.previews(registry) {
-                Some((quality, purity)) => (Some(quality), Some(purity)),
-                None => (None, None),
-            };
-            MasteryView {
-                active_recipe: Some(session.recipe_id),
-                temp_dc: session.temp_dc,
-                elapsed_ticks: session.elapsed_ticks,
-                impurity_bp: session.impurity_bp,
-                catalyst: session.catalyst,
-                status: Some(session.status),
-                work_progress_bp: session.work_progress_bp,
-                quality_preview,
-                purity_preview,
-                window: classify_window(session),
-            }
+    crafter
+        .craft_session()
+        .map(MasteryView::from)
+        .unwrap_or_default()
+}
+
+impl From<&CraftSession> for MasteryView {
+    fn from(session: &CraftSession) -> Self {
+        let registry = RulesRegistry::builtin();
+        let (quality_preview, purity_preview) = match session.previews(registry) {
+            Some((quality, purity)) => (Some(quality), Some(purity)),
+            None => (None, None),
+        };
+        MasteryView {
+            active_recipe: Some(session.recipe_id),
+            temp_dc: session.temp_dc,
+            elapsed_ticks: session.elapsed_ticks,
+            impurity_bp: session.impurity_bp,
+            catalyst: session.catalyst,
+            status: Some(session.status),
+            work_progress_bp: session.work_progress_bp,
+            quality_preview,
+            purity_preview,
+            window: classify_window(session),
         }
-        None => MasteryView::default(),
     }
 }
