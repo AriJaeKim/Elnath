@@ -1,10 +1,10 @@
 # Rollup PR #148: World Identity, Tea Leaves, Avatar Timing, Navigation, Live Inspection and Resource Repair
 
 - Date: 2026-12-27 JST
-- Tested commit: `c2946ef5bbe3f754750c3152e768c6c3ac0c7967`. The following commit updates only this evidence file.
-- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`. The previous draft head was `cc1fa9766d4bf81beea9c3a5378add7f74110fad`.
-- Review: the individual slices received review. Two blind reviews of the previous draft identified the issues below. Independent review of the revised head remains open.
-- Host: Windows 11 x86_64, 8 logical CPUs, headless. Sequential Cargo commands with `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=1`. The Python checks ran alongside Rust verification.
+- Tested commit: `328b928cd8bfdddc6da0dd67c20c204daddb709a`. The following commit updates only this evidence file.
+- Base: `origin/main` at `c46de5cffef35de37b8e57c448a314f3f9593fca`. The previous draft head was `b9e4f0f1ad98e8d892366306730ef2c23e9ca1fd`.
+- Review: blind review of the previous draft identified the import recovery gap and four smaller issues. Independent review of the revised head remains open.
+- Host: Windows 11 x86_64, 16 logical CPUs, headless. Sequential Cargo commands with `RUSTC_WRAPPER=""`, `CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `RUST_TEST_THREADS=1`. The Python checks ran alongside Rust verification.
 
 ## Merged slices
 
@@ -18,9 +18,15 @@ Each branch was merged `--no-ff` in this order.
 | 148-D, live Argus paging | `d68943e52ab3696f775867174fb246185335d4fb` | [file](2026-12-26-client-148d-live-argus-paging.md) |
 | Polymath 2.1, reachable resources | `288b47d32d97ee1a0e0b6d833e72a90685d42ac0` | [file](2026-12-26-worldgen-resource-reachability-repair.md) |
 
-`148-A` and `148-D` are **Live & Wired**, except that the desktop sends no world fence. `148-B` changes the live avatars. `148-C` and Polymath 2.1 are **Opt-in APIs** with no runtime caller.
+`148-A` and `148-D` are **Live & Wired**. Desktop sign-in via `--connect` or `--token` sends no world fence. An issued token supplied through `--connect-token-file` can carry one. `148-B` changes the live avatars. `148-C` and Polymath 2.1 are **Opt-in APIs** with no runtime caller.
 
 ## Review fixes
+
+### Interrupted solo imports
+
+- The two retry tests inject a failure after the pending mark is written and before the seat rename. The public `import_solo` retry keeps the intended world ID, generation and newest counters. A missing seat file is accepted only for a pending first import at generation 1. Changed atlas bytes, a different world and a gap in the history are refused.
+- The third test interrupts a server checkpoint with the same atlas hash and next generation. The import refuses it and leaves the mark and seats unchanged. The `offline_import` flag adds 22 bytes only to pending import marks. Omitting false preserves existing sealed bytes.
+- A missing atlas after an interrupted first checkpoint now prompts a fresh path or removal of unused companions. The real server test waits for the joined client's revision to be committed before stopping the writer. The catalog names `load_zone_with_fence` at all three server CLI call sites.
 
 ### Draft review follow-up
 
@@ -56,6 +62,23 @@ Other integration changes:
 An earlier full run, before the integration commit, had three failures. One was a fault in the new host redaction, which hid the word after an address such as `::`. The other two were tests: the crash simulation above and a wrong expected error text. All are fixed in the tested commit.
 
 ## Commands
+
+### Offline recovery follow-up
+
+These checks ran on `328b928cd8bfdddc6da0dd67c20c204daddb709a`. This pass covered the network crate and the repository checks below. The earlier workspace results remain separate.
+
+| Command | Passed | Failed | Skipped |
+|---|---|---|---|
+| `cargo fmt --all -- --check` | pass | 0 | 0 |
+| `cargo clippy -p elnath_net --all-targets -- -D warnings` | pass | 0 | 0 |
+| `cargo test -p elnath_net --all-targets` | 246 | 0 | 12 ignored (8 live PostgreSQL, 3 release profiles, 1 soak) |
+| `python -I -B tools/generate_architecture_map.py --check` | current | 0 | 0 |
+| `python -I -B tools/audit_save_compat.py` | protocol 13 | 0 | 0 |
+| `python -I -B tools/audit_privacy.py` | 0 findings | 0 | 0 |
+| `python -I -B tools/audit_provenance.py` | 60 assets, 898 crates | 0 | 0 |
+| `git diff --check` and `git diff --check origin/main..HEAD` | pass | 0 | 0 |
+
+### Earlier workspace run on Windows 11, 8 logical CPUs
 
 The following checks ran on `c2946ef5bbe3f754750c3152e768c6c3ac0c7967`. The focused runs overlap the workspace total.
 
@@ -105,7 +128,7 @@ Region generation, 101 samples per run, from `cargo test --release --locked -p e
 
 The client and server still call `generate`, so players pay none of this.
 
-Server checkpoint on the revised code, 8 seats, 1674-byte atlas, one release run with 200 samples per case. `profile_checkpoint` alternates the cases in one process.
+Server checkpoint on `c2946ef5bbe3f754750c3152e768c6c3ac0c7967`, 8 seats, 1674-byte atlas, one release run with 200 samples per case. `profile_checkpoint` alternates the cases in one process. This profile was not repeated for the offline retry.
 
 | Checkpoint | p50 | p95 |
 |---|---|---|
@@ -125,7 +148,7 @@ Clippy passes with warnings denied. The simulation remains the only authority, a
 
 - **Not run: any GPU capture, human playtest, live PostgreSQL, WAN run or long soak.** Everything here is headless and CPU-only. Avatar breathing, blinks and tea leaf text still need a person to look at them.
 - The mark detects an older backup only if the backup leaves the mark out. If someone restores all three files, only `--min-generation` or a client's fence can catch it. The README says not to back the mark up.
-- An interrupted write with a mismatched pair requires operator recovery. Keep a matching backup. If the first save never produced a valid pair, recover the missing files or use a fresh path. `--restore-backup` leaves PostgreSQL untouched, so restore the matching database or use a new schema.
+- Retry an interrupted `--import-solo` with its original atlas. Older marks without the import flag cannot authorize that retry. An interrupted server write with a mismatched pair requires operator recovery. If the first save never produced a valid pair, recover the missing files or use a fresh path. `--restore-backup` leaves PostgreSQL untouched, so restore the matching database or use a new schema.
 - A schema 1 save has no mark and is accepted once without a fence, because it is older than both.
 - The desktop sends no world fence with `--connect` or `--token`, so its sign-in accepts whichever world answers, including one restored from an older backup. The check inside a running client is in `resend`, which the desktop does not call. A backlog item tracks storing the last world.
 - Protocol 12 clients and tokens are refused. Reissue tokens and update clients with the server.
