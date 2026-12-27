@@ -520,7 +520,8 @@ impl Controls {
             Err(GIFT_CHANGED)
         } else if state.offer.gift.is_none() {
             Err("Craft an item first")
-        } else if state.offer.target.is_none() {
+        } else if state.nearby.is_none() {
+            // The row reads out to 8 m, but giving needs 2 m.
             Err(GIFT_TOO_FAR)
         } else {
             state.offer.agrees(self.gift_seen)
@@ -925,7 +926,13 @@ pub(crate) fn advance(
         settling: false,
     };
     let chosen = match dodge {
-        Some(dodge) => Ok(dodge),
+        Some(dodge) => {
+            // A dodge goes first, but it does not keep a stale G alive.
+            if let Err(reason) = controls.review_gift(&input) {
+                conversation.rejection(journal.sim().tick(), reason);
+            }
+            Ok(dodge)
+        }
         None => controls.intent(input, &valley),
     };
     let result = chosen.and_then(|intent| {
@@ -5670,6 +5677,63 @@ pub(crate) mod tests {
             let gift = controls.intent(state(first, false), &valley);
             assert_eq!(gift, Ok(RegionIntent::Gift(NpcId::Potter, 0)));
         }
+    }
+
+    /// The resident leaves 2 m, but not the 8 m of the row, and comes back
+    /// while an earlier action is outstanding.
+    #[test]
+    fn a_press_never_outlives_leaving_reach() {
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let valley = Valley::new(&bundle.region);
+        let tonic = Item::crafted(ItemKind::HerbalTonic, Maker::Actor(0), 10, 0, 0);
+        let pack = pack_of(&[tonic]);
+        let offer = gift_view(0, NpcId::Potter, requests()[0], &pack);
+        let state = |near: bool| InputState {
+            at: PositionMm([0; 3]),
+            pack: &pack,
+            nearby: near.then_some((NpcId::Potter, RegionIntent::Greet(NpcId::Potter))),
+            offer,
+            settling: false,
+        };
+        let mut controls = Controls {
+            gift: true,
+            gift_seen: Some(offer),
+            ..default()
+        };
+        // Connected `send` only reviews while the action is on its way.
+        assert_eq!(controls.review_gift(&state(true)), Ok(()));
+        assert!(controls.gift, "waits its turn");
+        assert_eq!(controls.review_gift(&state(false)), Err(GIFT_TOO_FAR));
+        assert!(!controls.gift && controls.gift_seen.is_none());
+        assert_eq!(controls.review_gift(&state(false)), Ok(()), "said once");
+        let back = controls.intent(state(true), &valley);
+        assert_eq!(back, Ok(RegionIntent::Move([0; 3])));
+        // Only a new press gives.
+        controls.gift = true;
+        controls.gift_seen = Some(offer);
+        let gift = controls.intent(state(true), &valley);
+        assert_eq!(gift, Ok(RegionIntent::Gift(NpcId::Potter, 0)));
+    }
+
+    #[test]
+    fn a_solo_dodge_tick_spends_a_stale_press() {
+        let mut app = tonic_at_the_plaza();
+        swap_shown_maker(&mut app);
+        let tick = sim(&app).tick();
+        press(&mut app, KeyCode::KeyG);
+        press(&mut app, KeyCode::ShiftLeft);
+        while sim(&app).tick() == tick {
+            frame(&mut app, 5);
+        }
+        // One tick, and the dodge had it.
+        assert_eq!(sim(&app).tick(), tick + 1);
+        assert!(sim(&app).dodge(0).is_some());
+        assert!(!app.world().resource::<Controls>().gift);
+        assert!(lines(&mut app).contains(GIFT_CHANGED));
+        for _ in 0..60 {
+            frame(&mut app, 17);
+        }
+        assert_eq!(sim(&app).inventory(0).unwrap().items().len(), 1);
     }
 
     /// Items the server's first seat holds.
