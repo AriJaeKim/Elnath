@@ -399,6 +399,10 @@ fn commit(
         // Reporting them would wrongly say that nothing was committed.
         break Err(if maybe_committed && !settles(&error) {
             StoreError::OutcomeUnknown
+        } else if failure.retry {
+            // The zone resubmits unavailable repairs but retires rejections.
+            // A conflict on the last attempt still needs a fresh lookup.
+            StoreError::Unavailable
         } else {
             error
         });
@@ -633,7 +637,7 @@ mod tests {
                 true
             });
             assert_eq!((store.0.get(), outcome.attempts), (5, 5));
-            assert!(matches!(outcome.result, Err(StoreError::Rejected(code)) if code == "23505"));
+            assert!(matches!(outcome.result, Err(StoreError::Unavailable)));
             assert_eq!(pauses.len(), 4);
             assert_eq!(pauses.iter().sum::<Duration>(), Duration::from_secs(1));
             if config.retry_pause == DEFAULT_RETRY_PAUSE {

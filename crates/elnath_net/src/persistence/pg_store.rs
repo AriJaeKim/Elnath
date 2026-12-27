@@ -382,7 +382,13 @@ impl PgStore {
                 .and_then(|sql| client.query_one(sql, &[&LOCK_CLASS, &key]))
                 .and_then(|row| row.try_get(0))
                 .unwrap_or(false);
-        if released {
+        // A live connection can still hold an invalid plan or statement name.
+        let stale = matches!(
+            &result,
+            Err(Failure { error: StoreError::Rejected(code), .. })
+                if matches!(code.as_str(), "0A000" | "26000")
+        );
+        if released && !stale {
             *slot = Some(session);
         }
         result
@@ -737,6 +743,22 @@ mod tests {
 
     fn config(url: &str) -> Result<Config, PgOpenError> {
         configure(Some(url.into()), &SchemaName::parse("world").unwrap())
+    }
+
+    #[test]
+    fn invalidated_statements_discard_the_live_session() {
+        let server = fake_pg::FakePg::start();
+        let store = PgStore::open_url(Some(server.url().into()), "world").unwrap();
+        for (code, keep) in [("23514", true), ("0A000", false), ("26000", false)] {
+            let failure = store
+                .run(Access::Write, RetryPolicy::Worker, |_, _| {
+                    Err::<(), _>(classify(Phase::Statement, Some(&SqlState::from_code(code))))
+                })
+                .unwrap_err();
+            assert!(matches!(failure.error, StoreError::Rejected(state) if state == code));
+            assert_eq!(store.client.lock().unwrap().is_some(), keep);
+            store.snapshot().unwrap();
+        }
     }
 
     #[test]
