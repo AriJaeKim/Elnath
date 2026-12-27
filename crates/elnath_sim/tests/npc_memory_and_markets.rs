@@ -586,6 +586,33 @@ fn simulation_preserves_legacy_bytes_and_persists_memory_and_order_book() {
 }
 
 #[test]
+fn gossip_preallocation_covers_growth_first_build_reuse_and_rebuild() {
+    // Cross a word boundary and require every directed transfer. Reserving
+    // only the difference in capacities leaves the empty scratch vector short.
+    let mut bank = ResidentMemoryBank::new();
+    bank.preallocate_for_residents(64);
+    bank.preallocate_for_residents(65);
+    let mut positions = [pos(0, 0); 65];
+    for (tick, elevation) in [(1, 0), (2, 999), (3, 1_000)] {
+        positions[64].0[1] = elevation;
+        for slot in 0..positions.len() {
+            bank.record_firsthand(
+                slot,
+                tick,
+                MemorySubject::Actor(slot),
+                MemoryEvent::HelpedTask,
+                1_000,
+            )
+            .unwrap();
+        }
+        let (delivered, used) =
+            allocated(|| bank.propagate_gossip(&positions, tick, GOSSIP_HEARING_RADIUS_MM));
+        assert_eq!(used.calls, 0, "tick {tick} allocated {used:?}");
+        assert_eq!(delivered, 65 * 64);
+    }
+}
+
+#[test]
 fn hot_paths_allocate_zero_heap_once_warm() {
     // 1. Ring buffer record + wraparound eviction: strictly 0 heap allocations.
     let mut ring = ResidentMemoryRing::new();

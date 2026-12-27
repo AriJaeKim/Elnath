@@ -577,10 +577,13 @@ impl TransactionalStore for FileTransactionalStore {
 }
 
 #[cfg(test)]
+pub(crate) use tests::encoding::count_allocations;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    mod encoding;
+    pub(super) mod encoding;
 
     fn delivery() -> Delivery {
         Delivery {

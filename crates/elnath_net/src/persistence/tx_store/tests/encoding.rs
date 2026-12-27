@@ -82,6 +82,12 @@ fn heap<T>(run: impl FnOnce() -> T) -> (T, Heap) {
     (value, HEAP.get())
 }
 
+/// Share the unit test binary's thread-local allocator with the AOI tests.
+pub(crate) fn count_allocations(run: impl FnOnce()) -> u64 {
+    let (_, heap) = heap(run);
+    heap.allocs + heap.reallocs
+}
+
 /// One accepted change per tick. Every tenth reverses the delivery before
 /// it. The rest vary the carrier, the maker and the claim.
 fn history(ticks: u64) -> History {
