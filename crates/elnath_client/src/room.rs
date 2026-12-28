@@ -230,6 +230,9 @@ mod tests {
         assert_eq!([0., 1.].map(fresnel), [1., 0.04]);
     }
 
+    /// Where the one house with the leaf stands in the first world.
+    const LEAF_HOUSE_M: Vec3 = Vec3::new(72.0, 9.297, 52.0);
+    const LEAF_HOUSE_TOLERANCE_M: f32 = 0.005;
     const LEAF_OFFSET_M: f32 = 0.115;
     const LEAF_HEIGHT_M: f32 = 1.52;
     const LEAF_HALF_M: f32 = 0.065;
@@ -266,7 +269,24 @@ mod tests {
         Vec2::new(-across, p.y - LEAF_HEIGHT_M) / LEAF_HALF_M
     }
 
-    fn leaf_mask(p: Vec3, normal: Vec3, half_width_m: f32, floor_m: f32, ray_m: f32) -> f32 {
+    fn is_study_house(base: Vec3) -> bool {
+        !(base - LEAF_HOUSE_M)
+            .abs()
+            .cmpgt(Vec3::splat(LEAF_HOUSE_TOLERANCE_M))
+            .any()
+    }
+
+    fn leaf_mask(
+        base: Vec3,
+        p: Vec3,
+        normal: Vec3,
+        half_width_m: f32,
+        floor_m: f32,
+        ray_m: f32,
+    ) -> f32 {
+        if !is_study_house(base) {
+            return 0.;
+        }
         if normal.z < LEAF_FRONT_COS || floor_m > LEAF_FIRST_FLOOR_M {
             return 0.;
         }
@@ -324,7 +344,8 @@ mod tests {
                 for y in -40..=40 {
                     let at = Vec2::new(x as f32, y as f32) / 40.;
                     let p = on_pane(mirror * at.x * LEAF_HALF_M, at.y * LEAF_HALF_M);
-                    let mask = leaf_mask(p, Vec3::Z, HALF.x, SPAN[0], p.distance(eye));
+                    let mask =
+                        leaf_mask(LEAF_HOUSE_M, p, Vec3::Z, HALF.x, SPAN[0], p.distance(eye));
                     assert!((0. ..=1.).contains(&mask));
                     sides[usize::from(at.x > 0.)] += mask;
                 }
@@ -342,7 +363,8 @@ mod tests {
     fn the_leaf_stays_on_the_pane_while_the_room_slides_behind_it() {
         let p = on_pane(0.012, 0.01);
         let eyes = [-1.2, 0., 1.2].map(|x| Vec3::new(p.x + x, 1.6, 6.));
-        let masks = eyes.map(|eye| leaf_mask(p, Vec3::Z, HALF.x, SPAN[0], p.distance(eye)));
+        let masks =
+            eyes.map(|eye| leaf_mask(LEAF_HOUSE_M, p, Vec3::Z, HALF.x, SPAN[0], p.distance(eye)));
         assert!(masks[1] > 0.9, "{masks:?}");
         assert!((masks[0] - masks[1]).abs() < 0.05 && (masks[2] - masks[1]).abs() < 0.05);
         let hits = eyes.map(|eye| rear_hit(p, eye));
@@ -371,7 +393,7 @@ mod tests {
             (on_pane(0., 0.), Vec3::Z, 2.40),
             (on_pane(0., 0.) * Vec3::new(-1., 1., 1.), Vec3::Z, SPAN[0]),
         ] {
-            let mask = leaf_mask(p, normal, HALF.x, floor, p.distance(eye));
+            let mask = leaf_mask(LEAF_HOUSE_M, p, normal, HALF.x, floor, p.distance(eye));
             assert_eq!(mask, 0., "{p} {normal} {floor}");
             for share in [0.2, 0.7, 1.] {
                 let room = paper * share;
@@ -397,23 +419,90 @@ mod tests {
     }
 
     #[test]
-    fn the_leaf_is_never_brighter_than_the_sky_on_the_pane_and_dies_with_the_light() {
+    fn the_leaf_stays_dark_metal_under_the_real_clear_night_palette() {
+        use crate::{exposure::paper_emissive_rgba, scenery};
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        let light = |time| {
+            let clock = WorldClock {
+                time,
+                weather: Weather::Clear,
+                ..WorldClock::at(42, 0)
+            };
+            scenery::hour(scenery::palette(clock).0)
+        };
+        assert!(light(TimeOfDay::Midday).abs_diff_eq(NOON, 1e-6));
+        let night = light(TimeOfDay::Night);
+        let leaf = luma(LEAF_GILT * night);
+        assert!((leaf - 0.0343).abs() < 5e-4, "{leaf}");
+        // The metal only reflects: the hour dims it as much as the sky on the pane.
         assert!(luma(LEAF_GILT) < luma(sky(1., NOON)));
-        let night = Vec3::splat(0.02);
-        let lamp_paper = Vec3::new(1., 0.6, 0.25);
-        assert!(luma(LEAF_GILT * night) < 0.01);
-        for hour in [NOON, night, Vec3::ZERO] {
-            let room = lamp_paper * 0.8;
-            let gilded = mix(room, LEAF_GILT * hour, 1.);
-            assert!(luma(gilded) < luma(room), "gold glows at {hour}");
+        assert!(leaf < luma(sky(1., night)));
+        assert!(leaf < 0.12 * luma(LEAF_GILT), "{leaf}");
+
+        // The lamp paper before the extra gain it gets at night, so the darker case.
+        let paper = paper_emissive_rgba(LinearRgba::rgb(4.6, 1.55, 0.22));
+        let paper = Vec3::new(paper.red, paper.green, paper.blue);
+        let feather = window(&default()).extension.feather;
+        let mut least = f32::INFINITY;
+        for x in [-1.2, 0., 1.2] {
+            for (across, up) in [(-0.06, 0.), (0.06, 0.), (0., -0.06), (0., 0.06), (0., 0.)] {
+                let p = on_pane(across, up);
+                let hit = rear_hit(p, Vec3::new(p.x + x, 1.6, 6.));
+                let lo = Vec3::new(-HALF.x, SPAN[0], -HALF.z);
+                let hi = Vec3::new(HALF.x, SPAN[1], HALF.z);
+                let room = paper * interior((hit - lo) / (hi - lo), feather);
+                let glass = |mask| mix(mix(room, LEAF_GILT * night, mask), sky(0.4, night), 0.04);
+                least = least.min(luma(glass(0.)) / luma(glass(1.)));
+            }
         }
-        // Unlit paper in the dark shows no patch of light either.
+        // A dark leaf on a lit window, even in front of the darkest furniture.
+        assert!(least > 3., "{least}");
+        println!("clear night: leaf {leaf:.4}, lit room at least {least:.1} times brighter");
+        // Without any light there is no patch of gold.
         assert_eq!(mix(Vec3::ZERO, LEAF_GILT * Vec3::ZERO, 1.), Vec3::ZERO);
     }
 
-    // The shader finds the window from the footprint. Hold it to the real panes.
     #[test]
-    fn the_leaf_lies_on_a_real_pane_in_every_town() {
+    fn one_house_in_the_first_world_has_the_leaf() {
+        use crate::{REGION, Valley, facade::tests::bundles};
+        use elnath_core::{Region, RegionId};
+        let marked = |region: &Region| {
+            let houses = Valley::new(region).houses;
+            let p = on_pane(0.012, 0.01);
+            let count = houses
+                .iter()
+                .map(|house| Vec3::from_array(house.base.metres()))
+                .filter(|&base| leaf_mask(base, p, Vec3::Z, HALF.x, SPAN[0], 4.) > 0.9)
+                .count();
+            (count, houses.len())
+        };
+        let first = elnath_worldgen::generate(REGION).unwrap().region;
+        let (count, houses) = marked(&first);
+        assert_eq!(count, 1);
+        assert!(houses > 1);
+
+        // Every region starts its coordinates again, so look for a stray match.
+        let mut others = 0;
+        for bundle in bundles().iter().filter(|b| b.region.id != REGION) {
+            assert_eq!(marked(&bundle.region).0, 0, "{:?}", bundle.region.id);
+            others += 1;
+        }
+        for (x, z) in (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z))) {
+            let id = RegionId { x, z, ..REGION };
+            if id != REGION {
+                let region = elnath_worldgen::generate(id).unwrap().region;
+                assert_eq!(marked(&region).0, 0, "{id:?}");
+                others += 1;
+            }
+        }
+        assert_eq!(others, 63 + 24);
+        println!("1 of {houses} houses has the leaf, none in {others} other regions");
+    }
+
+    // The shader finds the window from the footprint. Hold it to the real panes of
+    // every house, so the study pane can move to any of them.
+    #[test]
+    fn the_leaf_position_lies_on_a_real_pane_of_every_house() {
         use crate::facade::{Facade, Finish, tests::bundles};
         let mut fronts = 0;
         for house in bundles()
@@ -455,13 +544,14 @@ mod tests {
             fronts += 1;
         }
         assert!(fronts > 400);
-        println!("{fronts} shop windows hold the leaf");
+        println!("{fronts} houses have a pane where the leaf would lie");
     }
 
     #[test]
     fn the_shader_uses_the_tested_leaf() {
         let shader = include_str!("room.wesl");
         for (name, value) in [
+            ("HOUSE_TOLERANCE_M", LEAF_HOUSE_TOLERANCE_M),
             ("WINDOW_SHARE", 0.62),
             ("WINDOW_INSET_M", 1.045),
             ("OFFSET_M", LEAF_OFFSET_M),
@@ -475,7 +565,12 @@ mod tests {
             let line = format!("const LEAF_{name} = {value:?};");
             assert!(shader.contains(&line), "{line}");
         }
+        let [x, y, z] = LEAF_HOUSE_M.to_array();
+        let line = format!("const LEAF_HOUSE_M = vec3<f32>({x:?}, {y:?}, {z:?});");
+        assert!(shader.contains(&line), "{line}");
         for line in [
+            "if any(abs(base - LEAF_HOUSE_M) > vec3<f32>(LEAF_HOUSE_TOLERANCE_M)) {",
+            "let mask = leaf_mask(base, p, normal, half_m.x, span.x, ray_m);",
             "const LEAF_GILT = vec3<f32>(0.44, 0.29, 0.11);",
             "let x = a.x - 0.3 * a.y * a.y;",
             "let taper = (1.0 - a.y) * (a.y + 0.7);",
