@@ -146,7 +146,7 @@ graph TD
 | `crates/elnath_client/src/music_bus.rs` | elnath_client | bin | 1948 | 64 | 12 |
 | `crates/elnath_client/src/npc_llm.rs` | elnath_client | bin | 3073 | 82 | 15 |
 | `crates/elnath_client/src/online.rs` | elnath_client | bin | 601 | 22 | 0 |
-| `crates/elnath_client/src/paint.rs` | elnath_client | bin | 907 | 33 | 12 |
+| `crates/elnath_client/src/paint.rs` | elnath_client | bin | 909 | 33 | 12 |
 | `crates/elnath_client/src/photo_export.rs` | elnath_client | bin | 592 | 17 | 7 |
 | `crates/elnath_client/src/practice.rs` | elnath_client | bin | 1162 | 26 | 3 |
 | `crates/elnath_client/src/practice_tests.rs` | elnath_client | bin | 640 | 10 | 16 |
@@ -11379,7 +11379,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `assets/textures/shift.png` | `crates/elnath_client/src/silk.rs:4135` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/impostor.rs:263` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:261` | compile time |
-| embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:686` | compile time |
+| embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:688` | compile time |
 | embedded content | `assets/textures/victorian/brick_albedo.png` | `crates/elnath_client/src/masonry.rs:200` | compile time |
 | embedded content | `assets/textures/victorian/brick_normal.png` | `crates/elnath_client/src/masonry.rs:200` | compile time |
 | embedded content | `assets/textures/victorian/brick_orm.png` | `crates/elnath_client/src/masonry.rs:200` | compile time |
@@ -11396,7 +11396,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `assets/textures/victorian/timber_normal.png` | `crates/elnath_client/src/masonry.rs:203` | compile time |
 | embedded content | `assets/textures/victorian/timber_orm.png` | `crates/elnath_client/src/masonry.rs:203` | compile time |
 | embedded content | `assets/textures/water.png` | `crates/elnath_client/src/paint.rs:265` | compile time |
-| embedded content | `assets/textures/water.png` | `crates/elnath_client/src/paint.rs:690` | compile time |
+| embedded content | `assets/textures/water.png` | `crates/elnath_client/src/paint.rs:692` | compile time |
 | embedded content | `assets/textures/yura/yura_face_sdf.png` | `crates/elnath_client/src/silk.rs:722` | compile time |
 | embedded content | `assets/textures/yura/yura_iris_hdmf.png` | `crates/elnath_client/src/silk.rs:727` | compile time |
 | embedded content | `content/valley.json` | `crates/elnath_sim/src/lib.rs:121` | compile time |
@@ -11418,7 +11418,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/fade_prepass.wesl` | `crates/elnath_client/src/fade.rs:64` | compile time |
 | embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/fade.rs:180` | compile time |
 | embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/paint.rs:232` | compile time |
-| embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/paint.rs:636` | compile time |
+| embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/paint.rs:638` | compile time |
 | embedded content | `crates/elnath_client/src/forward.wesl` | `crates/elnath_client/src/water.rs:1320` | compile time |
 | embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/masonry.rs:1333` | compile time |
 | embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/masonry.rs:1868` | compile time |
@@ -11449,7 +11449,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/masonry.rs:3057` | compile time |
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/masonry.rs:325` | compile time |
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/masonry.rs:3371` | compile time |
-| embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/paint.rs:745` | compile time |
+| embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/paint.rs:747` | compile time |
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/silk.rs:5363` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/atmosphere.rs:1522` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/impostor.rs:418` | compile time |
@@ -11522,7 +11522,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/impostor.rs:422` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/masonry.rs:333` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/paint.rs:241` | compile time |
-| embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/paint.rs:631` | compile time |
+| embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/paint.rs:632` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/water.rs:1250` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/water.rs:1613` | compile time |
 | embedded content | `crates/elnath_core/src/content_v1.json` | `crates/elnath_core/src/content.rs:525` | compile time |
@@ -12587,16 +12587,16 @@ Crates with no test functions: none.
 | `cited_fact_ids_numeric_domain_aligned_across_schema_gbnf_and_rust` | `crates/elnath_client/src/npc_llm.rs:3010` | - | `TurnCapabilityPolicy::default`, `npc_turn_gbnf`, `npc_turn_json_schema`, `verify_npc_turn_payload` |
 | `leaf_mips_preserve_cutout_coverage_and_straight_rgb` | `crates/elnath_client/src/paint.rs:414` | - | `Bounds::width`, `RegionJournal::as_ref`, `leaf_sheet`, `sheet` |
 | `coverage_scale_keeps_tied_alphas_together_and_prefers_identity` | `crates/elnath_client/src/paint.rs:458` | - | `coverage_scale` |
-| `pasture_stipple_steadies_square_pixels` | `crates/elnath_client/src/paint.rs:615` | - | - |
-| `pasture_stipple_steadies_oblique_pixels` | `crates/elnath_client/src/paint.rs:620` | - | - |
-| `pasture_stipple_matches_the_shader` | `crates/elnath_client/src/paint.rs:630` | - | - |
-| `only_masonry_albedo_mips_average_light` | `crates/elnath_client/src/paint.rs:667` | - | `masonry_albedo`, `sheet` |
-| `shared_sheets_keep_their_filtered_bytes` | `crates/elnath_client/src/paint.rs:683` | - | `Bounds::width`, `sheet` |
-| `masonry_roughness_widens_only_where_normals_disagree` | `crates/elnath_client/src/paint.rs:711` | - | `masonry_orm`, `normal_variance` |
-| `masonry_roughness_counts_normals_blended_across_blocks` | `crates/elnath_client/src/paint.rs:751` | - | `masonry_normal`, `masonry_orm`, `normal_variance`, `sheet`, `unorm` |
-| `masonry_mips_wrap_and_keep_the_mean` | `crates/elnath_client/src/paint.rs:782` | - | `halve` |
-| `rain_rings_streamed_water_and_clear_skies_calm_it` | `crates/elnath_client/src/paint.rs:797` | - | `Shape::world` |
-| `steady_state_and_wet_transition_soak_allocate_zero_heap` | `crates/elnath_client/src/paint.rs:824` | - | `Shape::world` |
+| `pasture_stipple_steadies_square_pixels` | `crates/elnath_client/src/paint.rs:616` | - | - |
+| `pasture_stipple_steadies_oblique_pixels` | `crates/elnath_client/src/paint.rs:621` | - | - |
+| `pasture_stipple_matches_the_shader` | `crates/elnath_client/src/paint.rs:631` | - | - |
+| `only_masonry_albedo_mips_average_light` | `crates/elnath_client/src/paint.rs:669` | - | `masonry_albedo`, `sheet` |
+| `shared_sheets_keep_their_filtered_bytes` | `crates/elnath_client/src/paint.rs:685` | - | `Bounds::width`, `sheet` |
+| `masonry_roughness_widens_only_where_normals_disagree` | `crates/elnath_client/src/paint.rs:713` | - | `masonry_orm`, `normal_variance` |
+| `masonry_roughness_counts_normals_blended_across_blocks` | `crates/elnath_client/src/paint.rs:753` | - | `masonry_normal`, `masonry_orm`, `normal_variance`, `sheet`, `unorm` |
+| `masonry_mips_wrap_and_keep_the_mean` | `crates/elnath_client/src/paint.rs:784` | - | `halve` |
+| `rain_rings_streamed_water_and_clear_skies_calm_it` | `crates/elnath_client/src/paint.rs:799` | - | `Shape::world` |
+| `steady_state_and_wet_transition_soak_allocate_zero_heap` | `crates/elnath_client/src/paint.rs:826` | - | `Shape::world` |
 | `exported_png_contains_no_text_chunks` | `crates/elnath_client/src/photo_export.rs:421` | - | `SvfGiMap::as_bytes` |
 | `the_shutter_needs_a_chosen_file` | `crates/elnath_client/src/photo_export.rs:454` | - | - |
 | `srgb_perceptual_crc_matches_png_spec` | `crates/elnath_client/src/photo_export.rs:462` | - | `png_chunk_crc32` |
