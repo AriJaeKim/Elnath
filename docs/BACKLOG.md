@@ -128,15 +128,19 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
-### Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup
+### [Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)
 
-- [x] Silver Palace Rank 8: keep velvet, leather, metal and lace distinct at every distance in `silk.wesl`. CPU tests and the static shader audit only. **Not GPU-verified.**
-- [x] BL-0506: run Bevy's Hi-Z `OcclusionCulling` whenever the prepass runs, fade houses, trees and tree cards over 4 m, and merge houses in 16 m blocks. `render_qa` now times 21 cases. **Not GPU-verified on rebased head** ([evidence](evidence/2026-12-27-hiz-occlusion-lod.md)).
+- [x] Silver Palace Rank 8: keep velvet, leather, metal and lace distinct at every distance in `silk.wesl`. Hidden GPU run passes.
+- [x] BL-0506: run Bevy's Hi-Z `OcclusionCulling` whenever the prepass runs, fade houses, trees and tree cards over 4 m, and merge houses in 16 m blocks. `render_qa` now times 21 cases. Hidden GPU run passes ([slice evidence](evidence/2026-12-27-hiz-occlusion-lod.md)).
 - [x] BL-0508: adaptive XPBD substeps, long-range tethers, Rayleigh damping and bounded links for cloth, constrained hitch catch-up for springs, and a Cosserat span frame for ribbons. The slice includes 11 fixes from its blind review. That review reported 0 of 999 cases with a link past 1.4 times its cut length.
 - [x] All nine core Silver Palace roadmap ranks (1–9) are implemented. Ranks 2, 3, 5 and 6 (lamp halo, rooflines, wet paving and hair) shipped in Wave 2, ranks 1 and 4 in Wave 3, ranks 7 and 9 in Wave 4, and rank 8 here. Human review stays open for all of them.
-- [ ] Capture Rank 8 and the detail fades on a GPU, and time all 21 cases in a release build.
-- [ ] Run the ignored `cloth_cost` benchmark with `--release`. The cost of the new cloth substeps is unmeasured.
-- [ ] Decide from release timings whether culling stays on. On the earlier base it lost no surface but added 0.10 to 0.92 ms to the median frame in the plaza.
+- [x] Capture Rank 8 and BL-0506 on the RTX 2080 Ti in a release build. GPU p95 is at most 14.32 ms at 1080p across all 21 cases ([evidence](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)).
+- [ ] Capture a house and a tree part way through a detail fade. No gate checks that yet.
+- [x] Run the ignored `cloth_cost` benchmark with `--release`. Running cloth takes 1,232 to 1,368 µs per 1/120 s step, against 901 to 939 µs on the base.
+- [ ] Reduce the running cloth cost, which rose about 40%, and draw `--secondary xpbd` on the GPU. The captures used stock secondary motion.
+- [ ] Find what added 0.8 to 1.9 ms to the median `full` frame against the base.
+- [ ] Make the `shading` minus `smaa` p95 check steady. One of two repeat runs failed at 3.64 ms against 3 ms, while the medians added 1.70 to 1.87 ms.
+- [ ] Decide from release timings whether culling stays on. In the plaza, `live` with culling had a median 0.23 to 1.09 ms above `full` without it. A dense street is untimed.
 - [ ] Review fabrics, the 30–34 m house fade and cloth in fast motion with a human player.
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
