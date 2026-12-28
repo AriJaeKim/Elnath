@@ -45,13 +45,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/civics.en-US.ftl": {
-    "sha256": "157d480fe74bfb9f3e3bb201292ea62cb407058a7726cd3188c8fde7f497065c",
+    "sha256": "f1ace0e8cb1a3d45c6f3687262bca329ae7a296a6758224bde991b1bde70c94d",
     "license": "MIT",
     "origin": "Original Elnath en-US civics panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/civics.ja-JP.ftl": {
-    "sha256": "d5cd0153619848dbb9fed5dd1a1d8faf8d5d185c015e53f38e9935ebef839f1a",
+    "sha256": "edef9521c95c83cc6ddb39d9fff7371225b101d21c55c67b40d6ab923983cac3",
     "license": "MIT",
     "origin": "Original Elnath ja-JP civics panel strings",
     "author": "Ariel"
@@ -129,13 +129,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/wilds.en-US.ftl": {
-    "sha256": "75ccbd98c0f4e285b9743a8e390a2cc722be25edeb858507e8c6b9ecc0cae475",
+    "sha256": "c5a5c57c574129fd981f62446bf2d509f7392e64bcff48461dcf849f98918b0e",
     "license": "MIT",
     "origin": "Original Elnath en-US wilds panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/wilds.ja-JP.ftl": {
-    "sha256": "469b1c8f8bdadcb0874333b78ebb3a9eae105b20a1461886729c7e1613e5bb69",
+    "sha256": "6d7128c9340d510f868760eea1efc26ab979c43c9712ca969ce25fc20bbcc97b",
     "license": "MIT",
     "origin": "Original Elnath ja-JP wilds panel strings",
     "author": "Ariel"
