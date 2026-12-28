@@ -1,5 +1,6 @@
 //! Pop and loop-seam checks over local joint rotations. No renderer or clock.
 use bevy::math::Quat;
+use bevy_vrm1::prelude::{RestGlobalTransform, RestTransform, RestWorldTransform};
 use serde::Serialize;
 
 pub(crate) type Joint = (&'static str, Quat);
@@ -49,14 +50,50 @@ pub(crate) const HEADING: Limit = Limit {
     legs: 0.,
 };
 
+/// The bind rotation of a bone's parent in the model frame, from the same rest
+/// transforms that the rig binds to.
+pub(crate) fn rest_parent(
+    root: &RestWorldTransform,
+    local: &RestTransform,
+    global: &RestGlobalTransform,
+) -> Quat {
+    global.0.reparented_to(&root.0).rotation * local.0.rotation.inverse()
+}
+
+fn valid(q: Quat) -> bool {
+    q.is_finite() && q.is_normalized()
+}
+
 /// Splits the visible heading off the hips of a local pose and returns it.
 /// The actor snaps round in one tick and the hips undo that in the same tick,
-/// so alone the local hips show a pop that nobody sees.
-pub(crate) fn split_heading(actor: Quat, offset: Quat, pose: &mut [Joint]) -> Joint {
-    if let Some((_, hips)) = pose.iter_mut().find(|(name, _)| *name == "hips") {
-        *hips = (offset.inverse() * *hips).normalize();
+/// so alone the local hips show a pop that nobody sees. `offset` is in the
+/// model frame and `parent` is the rotation of the hips' parent in it.
+///
+/// Normalizing would hide a malformed rotation from [`check`], so one is an
+/// error here and leaves the pose as it was.
+pub(crate) fn split_heading(
+    actor: Quat,
+    offset: Quat,
+    parent: Quat,
+    pose: &mut [Joint],
+) -> Result<Joint, String> {
+    let (_, hips) = pose
+        .iter_mut()
+        .find(|(name, _)| *name == "hips")
+        .ok_or("missing hips")?;
+    for (name, q) in [
+        ("actor", actor),
+        ("heading offset", offset),
+        ("hip parent", parent),
+        ("hips", *hips),
+    ] {
+        if !valid(q) {
+            return Err(format!("invalid {name} rotation"));
+        }
     }
-    ("heading", (actor * offset).normalize())
+    let local = parent.inverse() * offset * parent;
+    *hips = (local.inverse() * *hips).normalize();
+    Ok(("heading", (actor * offset).normalize()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -103,10 +140,7 @@ pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit
     for (i, frame) in frames.iter().enumerate() {
         if frame.len() != joints || frame.iter().zip(&frames[0]).any(|(a, b)| a.0 != b.0) {
             out.errors.push(format!("joint set changed at frame {i}"));
-        } else if let Some((name, _)) = frame
-            .iter()
-            .find(|(_, q)| !q.is_finite() || !q.is_normalized())
-        {
+        } else if let Some((name, _)) = frame.iter().find(|(_, q)| !valid(*q)) {
             out.errors
                 .push(format!("invalid {name} rotation at frame {i}"));
         }

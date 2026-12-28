@@ -28,7 +28,9 @@ use bevy::{
     },
     time::TimeUpdateStrategy,
 };
-use bevy_vrm1::prelude::{Initialized, SpringRoot};
+use bevy_vrm1::prelude::{
+    Initialized, RestGlobalTransform, RestTransform, RestWorldTransform, SpringRoot,
+};
 use continuity::Continuity;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -451,6 +453,8 @@ struct Turntable<'w, 's> {
     rig: Query<'w, 's, (Entity, &'static ChildOf), With<PlayerRig>>,
     camera: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Chase>>,
     locals: Query<'w, 's, &'static Transform>,
+    roots: Query<'w, 's, &'static RestWorldTransform>,
+    rests: Query<'w, 's, (&'static RestTransform, &'static RestGlobalTransform)>,
 }
 
 impl Turntable<'_, '_> {
@@ -471,6 +475,18 @@ impl Turntable<'_, '_> {
     fn actor(&self) -> Option<&Transform> {
         let (_, parent) = self.rig.single().ok()?;
         self.locals.get(parent.parent()).ok()
+    }
+
+    /// The bind rotation of the hips' parent in the model frame.
+    fn hip_parent(&self, rig: &Skeleton) -> Option<Quat> {
+        let (root, _) = self.rig.single().ok()?;
+        let (_, hips) = rig.joints().into_iter().find(|(name, _)| *name == "hips")?;
+        let (local, global) = self.rests.get(hips).ok()?;
+        Some(continuity::rest_parent(
+            self.roots.get(root).ok()?,
+            local,
+            global,
+        ))
     }
 
     fn view(&self, model: &Model, yaw: i32) -> Option<View> {
@@ -630,10 +646,13 @@ fn record(
                     .collect::<Option<Vec<_>>>()
                     .ok_or("Missing humanoid joint")?;
                 let actor = turntable.actor().ok_or("Missing player transform")?;
-                let heading = continuity::split_heading(actor.rotation, rig.heading(), &mut pose);
-                let finite = pose.iter().chain([&heading]).all(|(_, q)| q.is_finite());
+                let parent = turntable.hip_parent(rig).ok_or("Missing hip rest pose")?;
+                let heading =
+                    continuity::split_heading(actor.rotation, rig.heading(), parent, &mut pose);
+                let finite = pose.iter().all(|(_, q)| q.is_finite());
+                // The report still shows the raw pose of a rejected frame.
                 run.poses.push(pose);
-                run.headings.push(vec![heading]);
+                run.headings.push(vec![heading?]);
                 if !finite {
                     return Err("Nonfinite humanoid pose".into());
                 }
