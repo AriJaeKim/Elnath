@@ -11,12 +11,21 @@ use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::RegionId;
 use elnath_sim::{
     DAY_TICKS, RegionIntent, Simulation, Task,
-    ecology::{AbundanceTier, BiomeKind, CAPACITY_BP, HarvestPressure, RegionEcology},
+    ecology::{
+        AbundanceTier, BiomeEcologyParams, BiomeKind, CAPACITY_BP, HarvestPressure, RegionEcology,
+    },
     pve::{WildSpecies, WildlifeState},
 };
 use std::fmt::Write as _;
 
 const TRACK_PX: i32 = 346;
+const TRACK_HEIGHT_PX: i32 = 4;
+/// Where the sparse, healthy and lush tiers start, in percent of the biome's flora
+/// cap. Mirrors `AbundanceTier::from_bp`.
+const TIER_STARTS_PCT: [u16; 3] = [20, 50, 80];
+const MARK_WIDTH_PX: i32 = 2;
+/// Fills the strip between the track and the panel's lower edge.
+const MARK_HEIGHT_PX: i32 = 3;
 /// Warm coral for scarce flora; matches `stamina.rs` WCAG 2.1 AA palette.
 const SCARCE: Color = Color::srgb_u8(255, 142, 110);
 /// Opaque dark slate recess for the flora bar track.
@@ -35,6 +44,9 @@ const PLACEHOLDER_C: &str = "\u{001d}";
 struct Panel;
 #[derive(Component)]
 struct Fill;
+/// Where a flora tier starts, in percent of the biome's cap.
+#[derive(Component)]
+struct TierMark(u16);
 #[derive(Component)]
 enum Line {
     Header,
@@ -84,20 +96,45 @@ fn spawn(mut commands: Commands) {
                     left: px(10),
                     top: px(51),
                     width: px(TRACK_PX),
-                    height: px(4),
+                    height: px(TRACK_HEIGHT_PX),
                     ..default()
                 },
                 BackgroundColor(TRACK),
             ))
-            .with_child((
-                Fill,
-                Node {
-                    height: percent(100),
-                    ..default()
-                },
-                BackgroundColor(hud::LIME),
-            ));
+            .with_children(|track| {
+                track.spawn((
+                    Fill,
+                    Node {
+                        height: percent(100),
+                        ..default()
+                    },
+                    BackgroundColor(hud::LIME),
+                ));
+                // Below the track, so no mark covers the fill and every mark keeps
+                // the panel's contrast. `refresh` places them for the biome.
+                for pct in TIER_STARTS_PCT {
+                    track.spawn((
+                        TierMark(pct),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: percent(100),
+                            width: px(MARK_WIDTH_PX),
+                            height: px(MARK_HEIGHT_PX),
+                            margin: UiRect::left(px(-MARK_WIDTH_PX / 2)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::WHITE),
+                    ));
+                }
+            });
         });
+}
+
+/// Where a tier starts on the track, which spans `0..=CAPACITY_BP` in every biome.
+/// Both this and the fill round to whole pixels, so the tier label decides near a mark.
+fn tier_start(biome: BiomeKind, pct: u16) -> Val {
+    let cap = f32::from(BiomeEcologyParams::for_biome(biome).flora_cap_bp);
+    percent(cap * f32::from(pct) / f32::from(CAPACITY_BP))
 }
 
 fn bar_tone(tier: AbundanceTier, active: u8) -> Color {
@@ -300,6 +337,7 @@ fn refresh(
     mut cache: Local<RefreshCache>,
     mut panel: Single<&mut Visibility, With<Panel>>,
     fill: Single<(&mut Node, &mut BackgroundColor), With<Fill>>,
+    mut marks: Query<(&TierMark, &mut Node), Without<Fill>>,
     added: Query<(), Added<Line>>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor)>,
 ) {
@@ -361,6 +399,12 @@ fn refresh(
         node.width = width;
     }
     color.set_if_neq(BackgroundColor(bar_tone(key.flora, key.active)));
+    for (mark, mut node) in &mut marks {
+        let left = tier_start(biome, mark.0);
+        if node.left != left {
+            node.left = left;
+        }
+    }
 
     let speech_tick = Some(speech.last_changed());
     let locale_changed = cache.speech_tick != speech_tick;
@@ -648,7 +692,11 @@ mod tests {
 
     /// Build a solo `Atlas` whose `[0, 0]` region has `living_rev = 1`.
     fn living_atlas() -> Atlas {
-        let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        living_atlas_from(crate::REGION.seed)
+    }
+
+    fn living_atlas_from(seed: u64) -> Atlas {
+        let mut atlas = Atlas::new(seed, 1, elnath_worldgen::generate).unwrap();
         for _ in 0..TICKS_PER_SECOND {
             atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
         }
@@ -779,7 +827,7 @@ mod tests {
             );
             en_lines.push(text.0.clone());
         }
-        assert!(en_lines.iter().any(|s| s.contains("WILDS")));
+        assert!(en_lines.iter().any(|s| s.starts_with("REGION / ")));
         assert!(en_lines.iter().any(|s| s.contains("FLORA")));
 
         // Switch locale to ja-JP and verify localized Romaji parity.
@@ -794,7 +842,7 @@ mod tests {
             );
             ja_lines.push(text.0.clone());
         }
-        assert!(ja_lines.iter().any(|s| s.contains("YASEICHI")));
+        assert!(ja_lines.iter().any(|s| s.starts_with("CHIIKI / ")));
         assert!(ja_lines.iter().any(|s| s.contains("SHOKUSEI")));
 
         // Presentation-only: zero replay digest impact.
@@ -1300,5 +1348,237 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One living region per biome, in the order of [`BiomeKind::ALL`].
+    fn biome_atlases() -> [Atlas; 4] {
+        BiomeKind::ALL.map(|biome| {
+            let seed = (0..)
+                .find(|&seed| elnath_worldgen::classify_biome(seed, 0, 0) == biome)
+                .unwrap();
+            let atlas = living_atlas_from(seed);
+            assert_eq!(atlas.region([0, 0]).unwrap().wilds_biome(), biome);
+            atlas
+        })
+    }
+
+    fn with_flora(atlas: &Atlas, flora_bp: u16) -> Atlas {
+        let biome = atlas.region([0, 0]).unwrap().wilds_biome();
+        let stock = RegionEcology {
+            flora_bp,
+            ..RegionEcology::at_carrying_capacity(biome, 0)
+        };
+        // `living` is the last field of a region, left out while unpopulated.
+        let end = "]],\"living_rev\":1";
+        let living = format!(
+            ",\"living\":{{\"rev\":1,\"wilds\":{{\"ecology\":{}}}}}",
+            serde_json::to_string(&stock).unwrap()
+        );
+        let atlas = edited(atlas, &[(format!("}}{end}"), format!("{living}}}{end}"))]);
+        let sim = atlas.region([0, 0]).unwrap();
+        assert_eq!(sim.wilds_ecology(), Some(stock));
+        // Work out the spawns now, so a metered refresh does not.
+        sim.wilds_pack();
+        atlas
+    }
+
+    /// The panel on a 1280x720 HUD, refreshed by the same system every frame.
+    fn scale_app(atlas: Atlas) -> App {
+        let mut app = hud::tests::layout(Speech::new("en-US"));
+        app.insert_resource(RegionJournal::new(atlas));
+        app.world_mut().run_system_once(spawn).unwrap();
+        app.add_systems(Update, refresh);
+        app
+    }
+
+    fn panel_shown(app: &mut App) -> bool {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&InheritedVisibility, With<Panel>>()
+            .single(world)
+            .unwrap()
+            .get()
+    }
+
+    fn row_of(app: &mut App, wanted: fn(&Line) -> bool) -> String {
+        let world = app.world_mut();
+        let mut rows = world.query::<(&Line, &Text)>();
+        let row = rows.iter(world).find(|(line, _)| wanted(line)).unwrap();
+        row.1.0.clone()
+    }
+
+    /// The lowest stock of the sparse, healthy and lush tiers, read off the simulation.
+    fn boundaries(biome: BiomeKind) -> [u16; 3] {
+        let cap = BiomeEcologyParams::for_biome(biome).flora_cap_bp;
+        [
+            AbundanceTier::Sparse,
+            AbundanceTier::Healthy,
+            AbundanceTier::Lush,
+        ]
+        .map(|tier| {
+            (0..=CAPACITY_BP)
+                .find(|&bp| AbundanceTier::from_bp(bp, cap) == tier)
+                .unwrap()
+        })
+    }
+
+    /// Check the laid-out fill and marks for `biome` at `flora_bp`.
+    fn assert_scale(app: &mut App, biome: BiomeKind, flora_bp: u16) {
+        let case = format!("{biome:?} {flora_bp}");
+        let world = app.world_mut();
+        let rect = |(node, at): (&ComputedNode, &UiGlobalTransform)| {
+            Rect::from_center_size(at.translation, node.size)
+        };
+        let mut panel = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Panel>>();
+        let panel = rect(panel.single(world).unwrap());
+        let mut fill =
+            world.query_filtered::<(&ComputedNode, &UiGlobalTransform, &ChildOf), With<Fill>>();
+        let (node, at, parent) = fill.single(world).unwrap();
+        let (fill, parent) = (rect((node, at)), parent.parent());
+        let mut boxes = world.query::<(&ComputedNode, &UiGlobalTransform)>();
+        let track = rect(boxes.get(world, parent).unwrap());
+        assert_eq!(track.width(), TRACK_PX as f32, "{case}");
+        let at_stock = |bp: u16| track.min.x + track.width() * f32::from(bp) / 10_000.;
+        assert!((fill.max.x - at_stock(flora_bp)).abs() <= 0.5, "{case}");
+
+        let mut marks = world.query::<(&TierMark, &ComputedNode, &UiGlobalTransform, &ChildOf)>();
+        let mut marks: Vec<_> = marks
+            .iter(world)
+            .map(|(mark, node, at, mark_parent)| {
+                assert_eq!(mark_parent.parent(), parent);
+                (mark.0, rect((node, at)))
+            })
+            .collect();
+        marks.sort_by_key(|mark| mark.0);
+        assert_eq!(marks.len(), 3, "{case}");
+        for ((pct, mark), boundary) in marks.into_iter().zip(boundaries(biome)) {
+            let off = (mark.center().x - at_stock(boundary)).abs();
+            assert!(off <= 0.5, "{case} {pct}% mark is {off} px off");
+            assert_eq!(mark.size(), vec2(2., 3.), "{case}");
+            assert_eq!(mark.min.y, track.max.y, "{case} mark covers the track");
+            assert!(mark.intersect(fill).is_empty(), "{case}");
+            assert_eq!(panel.union(mark), panel, "{case} mark leaves the panel");
+        }
+        let screen = Rect::new(0., 0., 1280., 720.);
+        assert_eq!(screen.union(panel), screen, "{case}");
+    }
+
+    const LOCALE_TIERS: [(&str, &str, [&str; 4]); 2] = [
+        ("en-US", "FLORA", ["SCARCE", "SPARSE", "HEALTHY", "LUSH"]),
+        (
+            "ja-JP",
+            "SHOKUSEI",
+            ["KISHOU", "MABARA", "KENKOU", "YUTAKA"],
+        ),
+    ];
+
+    #[test]
+    fn pasture_scale_marks_every_tier_boundary() {
+        let bases = biome_atlases();
+        let mut app = scale_app(with_flora(&bases[0], 1));
+        let mut cases = 0;
+        for (base, biome) in bases.iter().zip(BiomeKind::ALL) {
+            for (below, boundary) in boundaries(biome).into_iter().enumerate() {
+                for (stock, tier) in [
+                    (boundary - 1, below),
+                    (boundary, below + 1),
+                    (boundary + 1, below + 1),
+                ] {
+                    let atlas = with_flora(base, stock);
+                    let digest = atlas.digest().unwrap();
+                    app.insert_resource(RegionJournal::new(atlas));
+                    for (tag, flora, tiers) in LOCALE_TIERS {
+                        app.insert_resource(Speech::new(tag));
+                        hud::tests::placed(&mut app);
+                        assert!(panel_shown(&mut app));
+                        assert_scale(&mut app, biome, stock);
+                        let row = row_of(&mut app, |line| matches!(line, Line::Ecology));
+                        let label = format!("{flora} {} / ", tiers[tier]);
+                        assert!(row.starts_with(&label), "{tag} {biome:?} {stock}: {row}");
+                        cases += 1;
+                    }
+                    let journal = app.world().resource::<RegionJournal>();
+                    assert_eq!(journal.as_ref().digest().unwrap(), digest);
+                }
+            }
+        }
+        assert_eq!(cases, 72);
+    }
+
+    #[test]
+    fn pasture_scale_follows_the_biome_at_an_unchanged_stock() {
+        const STOCK_BP: u16 = 6_400;
+        let bases = biome_atlases();
+        let tiers = [2, 3, 3, 2];
+        let mut app = scale_app(with_flora(&bases[3], STOCK_BP));
+        for (tag, flora, labels) in LOCALE_TIERS {
+            app.insert_resource(Speech::new(tag));
+            for ((base, biome), tier) in bases.iter().zip(BiomeKind::ALL).zip(tiers) {
+                app.insert_resource(RegionJournal::new(with_flora(base, STOCK_BP)));
+                let texts = hud::tests::placed(&mut app);
+                assert_scale(&mut app, biome, STOCK_BP);
+                let row = row_of(&mut app, |line| matches!(line, Line::Ecology));
+                let label = format!("{flora} {} / ", labels[tier]);
+                assert!(row.starts_with(&label), "{tag} {biome:?}: {row}");
+                // The regional title and the count after it are shown whole.
+                let title = row_of(&mut app, |line| matches!(line, Line::Header));
+                let (region, count) = if tag == "en-US" {
+                    ("REGION / ", " ACTIVE)")
+                } else {
+                    ("CHIIKI / ", " KATSUDOU)")
+                };
+                assert!(
+                    title.starts_with(region) && title.ends_with(count),
+                    "{title}"
+                );
+                assert!(texts.iter().any(|text| text.3 == title), "{title}");
+            }
+        }
+
+        // A warm refresh moves the marks without touching the heap.
+        let (mut world, mut update) = panel_world(with_flora(&bases[3], STOCK_BP), "en-US");
+        let lefts = |world: &mut World| {
+            let mut marks = world.query::<(&TierMark, &Node)>();
+            marks.iter(world).map(|(_, n)| n.left).collect::<Vec<_>>()
+        };
+        for base in &bases {
+            let before = lefts(&mut world);
+            world.insert_resource(RegionJournal::new(with_flora(base, STOCK_BP)));
+            world.resource_mut::<Meter>().allocs = 0;
+            update.run(&mut world);
+            assert_eq!(world.resource::<Meter>().allocs, 0);
+            assert_ne!(lefts(&mut world), before);
+        }
+    }
+
+    #[test]
+    fn pasture_scale_is_current_when_a_hidden_panel_returns() {
+        let [meadow, highland, riverside, _] = biome_atlases().map(|base| with_flora(&base, 6_400));
+        let mut app = scale_app(meadow);
+        hud::tests::placed(&mut app);
+        assert!(panel_shown(&mut app));
+
+        // The customizer hides the panel, and the region changes behind it.
+        app.world_mut()
+            .resource_mut::<crate::customizer::Studio>()
+            .open = true;
+        app.insert_resource(RegionJournal::new(highland));
+        hud::tests::placed(&mut app);
+        assert!(!panel_shown(&mut app));
+        app.world_mut()
+            .resource_mut::<crate::customizer::Studio>()
+            .open = false;
+        hud::tests::placed(&mut app);
+        assert!(panel_shown(&mut app));
+        assert_scale(&mut app, BiomeKind::HighlandPine, 6_400);
+
+        // Online play has no `RegionJournal`.
+        app.world_mut().remove_resource::<RegionJournal>();
+        hud::tests::placed(&mut app);
+        assert!(!panel_shown(&mut app));
+        app.insert_resource(RegionJournal::new(riverside));
+        hud::tests::placed(&mut app);
+        assert!(panel_shown(&mut app));
+        assert_scale(&mut app, BiomeKind::RiversideStone, 6_400);
     }
 }
