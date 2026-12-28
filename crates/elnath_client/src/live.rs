@@ -47,6 +47,7 @@ impl Plugin for RegionPlugin {
             .init_resource::<Speech>()
             .add_systems(PreUpdate, sample.after(input_owner::resolve))
             .add_systems(Update, follow)
+            .add_systems(PostUpdate, crate::smooth_edges)
             .add_systems(
                 PostUpdate,
                 scenery::raise_cascades
@@ -1975,6 +1976,45 @@ pub(crate) mod tests {
                 [1., 1., 1., 1., 0.]
             );
         }
+    }
+
+    #[test]
+    fn smaa_follows_f9_detail_and_ignores_the_render_style() {
+        use crate::{detail::Detail, silk::RenderStyleMode};
+        use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
+        fn preset(app: &mut App) -> SmaaPreset {
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<(&Smaa, &Msaa), With<Chase>>();
+            let (smaa, msaa) = cameras.single(world).unwrap();
+            assert_eq!(*msaa, Msaa::Off, "screen-space effects need one sample");
+            smaa.preset
+        }
+        let mut app = client();
+        assert_eq!(*app.world().resource::<Detail>(), Detail::Full);
+        for (detail, expected) in [
+            (Detail::Full, SmaaPreset::Ultra),
+            (Detail::Low, SmaaPreset::High),
+            (Detail::Full, SmaaPreset::Ultra),
+        ] {
+            if *app.world().resource::<Detail>() != detail {
+                hold(&mut app, KeyCode::F9, 1);
+            }
+            assert_eq!(*app.world().resource::<Detail>(), detail);
+            // Three presses of F8 visit every style and return to the first.
+            let mut styles = Vec::new();
+            for _ in 0..3 {
+                assert!(preset(&mut app) == expected, "{detail:?} {styles:?}");
+                styles.push(*app.world().resource::<RenderStyleMode>());
+                hold(&mut app, KeyCode::F8, 1);
+            }
+            assert_eq!(styles[0], RenderStyleMode::Hybrid);
+            assert!(styles[1] != styles[0] && styles[2] != styles[1] && styles[2] != styles[0]);
+        }
+        // `--detail low` is set before the camera exists.
+        let mut app = unstarted(REGION.seed, "en-US");
+        app.insert_resource(Detail::Low);
+        frame(&mut app, 0);
+        assert!(preset(&mut app) == SmaaPreset::High);
     }
 
     fn angle(app: &App, joint: Entity) -> f32 {

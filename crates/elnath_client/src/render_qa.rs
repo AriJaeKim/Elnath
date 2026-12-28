@@ -14,6 +14,7 @@ use crate::{
     smoke::{Capture, RUN_LIMIT},
 };
 use bevy::{
+    anti_alias::smaa::{Smaa, SmaaPreset},
     camera::visibility::{RenderLayers, VisibleEntities},
     core_pipeline::{
         prepass::{DepthPrepass, NormalPrepass},
@@ -227,26 +228,50 @@ pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
     (TimeOfDay::Dusk, Weather::Rain, Vec3::new(-6., 3., 4.)),
 ];
 
-/// What each timed run draws, and what it draws ahead of the color pass. Up to
-/// `full` each adds to the one before, so their differences are the price of a
-/// step. `culled` compares with `prepass`.
-const COSTS: [(&str, Effects, Passes); 5] = [
-    ("low", Effects::NONE, Passes::None),
-    ("prepass", Effects::NONE, Passes::Prepass),
-    (
-        "shading",
-        Effects {
-            glow: false,
-            ..Effects::FULL
-        },
-        Passes::Prepass,
-    ),
-    ("full", Effects::FULL, Passes::Prepass),
-    ("culled", Effects::NONE, Passes::Culled),
+/// What each timed run draws, what it draws ahead of the color pass, and its
+/// SMAA. Up to `full` each adds to the one before, so their differences are the
+/// price of a step. `low` and `full` match the two levels of F9, and `smaa` keeps
+/// the step between their presets out of the others. `culled` compares with
+/// `prepass`.
+const COSTS: [(&str, Effects, Passes, SmaaPreset); 6] = [
+    ("low", Effects::NONE, Passes::None, SmaaPreset::High),
+    ("smaa", Effects::NONE, Passes::None, STILL_SMAA),
+    ("prepass", Effects::NONE, Passes::Prepass, STILL_SMAA),
+    ("shading", NO_GLOW, Passes::Prepass, STILL_SMAA),
+    ("full", Effects::FULL, Passes::Prepass, STILL_SMAA),
+    ("culled", Effects::NONE, Passes::Culled, STILL_SMAA),
 ];
+/// Full detail without the glow around lamps.
+const NO_GLOW: Effects = Effects {
+    glow: false,
+    ..Effects::FULL
+};
+/// SMAA for every still and all timing but `low`, whatever `--detail` says.
+const STILL_SMAA: SmaaPreset = SmaaPreset::Ultra;
 /// Added to the p95 frame time.
 const MAX_SHADING_MS: f64 = 3.;
 const MAX_GLOW_MS: f64 = 2.;
+
+/// Sets the camera's SMAA for a step. This runs on every frame, because
+/// `smooth_edges` applies `Detail` when the camera appears.
+fn smooth(smaa: &mut Mut<Smaa>, step: Step) {
+    let preset = match step {
+        Step::Time { cost, .. } => COSTS[cost].3,
+        _ => STILL_SMAA,
+    };
+    if smaa.preset != preset {
+        smaa.preset = preset;
+    }
+}
+
+fn smaa_name(preset: SmaaPreset) -> &'static str {
+    match preset {
+        SmaaPreset::Low => "low",
+        SmaaPreset::Medium => "medium",
+        SmaaPreset::High => "high",
+        SmaaPreset::Ultra => "ultra",
+    }
+}
 
 fn plan(part: Option<Part>) -> Vec<Step> {
     let mut steps = all_steps();
@@ -622,7 +647,7 @@ impl Run {
         let whole = samples.remove("frame").unwrap();
         let (p50, p95) = (percentile(&whole, 50), percentile(&whole, 95));
         let (time, weather, _) = LIGHTS[light];
-        let (case, _, passes) = COSTS[cost];
+        let (case, _, passes, smaa) = COSTS[cost];
         // An unoptimized client starves the GPU, which then runs at a fraction
         // of its clock and reports times it would never show in play.
         if OPTIMIZED && p95 > TARGET_P95_MS {
@@ -637,8 +662,9 @@ impl Run {
                 .map(|i| p95 - self.p95[i])
         };
         let (added, limit) = match case {
-            "shading" => (added(0), MAX_SHADING_MS),
-            "full" => (added(2), MAX_GLOW_MS),
+            "smaa" => (added(0), f64::INFINITY),
+            "shading" => (added(1), MAX_SHADING_MS),
+            "full" => (added(3), MAX_GLOW_MS),
             _ => (None, f64::INFINITY),
         };
         if OPTIMIZED && let Some(ms) = added.filter(|ms| *ms > limit) {
@@ -664,6 +690,7 @@ impl Run {
         self.timing.push(json!({
             "time": time, "weather": weather, "case": case,
             "passes": format!("{passes:?}").to_lowercase(),
+            "smaa": smaa_name(smaa),
             "added_p95_ms": added, "frames": whole.len(),
             "p50_ms": p50, "p95_ms": p95, "max_ms": percentile(&whole, 100),
             "pass_p50_ms": pass_ms, "drawn_p50": drawn,
@@ -1037,6 +1064,7 @@ type Eye<'w, 's> = Single<
         &'static mut Transform,
         &'static mut Projection,
         &'static mut Chase,
+        &'static mut Smaa,
     ),
     (Without<Player>, Without<DirectionalLight>),
 >;
@@ -1156,7 +1184,8 @@ fn advance(
     let Some(step) = step else {
         return Ok(true);
     };
-    let (camera, eye, lens, chase) = &mut *props.eye;
+    let (camera, eye, lens, chase, smaa) = &mut *props.eye;
+    smooth(smaa, step);
     let (player, body) = &mut *props.player;
     let isolated = match step {
         Step::Time { .. } | Step::Scene { .. } => false,
@@ -1166,7 +1195,7 @@ fn advance(
     let (effects, mut passes) = match step {
         Step::Time { cost, .. } => (COSTS[cost].1, COSTS[cost].2),
         // The lamp glow would count as light on the paving.
-        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (COSTS[2].1, Passes::Prepass),
+        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (NO_GLOW, Passes::Prepass),
         Step::Look(Look::Base { occlusion }) => (
             Effects {
                 occlusion,
@@ -1625,6 +1654,76 @@ mod tests {
         tap(&mut app, KeyK);
         assert!((corrected.1..face.1).contains(&read(&mut app).1));
         assert_eq!(settle(&mut app).1.to_bits(), 55_f32.to_radians().to_bits());
+    }
+
+    #[test]
+    fn each_timing_case_sets_and_reports_its_own_smaa() {
+        use crate::{
+            detail::Detail,
+            live::tests::{client, frame},
+        };
+        let [low, smaa, prepass, shading, full, culled] = COSTS;
+        assert_eq!(
+            COSTS.map(|(case, .., preset)| (case, smaa_name(preset))),
+            [
+                ("low", "high"),
+                ("smaa", "ultra"),
+                ("prepass", "ultra"),
+                ("shading", "ultra"),
+                ("full", "ultra"),
+                ("culled", "ultra"),
+            ]
+        );
+        // The ends are what a player gets from F9.
+        for (case, detail) in [(low, Detail::Low), (full, Detail::Full)] {
+            assert_eq!(case.1, detail.into());
+            assert!(case.3 == crate::smaa_preset(detail));
+        }
+        // Between them, each step changes one thing.
+        assert_eq!((low.1, low.2), (smaa.1, smaa.2));
+        assert_eq!(smaa.1, prepass.1);
+        assert_eq!(prepass.2, shading.2);
+        assert_eq!((shading.1, shading.2), (NO_GLOW, full.2));
+        assert_eq!(prepass.1, culled.1);
+
+        // The camera holds each preset whatever `--detail` chose.
+        for detail in [Detail::Full, Detail::Low] {
+            let mut app = client();
+            app.insert_resource(detail);
+            frame(&mut app, 16);
+            let steps = (0..COSTS.len()).map(|cost| (Step::Time { light: 0, cost }, COSTS[cost].3));
+            for (step, preset) in steps.chain([(Step::Isolate, STILL_SMAA)]) {
+                let world = app.world_mut();
+                let mut cameras = world.query_filtered::<&mut Smaa, With<Chase>>();
+                smooth(&mut cameras.single_mut(world).unwrap(), step);
+                frame(&mut app, 16);
+                let world = app.world_mut();
+                let held = cameras.single(world).unwrap().preset;
+                assert!(held == preset, "{detail:?} {step:?} {}", smaa_name(held));
+            }
+        }
+
+        // The report names the preset, and its budgets leave the SMAA step out.
+        let model = std::env::temp_dir().join(format!("elnath-qa-smaa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&model);
+        std::fs::create_dir(&model).unwrap();
+        std::fs::write(model.join("avatar"), b"avatar").unwrap();
+        let mut run = Run::new(&model.join("avatar"), &model.join("out"), None).unwrap();
+        for (cost, ms) in [1., 1.5, 2., 3., 3.25, 2.].into_iter().enumerate() {
+            run.samples.insert("frame".into(), vec![ms; 4]);
+            run.record_time(0, cost, &[]);
+        }
+        std::fs::remove_dir_all(&model).unwrap();
+        for (entry, (case, .., preset)) in run.timing.iter().zip(COSTS) {
+            assert_eq!(entry["case"], case);
+            assert_eq!(entry["smaa"], smaa_name(preset));
+        }
+        let added: Vec<_> = run
+            .timing
+            .iter()
+            .map(|t| t["added_p95_ms"].as_f64())
+            .collect();
+        assert_eq!(added, [None, Some(0.5), None, Some(1.5), Some(0.25), None]);
     }
 
     fn frame(paint: impl Fn(u32, u32) -> u8) -> RgbImage {
