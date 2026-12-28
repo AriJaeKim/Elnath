@@ -544,7 +544,7 @@ pub(crate) fn bake_hull_normals(mesh: &mut Mesh) -> bool {
 
 /// VRM exporters use several separators. Blender appends numeric copy indices.
 pub(crate) fn material_tokens(name: &str) -> impl DoubleEndedIterator<Item = &str> {
-    name.split(['.', '_', '-', ' ', '/'])
+    name.split(['.', '_', '-', ' ', '/', '|'])
         .filter(|word| !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -593,7 +593,10 @@ pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::sca
     };
     let clothing = material_tokens(name).any(|word| {
         // Aster uses boot as a leather paint on headgear.
-        (word.eq_ignore_ascii_case("boot") && !(headgear && kind == Some(LEATHER)))
+        (["boot", "boots"]
+            .iter()
+            .any(|item| word.eq_ignore_ascii_case(item))
+            && !(headgear && kind == Some(LEATHER)))
             || [
                 "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts", "garment", "suit",
                 "sleeve", "sleeves", "cape", "vest", "apron", "collar", "glove", "gloves", "sock",
@@ -809,6 +812,45 @@ fn paint_token(word: &str) -> Option<Paint> {
     })
 }
 
+/// Garment part names that carry no paint. Consulted only when `paint_token`
+/// recognizes nothing in the name, so they never outrank anatomy or a fabric.
+fn part_paint(name: &str) -> Option<Paint> {
+    const PARTS: &[(&str, u32, bool)] = &[
+        ("eyelid", FACE, true),
+        ("boots", LEATHER, true),
+        ("pewter", METAL, true),
+        ("pearl", JEWEL, false),
+        ("ribbon", SATIN, true),
+        ("bow", SATIN, true),
+        ("pique", CLOTH, true),
+        ("baselayer", CLOTH, true),
+        ("basetrim", CLOTH, true),
+    ];
+    // Rigs also use these words for eyelids and lashes (`eye_crease`,
+    // `lower_eyelash`), so accept only the bare `CS / Lower` form as cloth.
+    const BARE: &[&str] = &["lower", "crease"];
+    let part = material_tokens(name).rev().find_map(|word| {
+        PARTS
+            .iter()
+            .find(|(part, ..)| word.eq_ignore_ascii_case(part))
+    });
+    if let Some(&(name, kind, outline)) = part {
+        return Some(Paint {
+            name,
+            kind,
+            outline,
+        });
+    }
+    let mut words = material_tokens(name).skip_while(|word| word.eq_ignore_ascii_case("cs"));
+    let word = words.next()?;
+    let &name = BARE.iter().find(|part| word.eq_ignore_ascii_case(part))?;
+    words.next().is_none().then_some(Paint {
+        name,
+        kind: CLOTH,
+        outline: true,
+    })
+}
+
 /// Owner tokens override misleading paints (notably CS.Teeth.ivory).
 /// Otherwise the last recognized token wins, ignoring side and part suffixes.
 fn named_surface(name: &str) -> Option<Paint> {
@@ -842,7 +884,7 @@ fn named_surface(name: &str) -> Option<Paint> {
             return jewel.or_else(|| paint_token("leather"));
         }
     }
-    last
+    last.or_else(|| part_paint(name))
 }
 
 pub(crate) fn paint_name(name: &str) -> &str {
@@ -2111,6 +2153,92 @@ mod tests {
         assert_eq!(scalp_role("Hair_BlackHosiery", Some(HAIR)), Role::Other);
         assert_eq!(scalp_role("Fringe", None), Role::Other);
         assert_eq!(scalp_role("M_Concha_001", Some(SKIN)), Role::Other);
+    }
+
+    #[test]
+    fn external_garment_names_resolve_without_outranking_anatomy() {
+        use crate::motion_qa::scalp::Role;
+        let leather = Vec4::new(0., 0.35, 0., 90.);
+        let metal = Vec4::new(0., 0.27, 0.7, 140.);
+        let satin = Vec4::new(0., 0.25, 0.9, 180.);
+        let cloth = Vec4::new(0., 0.75, 0.35, 160.);
+        let garments = [
+            ("Textile.Boots", LEATHER, true, leather),
+            ("CS / Pewter", METAL, true, metal),
+            ("CS / Pearl", JEWEL, false, Vec4::ZERO),
+            ("B01 | Pearl accents", JEWEL, false, Vec4::ZERO),
+            ("Textile.Ribbon", SATIN, true, satin),
+            ("CS / Bow", SATIN, true, satin),
+            ("CS / Pique", CLOTH, true, cloth),
+            ("CS / Lower", CLOTH, true, cloth),
+            ("CS / Crease", CLOTH, true, cloth),
+            ("CS / BaseLayer", CLOTH, true, cloth),
+            ("CS / BaseTrim", CLOTH, true, cloth),
+        ];
+        for (name, kind, outline, weave) in garments {
+            for name in [name.to_owned(), format!("{name}.001"), name.to_uppercase()] {
+                assert_eq!(custom_surface(&name), (kind, outline), "{name}");
+                assert_eq!(fabric(&name, kind), weave, "{name}");
+                assert_eq!(scalp_role(&name, Some(kind)), Role::Other, "{name}");
+            }
+        }
+        assert_eq!(custom_surface("B01|Pearl"), (JEWEL, false));
+
+        // Boots stay clothing under a hair prefix, but may paint headgear like `boot`.
+        for (name, role) in [
+            ("Hair.Boot.leather", Role::Other),
+            ("Hair.Boots.leather", Role::Other),
+            ("headgear.boot", Role::Cover),
+            ("headgear.boots", Role::Cover),
+        ] {
+            assert_eq!(scalp_role(name, Some(LEATHER)), role, "{name}");
+        }
+
+        for (name, kind) in [
+            ("lower_lash", LASH),
+            ("Lash Lower", LASH),
+            ("brow_crease", LASH),
+            ("eyelid_crease", FACE),
+            ("Lower_Eyelid", FACE),
+            ("face_crease", FACE),
+            ("crease_skin", SKIN),
+            ("iris_lower", IRIS),
+            ("sclera_lower", SCLERA),
+            ("lower_teeth", DETAIL),
+            ("lower_lip", DETAIL),
+            ("hair_lower", HAIR),
+            ("Hair Ribbon", HAIR),
+            ("tights_lower", TIGHTS),
+            ("hosiery_crease", TIGHTS),
+            ("leather_crease", LEATHER),
+            ("metal_lower", METAL),
+            ("jewel_lower", JEWEL),
+            ("satin_crease", SATIN),
+            ("lace_lower", LACE),
+            // Unknown eye and body parts keep the default instead of a weave.
+            ("eye_crease_p2", 0),
+            ("lower_eyelash", 0),
+            ("Lower_Body", 0),
+            ("CS / Lower / Crease", 0),
+            ("Elbow", 0),
+            ("CS", 0),
+        ] {
+            assert_eq!(custom_surface(name).0, kind, "{name}");
+        }
+
+        let allocations = crate::heap::allocs(|| {
+            for (name, ..) in garments {
+                let name = std::hint::black_box(name);
+                let (kind, _) = custom_surface(name);
+                std::hint::black_box((
+                    surface(name),
+                    paint_name(name),
+                    fabric(name, kind),
+                    scalp_role(name, Some(kind)),
+                ));
+            }
+        });
+        assert_eq!(allocations, 0);
     }
 
     #[test]
@@ -3896,6 +4024,68 @@ mod tests {
         assert!(warm.x > warm.y && warm.y >= warm.z);
         let luma = shader_vec3("LUMA");
         assert!((deep.dot(luma) - warm.dot(luma)).abs() < 0.03);
+    }
+
+    /// CPU copy of `mapless_face_relief` applied to `face_key`.
+    fn mapless_face_key(light: Vec3, normal: Vec3) -> f32 {
+        let (ramp, key) = face_key(light, normal);
+        let turned = 1. - smoothstep(-0.30, 0.60, normal.dot(light));
+        let underside = smoothstep(0.12, 0.48, -normal.y);
+        key * (1. - 0.22 * ramp * turned * (1. - underside))
+    }
+
+    #[test]
+    fn mapless_custom_faces_keep_a_soft_terminator() {
+        let shader = include_str!("silk.wesl");
+        for line in [
+            "let turned = 1.0 - smoothstep(-0.30, 0.60, dot(normal, light));",
+            "return 1.0 - 0.22 * ramp * turned * (1.0 - underside);",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        // Mapped faces (Yura and the travelers) and Aster never reach the cut.
+        assert_eq!(shader.matches("mapless_face_relief(").count(), 2);
+        let (_, mapless) = shader
+            .split_once("    } else if silk.kind == FACE {\n")
+            .unwrap();
+        let (mapless, _) = mapless.split_once("    } else if").unwrap();
+        let (_, gated) = mapless.split_once("if silk.custom != 0u {").unwrap();
+        assert!(gated.contains("key *= mapless_face_relief(local * sun, local * n, ramp);"));
+
+        let turned = |yaw: f32, pitch: f32| {
+            Quat::from_rotation_y(yaw.to_radians())
+                * Quat::from_rotation_x(-pitch.to_radians())
+                * Vec3::Z
+        };
+        // The head-plane ramp alone lights both cheeks equally at three-quarter sun.
+        let (sun, near, far) = (turned(45., 30.), turned(50., 0.), turned(-50., 0.));
+        assert!(face_key(sun, near).1 - face_key(sun, far).1 < 0.01);
+        let split = mapless_face_key(sun, near) - mapless_face_key(sun, far);
+        assert!((0.15..0.22).contains(&split), "{split}");
+        // Frontal sun still lights both cheeks evenly.
+        let front = turned(0., 30.);
+        assert!((mapless_face_key(front, near) - mapless_face_key(front, far)).abs() < 1e-3);
+
+        // The same smoothness limits as the shared face light.
+        for pitch in [0., 20., 45., 70.] {
+            for yaw in (-60..=60).step_by(10) {
+                for tilt in (-40..=60).step_by(10) {
+                    let (yaw, tilt) = (yaw as f32, tilt as f32);
+                    let normal = turned(yaw, tilt);
+                    for sun in (0..360).step_by(15) {
+                        let light = turned(sun as f32, pitch);
+                        let now = mapless_face_key(light, normal);
+                        assert!((0.2..=face_key(light, normal).1).contains(&now));
+                        let next = mapless_face_key(turned((sun + 15) as f32, pitch), normal);
+                        assert!((next - now).abs() < 0.30, "{pitch} {yaw} {tilt} {sun}");
+                        for (dy, dp) in [(10., 0.), (0., 10.)] {
+                            let facet = mapless_face_key(light, turned(yaw + dy, tilt + dp));
+                            assert!((facet - now).abs() < 0.15, "{pitch} {yaw} {tilt} {sun}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
