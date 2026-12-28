@@ -107,7 +107,7 @@ fn pane_span(part: &Part, w: f32, d: f32, ceiling: f32) -> [f32; 2] {
 
 // Silhouette and large colour blocks. Everything else is under a few pixels
 // beyond the LOD switch.
-const DISTANT: [&str; 20] = [
+const DISTANT: [&str; 25] = [
     "wall",
     "plinth",
     "quoins",
@@ -121,6 +121,11 @@ const DISTANT: [&str; 20] = [
     "ridge",
     "finials",
     "chimney",
+    "chimney pots",
+    "stepped parapet",
+    "gable coping",
+    "cornice returns",
+    "shopfronts",
     "steps",
     "door",
     "porch hood",
@@ -157,7 +162,7 @@ pub(crate) fn batch<'a>(parts: impl Iterator<Item = &'a Part> + Clone) -> Vec<Pa
 pub(crate) const WOOD: u32 = 0x4c3a32;
 pub(crate) const TRIM: u32 = 0xb8935a;
 const AMBER: u32 = 0xffc35d;
-const BRICK: u32 = 0x8f5647;
+pub(crate) const BRICK: u32 = 0x8f5647;
 const LEAF: u32 = 0x4f6f4a;
 const SHUTTER: u32 = 0x2f5552;
 const TILE: u32 = 0x34505c;
@@ -166,7 +171,8 @@ const SLATES: [u32; 3] = [SLATE, 0x4d5058, 0x3b3e47];
 const FASCIA: u32 = 0x4f3f3c;
 const GABLE: u32 = 0xcdb894;
 pub(crate) const IRON: u32 = 0x2f3036;
-const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
+const TERRACOTTA: u32 = 0x9a5f4a;
+pub(crate) const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
 pub(crate) const STONES: [u32; 3] = [0xa9a5a0, 0x9f9da0, 0xb0a89b];
 const ROOM: u32 = 0x8a5a4e;
 pub(crate) const CURTAINS: [u32; 3] = [0x7a3d4a, 0x35595f, 0x5a4a6b];
@@ -208,7 +214,8 @@ const PLINTH_LEDGE_M: f32 = 0.14;
 const PLINTH_TOP_M: f32 = 0.26;
 /// Walls at least this tall get a second storey above the string course.
 const TWO_STOREY_M: f32 = 4.3;
-const STRING_M: f32 = 2.4;
+/// Height of the string course. Forges are brick below it and plaster above.
+pub(crate) const STRING_M: f32 = 2.4;
 const CORNICE_DROP_M: f32 = 0.355;
 const ARC_SEGMENTS: usize = 8;
 const ORIEL_M: f32 = 0.45;
@@ -216,6 +223,22 @@ const DECK_TOP_M: f32 = 2.6;
 const BALCONY_M: f32 = 0.6;
 const RAIL_M: f32 = 0.95;
 const BALUSTER_PITCH_M: f32 = 0.11;
+/// Depth of a raised gable end behind the pediment plane, inside the attic solid.
+const GABLE_END_M: [f32; 2] = [0.14, 0.46];
+/// How far raised roof pieces sink into the roof slab.
+const ROOF_SEAT_M: f32 = 0.06;
+/// Chimney centres sit this fraction of the house width from the ridge.
+const STACK_X_RATIO: f32 = 0.26;
+/// Chimney centres sit this fraction of the house depth behind the middle.
+const STACK_Z_RATIO: f32 = 0.2;
+/// Rise of a gable-end chimney's brickwork above the ridge.
+const STACK_RISE_M: f32 = 0.6;
+const DOWNPIPE_RADIUS_M: f32 = 0.045;
+/// Pipe centre in front of the side wall. The plinth ledge covers its foot.
+const DOWNPIPE_PROUD_M: f32 = 0.08;
+/// Pipe centre in from the rear corner, clear of the quoins and the window.
+const DOWNPIPE_INSET_M: f32 = 0.62;
+const CRESTING_PITCH_M: f32 = 0.4;
 
 // Stable across builds and platforms, unlike the standard hasher.
 fn variant(id: LotId) -> u64 {
@@ -409,6 +432,33 @@ impl Kit {
     }
 }
 
+/// The roofline and upper-bay dressing of a house, picked from its lot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Profile {
+    /// Potted chimney stacks, with iron cresting on the bay.
+    Stacks,
+    /// Stone-capped steps up both gable ends.
+    Parapet,
+    /// Raking stone coping on deep cornice returns with corner urns.
+    Returns,
+}
+
+impl Profile {
+    const ALL: [Self; 3] = [Self::Stacks, Self::Parapet, Self::Returns];
+
+    fn of(seed: u64) -> Self {
+        choose(Self::ALL, seed, 40)
+    }
+
+    /// Finial foot as height above the ridge and distance past the end wall.
+    fn finial_foot(self) -> [f32; 2] {
+        match self {
+            Self::Stacks => [0.08, 0.5],
+            Self::Parapet | Self::Returns => [0.4, 0.3],
+        }
+    }
+}
+
 fn is_roof(layer: &str) -> bool {
     matches!(layer, "thatched_gable" | "tile_roof")
 }
@@ -486,6 +536,7 @@ fn pieces(building: &Building) -> Vec<Part> {
     let walls = Vec2::new(w, d);
     let seed = variant(building.id);
     let stone = choose(STONES, seed, 8);
+    let profile = Profile::of(seed);
     let forge = building.kind == BuildingKind::Forge;
     let two = two_storeys(building);
     let h = wall_height(building);
@@ -565,6 +616,7 @@ fn pieces(building: &Building) -> Vec<Part> {
         );
         let bay = front * Transform::from_xyz(oriel_side * window_x, 0., 0.);
         oriel(&mut kit, bay, high(0., 0.28), h, stone, seed);
+        bay_crown(&mut kit, bay, high(0., 0.28).top + 0.13, stone, profile);
         balcony(&mut kit, front, french, stone, seed);
     } else {
         kit.band(("belts", Timber, WOOD), walls, 0.03, [2.39, 2.55]);
@@ -621,7 +673,22 @@ fn pieces(building: &Building) -> Vec<Part> {
         Stone,
         quoins(walls, reach, [PLINTH_LEDGE_M, cornice], seed),
     );
-    roof(&mut kit, walls, [h, peak], !two);
+    shopfronts(&mut kit, front, window_x);
+    downpipes(&mut kit, walls, cornice);
+    roof(&mut kit, walls, [h, peak], !two, profile);
+    let rise = [h, peak];
+    pediment_trim(&mut kit, walls, rise, stone, profile);
+    match profile {
+        Profile::Stacks => {
+            // The forge keeps its flue on the right, so only the left is free.
+            let sides: &[f32] = if forge { &[-1.] } else { &[-1., 1.] };
+            for side in sides {
+                stack(&mut kit, walls, rise, *side, ground, stone);
+            }
+        }
+        Profile::Parapet => stepped_parapet(&mut kit, walls, rise, ground, stone),
+        Profile::Returns => cornice_returns(&mut kit, walls, rise, stone),
+    }
     door(&mut kit, front, portal, forge, stone, seed);
     if forge {
         let stack = Vec3::new(w * 0.28, h, -1.);
@@ -640,6 +707,374 @@ fn sides(w: f32) -> [Transform; 2] {
         Transform::from_xyz(sign * w / 2., 0., 0.)
             .with_rotation(Quat::from_rotation_y(sign * FRAC_PI_2))
     })
+}
+
+/// Height of the roof surface at `x` from the ridge line.
+fn roof_y(walls: Vec2, [h, peak]: [f32; 2], x: f32) -> f32 {
+    let [(eave, _), (knee, knee_y), ..] = ROOF_PROFILE_UPPER;
+    let x = (x / (walls.x + 2. * EAVE_M)).abs();
+    let y = if x < knee {
+        1. - x / knee * (1. - knee_y)
+    } else {
+        knee_y * (eave - x) / (eave - knee)
+    };
+    h + y * (peak - h)
+}
+
+/// A chimney rising through the slope on one side of the ridge.
+fn stack(
+    kit: &mut Kit,
+    walls: Vec2,
+    [h, peak]: [f32; 2],
+    side: f32,
+    (finish, rgb): (Finish, u32),
+    stone: u32,
+) {
+    use Finish::Stone;
+    const POT_PITCH_M: f32 = 0.27;
+    let at = Vec3::new(side * STACK_X_RATIO * walls.x, 0., -STACK_Z_RATIO * walls.y);
+    let top = peak + STACK_RISE_M;
+    for (finish, rgb, y, size) in [
+        // The foot stands inside the attic solid.
+        (finish, rgb, [h, top], [0.52, 0.86]),
+        (Stone, stone, [peak + 0.08, peak + 0.16], [0.6, 0.94]),
+        (Stone, stone, [top - 0.02, top + 0.08], [0.64, 0.98]),
+        (Stone, stone, [top + 0.08, top + 0.17], [0.74, 1.08]),
+    ] {
+        kit.block(
+            "chimney",
+            finish,
+            rgb,
+            at + Vec3::Y * (y[0] + y[1]) / 2.,
+            Vec3::new(size[0], y[1] - y[0], size[1]),
+        );
+    }
+    for i in -1..=1 {
+        let foot = at + Vec3::new(0., top + 0.16, i as f32 * POT_PITCH_M);
+        // The middle pot is taller.
+        let tall = if i == 0 { 0.46 } else { 0.34 };
+        kit.shape("chimney pots", Stone, |brush| {
+            lathe(
+                brush,
+                &[
+                    (0., 0.),
+                    (0.115, 0.),
+                    (0.085, 0.08),
+                    (0.075, tall - 0.08),
+                    (0.105, tall - 0.05),
+                    (0.1, tall),
+                    (0., tall),
+                ],
+                foot,
+                TERRACOTTA,
+            );
+        });
+    }
+}
+
+/// Stone-capped steps that climb both gable ends and finish above the ridge.
+fn stepped_parapet(
+    kit: &mut Kit,
+    walls: Vec2,
+    rise: [f32; 2],
+    (finish, rgb): (Finish, u32),
+    stone: u32,
+) {
+    /// Step edges from the eave inward, as fractions of the roof span.
+    const EDGES: [f32; 5] = [0.46, 0.36, 0.26, 0.16, 0.07];
+    const STEP_M: f32 = 0.14;
+    const CAP_M: f32 = 0.07;
+    const CAP_PROUD_M: f32 = 0.04;
+    let span = walls.x + 2. * EAVE_M;
+    let surface = |edge: f32| roof_y(walls, rise, edge * span);
+    let [back, front] = GABLE_END_M.map(|z| walls.y / 2. + z);
+    let (mid, depth) = ((back + front) / 2., front - back);
+    for end in [-1., 1.] {
+        let mut step = |x: [f32; 2], y: [f32; 2], cap: [f32; 2]| {
+            for (finish, rgb, x, y, depth) in [
+                (finish, rgb, x, y, depth),
+                (
+                    Finish::Stone,
+                    stone,
+                    cap,
+                    [y[1], y[1] + CAP_M],
+                    depth + 2. * CAP_PROUD_M,
+                ),
+            ] {
+                kit.block(
+                    "stepped parapet",
+                    finish,
+                    rgb,
+                    Vec3::new((x[0] + x[1]) / 2., (y[0] + y[1]) / 2., end * mid),
+                    Vec3::new(x[1] - x[0], y[1] - y[0], depth),
+                );
+            }
+        };
+        for edges in EDGES.windows(2) {
+            let y = [surface(edges[0]) - ROOF_SEAT_M, surface(edges[1]) + STEP_M];
+            let [outer, inner] = [edges[0] * span, edges[1] * span];
+            step([inner, outer], y, [inner, outer + CAP_PROUD_M]);
+            step([-outer, -inner], y, [-outer - CAP_PROUD_M, -inner]);
+        }
+        let half = EDGES[4] * span;
+        // The finial foot sinks into this cap.
+        let top = rise[1] + 0.35;
+        let reach = half + CAP_PROUD_M;
+        step(
+            [-half, half],
+            [surface(EDGES[4]) - ROOF_SEAT_M, top],
+            [-reach, reach],
+        );
+    }
+}
+
+/// A raking stone coping on each gable, carried on deep corner entablatures.
+fn cornice_returns(kit: &mut Kit, walls: Vec2, rise: [f32; 2], stone: u32) {
+    use Finish::Stone;
+    /// Coping foot and corner pedestal centre, as a fraction of the roof span.
+    const FOOT: f32 = 0.455;
+    const COPING_M: f32 = 0.17;
+    const RETURN_M: f32 = 0.36;
+    const PEDESTAL_M: f32 = 0.3;
+    let half = walls / 2.;
+    let [h, peak] = rise;
+    let cornice = h - CORNICE_DROP_M;
+    let span = walls.x + 2. * EAVE_M;
+    let knee = ROOF_PROFILE_UPPER[1].0;
+    let slope =
+        [-FOOT, -knee, 0., knee, FOOT].map(|x| Vec2::new(x * span, roof_y(walls, rise, x * span)));
+    let [back, front] = GABLE_END_M.map(|z| half.y + z);
+    let mid = (back + front) / 2.;
+    for z in [[-front, -back], [back, front]] {
+        kit.shape("gable coping", Stone, |brush| {
+            strip(
+                brush,
+                &slope.map(|p| p + Vec2::Y * COPING_M),
+                &slope.map(|p| p - Vec2::Y * ROOF_SEAT_M / 2.),
+                z,
+                Transform::IDENTITY,
+                stone,
+            );
+        });
+        // The finial stands on this block.
+        kit.block(
+            "gable coping",
+            Stone,
+            stone,
+            Vec3::new(0., peak + 0.23, (z[0] + z[1]) / 2.),
+            Vec3::new(0.34, 0.4, 0.38),
+        );
+    }
+    for (x, z) in corners() {
+        // Each tier steps out under the soffit, and the top one enters the slab.
+        for (reach, y) in [
+            (0.3, [cornice - 0.05, cornice + 0.06]),
+            (0.44, [cornice + 0.06, cornice + 0.15]),
+            (0.57, [cornice + 0.15, cornice + 0.265]),
+        ] {
+            let size = RETURN_M + reach;
+            let centre = half + Vec2::splat(reach - size / 2.);
+            kit.block(
+                "cornice returns",
+                Stone,
+                stone,
+                Vec3::new(x * centre.x, (y[0] + y[1]) / 2., z * centre.y),
+                Vec3::new(size, y[1] - y[0], size),
+            );
+        }
+        let foot = roof_y(walls, rise, FOOT * span) - ROOF_SEAT_M;
+        let at = Vec3::new(x * FOOT * span, foot, z * mid);
+        kit.block(
+            "cornice returns",
+            Stone,
+            stone,
+            at + Vec3::Y * PEDESTAL_M / 2.,
+            Vec3::new(0.29, PEDESTAL_M, 0.36),
+        );
+        kit.shape("cornice returns", Stone, |brush| {
+            lathe(
+                brush,
+                &[
+                    (0., 0.),
+                    (0.08, 0.),
+                    (0.04, 0.07),
+                    (0.13, 0.2),
+                    (0.13, 0.27),
+                    (0.06, 0.34),
+                    (0., 0.46),
+                ],
+                at + Vec3::Y * (PEDESTAL_M - 0.01),
+                stone,
+            );
+        });
+    }
+}
+
+/// The board above an oriel's light, dressed to match the roofline.
+fn bay_crown(kit: &mut Kit, bay: Transform, foot: f32, stone: u32, profile: Profile) {
+    use Finish::*;
+    const NAME: &str = "bay crown";
+    match profile {
+        Profile::Stacks => {
+            for y in [0.05, 0.19] {
+                let at = [0., foot + y, 0.43];
+                kit.solid((NAME, Iron, IRON), bay, at, [0.7, 0.03, 0.04]);
+            }
+            for i in -3..=3 {
+                let at = [i as f32 * 0.1, foot + 0.13, 0.43];
+                kit.solid((NAME, Iron, IRON), bay, at, [0.02, 0.2, 0.025]);
+            }
+        }
+        Profile::Parapet => {
+            for (i, width) in [0.68, 0.46, 0.24].into_iter().enumerate() {
+                let at = [0., foot + 0.05 + 0.08 * i as f32, 0.43];
+                kit.solid((NAME, Stone, stone), bay, at, [width, 0.08, 0.08]);
+            }
+        }
+        Profile::Returns => {
+            for (back, front, depth, y) in [(0.66, 0.42, 0.52, 0.), (0.7, 0.46, 0.59, 0.09)] {
+                let plan =
+                    [(-back, 0.), (-front, depth), (front, depth), (back, 0.)].map(Vec2::from);
+                let y = [foot + y, foot + y + 0.09];
+                kit.shape(NAME, Stone, |brush| prism(brush, &plan, y, bay, stone));
+            }
+        }
+    }
+}
+
+/// A matched pair of ornaments in the street pediment, either side of the attic.
+fn pediment_trim(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], stone: u32, profile: Profile) {
+    use Finish::*;
+    const NAME: &str = "pediment trim";
+    let height = peak - h;
+    for side in [-1., 1.] {
+        let x = side * 0.15 * (walls.x + 2. * EAVE_M);
+        let face = Transform::from_xyz(x, h + 0.24 * height, walls.y / 2. + 0.5);
+        match profile {
+            // The crossed irons of a wall tie.
+            Profile::Stacks => {
+                for (angle, z) in [(0.8, 0.01), (-0.8, 0.022)] {
+                    let pose = face * Transform::from_rotation(Quat::from_rotation_z(angle));
+                    let size = [0.4, 0.05, 0.04];
+                    kit.solid((NAME, Iron, IRON), pose, [0., 0., z], size);
+                }
+            }
+            Profile::Parapet => {
+                for (i, width) in [0.36, 0.24, 0.12].into_iter().enumerate() {
+                    let at = [0., 0.09 * (i as f32 - 1.), 0.02];
+                    kit.solid((NAME, Stone, stone), face, at, [width, 0.09, 0.08]);
+                }
+            }
+            Profile::Returns => {
+                let disc: [Vec2; ARC_SEGMENTS] = std::array::from_fn(|i| {
+                    Vec2::from_angle(TAU * i as f32 / ARC_SEGMENTS as f32) * 0.16
+                });
+                kit.shape(NAME, Stone, |brush| {
+                    let caps = fan(disc.len());
+                    extrude(brush, &disc, &caps, [-0.02, 0.05], face, |_| stone);
+                });
+                let boss = [0.1, 0.1, 0.08];
+                kit.solid((NAME, Iron, TRIM), face, [0., 0., 0.04], boss);
+            }
+        }
+    }
+}
+
+/// A sign board over each street window and a panelled riser under it, on the
+/// window's centre line. The width stops short of the porch hood.
+fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32) {
+    use Finish::*;
+    const NAME: &str = "shopfronts";
+    // Near only, so the far mesh needs no iron batch.
+    const IRONWORK: &str = "shopfront trim";
+    const HOOD_GAP_M: f32 = 0.03;
+    const SHUTTER_REACH_M: f32 = 0.791;
+    let half = (window_x - PORCH_HOOD_HALF_WIDTH_M - HOOD_GAP_M).min(SHUTTER_REACH_M);
+    for side in [-1., 1.] {
+        let bay = front * Transform::from_xyz(side * window_x, 0., 0.);
+        // Between the keystone and the string course.
+        kit.solid(
+            (NAME, Timber, SHUTTER),
+            bay,
+            [0., 2.282, 0.045],
+            [2. * half, 0.094, 0.13],
+        );
+        kit.solid(
+            (IRONWORK, Iron, TRIM),
+            bay,
+            [0., 2.282, 0.11],
+            [2. * half - 0.08, 0.03, 0.03],
+        );
+        kit.solid(
+            (NAME, Timber, SHUTTER),
+            bay,
+            [0., 0.48, 0.015],
+            [2. * half, 0.46, 0.07],
+        );
+        for x in [-0.5, 0.5] {
+            kit.solid(
+                (NAME, Timber, WOOD),
+                bay,
+                [x * half, 0.5, 0.05],
+                [0.8 * half, 0.3, 0.03],
+            );
+        }
+        kit.solid(
+            (IRONWORK, Iron, IRON),
+            bay,
+            [0., 0.29, 0.055],
+            [2. * half, 0.05, 0.03],
+        );
+    }
+}
+
+/// Iron rainwater pipes near the rear corners, from the cornice to the plinth.
+fn downpipes(kit: &mut Kit, walls: Vec2, cornice: f32) {
+    const NAME: &str = "downpipes";
+    const FOOT_M: f32 = 0.08;
+    const HEAD_M: f32 = 0.22;
+    const CLIPS: usize = 3;
+    let head = cornice - HEAD_M;
+    for side in [-1., 1.] {
+        let x = side * (walls.x / 2. + DOWNPIPE_PROUD_M);
+        let z = DOWNPIPE_INSET_M - walls.y / 2.;
+        kit.shape(NAME, Finish::Iron, |brush| {
+            turned(
+                brush,
+                &[
+                    (0., FOOT_M),
+                    (DOWNPIPE_RADIUS_M, FOOT_M),
+                    (DOWNPIPE_RADIUS_M, head + 0.02),
+                    (0., head + 0.02),
+                ],
+                Vec3::new(x, 0., z),
+                IRON,
+                8,
+            );
+        });
+        // The rain head tucks under the cornice.
+        kit.block(
+            NAME,
+            Finish::Iron,
+            IRON,
+            Vec3::new(
+                side * (walls.x / 2. + 0.07),
+                (head + cornice + 0.02) / 2.,
+                z,
+            ),
+            Vec3::new(0.15, HEAD_M + 0.02, 0.24),
+        );
+        for clip in 1..=CLIPS {
+            let y = PLINTH_TOP_M + (head - PLINTH_TOP_M) * clip as f32 / (CLIPS + 1) as f32;
+            kit.block(
+                NAME,
+                Finish::Iron,
+                IRON,
+                Vec3::new(side * (walls.x / 2. + 0.065), y, z),
+                Vec3::new(0.15, 0.04, 0.15),
+            );
+        }
+    }
 }
 
 /// One storey: a solid core inside a skin with the openings cut through it.
@@ -1100,7 +1535,7 @@ fn quoins(walls: Vec2, reach: f32, [lo, hi]: [f32; 2], seed: u64) -> Mesh {
 }
 
 // A low, swept eave and a folded ridge. The same profile scales to each lot.
-fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], attic: bool) {
+fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], attic: bool, profile: Profile) {
     use Finish::*;
     let height = peak - h;
     let span = walls + Vec2::splat(2. * EAVE_M);
@@ -1210,8 +1645,22 @@ fn roof(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], attic: bool) {
         Vec3::Y * (peak + 0.09),
         Vec3::new(0.14, 0.046, 2. * half + 1.25),
     );
+    // Iron spears along the ridge, clear of the finials and raised gables.
+    let spears = ((walls.y / 2.) / CRESTING_PITCH_M) as i32;
+    kit.shape("ridge cresting", Iron, |brush| {
+        for i in -spears..=spears {
+            turned(
+                brush,
+                &[(0., 0.), (0.018, 0.), (0.045, 0.12), (0., 0.28)],
+                Vec3::new(0., peak + 0.1, i as f32 * CRESTING_PITCH_M),
+                IRON,
+                4,
+            );
+        }
+    });
+    let [lift, past] = profile.finial_foot();
     for sign in [-1., 1.] {
-        let foot = Vec3::new(0., peak + 0.08, sign * (half + 0.5));
+        let foot = Vec3::new(0., peak + lift, sign * (half + past));
         kit.shape("finials", Timber, |brush| {
             lathe(
                 brush,
@@ -2263,6 +2712,234 @@ pub(crate) mod tests {
                 "threshold bottom {} coplanar with plinth ledge {PLINTH_LEDGE_M}",
                 threshold_lo.y
             );
+        }
+    }
+
+    /// `house` moved to the first lot slot that draws each profile.
+    pub(crate) fn dressed(house: &Building) -> [Building; 3] {
+        Profile::ALL.map(|profile| {
+            let mut house = house.clone();
+            house.id.slot = (0..64)
+                .find(|&slot| {
+                    let id = LotId { slot, ..house.id };
+                    Profile::of(variant(id)) == profile
+                })
+                .expect("every profile within 64 lots");
+            house
+        })
+    }
+
+    /// One house of each kind and storey count.
+    fn samples() -> Vec<&'static Building> {
+        let mut seen = HashMap::new();
+        for house in houses() {
+            let key = (format!("{:?}", house.kind), two_storeys(house));
+            seen.entry(key).or_insert(house);
+        }
+        assert_eq!(seen.len(), 3);
+        seen.into_values().collect()
+    }
+
+    /// Highest point of the mesh over evenly spaced lines across the street front.
+    fn skyline(parts: &[Part], w: f32) -> Vec<f32> {
+        const STEPS: i32 = 60;
+        let edges: Vec<_> = parts
+            .iter()
+            .flat_map(|part| triangles(&part.mesh))
+            .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
+            .collect();
+        (-STEPS..=STEPS)
+            .map(|i| {
+                let x = i as f32 / STEPS as f32 * (w / 2. + EAVE_M) * 0.98 + 0.0007;
+                edges
+                    .iter()
+                    .filter(|(p, q)| (p.x < x) != (q.x < x))
+                    .map(|(p, q)| p.lerp(*q, (x - p.x) / (q.x - p.x)).y)
+                    .fold(f32::NEG_INFINITY, f32::max)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn three_facade_profiles_draw_distinct_skylines_near_and_far() {
+        /// A step this tall covers several pixels at the LOD switch.
+        const STEP_M: f32 = 0.2;
+        /// Lines out of 121 that must differ, about a tenth of the frontage.
+        const LINES: usize = 12;
+        let mut drawn = HashMap::new();
+        for house in houses() {
+            *drawn.entry(Profile::of(variant(house.id))).or_insert(0) += 1;
+        }
+        println!("profiles across generated houses: {drawn:?}");
+        assert_eq!(drawn.len(), 3);
+        for house in samples() {
+            let w = house.size_mm[0] as f32 / 1000.;
+            let built = dressed(house).map(|house| Facade::build(&house));
+            for far in [false, true] {
+                let lines = built
+                    .each_ref()
+                    .map(|f| skyline(if far { &f.far } else { &f.near }, w));
+                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                    let apart = lines[a]
+                        .iter()
+                        .zip(&lines[b])
+                        .filter(|(a, b)| (*a - *b).abs() > STEP_M)
+                        .count();
+                    println!("{:?} far {far} {a}/{b}: {apart} lines differ", house.kind);
+                    assert!(apart >= LINES, "{:?} {a}/{b} {apart}", house.kind);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_facade_profile_stays_in_budget() {
+        for house in samples() {
+            for (profile, house) in Profile::ALL.into_iter().zip(dressed(house)) {
+                let Facade { near, far } = Facade::build(&house);
+                let count = |parts: &[Part]| -> usize {
+                    parts
+                        .iter()
+                        .map(|part| part.mesh.count_vertices() / 3)
+                        .sum()
+                };
+                let (near_tris, far_tris) = (count(&near), count(&far));
+                println!(
+                    "{:?} two {} {profile:?}: near {near_tris} tris {} batches, far {far_tris} tris {} batches",
+                    house.kind,
+                    two_storeys(&house),
+                    near.len(),
+                    far.len()
+                );
+                assert!(near_tris <= 12_000 && far_tris < near_tris / 2);
+                // Cottages have no brick, which the street's entity budget relies on.
+                let most = Finish::ALL.len() - usize::from(house.kind != BuildingKind::Forge);
+                assert!(near.len() <= most);
+                assert!(far.iter().all(|part| part.finish != Finish::Iron));
+            }
+        }
+    }
+
+    #[test]
+    fn facade_profiles_keep_the_door_walls_and_shelter() {
+        use crate::atmosphere::RoofFootprint;
+        const FIXED: [&str; 10] = [
+            "wall",
+            "plinth",
+            "steps",
+            "door",
+            "door surround",
+            "door threshold",
+            "porch hood",
+            "porch lamp",
+            "roof",
+            "gable",
+        ];
+        for house in samples() {
+            let shelter = |house: &Building| {
+                let roof = RoofFootprint::from_building(house);
+                (
+                    [roof.center_xz, roof.half_xz],
+                    [roof.base_y, roof.eave_y, roof.peak_y, roof.front_wall_z],
+                )
+            };
+            let fixed = |house: &Building| -> Vec<Vec<Vec3>> {
+                pieces(house)
+                    .iter()
+                    .filter(|part| FIXED.contains(&part.name))
+                    .map(|part| vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION))
+                    .collect()
+            };
+            let [w, _, d] = house.size_mm.map(|mm| mm as f32 / 1000.);
+            let built = dressed(house);
+            // The oriel can swap sides, which moves the wall openings.
+            let sided = |house: &Building| choose([1., -1., 1.], variant(house.id), 24);
+            for other in &built {
+                assert_eq!(shelter(other), shelter(house));
+                let mut twin = house.clone();
+                twin.id.slot = (0..64)
+                    .find(|&slot| {
+                        let mut lot = house.clone();
+                        lot.id.slot = slot;
+                        Profile::of(variant(lot.id)) != Profile::of(variant(other.id))
+                            && sided(&lot) == sided(other)
+                    })
+                    .expect("a lot with another profile and the same oriel side");
+                assert_eq!(fixed(other), fixed(&twin));
+
+                for part in pieces(other) {
+                    let [lo, hi] = bounds(&part);
+                    let reach = Vec2::new(w, d) / 2. + Vec2::splat(EAVE_M + TOLERANCE_M);
+                    if !["porch hood", "porch trim", "porch lamp", "steps"].contains(&part.name) {
+                        assert!(lo.xz().cmpge(-reach).all(), "{}", part.name);
+                        assert!(hi.xz().cmple(reach).all(), "{}", part.name);
+                    }
+                    // Keep the doorway open from the top step to the hood.
+                    let ahead = lo.x < DOOR_OPENING_HALF_M
+                        && hi.x > -DOOR_OPENING_HALF_M
+                        && hi.z > d / 2. + 0.15;
+                    if ahead {
+                        let overhead = lo.y >= DOOR_OPENING_TOP_M;
+                        assert!(overhead || hi.y <= STEP_TOP_M + 0.01, "{}", part.name);
+                    }
+                }
+            }
+        }
+    }
+
+    // Every part's bounds must join a chain of touching bounds down to the ground.
+    #[test]
+    fn no_facade_part_floats() {
+        const SEAT_M: f32 = 0.002;
+        for house in samples().into_iter().flat_map(dressed) {
+            let parts = pieces(&house);
+            let boxes: Vec<_> = parts.iter().map(bounds).collect();
+            // Lots are graded level, so y = 0 is the ground.
+            let mut held: Vec<bool> = parts
+                .iter()
+                .zip(&boxes)
+                .map(|(part, [lo, _])| {
+                    assert!(part.name != "steps" || lo.y < 0., "a step floats");
+                    ["plinth", "steps"].contains(&part.name) && lo.y < 0.
+                })
+                .collect();
+            loop {
+                let next: Vec<_> = (0..parts.len())
+                    .filter(|&i| {
+                        let [lo, hi] = boxes[i];
+                        !held[i]
+                            && boxes.iter().zip(&held).any(|([a, b], &held)| {
+                                held && lo.cmple(*b + SEAT_M).all() && hi.cmpge(*a - SEAT_M).all()
+                            })
+                    })
+                    .collect();
+                if next.is_empty() {
+                    break;
+                }
+                next.into_iter().for_each(|i| held[i] = true);
+            }
+            for (part, held) in parts.iter().zip(held) {
+                assert!(held, "{} floats", part.name);
+            }
+
+            let [w, peak, d] = house.size_mm.map(|mm| mm as f32 / 1000.);
+            let rise = [wall_height(&house), peak];
+            for (part, [lo, hi]) in parts.iter().zip(&boxes) {
+                match part.name {
+                    // The foot enters the plinth's lower course.
+                    "downpipes" if lo.y < PLINTH_TOP_M => {
+                        assert!(lo.y < PLINTH_LEDGE_M);
+                        assert!(hi.x.max(-lo.x) <= w / 2. + 0.13);
+                        assert!(lo.z > -d / 2. && hi.z < d / 2.);
+                    }
+                    "chimney" if part.finish != Finish::Stone => {
+                        // The slope is lowest at the outer face.
+                        let outer = hi.x.max(-lo.x);
+                        assert!(lo.y < roof_y(Vec2::new(w, d), rise, outer));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }

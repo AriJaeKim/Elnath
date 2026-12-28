@@ -1,14 +1,17 @@
 use super::{
     RegionJournal, Valley,
-    live::{Controls, REACH_SQ_MM, interaction, newest_craft, newest_dose, workshop},
+    live::{
+        Controls, GiftStatus, GiftView, REACH_SQ_MM, Request, interaction, newest_dose,
+        recipe_choice, still_needed, workshop,
+    },
 };
 #[cfg(test)]
 use crate::REGION;
 use crate::dialogue::{Speech, tr, wrap_jlreq};
 use bevy::prelude::*;
 use elnath_core::{
-    Background, BuildingKind, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory, Motivation,
-    Personality, QualityTier, Skill, TICKS_PER_SECOND,
+    Background, BuildingKind, Commission, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory,
+    Motivation, Personality, QualityTier, Skill, TICKS_PER_SECOND,
 };
 use elnath_sim::{
     DAY_SECONDS, Event, Goal, LocalEvent, RegionIntent, Routine, Task, TimeOfDay, Weather,
@@ -897,6 +900,150 @@ fn skill_slot(skill: Skill) -> usize {
     }
 }
 
+/// What the order row says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OrderKey {
+    NoTarget,
+    Unknown,
+    Closed,
+    Open(Commission),
+    /// A shortage can still swap this order for another recipe. Holds the reed
+    /// and clay missing from what covers both.
+    Choice(Commission, [usize; 2]),
+}
+
+impl OrderKey {
+    fn new(offer: &GiftView, held: [usize; 2]) -> Self {
+        let Some(target) = offer.target else {
+            return Self::NoTarget;
+        };
+        match (target.request, recipe_choice(target.role, offer.day)) {
+            (Request::Unknown, _) => Self::Unknown,
+            (Request::Closed, _) => Self::Closed,
+            (Request::Open(order), None) => Self::Open(order),
+            (Request::Open(order), Some(keep)) => Self::Choice(order, still_needed(keep, held)),
+        }
+    }
+}
+
+fn short_item(s: &Speech, kind: ItemKind) -> String {
+    match kind {
+        ItemKind::HerbalTonic => s.label("short-tonic"),
+        ItemKind::WayfarerRation => s.label("short-ration"),
+        _ => s.item(kind),
+    }
+}
+
+/// Every text of the order and gift rows in one language, so that a new order
+/// or gift only copies one into its row.
+struct RowLabels {
+    orders: Vec<(OrderKey, String)>,
+    gifts: Vec<((ItemKind, GiftStatus), String)>,
+    no_gift: String,
+    /// Bytes that hold any of them.
+    room: usize,
+}
+
+impl RowLabels {
+    const MIN_ROOM: usize = 48;
+
+    fn new(s: &Speech) -> Self {
+        let mut orders = vec![
+            (OrderKey::NoTarget, String::new()),
+            (OrderKey::Unknown, s.label("order-unknown")),
+            (OrderKey::Closed, s.label("order-done")),
+        ];
+        let roles = [
+            Background::HillFarmer,
+            Background::TravellingSmith,
+            Background::RiverPotter,
+        ];
+        // Orders repeat every second day.
+        for (role, day, shortage) in roles
+            .into_iter()
+            .flat_map(|role| [0, 1].map(|day| (role, day)))
+            .flat_map(|(role, day)| [false, true].map(|shortage| (role, day, shortage)))
+        {
+            let order = Commission::daily(role, day, shortage);
+            let Some(keep) = recipe_choice(role, day) else {
+                let key = OrderKey::Open(order);
+                if orders.iter().all(|(known, _)| *known != key) {
+                    let label = tr!(
+                        s,
+                        "order",
+                        item = s.item(order.kind),
+                        quality = order.minimum_quality
+                    );
+                    orders.push((key, label));
+                }
+                continue;
+            };
+            for reed in 0..=keep[0] {
+                for clay in 0..=keep[1] {
+                    let label = tr!(
+                        s,
+                        "order-choice",
+                        item = short_item(s, order.kind),
+                        quality = order.minimum_quality,
+                        reed = keep[0],
+                        clay = keep[1],
+                        more_reed = reed,
+                        more_clay = clay
+                    );
+                    orders.push((OrderKey::Choice(order, [reed, clay]), label));
+                }
+            }
+        }
+        let mut gifts = vec![];
+        for kind in ItemKind::RECIPES {
+            gifts.push((
+                (kind, GiftStatus::NoTarget),
+                tr!(s, "give", item = s.item(kind)),
+            ));
+            for (status, key) in [
+                (GiftStatus::Unknown, "gift-unknown"),
+                (GiftStatus::Closed, "gift-filled"),
+                (GiftStatus::Mismatch, "gift-mismatch"),
+                (GiftStatus::Fits, "gift-fits"),
+            ] {
+                gifts.push(((kind, status), tr!(s, key, item = short_item(s, kind))));
+            }
+        }
+        let no_gift = s.label("give-newest");
+        let longest = (orders.iter().map(|(_, label)| label.len()))
+            .chain(gifts.iter().map(|(_, label)| label.len()))
+            .chain([no_gift.len(), Self::MIN_ROOM])
+            .max();
+        Self {
+            orders,
+            gifts,
+            no_gift,
+            room: longest.unwrap_or(Self::MIN_ROOM),
+        }
+    }
+
+    fn order(&self, key: OrderKey) -> &str {
+        let known = self.orders.iter().find(|(known, _)| *known == key);
+        known.map_or("", |(_, label)| label)
+    }
+
+    fn gift(&self, offer: &GiftView) -> &str {
+        let key = offer.gift.map(|(_, item)| (item.kind, offer.status()));
+        let known = self.gifts.iter().find(|(known, _)| Some(*known) == key);
+        known.map_or(&self.no_gift, |(_, label)| label)
+    }
+
+    /// Write `label` unless the row already shows it. Reuses the row's memory.
+    fn put(&self, text: &mut Mut<Text>, label: &str) {
+        if text.0 != label {
+            let row = &mut text.0;
+            row.clear();
+            row.reserve(self.room);
+            row.push_str(label);
+        }
+    }
+}
+
 /// Zero-allocation snapshot of every HUD input. Only fields whose key moved
 /// re-localize and write their `Text` component.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -912,10 +1059,10 @@ struct HudState {
     skills: [u8; 6],
     gather: ItemKind,
     craft: CraftKey,
-    order: Option<Option<elnath_core::Commission>>,
+    order: OrderKey,
     use_key: UseKey,
     boosts: elnath_sim::Boosts,
-    gift: Option<ItemKind>,
+    gift: GiftView,
     toast: ToastKey,
     prompt: Option<bool>,
     bond: Option<Option<BondKey>>,
@@ -961,6 +1108,9 @@ impl HudState {
 #[derive(Default)]
 pub struct HudCache {
     state: Option<HudState>,
+    labels: Option<RowLabels>,
+    /// Whether the gift row exists.
+    gift_row: bool,
 }
 
 type HudWrap = (
@@ -1003,8 +1153,8 @@ pub fn refresh(
     snapshot: Option<Res<crate::online::Snapshot>>,
     valley: Res<Valley>,
     (feedback, s): (Res<Feedback>, Res<Speech>),
-    (controls, studio, mut cache): (
-        Res<Controls>,
+    (mut controls, studio, mut cache): (
+        ResMut<Controls>,
         Option<Res<crate::customizer::Studio>>,
         Local<HudCache>,
     ),
@@ -1106,17 +1256,12 @@ pub fn refresh(
         Some((kind, distance_mm)) => CraftKey::Far(kind, distance_mm),
         None => CraftKey::None,
     };
-    let order = nearest.map(|(npc, _, _)| {
-        if let Some(j) = &journal {
-            j.sim().slot(npc.id).and_then(|i| j.sim().commission(i))
-        } else {
-            let view = snapshot.as_ref().unwrap();
-            online_nearest
-                .and_then(|(slot, _, _)| view.owner.commissions.get(slot).copied().flatten())
-        }
-    });
+    let offer = match &snapshot {
+        Some(view) => view.offer(&valley, online_nearest, controls.view_usable()),
+        None => journal.as_ref().unwrap().offer(local.map(|(r, _)| r)),
+    };
     let newest_dose_kind = newest_dose(pack).map(|slot| items[slot].kind);
-    let newest_craft_kind = newest_craft(pack).map(|slot| items[slot].kind);
+    let studio_open = studio.as_ref().is_some_and(|st| st.open);
     let toast = if let Some((t, ticks, total)) = task {
         let percent = (100 * u32::from(ticks) / u32::from(total.max(1))).min(100) as u8;
         ToastKey::Progress {
@@ -1144,13 +1289,13 @@ pub fn refresh(
         skills: skill_levels,
         gather: material,
         craft,
-        order,
+        order: OrderKey::new(&offer, [materials[0], materials[1]]),
         use_key: UseKey {
-            studio_open: studio.as_ref().is_some_and(|st| st.open),
+            studio_open,
             dose: newest_dose_kind,
         },
         boosts,
-        gift: newest_craft_kind,
+        gift: offer,
         toast,
         prompt: match nearest {
             Some((_, d, action)) if d <= REACH_SQ_MM => {
@@ -1178,6 +1323,11 @@ pub fn refresh(
         story: nearest.map(|(npc, _, _)| (valley.id, npc.id, npc.memories.last().copied())),
     };
 
+    let cache = &mut *cache;
+    if s.is_changed() {
+        cache.labels = None;
+    }
+    let labels = cache.labels.get_or_insert_with(|| RowLabels::new(&s));
     let force_all = s.is_changed() || valley.is_changed();
     let feedback_dirty = feedback.is_changed() && matches!(state.toast, ToastKey::Message(_));
     // A resize or a new UI scale moves the Japanese line breaks.
@@ -1190,11 +1340,16 @@ pub fn refresh(
         && cache.state.as_ref() == Some(&state)
         && added.is_empty()
     {
+        // The row already says this. Only the note of it may have been dropped.
+        let shown = (cache.gift_row && !studio_open).then_some(offer);
+        controls.bypass_change_detection().show_gift(shown);
         return;
     }
     let prev = cache.state.replace(state);
     let pos = Vec3::from_array(player.metres());
+    cache.gift_row = false;
     for (field, mut text, mut node, wrap) in &mut fields {
+        cache.gift_row |= matches!(&*field, Field::Gift);
         let dirty = force_all
             || field.is_added()
             || (resized && wrap.is_some())
@@ -1204,7 +1359,20 @@ pub fn refresh(
         if !dirty {
             continue;
         }
+        // These two rows change in the middle of play. Copy, never format.
+        match &*field {
+            Field::Order => {
+                labels.put(&mut text, labels.order(state.order));
+                continue;
+            }
+            Field::Gift => {
+                labels.put(&mut text, labels.gift(&state.gift));
+                continue;
+            }
+            _ => {}
+        }
         let value = match (&*field, nearest) {
+            (Field::Order | Field::Gift, _) => continue,
             (Field::Pack, _) => tr!(
                 s,
                 "pack",
@@ -1227,15 +1395,10 @@ pub fn refresh(
                     |slot| state.products[slot],
                 );
                 let quality = latest.map_or_else(|| "--".into(), |q| q.to_string());
-                let label = match kind {
-                    ItemKind::HerbalTonic => s.label("short-tonic"),
-                    ItemKind::WayfarerRation => s.label("short-ration"),
-                    _ => s.item(*kind),
-                };
                 tr!(
                     s,
                     "product",
-                    item = label,
+                    item = short_item(&s, *kind),
                     count = format!("{:02}", count),
                     quality = quality
                 )
@@ -1270,28 +1433,12 @@ pub fn refresh(
                 }
                 CraftKey::None => s.label("reason-find"),
             },
-            (Field::Order, Some(_)) => state.order.flatten().map_or_else(
-                || s.label("order-done"),
-                |order| {
-                    tr!(
-                        s,
-                        "order",
-                        item = s.item(order.kind),
-                        quality = order.minimum_quality
-                    )
-                },
-            ),
-            (Field::Order, None) => String::new(),
             (Field::Use, _) if state.use_key.studio_open => s.label("previous-row"),
             (Field::Use, _) => match state.use_key.dose {
                 Some(kind) => tr!(s, "use", item = s.item(kind)),
                 None => s.label("use-newest"),
             },
             (Field::Boost, _) => tr!(s, "boost", gathers = boosts.gathers, crafts = boosts.crafts),
-            (Field::Gift, _) => match state.gift {
-                Some(kind) => tr!(s, "give", item = s.item(kind)),
-                None => s.label("give-newest"),
-            },
             (Field::Toast, _) => {
                 if let Some((task, ticks, total)) = task {
                     progress(&s, task, material, ticks, total)
@@ -1419,6 +1566,8 @@ pub fn refresh(
             text.0 = value;
         }
     }
+    let shown = (cache.gift_row && !studio_open).then_some(offer);
+    controls.bypass_change_detection().show_gift(shown);
 }
 
 #[cfg(test)]
@@ -1822,21 +1971,20 @@ pub(crate) mod tests {
                 })
                 .chain([s.label("reason-find")])
                 .collect(),
-            Field::Gift => ItemKind::RECIPES
-                .map(|kind| tr!(s, "give", item = s.item(kind)))
-                .into_iter()
-                .chain([s.label("give-newest")])
-                .collect(),
+            Field::Gift => {
+                let labels = RowLabels::new(s);
+                (labels.gifts.into_iter().map(|(_, label)| label))
+                    .chain([labels.no_gift])
+                    .collect()
+            }
             Field::Use => [ItemKind::HerbalTonic, ItemKind::WayfarerRation]
                 .map(|kind| tr!(s, "use", item = s.item(kind)))
                 .into_iter()
                 .chain([s.label("use-newest"), s.label("previous-row")])
                 .collect(),
             Field::Boost => vec![tr!(s, "boost", gathers = 3, crafts = 3)],
-            Field::Order => ItemKind::RECIPES
-                .map(|kind| tr!(s, "order", item = s.item(kind), quality = 100))
-                .into_iter()
-                .chain([s.label("order-done")])
+            Field::Order => (RowLabels::new(s).orders.into_iter())
+                .map(|(_, label)| label)
                 .collect(),
             Field::Region => vec![tr!(
                 s,

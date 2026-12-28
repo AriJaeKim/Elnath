@@ -1,8 +1,9 @@
 use elnath_sim::{
     Actor::{self, *},
-    Command, Effect, Game, Inspection,
+    Command, Effect, GOSSIP_HEARING_RADIUS_MM, Game, Inspection,
     Intent::{self, *},
-    Journal, Outcome, Place, Receipt, Repair,
+    Journal, MemoryEvent, MemorySubject, Outcome, Place, PositionMm, Receipt, Repair,
+    ResidentMemoryBank, WadeForecast,
 };
 use std::{fs, path::PathBuf};
 
@@ -503,4 +504,185 @@ fn potter_changes_goal_and_remembers_one_delivery_after_restart() {
             tick: 10800
         })]
     );
+}
+
+/// What the potter and apprentice each say about a traveller, kept outside the
+/// expedition. Each then hears the other's account.
+fn testimony(praise: [bool; 2], speakers: [usize; 2]) -> String {
+    let mut bank = ResidentMemoryBank::new();
+    for speaker in speakers {
+        let sentiment = if praise[speaker] { 1_000 } else { -1_000 };
+        bank.record_firsthand(
+            speaker,
+            // Separate ticks make these two events, not one retold.
+            speaker as u64 + 1,
+            MemorySubject::Actor(0),
+            MemoryEvent::HelpedTask,
+            sentiment,
+        )
+        .unwrap();
+    }
+    let together = [PositionMm::default(); 2];
+    assert_eq!(
+        bank.propagate_gossip(&together, 2, GOSSIP_HEARING_RADIUS_MM),
+        2
+    );
+    bank.digest().unwrap()
+}
+
+#[test]
+fn ford_forecast_matches_all_departures() {
+    const PERIOD: u32 = 450;
+    let mut forecasts = Vec::new();
+    let mut invariant = 0;
+    for town_phase in 0..PERIOD {
+        // Alternate seats so both are checked throughout the period.
+        let actor = if town_phase % 2 == 0 { A } else { B };
+        let mut g = Game::new().unwrap();
+        let mut r = Run::default();
+        r.play(&mut g, actor, &[Join, Cache, Craft]);
+        if town_phase > 0 {
+            r.play(&mut g, actor, &[Wait(town_phase)]);
+        }
+        assert_eq!(g.phase(), town_phase);
+        let forecast = g.ford_preview(actor).unwrap();
+        for praise in [[false, false], [false, true], [true, false], [true, true]] {
+            assert_eq!(testimony(praise, [0, 1]), testimony(praise, [1, 0]));
+            assert_eq!(g.ford_preview(actor), Some(forecast));
+            invariant += 1;
+        }
+
+        let departed = g.valley().tick;
+        r.play(&mut g, actor, &[Ford]);
+        assert_eq!(forecast.bank_phase, g.phase());
+        assert_eq!(forecast.tide.label(), g.tide());
+        let wade = match r.act(&mut g, actor, Wade) {
+            Ok(Effect::Progress) => {
+                assert_eq!(g.valley().player(actor).place, Place::Depot);
+                assert_eq!(g.valley().tick - departed, u64::from(forecast.route_ticks));
+                WadeForecast::Finishes
+            }
+            Ok(Effect::SweptBack) => WadeForecast::SweptBack,
+            Err("Surge! Wait for the ebb") => WadeForecast::Refused,
+            other => panic!("phase {town_phase}: {other:?}"),
+        };
+        assert_eq!(forecast.wade, wade, "phase {town_phase}");
+        forecasts.push(forecast);
+    }
+
+    let count = |wade| forecasts.iter().filter(|f| f.wade == wade).count();
+    assert_eq!(count(WadeForecast::Finishes), 181);
+    assert_eq!(count(WadeForecast::SweptBack), 179);
+    assert_eq!(count(WadeForecast::Refused), 90);
+    assert_eq!(forecasts.iter().filter(|f| f.within_advice()).count(), 151);
+    assert_eq!(invariant, 1_800);
+
+    // The outcomes above came from real travel, so use them to check that each
+    // wait is the shortest and each margin ends at the last safe departure.
+    let finishes = |phase: usize, later: u32| {
+        forecasts[(phase + later as usize) % forecasts.len()].wade == WadeForecast::Finishes
+    };
+    for (phase, f) in forecasts.iter().enumerate() {
+        assert!((0..f.wait_ticks).all(|later| !finishes(phase, later)));
+        assert!(finishes(phase, f.wait_ticks));
+        if f.wade == WadeForecast::Finishes {
+            assert!((0..=f.margin_ticks).all(|later| finishes(phase, later)));
+            assert!(!finishes(phase, f.margin_ticks + 1));
+        } else {
+            assert_eq!(f.margin_ticks, 0);
+        }
+    }
+}
+
+#[test]
+fn ford_preview_appears_only_when_ford_would_be_accepted() {
+    for actor in [A, B] {
+        let partner = actor.other();
+        let mut g = Game::new().unwrap();
+        let mut r = Run::default();
+        assert_eq!(g.ford_preview(actor), None, "not enrolled");
+        r.play(&mut g, actor, &[Join]);
+        assert_eq!(g.ford_preview(actor), None, "no seal");
+        assert_eq!(
+            r.act(&mut g, actor, Ford),
+            Err("Craft or take a seal before approaching the ford")
+        );
+        r.play(&mut g, actor, &[Cache]);
+        assert_eq!(g.ford_preview(actor), None, "ingredients only");
+        r.play(&mut g, actor, &[Craft]);
+        assert!(g.ford_preview(actor).is_some());
+        assert_eq!(g.ford_preview(partner), None, "belongs to the other seat");
+
+        r.play(&mut g, partner, &[Join]);
+        r.play(&mut g, actor, &[Offer]);
+        assert_eq!(g.ford_preview(actor), None, "offer pending");
+        assert!(r.act(&mut g, actor, Ford).is_err());
+        assert!(r.act(&mut g, actor, Ridge).is_err());
+        r.play(&mut g, partner, &[Take]);
+        assert_eq!(g.ford_preview(actor), None, "seal given away");
+        assert!(g.ford_preview(partner).is_some());
+
+        // The ridge needs no seal.
+        r.play(&mut g, actor, &[Ridge]);
+        assert_eq!(g.ford_preview(actor), None, "at the depot");
+        r.play(&mut g, partner, &[Ford]);
+        assert_eq!(g.ford_preview(partner), None, "at the bank");
+        r.play(&mut g, partner, &[Home]);
+        assert!(g.ford_preview(partner).is_some());
+        r.play(&mut g, actor, &[Pickup]);
+        assert_eq!(g.ford_preview(partner), None, "crate claimed");
+        assert!(r.act(&mut g, partner, Ford).is_err());
+        r.play(&mut g, actor, &[Home]);
+        assert_eq!(g.ford_preview(actor), None, "carrying in town");
+        r.play(&mut g, actor, &[Deliver]);
+        for seat in [actor, partner] {
+            assert_eq!(g.ford_preview(seat), None, "repair open");
+            assert!(r.act(&mut g, seat, Ford).is_err());
+        }
+    }
+}
+
+#[test]
+fn terminal_ford_preview_is_read_only() {
+    const LINE: &str = "Leave now to reach the bank";
+    let (plain, viewed) = (path("ford-plain"), path("ford-viewed"));
+    let short = terminal(
+        &plain,
+        "join cache craft wait_90 ford wade pickup home deliver quit",
+    );
+    let long = terminal(
+        &viewed,
+        "join cache craft board board apprentice switch board switch board wait_90 board board ford board wade board pickup home board deliver board quit",
+    );
+    // Tick 0 reaches the bank in the surge. Waiting 90 ticks reaches phase 0.
+    let blocked = "bank at phase 360/450 (surge). The surge blocks wading then. wait 90 first";
+    let clear = "bank at phase 0/450 (low). Wading then finishes with 180 ticks to spare. Depot in 2700 ticks.";
+    for (output, lines) in [(&short, 2), (&long, 9)] {
+        assert!(output.contains(blocked), "{output}");
+        assert!(output.contains(clear), "{output}");
+        assert_eq!(output.matches(LINE).count(), lines, "{output}");
+    }
+    assert!(long.contains("Start by phase 150 to leave room."));
+    assert_eq!(short.lines().last(), long.lines().last());
+    assert_eq!(fs::read(&plain).unwrap(), fs::read(&viewed).unwrap());
+
+    let [plain, viewed] = [plain, viewed].map(|save| Journal::open(&save).unwrap());
+    assert_eq!(plain.digest(), viewed.digest());
+    let valley = viewed.game().valley();
+    assert_eq!(plain.game().valley().tick, valley.tick);
+    assert_eq!(plain.game().valley().repair, valley.repair);
+    assert!(matches!(
+        valley.repair,
+        Repair::Open(Receipt {
+            carrier: A,
+            maker: Some(A),
+            ..
+        })
+    ));
+
+    // Arriving at phase 151 works but misses the apprentice's advice.
+    let late = terminal(&path("ford-late"), "join cache craft wait_241 quit");
+    assert!(late.contains("29 ticks to spare, later than the apprentice advises."));
+    let swept = terminal(&path("ford-swept"), "join cache craft wait_271 quit");
+    assert!(swept.contains("(low). Wading then gets swept back. wait 269 first"));
 }

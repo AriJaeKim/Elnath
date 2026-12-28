@@ -5,7 +5,10 @@ use crate::{
     avatar::DressingRoom,
     dialogue::Conversation,
     fallback::Avatars,
-    live::{Controls, InputState, Motion, REACH_SQ_MM, Spending, sample},
+    live::{
+        Controls, GiftTarget, GiftView, InputState, Motion, REACH_SQ_MM, Request, Spending,
+        newest_gift, sample,
+    },
     scaffold::{OnboardingScaffold, PlayerAction},
 };
 use bevy::prelude::*;
@@ -69,6 +72,36 @@ impl Snapshot {
             })
             .min_by_key(|(_, d, _)| *d)
     }
+
+    /// What G would give `nearest`, and what the server says they asked for.
+    /// The order is unknown unless `usable` and the scene is of this region.
+    pub(crate) fn offer(
+        &self,
+        valley: &Valley,
+        nearest: Option<(usize, i64, RegionIntent)>,
+        usable: bool,
+    ) -> GiftView {
+        let day = self.clock().day;
+        let current = usable && self.region == valley.id;
+        let target = nearest.and_then(|(slot, ..)| {
+            let npc = &valley.houses.get(slot)?.resident;
+            let entry = self.owner.commissions.get(slot).copied();
+            Some(GiftTarget {
+                slot,
+                id: npc.id,
+                role: npc.background,
+                request: Request::sent(npc.background, day, entry.filter(|_| current)),
+            })
+        });
+        GiftView {
+            session: Some(self.owner.world_id),
+            region: self.region,
+            owner: self.owner.slot,
+            day,
+            target,
+            gift: newest_gift(&self.owner.inventory),
+        }
+    }
 }
 
 struct Connection {
@@ -76,7 +109,7 @@ struct Connection {
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
-    /// What was sent that spends items and has no answer yet.
+    /// What was sent that changes the crafts in the pack and has no answer yet.
     spending: Spending,
 }
 
@@ -169,13 +202,22 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
 }
 
 /// Take in what has arrived, then change what the next frame will read. Stands
-/// in for packets that arrive late or out of order.
+/// in for packets that arrive late or out of order, so nothing taken in here
+/// counts as confirmed by the ordered channel.
 #[cfg(test)]
 pub(crate) fn deliver(app: &mut App, change: impl FnOnce(&mut OwnerState)) {
     let mut link = app.world_mut().non_send_mut::<Connection>();
+    let settled = link.client.world().resource::<net::Owner>().settled;
     link.client.update();
     let mut owner = link.client.world_mut().resource_mut::<net::Owner>();
+    owner.settled = settled;
     change(owner.state.as_mut().expect("a seated client"));
+}
+
+/// Whether no spend or craft holds back G.
+#[cfg(test)]
+pub(crate) fn settled(app: &App) -> bool {
+    app.world().non_send::<Connection>().spending.is_empty()
 }
 
 pub fn register(app: &mut App) {
@@ -268,6 +310,7 @@ pub(crate) fn finished<'a>(old: &OwnerState, new: &'a OwnerState) -> Option<&'a 
     new_item.then_some(item)
 }
 
+#[expect(clippy::too_many_arguments, reason = "one system, disjoint resources")]
 fn receive(
     valley: Res<Valley>,
     mut link: NonSendMut<Connection>,
@@ -276,6 +319,7 @@ fn receive(
     mut exit: MessageWriter<AppExit>,
     mut sounds: MessageWriter<crate::sound::Cue>,
     mut scaffold: ResMut<OnboardingScaffold>,
+    mut controls: ResMut<Controls>,
 ) {
     link.client.update();
     // A paused world can keep the same stamp indefinitely. Netcode keeps
@@ -283,10 +327,21 @@ fn receive(
     if net::Owner::disconnected(&link.client) {
         error!("Lost the zone server");
         exit.write(AppExit::error());
+        // The app closes now, so there is no one to tell about a lost G.
+        let _ = controls.set_view_usable(false);
         return;
     }
-    if let Some(next) = Snapshot::read(&mut link.client)
-        && next.tick >= snapshot.tick
+    let next = Snapshot::read(&mut link.client);
+    // An unchanged view stays usable: a paused world sends nothing new.
+    let press = controls.set_view_usable(next.as_ref().is_some_and(|next| {
+        next.tick >= snapshot.tick
+            && next.region == valley.id
+            && next.owner.world_id == snapshot.owner.world_id
+            && next.owner.slot == snapshot.owner.slot
+    }));
+    let next = next.filter(|next| next.tick >= snapshot.tick);
+    let current = next.is_some();
+    if let Some(next) = next
         && (next.tick > snapshot.tick
             || next.owner != snapshot.owner
             || next.poses != snapshot.poses)
@@ -344,6 +399,15 @@ fn receive(
         }
         *snapshot = next;
     }
+    // Only once `settle` and the G row have the pack this speaks of.
+    if current {
+        let settled = link.client.world().resource::<net::Owner>().settled;
+        link.spending.confirm(settled);
+    }
+    // Last, so no other line of this frame hides it.
+    if let Err(reason) = press {
+        conversation.rejection(snapshot.tick, reason);
+    }
 }
 
 fn send(
@@ -354,6 +418,22 @@ fn send(
     valley: Res<Valley>,
     mut conversation: Conversation,
 ) {
+    let nearest = snapshot.nearest(&valley);
+    let nearby = nearest
+        .filter(|(_, d, _)| *d <= REACH_SQ_MM)
+        .map(|(slot, _, action)| (valley.houses[slot].resident.id, action));
+    let input = InputState {
+        at: snapshot.me,
+        pack: &snapshot.owner.inventory,
+        nearby,
+        offer: snapshot.offer(&valley, nearest, controls.view_usable()),
+        settling: !link.spending.is_empty(),
+    };
+    // Every frame, also while an earlier action is on its way. A refused G does
+    // not interrupt held work.
+    if let Err(reason) = controls.review_gift(&input) {
+        conversation.rejection(snapshot.tick, reason);
+    }
     if (link.seq != snapshot.owner.seq || snapshot.owner.remaining != 0)
         && !matches!(
             link.sent,
@@ -362,15 +442,6 @@ fn send(
     {
         return;
     }
-    let nearby = snapshot
-        .nearest(&valley)
-        .filter(|(_, d, _)| *d <= REACH_SQ_MM)
-        .map(|(slot, _, action)| (valley.houses[slot].resident.id, action));
-    let input = InputState {
-        at: snapshot.me,
-        pack: &snapshot.owner.inventory,
-        nearby,
-    };
     let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
         conversation.rejection(snapshot.tick, reason);
         controls.end_work();

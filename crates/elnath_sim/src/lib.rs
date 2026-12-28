@@ -112,6 +112,9 @@ const OFFER_TICKS: u64 = 900;
 /// The flooded road shares the region clock under a fixed seed.
 const VALLEY_SEED: u64 = 42;
 const INTERACTION_RADIUS_M: f32 = 2.0;
+/// Latest bank phase, in expedition ticks, at which the apprentice advises
+/// starting a wade. Later starts can still finish with less room.
+pub const FORD_ADVICE_PHASE: u32 = 150;
 const CONTENT: &str = include_str!("../../../content/valley.json");
 
 #[derive(Resource)]
@@ -134,6 +137,104 @@ pub struct Player {
     // A release at the depot ends this trip. The other runner may still be waiting.
     #[serde(skip_serializing_if = "Option::is_none")]
     abandoned_claim: Option<u64>,
+}
+
+/// Flood state at one phase of the tide period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TideBand {
+    Low,
+    Warning,
+    Surge,
+}
+
+impl TideBand {
+    fn at(map: &ValleyMap, phase: u32) -> Self {
+        if phase >= map.surge_tick {
+            Self::Surge
+        } else if phase >= map.warning_tick {
+            Self::Warning
+        } else {
+            Self::Low
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Warning => "warning",
+            Self::Surge => "surge",
+        }
+    }
+}
+
+/// What a wade does when it starts on arrival at the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WadeForecast {
+    Finishes,
+    SweptBack,
+    Refused,
+}
+
+/// Prediction for leaving town by the ford now and wading on arrival. All
+/// times are expedition ticks. A turn by either player before departure
+/// makes it stale, so read it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FordForecast {
+    pub bank_phase: u32,
+    pub tide: TideBand,
+    pub wade: WadeForecast,
+    /// Shortest wait in town before a departure whose wade finishes.
+    pub wait_ticks: u32,
+    /// How much later the player could leave and still finish. Zero is the
+    /// last departure that works, or a wade that would not finish.
+    pub margin_ticks: u32,
+    /// Town to depot without waiting or being swept back.
+    pub route_ticks: u32,
+}
+
+impl FordForecast {
+    pub fn within_advice(self) -> bool {
+        self.wade == WadeForecast::Finishes && self.bank_phase <= FORD_ADVICE_PHASE
+    }
+}
+
+/// Forecast a departure at `town_phase` on a validated map. The only caller
+/// is [`Game::ford_preview`], which passes the current phase. It takes a plain
+/// phase and no actor so that a later slice can reuse it for a phase decoded
+/// from a public board.
+fn ford_forecast(map: &ValleyMap, town_phase: u32) -> FordForecast {
+    let ticks = |mm: u32| mm.div_ceil(EXPEDITION_MM_PER_TICK);
+    let approach_mm = map.approach_mm();
+    let approach = ticks(approach_mm);
+    let water = ticks(map.water_mm);
+    let exit = ticks(map.ford_mm - map.water_mm - approach_mm);
+    let period = map.period_ticks;
+    // Reduce both terms first so a large phase cannot overflow the sum.
+    let bank_phase = (town_phase % period + approach % period) % period;
+    // Validation keeps the crossing within the dry part of one period, so
+    // phase 0 always works.
+    let last_start = map.surge_tick - water;
+    let tide = TideBand::at(map, bank_phase);
+    let wade = if tide == TideBand::Surge {
+        WadeForecast::Refused
+    } else if bank_phase <= last_start {
+        WadeForecast::Finishes
+    } else {
+        WadeForecast::SweptBack
+    };
+    let (wait_ticks, margin_ticks) = if wade == WadeForecast::Finishes {
+        (0, last_start - bank_phase)
+    } else {
+        (period - bank_phase, 0)
+    };
+    FordForecast {
+        bank_phase,
+        tide,
+        wade,
+        wait_ticks,
+        margin_ticks,
+        route_ticks: approach + water + exit,
+    }
 }
 
 impl Player {
@@ -197,6 +298,14 @@ impl Valley {
     }
     pub fn player(&self, a: Actor) -> &Player {
         &self.players[a as usize]
+    }
+    fn preparing(&self, a: Actor) -> bool {
+        let p = self.player(a);
+        self.repair == Repair::Seeking && p.enrolled && p.place == Place::Town
+    }
+    /// Shared by both routes. The ford also needs a seal.
+    fn can_depart(&self, a: Actor) -> bool {
+        self.preparing(a) && self.player(a).offer_until.is_none()
     }
     /// Rebuild the witnessed event from the durable receipt, never a second event log.
     pub fn potter(&self) -> Npc {
@@ -306,17 +415,22 @@ impl Game {
     pub fn phase(&self) -> u32 {
         (self.valley().tick % u64::from(self.map().period_ticks)) as u32
     }
+    /// Length of the validated map's tide period, in expedition ticks.
+    pub fn period_ticks(&self) -> u32 {
+        self.map().period_ticks
+    }
     pub fn until_ebb(&self) -> u32 {
         self.map().period_ticks - self.phase()
     }
     pub fn tide(&self) -> &'static str {
-        if self.phase() >= self.map().surge_tick {
-            "surge"
-        } else if self.phase() >= self.map().warning_tick {
-            "warning"
-        } else {
-            "low"
-        }
+        TideBand::at(self.map(), self.phase()).label()
+    }
+    /// Forecast for a ford departure this actor could make now. None whenever
+    /// `Ford` would be rejected. Reading it changes nothing.
+    pub fn ford_preview(&self, actor: Actor) -> Option<FordForecast> {
+        let v = self.valley();
+        (v.can_depart(actor) && v.player(actor).seal.is_some())
+            .then(|| ford_forecast(self.map(), self.phase()))
     }
     fn advance(&mut self, mm: u32, water: bool) -> bool {
         self.world.insert_resource(Travel {
@@ -369,7 +483,7 @@ impl Game {
         let p = *v.player(a);
         let other = *v.player(a.other());
         let seeking = v.repair == Repair::Seeking;
-        let preparing = seeking && p.enrolled && p.place == Town;
+        let preparing = v.preparing(a);
         match action {
             Move(delta) => {
                 terrain::validate_move(delta, EXPEDITION_MM_PER_TICK)?;
@@ -419,7 +533,7 @@ impl Game {
             Wait(n) if n > 0 && n <= self.map().period_ticks => {
                 self.advance(n * EXPEDITION_MM_PER_TICK, false);
             }
-            Ridge | Ford if preparing && p.offer_until.is_none() => {
+            Ridge | Ford if v.can_depart(a) => {
                 if action == Ford && p.seal.is_none() {
                     return Err("Craft or take a seal before approaching the ford");
                 }
@@ -552,5 +666,122 @@ mod tests {
         ] {
             assert!(ValleyMap::parse(&source).is_err());
         }
+    }
+
+    #[test]
+    fn ford_forecast_rounds_each_leg_like_real_travel() {
+        for (ford_mm, water_mm, legs) in [
+            ("405000", "27000", [1260, 180, 1260]),
+            ("405001", "27000", [1260, 180, 1261]),
+            ("405301", "27000", [1261, 180, 1262]),
+            ("404999", "27000", [1260, 180, 1260]),
+            ("405000", "27001", [1260, 181, 1260]),
+            ("405002", "27001", [1260, 181, 1261]),
+        ] {
+            let source = CONTENT
+                .replace("405000", ford_mm)
+                .replace("27000", water_mm);
+            let map = ValleyMap::parse(&source).unwrap();
+            let period = map.period_ticks;
+            let last_start = map.surge_tick - legs[1];
+            for bank in [0, last_start, last_start + 1, 359, 360, period - 1] {
+                let town = (bank + period - legs[0] % period) % period;
+                let mut g = Game::new().unwrap();
+                g.world
+                    .insert_resource(Map(ValleyMap::parse(&source).unwrap()));
+                for action in [Intent::Join, Intent::Cache, Intent::Craft] {
+                    g.apply(Actor::A, action).unwrap();
+                }
+                g.state().tick = u64::from(town);
+                let forecast = g.ford_preview(Actor::A).unwrap();
+                assert_eq!(forecast.route_ticks, legs.iter().sum::<u32>());
+                g.apply(Actor::A, Intent::Ford).unwrap();
+                assert_eq!((forecast.bank_phase, g.phase()), (bank, bank));
+                assert_eq!(forecast.tide.label(), g.tide());
+                let expected = match g.apply(Actor::A, Intent::Wade) {
+                    Ok(Effect::Progress) => WadeForecast::Finishes,
+                    Ok(Effect::SweptBack) => WadeForecast::SweptBack,
+                    Err("Surge! Wait for the ebb") => WadeForecast::Refused,
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(forecast.wade, expected, "{ford_mm} {water_mm} {bank}");
+                if expected == WadeForecast::Finishes {
+                    assert_eq!(
+                        g.valley().tick,
+                        u64::from(town) + u64::from(forecast.route_ticks)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn warmed_ford_forecast_allocates_nothing() {
+        let mut g = Game::new().unwrap();
+        for action in [Intent::Join, Intent::Cache, Intent::Craft] {
+            g.apply(Actor::A, action).unwrap();
+        }
+        let map = g.map();
+        let read = || {
+            for phase in 0..map.period_ticks {
+                std::hint::black_box(ford_forecast(map, std::hint::black_box(phase)));
+            }
+            g.ford_preview(Actor::A)
+        };
+        let warm = read();
+        let (again, used) = heap::allocated(read);
+        assert_eq!(used, heap::Allocated::default());
+        assert!(warm.is_some());
+        assert_eq!(again, warm);
+        // `ford_preview` passes a phase below the period. A phase decoded from
+        // a board may not be, so check that the largest one wraps.
+        assert_eq!(
+            ford_forecast(map, u32::MAX),
+            ford_forecast(map, u32::MAX % map.period_ticks)
+        );
+    }
+
+    /// `cargo test --release -p elnath_sim --lib ford_forecast_profile -- --ignored --nocapture`
+    #[test]
+    #[ignore = "opt-in wall-clock profile, use --release --nocapture"]
+    fn ford_forecast_profile() {
+        use std::{hint::black_box, time::Instant};
+        const ROUNDS: usize = 21;
+        const PERIODS_PER_ROUND: u32 = 10_000;
+
+        fn profile(name: &str, period: u32, mut call: impl FnMut(u32)) {
+            let calls = PERIODS_PER_ROUND * period;
+            let mut round = || {
+                let start = Instant::now();
+                for _ in 0..PERIODS_PER_ROUND {
+                    (0..period).for_each(&mut call);
+                }
+                start.elapsed().as_secs_f64() * 1e9 / f64::from(calls)
+            };
+            round(); // Warm up.
+            let mut ns = [0.0; ROUNDS];
+            let ((), used) = heap::allocated(|| ns.fill_with(&mut round));
+            assert_eq!(used, heap::Allocated::default());
+            ns.sort_by(f64::total_cmp);
+            println!(
+                "{name}: {ROUNDS} rounds of {calls} calls, ns/call min {:.2} median {:.2} max {:.2}, 0 allocations",
+                ns[0],
+                ns[ROUNDS / 2],
+                ns[ROUNDS - 1]
+            );
+        }
+
+        let mut g = Game::new().unwrap();
+        for action in [Intent::Join, Intent::Cache, Intent::Craft] {
+            g.apply(Actor::A, action).unwrap();
+        }
+        assert!(g.ford_preview(Actor::A).is_some());
+        let (map, period) = (g.map(), g.period_ticks());
+        profile("ford_forecast", period, |phase| {
+            black_box(ford_forecast(black_box(map), black_box(phase)));
+        });
+        profile("ford_preview", period, |_| {
+            black_box(black_box(&g).ford_preview(black_box(Actor::A)));
+        });
     }
 }

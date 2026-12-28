@@ -84,6 +84,22 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Run the PostgreSQL tests against a live server. Request write-through renames on Windows.
 - [ ] Review the craft and plots panels on a GPU and with a human player.
 
+### [Silver Palace streets and hair, ford, gift and gather forecasts rollup](evidence/2026-12-28-rollup-156-silver-palace-wave2-and-holistic-ux.md)
+
+- [x] Show the ford arrival phase, tide and wading result in the terminal before the player leaves town ([evidence](evidence/2026-12-28-sim-holistic-f30-ford-arrival-preview.md)).
+- [x] Show what a farmer's order needs and whether the newest craft fits it. G gives only the item shown ([evidence](evidence/2026-12-28-client-holistic-f27-farmer-gift-warning.md)).
+- [x] Forecast tonight's flora tier, now and after one more gather, in the solo wilds panel ([evidence](evidence/2026-12-28-sim-client-holistic-f13-wilds-gather-forecast.md)).
+- [x] Give houses three rooflines, near and far, within the triangle and batch limits ([evidence](evidence/2026-12-28-lookdev-silver-palace-victorian-facades.md)).
+- [x] Narrow the lamp core, dim the halo above it and grow a shaft below it in rain ([evidence](evidence/2026-12-28-lookdev-silver-palace-lamp-halo-shaft.md)).
+- [x] Mirror house walls in wet paving and filter masonry mips in linear light ([evidence](evidence/2026-12-28-lookdev-silver-palace-wet-cobble-reflections.md)).
+- [x] Run Hybrid hair highlights along the sheet's strands ([evidence](evidence/2026-12-28-lookdev-silver-palace-hybrid-hair-sheen.md)).
+- [ ] Show the ford forecast on the desktop and the flora forecast in connected play.
+- [ ] Mirror windows, doors, roofs and lamps in wet paving.
+- [ ] Measure 1080p GPU p50/p95 for the new street and hair shading. Review it in motion with a human player.
+- [ ] Diagnose and fix the 7 hidden Vulkan QA failures on the RTX 2080 Ti. They predate #156: base `8c869b26` fails the same tests with the same values ([evidence](evidence/2026-12-28-rollup-156-silver-palace-wave2-and-holistic-ux.md#gpu-failures)).
+  - `qa_suite`, 3 tests: the client's replay digest differs from the test's own replay. The test may replay `Simulation::new` while the client loads the living atlas. Not proven.
+  - `motion_qa`, 4 tests: the hips jump at frame 150 by 193.2 rad/s (limit 12). Cause unknown.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
