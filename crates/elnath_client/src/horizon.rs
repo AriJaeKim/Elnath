@@ -1056,6 +1056,87 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_world_ends_in_the_haze_at_the_foot_of_the_skyline() {
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        const HAZE_LEVEL: f32 = 0.8;
+        /// Largest luminance step between the last ground and the skyline.
+        const SKYLINE_STEP: f32 = 0.09;
+        const NEAR_ROCK: Vec3 = Vec3::new(0.27, 0.33, 0.40);
+        const FAR_ROCK: Vec3 = Vec3::new(0.13, 0.19, 0.22);
+        let luminance = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let world = include_str!("world.wgsl");
+        // The dome multiplies `foot` by `hour`, so it shows the haze colour.
+        assert!(world.contains("let foot = slate(NOON_FOG) * HAZE_LEVEL;"));
+        assert!(world.contains("mix(foot,rock,smoothstep(-0.07,0.21,y))"));
+        assert!(
+            world.contains(
+                "mix(vec3<f32>(0.27,0.33,0.40),vec3<f32>(0.13,0.19,0.22), layer * 0.45);"
+            )
+        );
+        assert!(world.contains("rock += 0.05 * smoothstep(0.0,0.04,slope);"));
+        // At eye level the ridges already show some rock over their foot. Snow
+        // starts higher, and the first ridge always covers the open sky.
+        let t = 0.07_f32 / 0.28;
+        let rock_share = t * t * (3. - 2. * t);
+        assert!((rock_share - 0.15625).abs() < 1e-6);
+        // All three ridges, on their shaded and their lit slopes.
+        let rocks = [0., 1., 2.].into_iter().flat_map(|layer| {
+            [0., 0.05].map(|lit| NEAR_ROCK.lerp(FAR_ROCK, layer * 0.45) + Vec3::splat(lit))
+        });
+        let rocks: Vec<Vec3> = rocks.collect();
+        let mut widest = 0_f32;
+        // From a plaza, the ground ends past the second ring.
+        let edge_m = RINGS as f32 * REGION_M;
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let clock = WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                };
+                let fog = scenery::palette(clock).0;
+                let foot = scenery::slate(scenery::NOON_FOG) * HAZE_LEVEL * scenery::hour(fog);
+                let haze = scenery::slate(fog) * HAZE_LEVEL;
+                assert!(foot.abs_diff_eq(haze, 1e-6), "{time:?} {weather:?}");
+                for style in [
+                    RenderStyleMode::Hybrid,
+                    RenderStyleMode::Endfield,
+                    RenderStyleMode::Zzz,
+                ] {
+                    let air = Air::at(clock, style);
+                    let veil = air.veil_at(edge_m);
+                    // The far grade only darkens, so every ground lies between
+                    // black and white in the ungraded light of the hour.
+                    for ground in [Vec3::ZERO, scenery::hour_light(fog)] {
+                        let end = luminance(ground.lerp(haze, veil));
+                        for rock in &rocks {
+                            let skyline = foot.lerp(*rock * scenery::hour(fog), rock_share);
+                            let step = (end - luminance(skyline)).abs();
+                            let label = format!("{time:?} {weather:?} {style:?} {ground} {rock}");
+                            assert!(step < SKYLINE_STEP, "{label} {step}");
+                            widest = widest.max(step);
+                        }
+                    }
+                    assert!(veil > air.veil_at(crate::atmosphere::haze_curve::NEAR_HAZE_M));
+                }
+            }
+        }
+        // White ground against dark rock at a clear midday sets the bound.
+        assert!((widest - 0.0877).abs() < 5e-4, "{widest}");
+    }
+
+    #[test]
     fn horizon_stays_within_budget() {
         let mut app = app(42);
         settle(&mut app);

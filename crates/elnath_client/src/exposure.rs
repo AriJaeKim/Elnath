@@ -71,8 +71,12 @@ pub(crate) const MAX_EV100: f32 = 10.3;
 pub(crate) const TAU_BRIGHT_S: f32 = 0.45;
 /// Exponential time constant (seconds) when adapting toward a darker scene.
 pub(crate) const TAU_DARK_S: f32 = 1.40;
-/// Convergence snap threshold in EV stops to eliminate steady-state drift.
-const EV_SETTLE_EPS: f32 = 1e-5;
+/// Convergence snap threshold in EV stops, too small to see. `f32` steps near
+/// EV 10 are about 1e-6, so with a much lower threshold a short frame rounds
+/// its step to nothing and the exposure stalls just short of the target.
+const EV_SETTLE_EPS: f32 = 5e-4;
+/// Convergence snap threshold for the adapted shelter share.
+const SHELTER_SETTLE_EPS: f32 = 1e-4;
 /// Exponent cap for `exp(-dt / tau)` so extreme finite `dt` spikes saturate cleanly.
 const MAX_EXP_RATIO: f32 = 64.0;
 
@@ -106,6 +110,24 @@ fn sanitize_unit(value: f32) -> f32 {
         value.clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// One exponential step from `current` to `target`. It never overshoots, and it
+/// lands exactly once it is within `settle_eps`. `dt_s` is finite and positive.
+#[inline]
+fn approach(current: f32, target: f32, tau_s: f32, dt_s: f32, settle_eps: f32) -> f32 {
+    let delta = target - current;
+    if delta.abs() <= settle_eps {
+        return target;
+    }
+    let ratio = (dt_s / tau_s).min(MAX_EXP_RATIO);
+    let alpha = (1.0 - (-ratio).exp()).clamp(0.0, 1.0);
+    let next = current + delta * alpha;
+    if (target - next).abs() <= settle_eps {
+        target
+    } else {
+        next
     }
 }
 
@@ -235,6 +257,9 @@ pub(crate) struct ExposureRig {
     current_ev100: f32,
     target_ev100: f32,
     shelter_factor: f32,
+    /// Shelter as the ambient tint shows it. It eases like the exposure, so the
+    /// tint cannot jump at the edge of an eave.
+    adapted_shelter: f32,
     reduce_motion: bool,
 }
 
@@ -252,6 +277,7 @@ impl ExposureRig {
             current_ev100: BASE_EV100,
             target_ev100: BASE_EV100,
             shelter_factor: 0.0,
+            adapted_shelter: 0.0,
             reduce_motion: false,
         }
     }
@@ -294,10 +320,10 @@ impl ExposureRig {
         self.reduce_motion
     }
 
-    /// Current Purkinje mesopic tint matching the rig's adapted EV100 and shelter.
+    /// Current Purkinje mesopic tint for the rig's adapted EV100 and shelter.
     #[inline]
     pub(crate) fn purkinje_tint_now(&self) -> Vec3 {
-        purkinje_tint(self.current_ev100, self.shelter_factor)
+        purkinje_tint(self.current_ev100, self.adapted_shelter)
     }
 
     /// Snap exposure immediately to the deterministic target (used for captures,
@@ -307,6 +333,7 @@ impl ExposureRig {
         let shelter = sanitize_unit(shelter_factor);
         let target = target_ev100(time, weather, shelter);
         self.shelter_factor = shelter;
+        self.adapted_shelter = shelter;
         self.target_ev100 = target;
         self.current_ev100 = target;
         target
@@ -333,31 +360,29 @@ impl ExposureRig {
 
         if self.reduce_motion {
             self.current_ev100 = target;
+            self.adapted_shelter = shelter;
             return self.current_ev100;
         }
         if !dt_s.is_finite() || dt_s <= 0.0 {
             return self.current_ev100;
         }
 
-        let delta = target - self.current_ev100;
-        if delta.abs() <= EV_SETTLE_EPS {
-            self.current_ev100 = target;
-            return self.current_ev100;
-        }
-
-        let tau_s = if delta > 0.0 {
-            TAU_BRIGHT_S
-        } else {
-            TAU_DARK_S
-        };
-        let ratio = (dt_s / tau_s).min(MAX_EXP_RATIO);
-        let alpha = (1.0 - (-ratio).exp()).clamp(0.0, 1.0);
-        let next = self.current_ev100 + delta * alpha;
-        self.current_ev100 = if (target - next).abs() <= EV_SETTLE_EPS {
-            target
-        } else {
-            clamp_ev100(next)
-        };
+        let tau_s = |brighter: bool| if brighter { TAU_BRIGHT_S } else { TAU_DARK_S };
+        // More shelter is a darker scene.
+        self.adapted_shelter = approach(
+            self.adapted_shelter,
+            shelter,
+            tau_s(shelter < self.adapted_shelter),
+            dt_s,
+            SHELTER_SETTLE_EPS,
+        );
+        self.current_ev100 = clamp_ev100(approach(
+            self.current_ev100,
+            target,
+            tau_s(target > self.current_ev100),
+            dt_s,
+            EV_SETTLE_EPS,
+        ));
         self.current_ev100
     }
 }
@@ -759,6 +784,106 @@ mod tests {
         let spiked_dark = rig.advance(TimeOfDay::Night, Weather::Storm, 1.0, f32::MAX);
         assert!(spiked_dark.is_finite());
         assert!((spiked_dark - MIN_EV100).abs() < 1e-6);
+    }
+
+    const FRAME_S: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn eaves_to_plaza_to_studio_never_oscillates() {
+        const FRAMES: usize = 60 * 20;
+        const MAX_EV_STEP: f32 = SHELTER_EV_DROP * FRAME_S / TAU_BRIGHT_S;
+        for time in ALL_TIMES {
+            for weather in ALL_WEATHERS {
+                let mut rig = ExposureRig::new();
+                rig.snap(time, weather, 1.0);
+                // The Studio opens over the plaza and leaves its shelter alone.
+                for (place, shelter) in [("plaza", 0.0), ("Studio", 0.0), ("eaves", 1.0)] {
+                    let goal = target_ev100(time, weather, shelter);
+                    let start = rig.current_ev100();
+                    let (mut last_ev, mut last_blue) = (start, rig.purkinje_tint_now().z);
+                    let goal_blue = purkinje_tint(goal, shelter).z;
+                    let start_blue = last_blue;
+                    for frame in 0..FRAMES {
+                        let ev = rig.advance(time, weather, shelter, FRAME_S);
+                        let blue = rig.purkinje_tint_now().z;
+                        let label = format!("{time:?} {weather:?} {place} {frame}");
+                        // One way, never past the goal and never in a jump.
+                        assert!((ev - last_ev) * (goal - start) >= 0.0, "{label}");
+                        assert!((goal - ev) * (goal - start) >= 0.0, "{label}");
+                        assert!((ev - last_ev).abs() <= MAX_EV_STEP + 1e-5, "{label}");
+                        let way = goal_blue - start_blue;
+                        assert!((blue - last_blue) * way.signum() >= -1e-6, "{label}");
+                        assert!((blue - last_blue).abs() < 1e-3, "{label}");
+                        (last_ev, last_blue) = (ev, blue);
+                    }
+                    assert_eq!(last_ev, goal);
+                    assert_eq!(last_blue, goal_blue);
+                    // A settled rig is bit-stable, so nothing is written again.
+                    let settled = rig;
+                    rig.advance(time, weather, shelter, FRAME_S);
+                    assert_eq!(rig, settled);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stepping_along_an_eave_does_not_flicker() {
+        let mut rig = ExposureRig::new();
+        rig.snap(TimeOfDay::Dusk, Weather::Clear, 1.0);
+        let (mut last_ev, mut last) = (rig.current_ev100(), rig.purkinje_tint_now());
+        for frame in 0..600 {
+            let shelter = (frame % 2) as f32;
+            let ev = rig.advance(TimeOfDay::Dusk, Weather::Clear, shelter, FRAME_S);
+            let tint = rig.purkinje_tint_now();
+            assert!((ev - last_ev).abs() < 0.01, "{frame}");
+            assert!((tint - last).abs().max_element() < 1e-3, "{frame}");
+            (last_ev, last) = (ev, tint);
+        }
+    }
+
+    #[test]
+    fn opening_the_studio_writes_neither_exposure_nor_ambient() {
+        let (mut app, _, camera) = test_scene();
+        app.init_resource::<crate::customizer::Studio>();
+        app.update();
+        app.update();
+        let written = |app: &App| {
+            let camera = app.world().entity(camera);
+            let ambient = app.world().resource_ref::<GlobalAmbientLight>();
+            (
+                camera.get_ref::<Exposure>().unwrap().last_changed(),
+                ambient.last_changed(),
+            )
+        };
+        let before = written(&app);
+        for open in [true, false] {
+            app.world_mut()
+                .resource_mut::<crate::customizer::Studio>()
+                .open = open;
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(16));
+            app.update();
+            assert_eq!(written(&app), before);
+        }
+    }
+
+    #[test]
+    fn the_cool_shift_keeps_lamps_and_skin_warm() {
+        let lamp = crate::atmosphere::GASLAMP_COLOR.to_linear().to_vec3();
+        let skin = Vec3::new(0.76, 0.56, 0.45);
+        for time in ALL_TIMES {
+            for weather in ALL_WEATHERS {
+                for shelter in [0.0, 0.5, 1.0] {
+                    let tint = purkinje_tint(target_ev100(time, weather, shelter), shelter);
+                    for warm in [lamp, skin] {
+                        let shown = warm * tint;
+                        assert!(shown.x > shown.y && shown.y > shown.z);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
