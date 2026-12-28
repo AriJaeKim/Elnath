@@ -115,13 +115,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Review the blue shade, haze, captions, leaf and badge with a human player.
 - [ ] Give players a way to turn on reduced motion. The caption reads `PhotoCameraRig::reduce_motion`, which only tests set.
 
-### Silver Palace Wave 4, 60 Hz combat and faster iteration rollup
+### [Silver Palace Wave 4, 60 Hz combat and faster iteration rollup](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)
 
-- [x] Silver Palace Rank 7: warm lamp scatter at the skin terminator, and corneal refraction with a pupil mask on mapped irises. CPU checks only.
-- [x] Silver Palace Rank 9: wind-swept rain that ends at roofs, a per-region rain mask, rings only under falling rain, and splashes. CPU checks only.
+- [x] Silver Palace Rank 7: warm lamp scatter at the skin terminator, and corneal refraction with a pupil mask on mapped irises. Hidden GPU run passes.
+- [x] Silver Palace Rank 9: wind-swept rain that ends at roofs, a per-region rain mask, rings only under falling rain, and splashes. Hidden GPU run passes.
 - [x] BL-0539: 60 Hz strike, dodge and stamina windows, `InputRing<16>` and camera shake in practice, coyote ticks, per-actor hitstop and Protocol 14 ([evidence](evidence/2026-12-27-bl0539-combat-60hz.md)).
 - [x] `tools/dev_fast.py` and `[profile.dev-fast]` for focused tests, client runs and shader audits ([guide](DEV_ITERATION.md)).
-- [ ] Capture Rank 7 and Rank 9 on the RTX 2080 Ti, compare images and measure frame cost.
+- [x] Capture Rank 7 and Rank 9 on the RTX 2080 Ti in a release build. GPU p95 is at most 10.77 ms at 1080p ([evidence](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)).
+- [ ] Compare Rank 7 and Rank 9 images and frame cost with the previous build.
 - [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
 - [ ] Change the `.rs` shader loader so `file_watcher` can reload shaders. `include_str!` embeds them today.
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
