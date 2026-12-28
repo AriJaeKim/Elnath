@@ -255,6 +255,8 @@ impl Speech {
 pub struct Conversation<'w> {
     pub feedback: ResMut<'w, Feedback>,
     pub speech: Res<'w, Speech>,
+    /// The region a reply is said in.
+    valley: Res<'w, crate::Valley>,
     replies: MessageWriter<'w, Reply>,
 }
 
@@ -265,7 +267,8 @@ impl Conversation<'_> {
 
     pub fn present_reply(&mut self, tick: u64, slot: usize, speaker: &str, dialogue: Dialogue) {
         let line = self.speech.resolve(dialogue);
-        self.feedback.speech(tick, slot, speaker, &line);
+        self.feedback
+            .speech(tick, self.valley.id, slot, speaker, &line);
         self.replies.write(Reply {
             slot,
             line,

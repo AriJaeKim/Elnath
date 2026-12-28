@@ -41,9 +41,8 @@ pub struct Feedback {
     message: String,
     until_tick: u64,
     generation: u64,
-    /// Resident slot that says the current message. The HUD scopes it to the
-    /// region it first sees this generation in.
-    speaker: Option<usize>,
+    /// Region the current message was said in and the resident slot saying it.
+    speaker: Option<(RegionId, usize)>,
 }
 
 impl Feedback {
@@ -54,9 +53,9 @@ impl Feedback {
         self.speaker = None;
     }
 
-    pub fn speech(&mut self, tick: u64, slot: usize, speaker: &str, line: &str) {
+    pub fn speech(&mut self, tick: u64, region: RegionId, slot: usize, speaker: &str, line: &str) {
         self.show(tick, format!("{speaker}   /   {line}"));
-        self.speaker = Some(slot);
+        self.speaker = Some((region, slot));
         let speech_ticks = (crate::viseme::duration(line) * TICKS_PER_SECOND as f32).ceil() as u64;
         self.until_tick = self.until_tick.max(tick.saturating_add(speech_ticks));
     }
@@ -1074,9 +1073,10 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
 
-/// The caption rectangle for a speaker's `face`: below it, then left, then
-/// right. All arguments share one screen space. `previous` stays while it is
-/// legal and within 12 px of the best displacement. `None` keeps the toast.
+/// The caption rectangle for a speaker's `face`: the first legal side of below,
+/// left, then right. All arguments share one screen space. `previous` stays while
+/// it is legal and within 12 px of that side's displacement. `None` keeps the
+/// toast unless `previous` still qualifies.
 fn place_caption(
     face: Rect,
     others: &[Rect],
@@ -1098,19 +1098,14 @@ fn place_caption(
     };
     let displacement = |r: Rect| r.center().distance(face.center());
     let centre = face.center();
-    let mut best: Option<Rect> = None;
-    for min in [
+    let best = [
         Vec2::new(centre.x - size.x / 2., face.max.y + gap),
         Vec2::new(face.min.x - gap - size.x, centre.y - size.y / 2.),
         Vec2::new(face.max.x + gap, centre.y - size.y / 2.),
-    ] {
-        let min = min.round();
-        let candidate = Rect::from_corners(min, min + size);
-        // Strictly nearer, so equal displacements keep the earlier side.
-        if legal(candidate) && best.is_none_or(|b| displacement(candidate) < displacement(b)) {
-            best = Some(candidate);
-        }
-    }
+    ]
+    .into_iter()
+    .map(|min| Rect::from_corners(min.round(), min.round() + size))
+    .find(|&candidate| legal(candidate));
     let kept = previous.filter(|&p| {
         p.size().abs_diff_eq(size, 0.5)
             && legal(p)
@@ -1197,8 +1192,8 @@ pub struct Stage<'w, 's> {
 /// Anchor state. Buffers are reused, so a steady caption allocates nothing.
 #[derive(Default)]
 struct Caption {
-    /// The message generation and the region it was said in.
-    scope: Option<(u64, RegionId)>,
+    /// The message generation, and whether its speaker's region was left.
+    scope: Option<(u64, bool)>,
     /// Message generation and wrap columns that `size` was measured for.
     measured: Option<(u64, usize)>,
     size: Vec2,
@@ -1644,14 +1639,22 @@ pub fn refresh(
     // A reply follows its speaker every frame, so this runs before the early
     // return. Work progress and expired messages keep the fixed toast.
     let generation = feedback.generation;
-    if cache.caption.scope.is_none_or(|(g, _)| g != generation) {
-        cache.caption.scope = Some((generation, valley.id));
-        cache.caption.anchor = None;
-    }
-    let speaker = feedback.speaker.filter(|_| {
-        matches!(state.toast, ToastKey::Message(_))
-            && cache.caption.scope == Some((generation, valley.id))
-    });
+    let away = feedback
+        .speaker
+        .is_some_and(|(region, _)| region != valley.id);
+    let departed = match cache.caption.scope {
+        // Returning to the region never restores the anchor.
+        Some((g, departed)) if g == generation => departed || away,
+        _ => {
+            cache.caption.anchor = None;
+            away
+        }
+    };
+    cache.caption.scope = Some((generation, departed));
+    let speaker = feedback
+        .speaker
+        .filter(|_| !departed && matches!(state.toast, ToastKey::Message(_)))
+        .map(|(_, slot)| slot);
     for (entity, field, _, mut node, wrap) in &mut fields {
         if !matches!(*field, Field::Toast) {
             continue;
@@ -3023,14 +3026,19 @@ pub(crate) mod tests {
             ..first
         };
         let mut cases = 0;
-        for same_lot in [true, false] {
+        for work in ["shared", "local", "foreign"] {
+            let same_lot = work == "shared";
             for same_name in [true, false] {
                 for lives_at_work in [true, false] {
                     for swapped in [false, true] {
                         for locale in ["en-US", "ja-JP"] {
                             let s = Speech::new(locale);
                             let mut town = houses[..3].to_vec();
-                            let other = if same_lot { first } else { elsewhere };
+                            let other = match work {
+                                "shared" => first,
+                                "local" => second,
+                                _ => elsewhere,
+                            };
                             let mut workers = [
                                 ("Aoi Kawa".to_owned(), first),
                                 (
@@ -3073,13 +3081,19 @@ pub(crate) mod tests {
                                 ),
                             };
                             assert_eq!(shared_workshop(&s, &town, first), want);
+                            if work == "local" {
+                                // A real neighbouring lot with one worker of its own.
+                                assert!(town.iter().any(|house| house.id == second));
+                                assert_eq!(shops[&(second.region, second.slot)].len(), 1);
+                                assert_eq!(shared_workshop(&s, &town, second), "");
+                            }
                             cases += 1;
                         }
                     }
                 }
             }
         }
-        assert_eq!(cases, 32);
+        assert_eq!(cases, 48);
     }
 
     #[test]
@@ -3117,6 +3131,12 @@ pub(crate) mod tests {
         assert_eq!(right, Rect::new(528., 340., 728., 380.));
         // A far better side replaces a previous one. Within 12 px it stays.
         assert_eq!(place(&[], &[], Some(left)), Some(below));
+        // Priority beats a smaller rounded displacement: right is 0.5 px nearer.
+        let shifted = Rect::new(480.25, 340., 520.25, 380.);
+        assert_eq!(
+            place_caption(shifted, &[], &[under], view, size, 8., None),
+            Some(left)
+        );
         let nudged = Rect::from_corners(below.min + Vec2::X * 9., below.max + Vec2::X * 9.);
         assert_eq!(place(&[], &[], Some(nudged)), Some(nudged));
         let drifted = Rect::from_corners(below.min + Vec2::X * 90., below.max + Vec2::X * 90.);
@@ -3226,7 +3246,7 @@ pub(crate) mod tests {
                                 .resolve(elnath_core::Dialogue::Greeting(Personality::Patient));
                             world
                                 .resource_mut::<Feedback>()
-                                .speech(0, speaker, "Aoi Kawa", &line);
+                                .speech(0, REGION, speaker, "Aoi Kawa", &line);
                             let frame = |app: &mut App, z: f32| {
                                 let eye = Vec3::new(approach, eye_level, z);
                                 let world = app.world_mut();
@@ -3327,6 +3347,135 @@ pub(crate) mod tests {
         assert_eq!(sequences, 72);
     }
 
+    /// A HUD at 1280x720 with a chase camera looking down -Z from face height.
+    fn caption_stage() -> App {
+        use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
+        let mut app = layout(Speech::new("en-US"));
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let atlas = elnath_sim::Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        app.insert_resource(Valley::new(&bundle.region))
+            .insert_resource(RegionJournal::new(atlas))
+            .init_resource::<Feedback>()
+            .init_resource::<Controls>()
+            .add_message::<crate::expression::Reply>()
+            .add_systems(Update, refresh.before(fit));
+        resize(&mut app, 1280);
+        let world = app.world_mut();
+        let ui = world
+            .query_filtered::<Entity, With<Camera2d>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(ui).insert(IsDefaultUiCamera);
+        let lens = PerspectiveProjection {
+            aspect_ratio: 1280. / 720.,
+            ..default()
+        };
+        world.spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    clip_from_view: lens.get_clip_from_view(),
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(1280, 720),
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                order: -1,
+                ..default()
+            },
+            Transform::from_xyz(0., 200. + FACE_HEIGHT_M, 0.),
+            crate::Chase {
+                yaw: 0.,
+                distance: 0.,
+            },
+        ));
+        app
+    }
+
+    fn stand(app: &mut App, slot: usize, x: f32) -> Entity {
+        app.world_mut()
+            .spawn((
+                crate::Resident { slot },
+                Transform::from_xyz(x, 200., -6.),
+                Visibility::default(),
+            ))
+            .id()
+    }
+
+    /// Says a reply through the game's own caller, which captures the region.
+    fn reply(app: &mut App, slot: usize) {
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(move |mut conversation: crate::dialogue::Conversation| {
+                conversation.present_reply(0, slot, "Aoi", elnath_core::Dialogue::Thanks);
+            })
+            .unwrap();
+    }
+
+    fn drawn_toast(app: &mut App) -> Node {
+        for _ in 0..3 {
+            app.update();
+        }
+        let toast = toast_entity(app.world_mut());
+        app.world().get::<Node>(toast).unwrap().clone()
+    }
+
+    #[test]
+    fn caption_picks_the_speaker_in_either_spawn_order() {
+        for slot in [0_usize, 1] {
+            let lefts = [false, true].map(|reversed| {
+                let mut app = caption_stage();
+                let mut people = [(0, -1.), (1, 1.)];
+                if reversed {
+                    people.reverse();
+                }
+                for (who, x) in people {
+                    stand(&mut app, who, x);
+                }
+                reply(&mut app, slot);
+                let node = drawn_toast(&mut app);
+                assert_eq!(node.bottom, Val::Auto, "{slot} {reversed}");
+                let (Val::Px(left), Val::Px(width)) = (node.left, node.width) else {
+                    panic!("{slot} {reversed}: not anchored");
+                };
+                assert_eq!(left + width / 2. < 640., slot == 0, "{slot} {reversed}");
+                (node.left, node.top)
+            });
+            assert_eq!(lefts[0], lefts[1], "{slot}");
+        }
+    }
+
+    #[test]
+    fn caption_returns_to_the_toast_without_its_speaker() {
+        let mut app = caption_stage();
+        stand(&mut app, 1, 1.);
+        reply(&mut app, 0);
+        assert_fixed_toast(&drawn_toast(&mut app), "never spawned");
+        let speaker = stand(&mut app, 0, -1.);
+        assert_eq!(drawn_toast(&mut app).bottom, Val::Auto);
+        app.world_mut().despawn(speaker);
+        assert_fixed_toast(&drawn_toast(&mut app), "despawned");
+    }
+
+    #[test]
+    fn a_region_crossing_drops_the_anchor_for_good() {
+        // Whether the HUD drew the reply in its own region before the crossing.
+        for drawn_first in [true, false] {
+            let mut app = caption_stage();
+            stand(&mut app, 0, 0.);
+            reply(&mut app, 0);
+            if drawn_first {
+                assert_eq!(drawn_toast(&mut app).bottom, Val::Auto);
+            }
+            app.world_mut().resource_mut::<Valley>().id.x += 1;
+            assert_fixed_toast(&drawn_toast(&mut app), "in B");
+            app.world_mut().resource_mut::<Valley>().id.x -= 1;
+            assert_fixed_toast(&drawn_toast(&mut app), "back in A");
+            reply(&mut app, 0);
+            assert_eq!(drawn_toast(&mut app).bottom, Val::Auto, "{drawn_first}");
+        }
+    }
+
     fn toast_entity(world: &mut World) -> Entity {
         world
             .query::<(Entity, &Field)>()
@@ -3353,8 +3502,8 @@ pub(crate) mod tests {
     #[test]
     fn a_reply_names_its_speaker_until_another_message_replaces_it() {
         let mut feedback = Feedback::default();
-        feedback.speech(0, 3, "Aoi", "Hello");
-        assert_eq!(feedback.speaker, Some(3));
+        feedback.speech(0, REGION, 3, "Aoi", "Hello");
+        assert_eq!(feedback.speaker, Some((REGION, 3)));
         feedback.show(1, "No room");
         assert_eq!(feedback.speaker, None);
     }
@@ -3483,7 +3632,7 @@ pub(crate) mod tests {
         ));
         world
             .resource_mut::<Feedback>()
-            .speech(0, 0, "Aoi", "Hello");
+            .speech(0, REGION, 0, "Aoi", "Hello");
         update.run(&mut world);
         update.run(&mut world);
         let toast = toast_entity(&mut world);
