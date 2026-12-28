@@ -72,6 +72,9 @@ const PLANT_RATE: f32 = 33.;
 const COAST_RATE: f32 = 16.;
 const TUCK_RATE: f32 = 30.;
 const CROUCH_RATE: f32 = 24.;
+// The actor turns in one tick, so a reversal moves the bank's goal by up to
+// 0.38 rad at once. The trunk leans there over 125 ms.
+const BANK_RATE: f32 = 24.;
 // 75% of the dash pose in 100 ms of the 167 ms burst, and out again through
 // the 200 ms recovery.
 const DASH_RATE: f32 = 27.;
@@ -670,6 +673,7 @@ impl PivotTurn {
 struct FootPin {
     locked: bool,
     world_pos: Vec3,
+    // Off the stride, in the frame of the visible heading.
     last_offset_xz: Vec2,
     release: [QuinticBlend; 2],
     release_weight: QuinticBlend,
@@ -690,6 +694,8 @@ pub(crate) struct FootPinState {
     has_gait_sample: bool,
     actor_moved: bool,
     stationary_gait_steps: u8,
+    heading: Quat,
+    turning: bool,
     // The Foot-IK weight each leg was last posed with.
     #[cfg(test)]
     ik_weights: [f32; 2],
@@ -701,6 +707,14 @@ impl FootPinState {
         self.has_gait_sample = false;
         self.actor_moved = false;
         self.stationary_gait_steps = 0;
+    }
+
+    /// Sets the visible heading against the actor's. The actor turns in one tick
+    /// and the body follows over a pivot. A foot held in the world meanwhile
+    /// would wind its leg around the hip, so both step round with the body.
+    pub(crate) fn face(&mut self, heading: Quat, turning: bool) {
+        self.heading = heading;
+        self.turning = turning;
     }
 
     /// Updates tracked actor translation and detects teleports (`> 1.0 m` in a
@@ -835,7 +849,7 @@ impl FootPinState {
             0.
         };
         let reach = max_horiz_reach_m.max(0.05);
-        if planted && !pin.release_weight.is_active() {
+        if planted && !self.turning && !pin.release_weight.is_active() {
             if !pin.locked {
                 pin.world_pos = actor_pos + actor_rot * (nominal_local * scale);
                 pin.locked = true;
@@ -852,7 +866,7 @@ impl FootPinState {
             if raw_offset.length() <= PIN_BREAK_OFFSET_M {
                 let candidate = nominal_xz + raw_offset.clamp_length_max(PIN_MAX_OFFSET_M);
                 let target = hip_local_xz + (candidate - hip_local_xz).clamp_length_max(reach);
-                pin.last_offset_xz = target - nominal_xz;
+                pin.last_offset_xz = turned_xz(self.heading.inverse(), target - nominal_xz);
                 return target;
             }
         }
@@ -870,8 +884,13 @@ impl FootPinState {
         pin.release[0].advance(dt);
         pin.release[1].advance(dt);
         pin.release_weight.advance(dt);
-        nominal_xz + Vec2::new(pin.release[0].value(), pin.release[1].value())
+        let offset = Vec2::new(pin.release[0].value(), pin.release[1].value());
+        nominal_xz + turned_xz(self.heading, offset)
     }
+}
+
+fn turned_xz(by: Quat, v: Vec2) -> Vec2 {
+    (by * Vec3::new(v.x, 0., v.y)).xz()
 }
 
 pub fn register(app: &mut App) {
@@ -1050,6 +1069,8 @@ pub(crate) struct Gait {
     pace: f32,
     pace_rate: f32,
     bank: f32,
+    bank_rate: f32,
+    bank_goal: f32,
     lean: f32,
     air: f32,
     air_rate: f32,
@@ -1174,7 +1195,13 @@ impl Gait {
             self.pace_rate = self.pace_rate.max(0.);
         }
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
-        self.bank = (self.bank * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
+        self.bank_goal = (self.bank_goal * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
+        settle(
+            &mut self.bank,
+            &mut self.bank_rate,
+            self.bank_goal,
+            BANK_RATE,
+        );
         // Hysteresis keeps the jump at its apex, ignores capsule skin and 0.045 m curbs,
         // and enters airborne on real drops (>= 0.08 m) or jump takeoffs (> 0.06 m at > 3.0 m/s).
         const AIRBORNE_ENTER_M: f32 = 0.08;
@@ -1548,6 +1575,11 @@ impl Skeleton {
             ("right_elbow", &mut right.elbow),
         ]);
         out
+    }
+
+    /// The visible heading against the actor's, as last posed.
+    pub(crate) fn heading(&self) -> Quat {
+        self.pins.heading
     }
 
     /// Named entities in a stable order for the motion QA trace.
@@ -2269,11 +2301,15 @@ fn pose(
         // it. A landing must follow the relief before the actor is down.
         let origin = height(Vec3::ZERO);
         let base = ((origin - actor.translation.y) / scale).clamp(-0.22, 0.22);
-        let relief = |local: Vec3| (height(local) - origin) / scale;
         let mut pivot_yaw = response.gait.pivot.yaw_offset_rad();
         let forward = actor.rotation * Vec3::Z;
         let visible = forward.x.atan2(forward.z) + pivot_yaw;
         pivot_yaw += response.gait.combat.guard_turn(visible);
+        let pivot_quat = Quat::from_rotation_y(pivot_yaw);
+        let turning = response.gait.pivot.yaw_offset_rad() != 0.;
+        rig.pins.face(pivot_quat, turning);
+        // The stride is laid out ahead of the visible body, not of the actor.
+        let relief = |local: Vec3| (height(pivot_quat * local) - origin) / scale;
         let gait = &response.gait;
         // Only paving has risers, and only a stride meets one.
         let step_ahead = if paving.is_some() && gait.speed > PIVOT_STOP_MPS {
@@ -2316,7 +2352,6 @@ fn pose(
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
-        let pivot_quat = Quat::from_rotation_y(pivot_yaw);
         let pivot_crouch = gait.pivot.crouch_drop_m();
         let pivot_bank = gait.pivot.bank_rad();
         let crouch = 0.003
@@ -2333,8 +2368,9 @@ fn pose(
                 let centre = ankle_at(&legs[i], advance) + Vec3::Z * 0.04;
                 let ground = (base + relief(centre)).clamp(-0.22, 0.22);
                 let strength = lerp(hold, 1. - air, plant) * (1. - swing);
-                shadow.translation = Vec3::new(centre.x, ground + 0.0006 / scale, centre.z);
-                shadow.rotation = pitch(slope) * turn(Vec3::Z, roll);
+                shadow.translation =
+                    pivot_quat * Vec3::new(centre.x, ground + 0.0006 / scale, centre.z);
+                shadow.rotation = pivot_quat * pitch(slope) * turn(Vec3::Z, roll);
                 shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
             }
             roll * (1. - air)
@@ -2889,6 +2925,29 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
     [rig, head, arm, knee]
 }
 
+/// Moves the joints of a [`test_rig`] to an avatar's bind positions, in metres.
+/// `at` covers the trunk and the left limbs, and the right side mirrors them.
+#[cfg(test)]
+pub(crate) fn fit_rig(world: &mut World, rig: Entity, at: impl Fn(&str) -> Vec3) {
+    let mut skeleton = world.get_mut::<Skeleton>(rig).unwrap();
+    let placed: Vec<_> = skeleton
+        .joints_mut()
+        .into_iter()
+        .map(|(name, joint)| {
+            let mut model = match name.strip_prefix("right_") {
+                Some(limb) => at(limb) * Vec3::new(-1., 1., 1.),
+                None => at(name.strip_prefix("left_").unwrap_or(name)),
+            };
+            std::mem::swap(&mut joint.model.translation, &mut model);
+            joint.rest = joint.model;
+            (joint.entity, joint.rest)
+        })
+        .collect();
+    for (entity, rest) in placed {
+        *world.get_mut::<Transform>(entity).unwrap() = rest;
+    }
+}
+
 #[cfg(test)]
 #[path = "gait_continuity.rs"]
 mod gait_continuity;
@@ -3027,6 +3086,55 @@ mod tests {
                 assert!(shadow.scale.x > 0.);
             }
         }
+    }
+
+    #[test]
+    fn a_turning_body_steps_on_the_ground_it_faces() {
+        let mut ground = crate::HeightMap::new(5, 5, 1.);
+        for (i, y) in ground.data_mut().iter_mut().enumerate() {
+            *y = (i / 5) as f32 * 0.4;
+        }
+        let mut app = App::new();
+        app.insert_resource(Valley {
+            id: crate::REGION,
+            ground,
+            houses: vec![],
+        })
+        .init_resource::<ClipPose>()
+        .add_systems(Update, pose);
+        let world = app.world_mut();
+        let at = world.resource::<Valley>().point(Vec2::splat(2.));
+        let actor = world.spawn(Transform::from_translation(at)).id();
+        let [root, ..] = test_rig(world, actor);
+        let shadow = world.spawn(Transform::default()).id();
+        world.get_mut::<Skeleton>(root).unwrap().sides[0].shadow = Some(shadow);
+        // Foot-IK places a planted foot. A swinging one rides the relief alone.
+        let mut swinging = 0;
+        for (yaw, step) in [0., PI / 2., -PI / 2., 3.]
+            .into_iter()
+            .flat_map(|yaw| (0..16).map(move |step| (yaw, step)))
+        {
+            let world = app.world_mut();
+            let gait = &mut world.get_mut::<Response>(root).unwrap().gait;
+            gait.speed = WALK_MPS;
+            gait.phase = step as f32 / 16. * std::f32::consts::TAU;
+            gait.pivot.yaw_blend = QuinticBlend::clamped(yaw, 0., 0., PIVOT_DURATION_S);
+            app.update();
+            let world = app.world();
+            if world.get::<Skeleton>(root).unwrap().pins.ik_weights[0] > 0. {
+                continue;
+            }
+            swinging += 1;
+            let foot = at + world.get::<Transform>(shadow).unwrap().translation;
+            let side = Vec2::new(yaw.cos(), -yaw.sin());
+            assert!((foot - at).xz().dot(side).abs() < 1e-3, "{yaw}: {foot}");
+            let floor = world.resource::<Valley>().point(foot.xz()).y;
+            assert!(
+                (foot.y - floor - 0.0006).abs() < 1e-4,
+                "{yaw} at {step}: {foot} over {floor}"
+            );
+        }
+        assert!(swinging >= 8, "{swinging}");
     }
 
     #[test]
@@ -3235,6 +3343,27 @@ mod tests {
             gait.advance(v, Vec3::ZERO, 0., 0., None);
         }
         assert!(gait.bank.abs() + gait.lean.abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_reversal_banks_the_trunk_without_a_pop() {
+        let v = Vec3::Z * RUN_MPS;
+        let mut gait = Gait::default();
+        let (mut last, mut speed, mut most) = (0., 0., 0_f32);
+        for tick in 0..60 {
+            // Two reversals the opposite way round, 200 ms apart.
+            let yaw = match tick {
+                0 => PI,
+                12 => -PI,
+                _ => 0.,
+            };
+            gait.advance(v, Vec3::ZERO, yaw, 0., None);
+            let next = (gait.bank - last) / STEP_S;
+            assert!((next - speed).abs() < 4., "tick {tick}: {speed} to {next}");
+            (last, speed) = (gait.bank, next);
+            most = most.max(gait.bank.abs());
+        }
+        assert!(most > 0.05, "the trunk must still lean: {most}");
     }
 
     #[test]
@@ -3664,6 +3793,47 @@ mod tests {
             }
             assert_eq!(pivot.yaw_offset_rad(), 0.);
         }
+    }
+
+    #[test]
+    fn a_turning_body_carries_its_feet_and_plants_them_after() {
+        let mut pins = FootPinState::default();
+        let mut step = |yaw: f32, offset_yaw: f32, z| {
+            let heading = Quat::from_rotation_y(offset_yaw);
+            pins.face(heading, offset_yaw != 0.);
+            let (actor, nominal) = (Quat::from_rotation_y(yaw), heading * Vec3::Z * 0.1);
+            let at = Vec3::Z * z;
+            let xz = pins.resolve_foot(
+                0,
+                true,
+                false,
+                false,
+                nominal,
+                Vec2::ZERO,
+                0.55,
+                at,
+                actor,
+                1.,
+                STEP_S,
+            );
+            let off = (xz - nominal.xz()).extend(0.).xzy();
+            (pins.is_locked(0), actor * off)
+        };
+        step(0., 0., 0.);
+        let (locked, held) = step(0., 0., 0.1);
+        assert!(locked && (held.z + 0.1).abs() < 1e-6, "{held}");
+        // The actor snaps round while the body still faces the old way. The
+        // foot must keep its side of the body and close in from there.
+        let mut last = held;
+        for tick in 0..8 {
+            let (locked, off) = step(PI, PI, 0.1);
+            assert!(!locked, "pinned mid-turn at tick {tick}");
+            assert!(off.x.abs() < 1e-6, "{off}");
+            assert!(off.z >= last.z && off.z < 1e-6, "tick {tick}: {off}");
+            last = off;
+        }
+        assert!(last.length() < 1e-6);
+        assert!(step(PI, 0., 0.1).0, "a finished turn plants again");
     }
 
     #[test]

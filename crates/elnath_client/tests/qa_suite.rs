@@ -1,6 +1,5 @@
 //! Opt-in real renderer check. Keep the report and captures in the system temp directory.
-use elnath_core::RegionId;
-use elnath_sim::{RegionIntent, Simulation};
+use elnath_sim::RegionIntent;
 use std::{collections::HashSet, fs, path::Path, process::Command, time::SystemTime};
 
 fn capture(mode: &str, avatar: Option<&str>) -> (std::path::PathBuf, serde_json::Value) {
@@ -24,21 +23,19 @@ fn capture(mode: &str, avatar: Option<&str>) -> (std::path::PathBuf, serde_json:
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("qa_report.json")).unwrap()).unwrap();
 
-    // Replay the two holds independently with no renderer or wall time.
-    let bundle = elnath_worldgen::generate(RegionId {
-        seed: 42,
-        x: 0,
-        z: 0,
-    })
-    .unwrap();
-    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    // Replay the two holds independently with no renderer or wall time, in the
+    // same living 3x3 world the client loads.
+    let mut atlas = elnath_net::load_atlas(None, 42, 1).unwrap();
+    assert_eq!(atlas.living_rev(), 1);
     for tick in 0..180 {
-        sim.step(&[match tick {
-            0..60 | 105..165 => RegionIntent::Gather,
-            _ => RegionIntent::Move([0; 3]),
-        }])
-        .unwrap();
+        atlas
+            .step(&[match tick {
+                0..60 | 105..165 => RegionIntent::Gather,
+                _ => RegionIntent::Move([0; 3]),
+            }])
+            .unwrap();
     }
+    let sim = atlas.region([0, 0]).unwrap();
     assert_eq!(report["tick"], sim.tick());
     assert_eq!(report["replay_digest"], sim.digest().unwrap());
     if mode == "--qa-suite" {
@@ -52,6 +49,7 @@ fn capture(mode: &str, avatar: Option<&str>) -> (std::path::PathBuf, serde_json:
         scene["simulation"]["replay_digest"],
         report["replay_digest"]
     );
+    assert_eq!(scene["simulation"]["atlas_digest"], atlas.digest().unwrap());
     assert_eq!(scene["presentation"]["avatar"]["source"], "bundled");
     assert_eq!(scene["presentation"]["avatar"]["initialized"], true);
     assert_eq!(scene["nodes"]["items"].as_array().unwrap().len(), 100);
