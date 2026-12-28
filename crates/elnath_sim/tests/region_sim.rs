@@ -536,8 +536,8 @@ fn a_dodge_spends_stamina_bursts_ahead_and_stamina_returns_after_the_delay() {
     let mut sim = Simulation::new(&village(1), 1).unwrap();
     let start = sim.actor(0).unwrap().0;
     sim.step(&[EAST]).unwrap();
-    assert_eq!(stamina(&sim), (420, 30));
-    // Steering against the burst changes nothing until its ten ticks are over.
+    assert_eq!(stamina(&sim), (420, 60));
+    // Steering against the burst changes nothing until its twenty ticks are over.
     for _ in 1..DODGE_TICKS {
         sim.step(&[Move([-75, 0, 0])]).unwrap();
     }
@@ -547,7 +547,7 @@ fn a_dodge_spends_stamina_bursts_ahead_and_stamina_returns_after_the_delay() {
     // The first step lifts a fresh spawn out of the skin by a millimetre.
     assert!((0..=1).contains(&(end[1] - start[1])), "{end:?}");
     // Recovery refuses every action but walks as usual.
-    assert_eq!(sim.dodge(0).unwrap().remaining_ticks(), 12);
+    assert_eq!(sim.dodge(0).unwrap().remaining_ticks(), 24);
     sim.step(&[Move([-75, 0, 0])]).unwrap();
     let walked = end[0] - sim.actor(0).unwrap().0[0];
     assert!((74..=76).contains(&walked), "{walked}");
@@ -557,9 +557,9 @@ fn a_dodge_spends_stamina_bursts_ahead_and_stamina_returns_after_the_delay() {
     }
     assert_eq!(sim.dodge(0), None);
     assert_eq!(sim.check(0, Gather), Ok(()));
-    // Twenty-one ticks of the delay are gone. It ends nine ticks later.
-    assert_eq!(stamina(&sim), (420, 9));
-    for _ in 0..9 {
+    // Forty-three ticks of the delay are gone. It ends seventeen ticks later.
+    assert_eq!(stamina(&sim), (420, 17));
+    for _ in 0..17 {
         sim.step(&[]).unwrap();
     }
     assert_eq!(stamina(&sim), (420, 0));
@@ -599,16 +599,16 @@ fn refused_dodges_leave_the_whole_frame_unchanged() {
             }
             sim.step(&[]).unwrap();
         }
-        assert_eq!(stamina(&sim), (left, 9));
+        assert_eq!(stamina(&sim), (left, 17));
     }
-    // 60 left: short of the cost until nine idle ticks and twenty more.
-    for _ in 0..9 + 20 {
+    // 60 left: short of the cost until seventeen idle ticks and twenty more.
+    for _ in 0..17 + 20 {
         refuse(&mut sim, EAST, "Not enough stamina");
         sim.step(&[]).unwrap();
     }
     assert_eq!(stamina(&sim), (DODGE_COST, 0));
     sim.step(&[EAST]).unwrap();
-    assert_eq!(stamina(&sim), (0, 30));
+    assert_eq!(stamina(&sim), (0, 60));
 }
 
 #[test]
@@ -629,10 +629,10 @@ fn swings_miss_only_inside_the_invulnerable_window() {
     for offset in 0..DODGE_TICKS + DODGE_RECOVERY_TICKS {
         sim.step(&[IDLE, if offset == 0 { EAST } else { IDLE }])
             .unwrap();
-        let open = (2..=7).contains(&offset);
+        let open = (4..=15).contains(&offset);
         assert_eq!(hit(&sim, 1), !open, "offset {offset}");
         let left = sim.dodge(1).map_or(0, |dodge| dodge.invulnerable_ticks());
-        assert_eq!(left, if open { 8 - offset } else { 0 }, "offset {offset}");
+        assert_eq!(left, if open { 16 - offset } else { 0 }, "offset {offset}");
         // The window covers the dodging actor alone.
         assert!(hit(&sim, 0));
     }
@@ -703,13 +703,13 @@ fn every_tick_of_a_dodge_restores_and_replays_to_the_same_digest() {
     let bundle = village(1);
     let script = |tick: u32| {
         let first = match tick {
-            0 | 22 | 44 => Dodge([3, -4]),
+            0 | 44 | 88 => Dodge([3, -4]),
             _ => Move([20, 0, 60]),
         };
         // The second actor drops a gather halfway, dodges and starts over.
         let second = match tick {
             10 => Dodge([-1, 0]),
-            11..=31 => IDLE,
+            11..=53 => IDLE,
             _ => Gather,
         };
         [first, second]

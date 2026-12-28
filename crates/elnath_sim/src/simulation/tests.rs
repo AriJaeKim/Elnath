@@ -186,9 +186,9 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
     let stamina = |current: u16, delay: u8| json!({"current": current, "delay": delay});
     let dodge = |x: i16, elapsed: u8| json!({"direction": [x, 0], "elapsed": elapsed});
     for (stamina, dodge) in [
-        (stamina(420, 30), dodge(1, 1)),
-        (stamina(0, 10), dodge(i16::MIN, 21)),
-        (stamina(420, 9), Value::Null),
+        (stamina(420, 60), dodge(1, 1)),
+        (stamina(0, 18), dodge(i16::MIN, 43)),
+        (stamina(420, 17), Value::Null),
         (stamina(599, 0), Value::Null),
     ] {
         assert_eq!(with(stamina.clone(), dodge.clone()), Ok(()), "{stamina}");
@@ -197,14 +197,14 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
         // Over the cap, waiting while full, and a wait past the delay.
         (stamina(601, 0), Value::Null),
         (stamina(600, 1), Value::Null),
-        (stamina(420, 31), Value::Null),
+        (stamina(420, 61), Value::Null),
         // Not started, over, aimless, unpaid and out of step with the delay.
-        (stamina(420, 30), dodge(1, 0)),
-        (stamina(420, 9), dodge(1, 22)),
-        (stamina(420, 30), dodge(1, u8::MAX)),
-        (stamina(420, 30), dodge(0, 1)),
-        (stamina(421, 30), dodge(1, 1)),
-        (stamina(420, 29), dodge(1, 1)),
+        (stamina(420, 60), dodge(1, 0)),
+        (stamina(420, 17), dodge(1, 44)),
+        (stamina(420, 60), dodge(1, u8::MAX)),
+        (stamina(420, 60), dodge(0, 1)),
+        (stamina(421, 60), dodge(1, 1)),
+        (stamina(420, 59), dodge(1, 1)),
         (stamina(420, 0), dodge(1, 5)),
     ] {
         assert_eq!(
@@ -217,13 +217,107 @@ fn restore_rejects_stamina_and_dodges_no_run_could_reach() {
     assert!(
         resealed(&bundle, |state| {
             let crafter = &mut state["crafters"][0];
-            crafter["stamina"] = stamina(420, 30);
+            crafter["stamina"] = stamina(420, 60);
             crafter["dodge"] = dodge(1, 1);
             crafter["task"] = json!("Gather");
             crafter["progress"] = json!(1);
         })
         .is_err()
     );
+}
+
+/// Every moment of a dodge saved under the 30 Hz counts loads, runs on to its
+/// end and saves again.
+#[test]
+fn restore_brings_a_legacy_dodge_to_the_current_counts() {
+    let bundle = bundle();
+    for elapsed in 1..22_u8 {
+        let mut state = serde_json::to_value(&Simulation::new(&bundle, 1).unwrap().state).unwrap();
+        state["crafters"][0]["stamina"] = json!({"current": 240, "delay": 31 - elapsed});
+        state["crafters"][0]["dodge"] = json!({"direction": [1, 0], "elapsed": elapsed});
+        let state: State = serde_json::from_value(state).unwrap();
+        let bytes = serde_json::to_vec(&(digest(&state).unwrap(), &state)).unwrap();
+        let mut sim = Simulation::restore(&bundle, &bytes).unwrap();
+        let wait = RegionIntent::Move([0; 3]);
+        let dodge = RegionIntent::Dodge([1, 0]);
+        let mut left = 0;
+        while sim.check(0, dodge).is_err() {
+            let again = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+            assert_eq!(again.digest().unwrap(), sim.digest().unwrap());
+            sim.step(&[wait]).unwrap();
+            left += 1;
+            assert!(left <= 44, "{elapsed}: the dodge never ends");
+        }
+        assert_eq!(left, 2 * (22 - u32::from(elapsed)), "{elapsed}");
+        assert_eq!(sim.stamina(0).unwrap().current(), 240);
+    }
+}
+
+/// A long pushback is swept in several pieces within one tick. They must not
+/// eat into the ticks a fighter has to jump after leaving a ledge.
+#[test]
+fn pushback_in_several_pieces_leaves_the_whole_ledge_jump_window() {
+    use crate::terrain::COYOTE_TICKS;
+    let mut region = bundle().region.clone();
+    region.side = 5;
+    region.spacing_mm = 8_000;
+    region.heights_mm = vec![0; 25];
+    region.water_mm = vec![None; 25];
+    region.biome_weights = vec![[255, 0, 0, 0]; 25];
+    region.settlement.buildings[0].base = PositionMm([20_000, 0, 12_000]);
+    region.settlement.buildings[0].size_mm = [4_000, 3_000, 4_000];
+    let bundle = WorldBundle::new(region).unwrap();
+    let saved = |sim: &Simulation| serde_json::to_value(sim.state.actors[0]).unwrap();
+    // More than two sweeps long.
+    let far = [0, 0, 3_200];
+    let edge = |pushed: bool| {
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.state.actors[0] = serde_json::from_value(json!({
+            "position": [21_500, 3_870, 12_000],
+            "vertical_qmm": 0,
+            "grounded": false,
+        }))
+        .unwrap();
+        while !sim.state.actors[0].grounded() {
+            sim.step(&[RegionIntent::Move([0; 3])]).unwrap();
+        }
+        assert!(sim.actor(0).unwrap().0[1] > 3_000, "not on the roof");
+        if pushed {
+            // Straight off the roof, with pieces left over in the air.
+            let Simulation { terrain, state, .. } = &mut sim;
+            melee::apply_pushback(terrain, &mut state.actors[0], [4_000, 0, 0]);
+        } else {
+            while sim.state.actors[0].grounded() {
+                sim.step(&[RegionIntent::Move([40, 0, 0])]).unwrap();
+            }
+            // Hit in the same tick that walked off.
+            let Simulation { terrain, state, .. } = &mut sim;
+            melee::apply_pushback(terrain, &mut state.actors[0], far);
+        }
+        sim
+    };
+    for pushed in [false, true] {
+        for late in 0..=COYOTE_TICKS {
+            let mut sim = edge(pushed);
+            for passed in 0..late {
+                let body = sim.state.actors[0];
+                assert!(!body.grounded(), "{body:?}");
+                assert_eq!(
+                    saved(&sim)["coyote_ticks"],
+                    COYOTE_TICKS - passed,
+                    "{pushed}"
+                );
+                sim.step(&[RegionIntent::Move([0; 3])]).unwrap();
+                // Another multi-piece hit on every tick of the fall.
+                let back = if passed % 2 == 0 { -1 } else { 1 };
+                let Simulation { terrain, state, .. } = &mut sim;
+                melee::apply_pushback(terrain, &mut state.actors[0], far.map(|v| v * back));
+            }
+            sim.step(&[RegionIntent::Move([0, 60, 0])]).unwrap();
+            let rising = saved(&sim)["vertical_qmm"].as_i64().unwrap() > 0;
+            assert_eq!(rising, late < COYOTE_TICKS, "{pushed}, {late} ticks late");
+        }
+    }
 }
 
 #[test]
@@ -239,16 +333,16 @@ fn restore_rejects_a_dodge_erased_before_its_recovery_ends() {
         })
     };
     let stamina = sim.stamina(0).unwrap();
-    assert_eq!((stamina.current(), stamina.regen_delay()), (420, 30));
+    assert_eq!((stamina.current(), stamina.regen_delay()), (420, 60));
     let mut refused = 0;
     while sim.dodge(0).is_some() {
         assert_eq!(erased(&sim), Err("Invalid checkpoint population"));
         sim.step(&[]).unwrap();
         refused += 1;
     }
-    assert_eq!(refused, 21);
+    assert_eq!(refused, 43);
     // The first tick after a real recovery holds the longest legal delay.
-    assert_eq!(sim.stamina(0).unwrap().regen_delay(), 9);
+    assert_eq!(sim.stamina(0).unwrap().regen_delay(), 17);
     assert_eq!(erased(&sim), Ok(()));
     Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
 }

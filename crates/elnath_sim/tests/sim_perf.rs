@@ -178,10 +178,11 @@ fn check_pins(found: &[(String, String)], pins: &[(&str, &str)]) {
     assert_eq!(found, pins, "{found:#?}");
 }
 
+/// Seeds whose residents step off a ledge moved when coyote ticks joined the body.
 const SHORT_PINS: [(&str, &str); 6] = [
     (
         "0",
-        "4a50339ba81221fda57728f9c934add0c17d7964e1133c58eb937b75f6f1771f",
+        "0197cd3be85248b0fa28a0ea3756c78fdfee9c7880d0322b1d8c8115353a11dc",
     ),
     (
         "8",
@@ -189,7 +190,7 @@ const SHORT_PINS: [(&str, &str); 6] = [
     ),
     (
         "42",
-        "c2c3b27541f6c296b1aa50437deca4042feab4d84691df170bb05e1467c1fc6a",
+        "b80e1008f0c1255dd45dc05732b581558e2114ffc07e9e7511b9b26da7c7d6cc",
     ),
     (
         "99",
@@ -197,7 +198,7 @@ const SHORT_PINS: [(&str, &str); 6] = [
     ),
     (
         "1337",
-        "1adeffc79aa733da885021daae48bebaf9d18f978cb993da25a8a6577c3e285f",
+        "438e4e9afcf25bf64fb14fa72e31f484102c3ac642e3cbd85ac0b40899cbd07b",
     ),
     (
         "crowd",
@@ -207,41 +208,41 @@ const SHORT_PINS: [(&str, &str); 6] = [
 const DAY_PINS: [(&str, &str); 6] = [
     (
         "0",
-        "21accfae07534dbff0eee9bcc0142264ddfac07f4b8a5d11067dab8eef06020c",
+        "10c5172d68de3987dd2c9bd75d6a74bd08973a50d35b74c13fa0305ea09b021f",
     ),
     (
         "8",
-        "c734794f06d73dd4e6247646b692ca2fa482d01b08d928b74caed6dd111ca21a",
+        "7de8da257a91a43feb2984ef9cfba4e297c3bc4bbc0b121f2a07953fdf13e2ab",
     ),
     (
         "42",
-        "0bb5144ae5baed19a40b300ad16901b7af20426b3649485416ceb820efd7c320",
+        "1bfdb92119af9ff818973ce0c46c45c9d013c84ca598793ef1ab4a1bcd114f57",
     ),
     (
         "99",
-        "0aa29b347ef8b98ef0617ac68f4561d2afde23246c5ad6f2124118977ca60b65",
+        "c34a6b7351d7dbe9273bf689f3fff08adf6dcd831eeadca63f40206f89de253a",
     ),
     (
         "1337",
-        "1dede52ebdebb4c5ffafa90433090d55d7ee7f701ba301283cdbb0cacbaf653b",
+        "0ea3e489e352f7ee9665365e94af8f473d41740f635901d1ca2233fe3a4657ef",
     ),
     (
         "crowd",
         "eaf937e18b9fd5b2d390a82923e998845521f703e3289bda9d88186cae6a4150",
     ),
 ];
-const SWEEP_PIN: &str = "8c7cce29c1e6a3072775845dd5668618079d638385fb5ba65ef7167c9bb86e6f";
+const SWEEP_PIN: &str = "4298cf038d740027ed558b4061799ddb886924ff07ddae50c108372557d97e8a";
 const MONTH_PINS: [(&str, &str); 2] = [
     (
         "8",
-        "5a5e8c4084af47a1adbda7a2587d4dce33c5bc7bfad0b89141d96b7ec9155bce",
+        "f81c68b452ab73126e41bb5a0e801b4147f097517160e08112c4fd51a4c85b54",
     ),
     (
         "crowd",
-        "e9d52edd081e136d76f8159bb2b656d18ac25c875747f3eace1e2b87ee3b9171",
+        "272fb3847629403a6e83c1a628debda9e80dd10fea2da2ba7daccf19dffdc801",
     ),
 ];
-const ATLAS_PIN: &str = "881a77fe71fc754438e4a121e85fd10580f74f4122bd7f45d668bfa7904958c2";
+const ATLAS_PIN: &str = "044ba388102343bb0f937bbcde20844bb7c9d33712c851c5a802791b9302fb38";
 
 fn fixtures() -> Vec<(String, WorldBundle)> {
     let seeds = [0, 8, 42, 99, 1337].map(|seed| (seed.to_string(), home(seed)));

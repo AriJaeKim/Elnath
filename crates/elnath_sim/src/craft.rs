@@ -339,6 +339,20 @@ impl Crafter {
         }
     }
 
+    /// Bring a dodge saved under the 30 Hz counts to the current ones. Returns
+    /// whether anything changed. Call it after the save's digest is checked and
+    /// before it is validated.
+    pub(crate) fn upgrade_legacy_dodge(&mut self) -> bool {
+        let upgraded = self
+            .dodge
+            .and_then(|dodge| dodge.upgrade_legacy(self.stamina));
+        if let Some((dodge, stamina)) = upgraded {
+            self.dodge = Some(dodge);
+            self.stamina = stamina;
+        }
+        upgraded.is_some()
+    }
+
     /// Cleanly restore stamina and clear dodge on reversible PvE defeat reset.
     pub(crate) fn reset_combat_defeat(&mut self) {
         self.stamina = Stamina::default();

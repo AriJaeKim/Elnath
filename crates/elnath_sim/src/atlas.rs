@@ -1103,7 +1103,9 @@ impl Atlas {
                 Ok((at, RegionEntry { slot, json }))
             })
             .collect::<Result<_, &'static str>>()?;
-        for (actor, saved) in save.actors.into_iter().enumerate() {
+        for (actor, mut saved) in save.actors.into_iter().enumerate() {
+            // Like the caps above, this leaves the file's hash out of date.
+            clamped |= saved.crafter.upgrade_legacy_dodge();
             let at = saved.region;
             atlas.load(at)?;
             let region = atlas.sim_mut(at).ok_or("Region not loaded")?;
@@ -1291,6 +1293,26 @@ mod tests {
             ..region
         };
         WorldBundle::new(region).map_err(|_| "invalid hamlet")
+    }
+
+    #[test]
+    fn a_legacy_dodge_loads_and_leaves_no_stale_digest() {
+        let mut atlas = Atlas::new(5, 1, hamlet).unwrap();
+        atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
+        let (_, mut save): (String, serde_json::Value) =
+            serde_json::from_slice(&atlas.save().unwrap()).unwrap();
+        let crafter = &mut save["actors"][0]["crafter"];
+        crafter["stamina"] = serde_json::json!({"current": 420, "delay": 26});
+        crafter["dodge"] = serde_json::json!({"direction": [1, 0], "elapsed": 5});
+        let save: Save = serde_json::from_value(save).unwrap();
+        let bytes = serde_json::to_vec(&(digest(&save).unwrap(), &save)).unwrap();
+        let mut old = Atlas::restore(hamlet, &bytes).unwrap();
+        assert_eq!(old.digest().unwrap(), old.digest_uncached().unwrap());
+        for _ in 0..60 {
+            let again = Atlas::restore(hamlet, &old.save().unwrap()).unwrap();
+            assert_eq!(again.digest().unwrap(), old.digest().unwrap());
+            old.step(&[RegionIntent::Move([0; 3])]).unwrap();
+        }
     }
 
     /// Two actors whose every tick checks the cached digest against a full one.

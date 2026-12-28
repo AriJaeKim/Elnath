@@ -650,10 +650,11 @@ fn resident_replay_matches_fresh_routes_across_64_seeds() {
         assert_eq!(hash, restored.digest().unwrap(), "seed {seed}");
         digests.push(hash);
     }
-    // Captured with the original allocating A* on a3c69989.
+    // First captured with the original allocating A* on a3c69989. Coyote ticks in
+    // the saved bodies moved it; with none, the original digest still matches.
     assert_eq!(
         digest(&digests).unwrap(),
-        "5c52f1a5da9d2e44f3be8d7c59d26aa5106dcbb3dc83d96100b646cd161a28c9"
+        "58b692bc3c3da9e7aeb93012cd822854617fe3669241160db6ffec9c657f98c7"
     );
 }
 

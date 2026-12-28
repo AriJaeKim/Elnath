@@ -61,6 +61,10 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
+/// Version 14 runs the 60 Hz combat windows. The tick ack packs six-bit regen
+/// delay and dodge counts and drops the invulnerability flag, which the dodge
+/// count implies. A body's footing byte carries its coyote ticks, and `Fighter`
+/// carries `hitstop_ticks` and `spirit_hitstop_ticks`.
 /// Version 13 names the persistent world. The handshake appends the expected
 /// `WorldInstanceId` and minimum generation to its user data, `ZoneStamp` and
 /// `OwnerState` carry the zone's own, and `ItemKind::TeaLeaf` joins the item
@@ -81,7 +85,7 @@ pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND
 /// one tick per sequence.
 /// Version 9 paid for a market piece with three slots instead of one.
 /// Version 8 numbered submissions per seat instead of per link.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000D;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000E;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -307,14 +311,14 @@ pub struct OwnerTickAck {
     tick_le: [u8; 2],
     /// Last acknowledged submission sequence number (1 B steady-state, 5 B max).
     seq: u32,
-    /// Varint-friendly 34-bit packed hold & combat bitfield (1 B when idle at
+    /// Varint-friendly 35-bit packed hold & combat bitfield (1 B when idle at
     /// full stamina with `remaining < 128`, 5 B worst-case):
     /// - bits 0..10: remaining hold ticks (`0..=600`, fits in 10 bits `0..=1023`)
     /// - bits 10..13: 3-bit region crossing epoch (`0..8`)
     /// - bits 13..23: missing stamina `MAX_STAMINA - stamina` (`0` at full stamina!)
-    /// - bits 23..28: stamina regen delay ticks (`0..=30`)
-    /// - bits 28..33: remaining dodge ticks (`0..=22`)
-    /// - bit 33: dodge invulnerable flag
+    /// - bits 23..29: stamina regen delay ticks (`0..=60`)
+    /// - bits 29..35: remaining dodge ticks (`0..=43`), which also tell whether
+    ///   the dodge is invulnerable
     packed: u64,
     /// Authoritative capsule state after this tick.
     pub body: elnath_sim::Body,
@@ -337,15 +341,13 @@ impl OwnerTickAck {
             .map_or(0, |s| s.current())
             .min(elnath_core::MAX_STAMINA);
         let stamina_missing = u64::from(elnath_core::MAX_STAMINA.saturating_sub(stamina_current));
-        let stamina_delay = u64::from(stamina.map_or(0, |s| s.regen_delay()).min(0x1f));
-        let dodge_remaining = u64::from(dodge.map_or(0, |d| d.remaining_ticks()).min(0x1f));
-        let dodge_invuln = u64::from(dodge.is_some_and(|d| d.invulnerable_ticks() > 0));
+        let stamina_delay = u64::from(stamina.map_or(0, |s| s.regen_delay()).min(0x3f));
+        let dodge_remaining = u64::from(dodge.map_or(0, |d| d.remaining_ticks()).min(0x3f));
         let packed = rem
             | (epoch << 10)
             | (stamina_missing << 13)
             | (stamina_delay << 23)
-            | (dodge_remaining << 28)
-            | (dodge_invuln << 33);
+            | (dodge_remaining << 29);
         Self {
             tick_le: (tick as u16).to_le_bytes(),
             seq,
@@ -369,9 +371,9 @@ impl OwnerTickAck {
         (self.packed & 0x3ff) as u16
     }
 
-    /// Packed 24-bit combat + region-epoch word for change comparison.
+    /// Packed 25-bit combat + region-epoch word for change comparison.
     pub fn combat_bits(&self) -> u32 {
-        ((self.packed >> 10) & 0x00ff_ffff) as u32
+        ((self.packed >> 10) & 0x01ff_ffff) as u32
     }
 
     /// Current stamina points (`0..=600`).
@@ -380,19 +382,19 @@ impl OwnerTickAck {
         elnath_core::MAX_STAMINA.saturating_sub(missing)
     }
 
-    /// Remaining stamina regen delay ticks (`0..=30`).
+    /// Remaining stamina regen delay ticks (`0..=60`).
     pub fn stamina_regen_delay(&self) -> u8 {
-        ((self.packed >> 23) & 0x1f) as u8
+        ((self.packed >> 23) & 0x3f) as u8
     }
 
     /// Remaining ticks until the actor may dodge or act again (`0` when idle).
     pub fn dodge_remaining_ticks(&self) -> u8 {
-        ((self.packed >> 28) & 0x1f) as u8
+        ((self.packed >> 29) & 0x3f) as u8
     }
 
     /// True while the actor is inside the dodge invulnerability window.
     pub fn dodge_invulnerable(&self) -> bool {
-        ((self.packed >> 33) & 1) != 0
+        elnath_sim::Dodge::invulnerable_with(self.dodge_remaining_ticks()) > 0
     }
 
     /// 3-bit wrapping region crossing epoch (`0..8`).
@@ -553,8 +555,8 @@ struct UnreliableTick;
 
 /// Registered identically on both sides. Lightyear's `ProtocolCheckPlugin`
 /// hashes the exact channel, component, and message sets on connect, so
-/// `PROTOCOL_ID` (Version 13) cleanly separates builds whose stamp and owner
-/// messages name the persistent world from Protocol 12.
+/// `PROTOCOL_ID` (Version 14) cleanly separates builds with the 60 Hz combat windows
+/// and their tick ack from Protocol 13.
 fn protocol(app: &mut App) {
     app.component::<Who>().replicate();
     app.component::<Pose>().replicate();
@@ -701,6 +703,67 @@ mod tests {
             assert_eq!(decoded.stamina(), stamina.current());
             assert_eq!(decoded.stamina_regen_delay(), stamina.regen_delay());
             assert_eq!(decoded.region_epoch(), 7);
+        }
+    }
+
+    #[test]
+    fn the_ack_carries_every_tick_of_a_dodge_and_its_regen_delay() {
+        let mut atlas = elnath_sim::Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        atlas.step(&[RegionIntent::Dodge([1, 0])]).unwrap();
+        let (mut busy, mut protected, mut longest) = (0, 0, 0);
+        let mut previous = None;
+        loop {
+            let sim = atlas.region([0, 0]).unwrap();
+            let (body, stamina, dodge) = (sim.actor_body(0), sim.stamina(0), sim.dodge(0));
+            let ack = OwnerTickAck::new(1, 1, 0, body.unwrap(), stamina, dodge, 7);
+            let left = dodge.map_or(0, |dodge| dodge.remaining_ticks());
+            let safe = dodge.is_some_and(|dodge| dodge.invulnerable_ticks() > 0);
+            let delay = stamina.unwrap().regen_delay();
+            assert_eq!(ack.dodge_remaining_ticks(), left);
+            assert_eq!(ack.dodge_invulnerable(), safe, "{left} left");
+            assert_eq!(ack.stamina_regen_delay(), delay);
+            assert_eq!((ack.region_epoch(), ack.remaining()), (7, 0));
+            // Every step of either count reads as a change.
+            let bits = (delay > 0).then(|| ack.combat_bits());
+            assert!(bits.is_none() || bits != previous);
+            previous = bits;
+            longest = longest.max(delay);
+            busy += u8::from(dodge.is_some());
+            protected += u8::from(safe);
+            if delay == 0 {
+                break;
+            }
+            atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
+        }
+        assert_eq!((busy, protected), (43, 12));
+        assert_eq!(longest, 60);
+    }
+
+    #[test]
+    fn a_body_keeps_its_coyote_ticks_on_the_wire_in_one_footing_byte() {
+        use bevy_replicon::postcard;
+        let body = |footing: &str| -> elnath_sim::Body {
+            serde_json::from_str(&format!(
+                r#"{{"position":[1,2,3],"vertical_qmm":0,{footing}}}"#
+            ))
+            .unwrap()
+        };
+        let mut buf = [0u8; 16];
+        for (footing, byte) in [
+            (r#""grounded":false"#, 0),
+            (r#""grounded":true"#, 1),
+            (r#""grounded":false,"coyote_ticks":1"#, 2),
+            (r#""grounded":false,"coyote_ticks":6"#, 7),
+        ] {
+            let body = body(footing);
+            let bytes = postcard::to_slice(&body, &mut buf).unwrap();
+            assert_eq!(bytes.last(), Some(&byte), "{footing}");
+            assert_eq!(
+                postcard::from_bytes::<elnath_sim::Body>(bytes).unwrap(),
+                body
+            );
+            *bytes.last_mut().unwrap() = 8;
+            assert!(postcard::from_bytes::<elnath_sim::Body>(bytes).is_err());
         }
     }
 }

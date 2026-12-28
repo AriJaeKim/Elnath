@@ -18,6 +18,10 @@
 //! - a craft option that does not fit its phase, such as a quench below 650 °C.
 //!   `StepOption::None` always fits.
 //!
+//! BL-0539 doubled the combat windows to 60 Hz counts at every revision. A
+//! recording from before it that holds a dodge, a strike or a ledge jump can
+//! fail to load, on a refused input or as `Session digest mismatch`.
+//!
 //! No shipped caller records at revision 1 and no such recording is committed,
 //! so these rules have no version of their own.
 use crate::{

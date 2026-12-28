@@ -3181,7 +3181,7 @@ mod tests {
                 assert_eq!(spirit(&zone, 0), None);
                 assert_eq!(zone.frames().exits(), [(tick, 0)]);
             }
-            for _ in 0..2 * elnath_core::TICKS_PER_SECOND {
+            for _ in 0..3 * elnath_core::TICKS_PER_SECOND {
                 zone.step();
             }
             assert_eq!(zone.fault, None);
@@ -3608,7 +3608,7 @@ mod tests {
         );
 
         // Let dodge and stamina recovery finish so actor 0 can walk steadily for 60 ticks.
-        for _ in 0..65 {
+        for _ in 0..120 {
             atlas.step(&[IDLE, IDLE]).unwrap();
         }
         // Prime initial seat state (initial full OwnerState sync).
@@ -4030,22 +4030,22 @@ mod tests {
     }
 
     #[test]
-    fn protocol_12_token_and_handshake_are_refused_by_protocol_13_server() {
-        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000D);
+    fn protocol_13_token_and_handshake_are_refused_by_protocol_14_server() {
+        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000E);
         let (mut app, mut zone) = zone(2);
         let world = app.world_mut();
         let now = crate::unix_now();
-        // A token that claims Protocol 12 fails the MAC, which covers the protocol.
-        let p12_bytes = {
+        // A token that claims Protocol 13 fails the MAC, which covers the protocol.
+        let p13_bytes = {
             let mut b = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600)
                 .unwrap()
                 .to_bytes();
-            b[..8].copy_from_slice(&0x454C_4E41_5448_000Cu64.to_le_bytes());
+            b[..8].copy_from_slice(&0x454C_4E41_5448_000Du64.to_le_bytes());
             b
         };
-        let p12_tampered = SeatToken::from_bytes(&p12_bytes).unwrap();
+        let p13_tampered = SeatToken::from_bytes(&p13_bytes).unwrap();
         assert_eq!(
-            p12_tampered.verify(&TEST_KEYS.1, 91, now),
+            p13_tampered.verify(&TEST_KEYS.1, 91, now),
             Err(Refusal::Forged)
         );
         // The handshake refuses it too, before any seat is taken.
@@ -4056,20 +4056,20 @@ mod tests {
                 world,
                 refused,
                 PeerId::Netcode(91),
-                Some(&p12_tampered.user_data_with_rules(rules))
+                Some(&p13_tampered.user_data_with_rules(rules))
             ),
             Err(Refusal::Forged)
         );
         assert!(zone.seats.iter().all(|seat| seat.owner.is_none()));
-        // Validly signed Protocol 13 token admits cleanly.
-        let p13 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
+        // Validly signed Protocol 14 token admits cleanly.
+        let p14 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
         let link = world.spawn_empty().id();
         assert_eq!(
             zone.seat(
                 world,
                 link,
                 PeerId::Netcode(91),
-                Some(&p13.user_data_with_rules(rules))
+                Some(&p14.user_data_with_rules(rules))
             ),
             Ok(0)
         );
@@ -4283,7 +4283,7 @@ mod tests {
         });
         let mut dropped_unreliable = 0usize;
         let mut reliable_combat_deltas = 0usize;
-        for step_idx in 0..80u32 {
+        for step_idx in 0..120u32 {
             let intent = if step_idx == 0 {
                 seat.hold = None;
                 RegionIntent::Dodge([1, 0])

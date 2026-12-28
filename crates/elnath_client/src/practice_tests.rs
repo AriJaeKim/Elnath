@@ -41,6 +41,14 @@ fn ring(distance_mm: i32) -> (Bout, Attacker) {
     (bout, attacker)
 }
 
+/// The swing that starts next.
+fn queued(bout: &Bout) -> Option<StrikeWeight> {
+    let press = bout
+        .presses
+        .latest(bout.clock, BUFFER_TICKS, action_bits::STRIKES)?;
+    StrikeWeight::from_action_bit(press)
+}
+
 /// Ticks until the attacker can strike again, with each cue and its tick.
 fn play(bout: &mut Bout, attacker: &Attacker, input: Input) -> Vec<(usize, Cue)> {
     let mut cues = vec![];
@@ -321,13 +329,13 @@ fn input_owner_drops_buffered_strike_but_finishes_current_recovery() {
         assert_eq!(bout(&app).action.phase(), ActionPhase::Recovering);
         press(&mut app, KeyN);
         frame(&mut app, TICK_MS);
-        assert_eq!(bout(&app).queued, Some(StrikeWeight::Heavy));
+        assert_eq!(queued(bout(&app)), Some(StrikeWeight::Heavy));
         let recovering = bout(&app).action.state();
 
         press(&mut app, toggle);
         frame(&mut app, 0);
         assert_eq!(bout(&app).action.state(), recovering);
-        assert_eq!(bout(&app).queued, None);
+        assert_eq!(queued(bout(&app)), None);
         for _ in 0..=STRIKE_RECOVERY_TICKS {
             frame(&mut app, TICK_MS);
             assert!(matches!(
@@ -509,9 +517,9 @@ fn the_state_machine_keeps_every_tick_of_the_old_rules() {
                 };
                 match tick {
                     0 => assert_eq!(arm, Blow::default()),
-                    4 => assert_eq!((arm.weight, arm.lift), (1., raised)),
-                    6 => assert_eq!((arm.weight, arm.lift), (1., CONTACT_RAD)),
-                    8 => assert_eq!((arm.weight, arm.lift), (1., FOLLOW_RAD)),
+                    8 => assert_eq!((arm.weight, arm.lift), (1., raised)),
+                    12 => assert_eq!((arm.weight, arm.lift), (1., CONTACT_RAD)),
+                    17 => assert_eq!((arm.weight, arm.lift), (1., FOLLOW_RAD)),
                     _ => {}
                 }
                 if done {
