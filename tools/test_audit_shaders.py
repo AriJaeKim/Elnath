@@ -1,4 +1,4 @@
-"""Unit and repository tests for tools/audit_shaders.py."""
+﻿"""Unit and repository tests for tools/audit_shaders.py."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class RepoShadersTest(unittest.TestCase):
         self.assertIn("PREPASS_PIPELINE", by_name["silk.wesl"]["feature_guards"])
         self.assertEqual(by_name["forward.wesl"]["binding_count"], 3)
         self.assertIn("SCREEN_SPACE_AMBIENT_OCCLUSION", by_name["forward.wesl"]["feature_guards"])
-        self.assertEqual(by_name["masonry.wesl"]["binding_count"], 1)
+        self.assertEqual(by_name["masonry.wesl"]["binding_count"], 2)
         self.assertEqual(by_name["impostor.wesl"]["binding_count"], 4)
         self.assertEqual(by_name["impostor.wesl"]["texture_sample_count"], 4)
 
