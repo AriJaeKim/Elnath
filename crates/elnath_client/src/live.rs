@@ -680,8 +680,6 @@ struct Spend {
     /// products it adds.
     items: usize,
     gift: bool,
-    /// The tick on which its answer was first seen.
-    answered: Option<u64>,
 }
 
 /// Submissions that change the crafts in the pack, oldest first, until the
@@ -701,24 +699,17 @@ impl Spending {
         self.spends.is_empty() && self.crafts.is_empty()
     }
 
-    /// Forget submissions that were all answered over 5 seconds before `tick`
-    /// without the pack changes they need. `items_spent` can count low, and G
-    /// must not be refused forever. This confirms no gift. The newest answer
-    /// sets the time, and all go together: a late item of a forgotten spend
-    /// would otherwise credit the next gift. Call this on every step.
-    pub fn expire(&mut self, owner: &OwnerState, tick: u64) {
-        const PATIENCE_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
-        let mut newest = 0;
-        for sent in self.spends.iter_mut().chain(&mut self.crafts) {
-            if sent.answered.is_none() && answered(owner, sent.seq) {
-                sent.answered = Some(tick);
-            }
-            // One without an answer keeps them all.
-            newest = newest.max(sent.answered.unwrap_or(tick));
-        }
-        if tick.saturating_sub(newest) > PATIENCE_TICKS {
-            self.spends.clear();
-            self.crafts.clear();
+    /// Forget submissions up to `settled`, the newest one whose effects are all
+    /// in the pack (`elnath_net::Owner::settled`). `settle` can miss one, such
+    /// as a craft that was replaced before it ran, and G must not be refused
+    /// forever. An acknowledgement alone is not enough, however old it is. Call
+    /// this after `settle` has seen that pack. This confirms no gift.
+    pub fn confirm(&mut self, settled: Option<u32>) {
+        let Some(settled) = settled else {
+            return;
+        };
+        for list in [&mut self.spends, &mut self.crafts] {
+            list.retain(|sent| !reached(settled, sent.seq));
         }
     }
 
@@ -739,7 +730,6 @@ impl Spending {
             seq,
             items,
             gift: matches!(intent, RegionIntent::Gift(..)),
-            answered: None,
         });
     }
 
@@ -780,6 +770,11 @@ impl Spending {
     /// Settle what the step from `old` to `new` answers. Returns whether it
     /// confirms a gift. Anything uncertain confirms none.
     pub fn settle(&mut self, old: &OwnerState, new: &OwnerState) -> bool {
+        // Another seat or world numbers its submissions anew.
+        if (old.slot, old.world_id) != (new.slot, new.world_id) {
+            *self = Self::default();
+            return false;
+        }
         self.settle_crafts(old, new);
         if self.spends.is_empty() {
             return false;
@@ -5495,8 +5490,6 @@ pub(crate) mod tests {
         assert_eq!(texts, ["Order unknown", "Gift Tonic / order unknown / 2 m"]);
     }
 
-    const PATIENCE: u64 = 5 * TICKS_PER_SECOND as u64;
-
     fn craft_step(step: CraftStep) -> RegionIntent {
         RegionIntent::CraftAction {
             recipe: elnath_core::RECIPE_POT,
@@ -5506,53 +5499,95 @@ pub(crate) mod tests {
         }
     }
 
+    /// The pack still shows a blade that the server has replaced with a pot.
     #[test]
-    fn an_answered_spend_does_not_hold_gifts_forever() {
-        let mut owner = network_snapshot().owner;
-        let mut spending = Spending::default();
-        spending.submitted(7, RegionIntent::UseItem(0));
-        owner.seq = 6;
-        spending.expire(&owner, 0);
-        spending.expire(&owner, 10 * PATIENCE);
-        assert!(!spending.is_empty(), "not answered yet");
-        (owner.seq, owner.remaining) = (7, 1);
-        spending.expire(&owner, 20 * PATIENCE);
-        assert!(!spending.is_empty(), "still running");
-        owner.remaining = 0;
-        let answer = 30 * PATIENCE;
-        spending.expire(&owner, answer);
-        spending.expire(&owner, answer + PATIENCE);
-        assert!(!spending.is_empty(), "the pack can still follow");
-        spending.expire(&owner, answer + PATIENCE + 1);
-        assert!(spending.is_empty());
-    }
-
-    /// A spend that never settles must not use up the wait of a later one.
-    #[test]
-    fn a_late_answer_starts_its_own_wait() {
-        for later in [
+    fn only_a_pack_from_after_the_answer_frees_g() {
+        let mut old = network_snapshot().owner;
+        old.seq = u32::MAX - 1;
+        let made = |kind, tick| Item::crafted(kind, Maker::Actor(old.slot.into()), tick, 0, 0);
+        old.inventory = pack_of(&[made(ItemKind::Blade, 1)]);
+        // Submission numbers wrap.
+        for intent in [
             RegionIntent::UseItem(0),
             RegionIntent::Craft(ItemKind::Pot),
             craft_step(CraftStep::Finish),
         ] {
-            let mut owner = network_snapshot().owner;
             let mut spending = Spending::default();
-            // Submission numbers wrap.
-            spending.submitted(u32::MAX, RegionIntent::UseItem(0));
-            owner.seq = u32::MAX;
-            spending.expire(&owner, 0);
-            spending.submitted(0, later);
-            spending.expire(&owner, PATIENCE - 1);
-            // The first has waited long enough when the second is answered.
-            owner.seq = 0;
-            let answer = PATIENCE + 1;
-            for tick in [answer, answer + 1, answer + PATIENCE] {
-                spending.expire(&owner, tick);
-                assert_eq!(spending.spends.len() + spending.crafts.len(), 2, "{tick}");
+            spending.submitted(u32::MAX, intent);
+            spending.submitted(0, intent);
+            let mut acked = old.clone();
+            acked.seq = 0;
+            assert!(!spending.settle(&old, &acked));
+            // Well past 5 seconds of steps with nothing but acknowledgements.
+            // What is confirmed is older than either submission.
+            for settled in [None, Some(u32::MAX - 1)] {
+                for _ in 0..10 * TICKS_PER_SECOND {
+                    assert!(!spending.settle(&acked, &acked));
+                    spending.confirm(settled);
+                    assert_eq!(spending.spends.len() + spending.crafts.len(), 2);
+                }
             }
-            spending.expire(&owner, answer + PATIENCE + 1);
-            assert!(spending.is_empty(), "{later:?}");
+            // Confirming the first says nothing about the second.
+            spending.confirm(Some(u32::MAX));
+            assert_eq!(spending.spends.len() + spending.crafts.len(), 1);
+            let mut synced = acked.clone();
+            synced.inventory = pack_of(&[made(ItemKind::Pot, 2)]);
+            assert!(!spending.settle(&acked, &synced));
+            spending.confirm(Some(0));
+            assert!(spending.is_empty(), "{intent:?}");
+            assert_eq!(
+                newest_gift(&synced.inventory).unwrap().1.kind,
+                ItemKind::Pot
+            );
         }
+    }
+
+    #[test]
+    fn another_seat_or_world_forgets_open_spends() {
+        let old = network_snapshot().owner;
+        let mut seat = old.clone();
+        seat.slot += 1;
+        let mut world = old.clone();
+        world.world_id = elnath_net::WorldInstanceId::from_bytes([7; 16]);
+        assert_ne!(world.world_id, old.world_id);
+        for (new, kept) in [(&old, 2), (&seat, 0), (&world, 0)] {
+            let mut spending = Spending::default();
+            spending.submitted(9, RegionIntent::UseItem(0));
+            spending.submitted(10, RegionIntent::Craft(ItemKind::Pot));
+            assert!(!spending.settle(&old, new));
+            assert_eq!(spending.spends.len() + spending.crafts.len(), kept);
+        }
+    }
+
+    /// Two submissions reach the server in one tick, so the craft never runs and
+    /// no ledger change follows. The ordered acknowledgement must free G.
+    #[test]
+    fn a_craft_replaced_before_it_ran_does_not_hold_g() {
+        let solo = tonic_at_the_plaza();
+        let (mut app, mut server) = connect(handover(&solo), "en-US");
+        for _ in 0..20 {
+            frame(&mut app, 17);
+            server.update();
+        }
+        app.world_mut().resource_mut::<QueuedIntent>().0 = Some(RegionIntent::Craft(ItemKind::Pot));
+        frame(&mut app, 17);
+        assert!(!crate::online::settled(&app), "the craft is open");
+        for _ in 0..3 {
+            frame(&mut app, 17);
+        }
+        for _ in 0..20 {
+            server.update();
+            frame(&mut app, 17);
+        }
+        let owner = &app.world().resource::<crate::online::Snapshot>().owner;
+        assert_eq!((&owner.rejected, owner.task), (&None, None), "it never ran");
+        assert!(crate::online::settled(&app));
+        press(&mut app, KeyCode::KeyG);
+        for _ in 0..30 {
+            frame(&mut app, 17);
+            server.update();
+        }
+        assert_eq!(seat_items(&server), 0);
     }
 
     #[test]
@@ -5775,11 +5810,25 @@ pub(crate) mod tests {
             }
             assert!(refusal.is_some(), "the server refused {craft:?}");
             frame(&mut app, 17);
-            press(&mut app, G);
-            play(&mut app, &mut server, 30);
-            assert!(lines(&mut app).contains(GIFT_CHANGED), "{craft:?}");
-            assert_eq!(seat_items(&server), 1, "{craft:?}");
-            release(&mut app, G);
+            // The ordered channel stays behind for over 5 seconds of ticks while
+            // acknowledgements keep coming. G stays refused on every press.
+            let start = app.world().resource::<Snapshot>().tick;
+            let mut late = 0;
+            while late <= 6 * u64::from(TICKS_PER_SECOND) {
+                press(&mut app, G);
+                for _ in 0..30 {
+                    frame(&mut app, 17);
+                    server.update();
+                    deliver(&mut app, |_| {});
+                }
+                assert!(lines(&mut app).contains(GIFT_CHANGED), "{craft:?}");
+                assert_eq!(seat_items(&server), 1, "{craft:?}, {late} ticks late");
+                release(&mut app, G);
+                let now = app.world().resource::<Snapshot>().tick;
+                assert!(now > start + late, "the world runs");
+                late = now - start;
+            }
+            assert!(!crate::online::settled(&app));
             deliver(&mut app, |owner| owner.rejected = refusal);
             play(&mut app, &mut server, 30);
             assert_eq!(seat_items(&server), 1, "nothing follows by itself");

@@ -202,13 +202,22 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
 }
 
 /// Take in what has arrived, then change what the next frame will read. Stands
-/// in for packets that arrive late or out of order.
+/// in for packets that arrive late or out of order, so nothing taken in here
+/// counts as confirmed by the ordered channel.
 #[cfg(test)]
 pub(crate) fn deliver(app: &mut App, change: impl FnOnce(&mut OwnerState)) {
     let mut link = app.world_mut().non_send_mut::<Connection>();
+    let settled = link.client.world().resource::<net::Owner>().settled;
     link.client.update();
     let mut owner = link.client.world_mut().resource_mut::<net::Owner>();
+    owner.settled = settled;
     change(owner.state.as_mut().expect("a seated client"));
+}
+
+/// Whether no spend or craft holds back G.
+#[cfg(test)]
+pub(crate) fn settled(app: &App) -> bool {
+    app.world().non_send::<Connection>().spending.is_empty()
 }
 
 pub fn register(app: &mut App) {
@@ -330,8 +339,9 @@ fn receive(
             && next.owner.world_id == snapshot.owner.world_id
             && next.owner.slot == snapshot.owner.slot
     }));
+    let next = next.filter(|next| next.tick >= snapshot.tick);
+    let current = next.is_some();
     if let Some(next) = next
-        && next.tick >= snapshot.tick
         && (next.tick > snapshot.tick
             || next.owner != snapshot.owner
             || next.poses != snapshot.poses)
@@ -389,6 +399,11 @@ fn receive(
         }
         *snapshot = next;
     }
+    // Only once `settle` and the G row have the pack this speaks of.
+    if current {
+        let settled = link.client.world().resource::<net::Owner>().settled;
+        link.spending.confirm(settled);
+    }
     // Last, so no other line of this frame hides it.
     if let Err(reason) = press {
         conversation.rejection(snapshot.tick, reason);
@@ -403,7 +418,6 @@ fn send(
     valley: Res<Valley>,
     mut conversation: Conversation,
 ) {
-    link.spending.expire(&snapshot.owner, snapshot.tick);
     let nearest = snapshot.nearest(&valley);
     let nearby = nearest
         .filter(|(_, d, _)| *d <= REACH_SQ_MM)

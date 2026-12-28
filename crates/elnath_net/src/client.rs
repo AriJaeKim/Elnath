@@ -11,6 +11,7 @@ use elnath_sim::RegionIntent;
 use lightyear::crossbeam::CrossbeamIo;
 use lightyear::prelude::client::*;
 use lightyear::prelude::*;
+use lightyear::transport::channel::ChannelKind;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -41,6 +42,10 @@ pub struct Owner {
     pub state: Option<OwnerState>,
     /// Latest compact tick/combat acknowledgement received from the server.
     pub last_ack: Option<OwnerTickAck>,
+    /// Newest submission whose every effect is in `state`. Only messages on
+    /// `Ordered` move it: they arrive after each earlier ledger change, while an
+    /// unreliable acknowledgement in `state.seq` can overtake the pack.
+    pub settled: Option<u32>,
     link: Option<Entity>,
     /// `leave` was called on `link`. What still arrives on it is ignored.
     left: bool,
@@ -88,9 +93,24 @@ impl Owner {
             self.state,
             self.seat,
             self.last_ack,
+            self.settled,
             self.pending_ack,
             self.region_epoch,
-        ) = (None, None, None, None, 0);
+        ) = (None, None, None, None, None, 0);
+    }
+
+    /// Record an `Ordered` message about submission `seq`. While that one still
+    /// runs, only those before it are over.
+    fn settle(&mut self, seq: u32, remaining: u16) {
+        let over = if remaining == 0 {
+            seq
+        } else {
+            seq.wrapping_sub(1)
+        };
+        // Each message type has its own inbox, so one can be read late.
+        if self.settled.is_none_or(|old| newer(over, old)) {
+            self.settled = Some(over);
+        }
     }
 
     pub(crate) fn apply_ledger_delta(&mut self, delta: OwnerLedgerDelta) {
@@ -100,6 +120,7 @@ impl Owner {
         let region_changed = (delta.dirty & crate::ledger_dirty::REGION) != 0;
         let skills_changed = (delta.dirty & crate::ledger_dirty::SKILLS) != 0;
         delta.apply_ledger(state);
+        self.settle(delta.ack.seq(), delta.ack.remaining());
         if region_changed {
             // The ordered crossing establishes a new coordinate frame. Even
             // an equal tick needs its new body, without travel between regions.
@@ -186,6 +207,8 @@ fn receive(
             owner.seat = Some((target, state.seq));
         }
         owner.generation = state.world_generation;
+        owner.settled = None;
+        owner.settle(state.seq, state.remaining);
         owner.state = Some(state);
         owner.last_ack = None;
         owner.pending_ack = None;
@@ -197,8 +220,13 @@ fn receive(
         }
     }
     if let Some(mut ack_inbox) = ack_inbox {
-        for ack in ack_inbox.receive() {
+        for message in ack_inbox.receive_with_tick() {
+            let ack = message.data;
             owner.apply_tick_ack(ack);
+            // The deltas sent before it were applied above.
+            if message.channel_kind == ChannelKind::of::<Ordered>() && owner.state.is_some() {
+                owner.settle(ack.seq(), ack.remaining());
+            }
         }
     }
     // Checkpoints move the generation on after the first message.
@@ -604,6 +632,31 @@ mod tests {
             assert_eq!(owner.last_ack, Some(newest));
             assert_eq!(owner.pending_ack, None);
         }
+    }
+
+    #[test]
+    fn only_ordered_messages_settle_a_submission() {
+        let mut owner = paused_owner();
+        let body = owner.state.as_ref().unwrap().body;
+        let ack = |tick, seq, left| OwnerTickAck::new(tick, seq, left, body, None, None, 0);
+        // An unreliable acknowledgement can be ahead of the pack.
+        owner.apply_tick_ack(ack(9, 0, 0));
+        assert_eq!(owner.state.as_ref().unwrap().seq, 0);
+        assert_eq!(owner.settled, None);
+        // An older ledger change arrives late. Numbers wrap.
+        owner.apply_ledger_delta(ledger(ack(7, u32::MAX, 0)));
+        assert_eq!(owner.state.as_ref().unwrap().seq, 0);
+        assert_eq!(owner.settled, Some(u32::MAX));
+        // One that still runs settles only those before it.
+        owner.apply_ledger_delta(ledger(ack(10, 1, 5)));
+        assert_eq!(owner.settled, Some(0));
+        owner.apply_ledger_delta(ledger(ack(15, 1, 0)));
+        assert_eq!(owner.settled, Some(1));
+        // Another inbox, read late, takes nothing back.
+        owner.settle(0, 0);
+        assert_eq!(owner.settled, Some(1));
+        owner.unseat();
+        assert_eq!(owner.settled, None);
     }
 
     #[test]

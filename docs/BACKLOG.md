@@ -96,6 +96,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Show the ford forecast on the desktop and the flora forecast in connected play.
 - [ ] Mirror windows, doors, roofs and lamps in wet paving.
 - [ ] Measure 1080p GPU p50/p95 for the new street and hair shading. Review it in motion with a human player.
+- [ ] Diagnose and fix the 7 hidden Vulkan QA failures on the RTX 2080 Ti. They predate #156: base `8c869b26` fails the same tests with the same values ([evidence](evidence/2026-12-28-rollup-156-silver-palace-wave2-and-holistic-ux.md#gpu-failures)).
+  - `qa_suite`, 3 tests: the client's replay digest differs from the test's own replay. The test may replay `Simulation::new` while the client loads the living atlas. Not proven.
+  - `motion_qa`, 4 tests: the hips jump at frame 150 by 193.2 rad/s (limit 12). Cause unknown.
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
