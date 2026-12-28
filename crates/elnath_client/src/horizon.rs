@@ -1056,6 +1056,55 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_world_ends_in_the_haze_at_the_foot_of_the_skyline() {
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+        const HAZE_LEVEL: f32 = 0.8;
+        let luminance = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let world = include_str!("world.wgsl");
+        // The dome multiplies `foot` by `hour`, so it shows the haze colour.
+        assert!(world.contains("let foot = slate(NOON_FOG) * HAZE_LEVEL;"));
+        assert!(world.contains("mix(foot,rock,smoothstep(-0.07,0.21,y))"));
+        // From a plaza, the ground ends past the second ring.
+        let edge_m = RINGS as f32 * REGION_M;
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let clock = WorldClock {
+                    time,
+                    weather,
+                    ..WorldClock::at(42, 0)
+                };
+                let fog = scenery::palette(clock).0;
+                let foot = scenery::slate(scenery::NOON_FOG) * HAZE_LEVEL * scenery::hour(fog);
+                let haze = scenery::slate(fog) * HAZE_LEVEL;
+                assert!(foot.abs_diff_eq(haze, 1e-6), "{time:?} {weather:?}");
+                for style in [
+                    RenderStyleMode::Hybrid,
+                    RenderStyleMode::Endfield,
+                    RenderStyleMode::Zzz,
+                ] {
+                    let air = Air::at(clock, style);
+                    let veil = air.veil_at(edge_m);
+                    // Even black ground meets the skyline within 0.05.
+                    let step = luminance(foot) * (1. - veil);
+                    assert!(step < 0.05, "{time:?} {weather:?} {style:?} {step}");
+                    assert!(veil > air.veil_at(crate::atmosphere::haze_curve::NEAR_HAZE_M));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn horizon_stays_within_budget() {
         let mut app = app(42);
         settle(&mut app);
