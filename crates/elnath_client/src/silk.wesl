@@ -769,9 +769,15 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     return ring + (1.0 + 0.25 * silk.wet) * crown * seen * lit * min(strands, given);
 }
 
-// Fade procedural detail out before its period reaches two pixels.
+// Fade procedural detail out before its period reaches two pixels. A weave is a
+// product of sines, so it also repeats along u + v and u - v. When skewed UVs run
+// together those turn faster than either axis: up to |du| + |dv| per pixel.
 fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
-    let footprint = max(fwidth(uv.x), fwidth(uv.y)) * cycles;
+    let across = abs(dpdx(uv));
+    let down = abs(dpdy(uv));
+    let threads = across + down;
+    let diagonal = max(across.x + across.y, down.x + down.y);
+    let footprint = max(max(threads.x, threads.y), diagonal) * cycles;
     return 1.0 - smoothstep(0.25, 0.5, footprint);
 }
 

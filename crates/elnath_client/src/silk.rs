@@ -3633,19 +3633,81 @@ mod tests {
         }
     }
 
-    /// Fading by the larger `fwidth` of u and v also covers the diagonals of a weave.
+    /// CPU copy of `detail_fade` at one cycle per UV, from the screen gradients of
+    /// u and v. Returns the footprint and the fade.
+    fn detail_fade(du: Vec2, dv: Vec2) -> [f32; 2] {
+        let across = Vec2::new(du.x, dv.x).abs();
+        let down = Vec2::new(du.y, dv.y).abs();
+        let threads = across + down;
+        let diagonal = (across.x + across.y).max(down.x + down.y);
+        let footprint = threads.x.max(threads.y).max(diagonal);
+        [footprint, 1. - smoothstep(0.25, 0.5, footprint)]
+    }
+
+    /// The fade sees the diagonals of a weave, which skewed UVs can make finer
+    /// than its threads.
     #[test]
-    fn weave_diagonals_fade_before_they_alias_at_every_turn() {
-        for degrees in 0..360 {
-            let (s, c) = (degrees as f32).to_radians().sin_cos();
-            // Screen gradients of u and v, one cycle per pixel at full rate.
-            let (u, v) = (Vec2::new(c, s), Vec2::new(-s, c));
-            let width = |g: Vec2| g.x.abs() + g.y.abs();
-            let faded = width(u).max(width(v));
-            for diagonal in [u + v, u - v] {
-                assert!(diagonal.abs().max_element() <= faded + 1e-6, "{degrees}");
+    fn weave_diagonals_fade_before_they_alias_when_turned_or_skewed() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        let (_, body) = shader
+            .split_once("fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {\n")
+            .unwrap();
+        let body: Vec<_> = body.split_once("\n}\n").unwrap().0.lines().collect();
+        assert_eq!(
+            body.iter().map(|line| line.trim()).collect::<Vec<_>>(),
+            [
+                "let across = abs(dpdx(uv));",
+                "let down = abs(dpdy(uv));",
+                "let threads = across + down;",
+                "let diagonal = max(across.x + across.y, down.x + down.y);",
+                "let footprint = max(max(threads.x, threads.y), diagonal) * cycles;",
+                "return 1.0 - smoothstep(0.25, 0.5, footprint);",
+            ]
+        );
+        assert!(shader.contains("return sin(p.x) * sin(p.y) * detail_fade(uv, cycles);"));
+
+        let threads = |du: Vec2, dv: Vec2| (du.x.abs() + du.y.abs()).max(dv.x.abs() + dv.y.abs());
+        // Fastest repeat along either screen axis, in cycles per pixel.
+        let fastest = |du: Vec2, dv: Vec2| {
+            [du, dv, du + dv, du - dv]
+                .map(|g| g.abs().max_element())
+                .into_iter()
+                .fold(0., f32::max)
+        };
+        // u and v nearly parallel: the threads look resolved, but u + v is not.
+        for dv in [Vec2::new(0.28, 0.02), Vec2::new(-0.28, 0.02)] {
+            let du = Vec2::new(0.28, 0.);
+            assert!((threads(du, dv) - 0.30).abs() < 1e-6);
+            assert!((fastest(du, dv) - 0.56).abs() < 1e-6);
+            for (du, dv) in [(du, dv), (dv, du), (du.yx(), dv.yx())] {
+                let [footprint, fade] = detail_fade(du, dv);
+                assert!((footprint - 0.56).abs() < 1e-6);
+                assert_eq!(fade, 0.);
             }
         }
+        let turn = |degrees: i32| Vec2::from_angle((degrees as f32).to_radians());
+        let mut skewed = 0;
+        for degrees in (0..360).step_by(5) {
+            // Square UVs fade exactly as they did by their threads alone.
+            for (a, b) in [(0.3, 0.3), (0.45, 0.2), (0.1, 0.4)] {
+                let (du, dv) = (a * turn(degrees), b * turn(degrees + 90));
+                assert!((detail_fade(du, dv)[0] - threads(du, dv)).abs() < 1e-6);
+            }
+            for lean in (0..360).step_by(5) {
+                for (a, b) in [(0.1, 0.1), (0.28, 0.28), (0.4, 0.15), (0.2, 0.45), (1., 1.)] {
+                    let (du, dv) = (a * turn(degrees), b * turn(lean));
+                    let [footprint, fade] = detail_fade(du, dv);
+                    let rate = fastest(du, dv);
+                    assert!(footprint >= rate - 1e-6, "{du} {dv}");
+                    // Nothing is left at two pixels per cycle.
+                    if rate >= 0.5 {
+                        assert!(fade < 1e-6, "{du} {dv} {fade}");
+                        skewed += usize::from(threads(du, dv) < 0.5);
+                    }
+                }
+            }
+        }
+        assert!(skewed > 0, "no case needed the diagonal term");
     }
 
     #[test]
