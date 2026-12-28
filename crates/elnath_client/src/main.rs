@@ -606,6 +606,25 @@ fn grading() -> ColorGrading {
     }
 }
 
+/// Ultra halves the contrast an edge needs (0.05 against 0.1) and doubles the
+/// search, which catches dark hair and cloth against a dark street. Low detail
+/// keeps High. The render style never changes it.
+fn smaa_preset(detail: detail::Detail) -> SmaaPreset {
+    match detail {
+        detail::Detail::Full => SmaaPreset::Ultra,
+        detail::Detail::Low => SmaaPreset::High,
+    }
+}
+
+/// Matches SMAA to the detail level from `--detail` or F9.
+fn smooth_edges(detail: Res<detail::Detail>, mut cameras: Query<(&mut Smaa, Ref<Chase>)>) {
+    for (mut smaa, chase) in &mut cameras {
+        if detail.is_changed() || chase.is_added() {
+            smaa.preset = smaa_preset(*detail);
+        }
+    }
+}
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -620,11 +639,11 @@ fn setup(
             Camera3d::default(),
             (Tonemapping::AgX, grading()),
             // Screen-space effects read single-sample depth, so SMAA smooths
-            // the edges instead of MSAA.
+            // the edges instead of MSAA. `smooth_edges` follows F9.
             (
                 Msaa::Off,
                 Smaa {
-                    preset: SmaaPreset::High,
+                    preset: smaa_preset(detail::Detail::default()),
                 },
             ),
             Bloom {

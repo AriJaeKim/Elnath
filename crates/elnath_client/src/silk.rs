@@ -1489,7 +1489,11 @@ mod tests {
             }
         }
         // Crisp over soft: the sheen's half width against the ring's.
-        assert!(shader.contains("let inner = 1.0 - smoothstep(0.0, 0.36, abs(through));"));
+        assert!(
+            shader.contains(
+                "let inner = ring_coverage(0.0, 0.36, through, hybrid_footprint(through));"
+            )
+        );
         assert!(shader_vec3("RING_WIDTH").max_element() * 4. < 0.36);
         // White-gold: red over green over blue, still nearly white.
         let tint = shader_vec3("RING_TINT");
@@ -2532,8 +2536,9 @@ mod tests {
             "strand_tangent(dpdx(point), dpdy(point), du, dv, n, axis - n * dot(n, axis));",
             "let near = dot(safe_normalize(tangent + n * (0.12 + 0.05 * grain), n), h);",
             "let far = dot(safe_normalize(tangent + n * (0.05 * grain - 0.08), n), h);",
-            "let lobe = calm(70.0, spread);",
-            "let inner = pow(max(1.0 - far * far, 0.0), 14.0);",
+            "let lobe = calm(70.0, lobe_spread(spread, near, 2.0));",
+            "let wide = calm(14.0, select(0.0, lobe_spread(spread, far, 2.0), silk.style == HYBRID));",
+            "let inner = wide.y * pow(max(1.0 - far * far, 0.0), max(wide.x, 1e-4));",
             "let mask = 0.35 + 0.65 * painted;",
             "return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;",
             "let band = 1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core));",
@@ -3393,6 +3398,253 @@ mod tests {
                 "ring {a}..{b}: variance reduction {:.3}%",
                 100. * (1. - filtered / point)
             );
+        }
+    }
+
+    /// CPU copy of `box_ramp`.
+    fn box_ramp(a: f32, b: f32, x: f32, footprint: f32) -> f32 {
+        fn integral(t: f32) -> f32 {
+            let u = t.clamp(0., 1.);
+            u * u * u * (1. - 0.5 * u) + (t - 1.).max(0.)
+        }
+        let span = b - a;
+        if footprint <= 0.005 * span {
+            return smoothstep(a, b, x);
+        }
+        let (t, radius) = ((x - a) / span, 0.5 * footprint / span);
+        ((integral(t + radius) - integral(t - radius)) / (2. * radius)).clamp(0., 1.)
+    }
+
+    /// The Hybrid ramps that `box_ramp` filters: every rim, the crease contour
+    /// at both threshold limits and the sky in polished leather and metal.
+    fn lit_edges() -> Vec<(f32, f32)> {
+        let spread = shader_vec3("RIM_SPREAD").x;
+        let mut edges: Vec<_> = rim_rows()
+            .iter()
+            .map(|(_, [_, start, falloff, _])| (*start, start + falloff * spread))
+            .collect();
+        let aa = shader_f32("CREASE_AA_MIN");
+        for threshold in [CREASE_MIN_THRESHOLD, CREASE_MAX_THRESHOLD] {
+            let edge = (0.65 * threshold).clamp(0.08, 0.35);
+            edges.push((edge - aa, edge + aa));
+        }
+        for roughness in [0.195, 0.38, 1.0] {
+            let soft = 0.15 + 0.6 * roughness;
+            edges.push((-soft, soft));
+        }
+        edges
+    }
+
+    #[test]
+    fn edge_filter_mirrors_match_the_shader_and_only_run_in_hybrid() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for line in [
+            "return select(0.0, min(fwidth(t), FOOTPRINT_LIMIT), silk.style == HYBRID);",
+            "if footprint <= 0.005 * span {\n        return smoothstep(edge0, edge1, x);",
+            "let radius = 0.5 * footprint / span;",
+            "(ring_integral(t + radius) - ring_integral(t - radius)) / (2.0 * radius)",
+            "return max(spread, min(gain * BOX_VARIANCE * footprint * footprint, SPREAD_LIMIT));",
+            // With no footprint each of these is the point sample it was.
+            "let halo = ring_coverage(width, 0.20 + width, t, hybrid_footprint(t));",
+            "let inner = ring_coverage(0.0, 0.36, through, hybrid_footprint(through));",
+            "box_ramp(-soft, soft, mirror - 0.15, hybrid_footprint(mirror))",
+            "box_ramp(contour_edge - aa, contour_edge + aa, nv, hybrid_footprint(nv))",
+            "grazing, hybrid_footprint(grazing));",
+            "calm(14.0, select(0.0, lobe_spread(spread, far, 2.0), silk.style == HYBRID))",
+            // Endfield and ZZZ keep their own blur of the rim and contour.
+            "let aa = select(min(0.16, 0.5 * fwidth(grazing)), 0.0, style == HYBRID);",
+            "select(clamp(0.75 * fwidth(nv), CREASE_AA_MIN, CREASE_AA_MAX), CREASE_AA_MIN, style == HYBRID)",
+        ] {
+            assert_eq!(shader.matches(line).count(), 1, "{line}");
+        }
+        for (a, b) in lit_edges() {
+            for i in 0..=100 {
+                let x = i as f32 / 50. - 1.;
+                assert_eq!(box_ramp(a, b, x, 0.), smoothstep(a, b, x));
+            }
+        }
+        for (exponent, x) in [(14_f32, 0.3_f32), (70., 0.9), (320., 0.99)] {
+            let [narrowed, peak] = calm(exponent, 0.);
+            assert_eq!([narrowed, peak], [exponent, 1.]);
+            assert_eq!(peak * x.powf(narrowed), x.powf(exponent));
+        }
+        // Eyes are painted, so the pixel filter never touches them.
+        for painted in ["fn corneal_highlights(", "fn portrait(", "fn recessed_uv("] {
+            let body = shader.split_once(painted).unwrap().1;
+            let body = body.split_once("\n}\n").unwrap().0;
+            assert!(!body.contains("box_ramp") && !body.contains("hybrid_footprint"));
+        }
+        use bevy::render::render_resource::ShaderType;
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            192
+        );
+    }
+
+    #[test]
+    fn edge_filter_matches_numerical_averages_and_moves_no_light() {
+        let limit = shader_f32("FOOTPRINT_LIMIT");
+        const SAMPLES: usize = 512;
+        for (a, b) in lit_edges() {
+            for footprint in [1e-6, 0.004, 0.02, 0.1, 0.33, limit] {
+                for i in 0..=60 {
+                    let x = i as f32 / 20. - 1.5;
+                    let value = box_ramp(a, b, x, footprint);
+                    assert!(value.is_finite() && (0. ..=1.).contains(&value));
+                    let numerical = (0..SAMPLES)
+                        .map(|s| {
+                            let at = (s as f32 + 0.5) / SAMPLES as f32 - 0.5;
+                            f64::from(smoothstep(a, b, x + at * footprint))
+                        })
+                        .sum::<f64>()
+                        / SAMPLES as f64;
+                    let error = (f64::from(value) - numerical).abs();
+                    assert!(error < 2e-3, "{a}..{b} {x} {footprint}: {error}");
+                }
+            }
+            // Light over a stretch that holds the whole edge and its widest blur.
+            let total = |footprint| {
+                (0..4000)
+                    .map(|i| f64::from(box_ramp(a, b, (i as f32 + 0.5) / 1000. - 2., footprint)))
+                    .sum::<f64>()
+            };
+            let ratio = total(limit) / total(0.);
+            assert!((ratio - 1.).abs() < 2e-3, "{a}..{b} {ratio}");
+        }
+    }
+
+    #[test]
+    fn hybrid_rim_changes_less_as_a_thin_edge_crosses_a_pixel() {
+        for (_, [_, start, falloff, _]) in rim_rows() {
+            let (a, b) = (start, start + falloff * shader_vec3("RIM_SPREAD").x);
+            // One pixel covers most of the turn, as on a distant lock of hair.
+            let pixel = 0.8_f32;
+            let variance = |sample: &dyn Fn(f32) -> f32| {
+                let samples = std::array::from_fn::<_, 256, _>(|i| {
+                    sample(0.5 * (a + b) + ((i as f32 + 0.5) / 256. - 0.5) * pixel)
+                });
+                let mean = samples.iter().sum::<f32>() / 256.;
+                samples.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 256.
+            };
+            // The capped blur that Endfield and ZZZ keep.
+            let aa = (0.5 * pixel).min(0.16);
+            let before = variance(&|x| smoothstep(a - aa, b + aa, x));
+            let after = variance(&|x| box_ramp(a, b, x, pixel));
+            println!("rim {a}..{b}: variance {before:.4} to {after:.4}");
+            assert!(after < 0.9 * before, "{a}..{b} {before} {after}");
+        }
+    }
+
+    /// CPU copy of `calm`: the new exponent and its peak.
+    fn calm(exponent: f32, spread: f32) -> [f32; 2] {
+        let widen = 1. / (1. + exponent * spread.max(0.)).max(1e-5);
+        [exponent * widen, widen.sqrt()]
+    }
+
+    /// CPU copy of `lobe_spread` in Hybrid.
+    fn lobe_spread(spread: f32, slope: f32, gain: f32) -> f32 {
+        let footprint = slope.min(shader_f32("FOOTPRINT_LIMIT"));
+        let own = gain * shader_f32("BOX_VARIANCE") * footprint * footprint;
+        spread.max(own.min(shader_f32("SPREAD_LIMIT")))
+    }
+
+    #[test]
+    fn strand_lobes_widen_by_their_footprint_and_keep_their_light() {
+        assert!((shader_f32("BOX_VARIANCE") - 1. / 12.).abs() < 1e-7);
+        // Exponent of 1 - t * t, and the exponent and gain the shader uses for it:
+        // both hair lobes, then sheer tights to polished metal.
+        for (power, exponent, gain) in [
+            (70., 70., 2.),
+            (14., 14., 2.),
+            (10., 20., 1.),
+            (80., 160., 1.),
+        ] {
+            let lobe = |t: f32, [narrowed, peak]: [f32; 2]| {
+                peak * (1. - t * t).max(0.).powf(narrowed * power / exponent)
+            };
+            let sharp = calm(exponent, 0.);
+            const STEPS: usize = 4000;
+            let light = |shape: [f32; 2]| {
+                (0..STEPS)
+                    .map(|i| f64::from(lobe((i as f32 + 0.5) / STEPS as f32 * 2. - 1., shape)))
+                    .sum::<f64>()
+            };
+            let mut last = [exponent, 1.];
+            for slope in [0., 0.01, 0.05, 0.15, 0.4, 1., 4., f32::INFINITY] {
+                let shape = calm(exponent, lobe_spread(0., slope, gain));
+                assert!(shape.iter().all(|v| v.is_finite() && *v > 0.));
+                assert!(shape[0] <= last[0] && shape[1] <= last[1]);
+                last = shape;
+                let kept = light(shape) / light(sharp);
+                println!("lobe {exponent} slope {slope}: light kept {kept:.4}");
+                assert!((0.80..=1.001).contains(&kept), "{exponent} {slope} {kept}");
+            }
+            // For pixels up to the lobe's own width, it is close to the true average.
+            let sigma = (0.5 / power).sqrt();
+            let shape = calm(exponent, lobe_spread(0., 2. * sigma, gain));
+            for i in 0..=40 {
+                let x = i as f32 / 40. * 4. * sigma;
+                let average = (0..512)
+                    .map(|s| {
+                        let at = (s as f32 + 0.5) / 512. - 0.5;
+                        lobe(x + at * 2. * sigma, sharp)
+                    })
+                    .sum::<f32>()
+                    / 512.;
+                let error = (lobe(x, shape) - average).abs();
+                assert!(error < 0.03, "{exponent} {x} {error}");
+            }
+            // The normal's own spread is not counted twice.
+            let limit = shader_f32("SPREAD_LIMIT");
+            assert_eq!(lobe_spread(limit, 0.1, gain), limit);
+        }
+    }
+
+    #[test]
+    fn grazing_specular_stays_bounded_under_steep_normal_derivatives() {
+        let limit = shader_f32("SPREAD_LIMIT");
+        let shoulder = shader_f32("SUN_SPECULAR_LIMIT");
+        for perceptual in [0., 0.195, 0.26, 0.38, 0.74, 1.] {
+            for degrees in [0., 45., 70., 80., 85., 89., 89.9, 90_f32] {
+                let (x, z) = degrees.to_radians().sin_cos();
+                let eye = Vec3::new(x, 0., z);
+                let light = Vec3::new(-x, 0., z);
+                let mut last_alpha = 0.;
+                let mut last_peak = f32::INFINITY;
+                for slope in [0., 1e-3, 0.05, 0.3, 1., 2., f32::INFINITY] {
+                    let alpha = widened(perceptual, (slope * slope).min(limit));
+                    assert!(alpha >= last_alpha && alpha <= 1.);
+                    last_alpha = alpha;
+                    // Reflection straight along the mirror direction, then the
+                    // shader's shoulder for a white surface.
+                    let lobe = 3.927 * ggx(Vec3::Z, eye, light, alpha);
+                    assert!(lobe.is_finite() && lobe >= 0.);
+                    let shown = shoulder * lobe / (shoulder + lobe).max(1e-5);
+                    assert!(shown <= shoulder, "{perceptual} {degrees} {slope} {shown}");
+                    // Short of the last degrees, widening only lowers the peak.
+                    if degrees <= 70. {
+                        assert!(shown <= last_peak + 1e-5, "{perceptual} {degrees} {slope}");
+                        last_peak = shown;
+                    }
+                }
+                // Even a mirror keeps this much blur once the normal turns sharply.
+                assert!(last_alpha * last_alpha >= limit);
+            }
+        }
+    }
+
+    /// Fading by the larger `fwidth` of u and v also covers the diagonals of a weave.
+    #[test]
+    fn weave_diagonals_fade_before_they_alias_at_every_turn() {
+        for degrees in 0..360 {
+            let (s, c) = (degrees as f32).to_radians().sin_cos();
+            // Screen gradients of u and v, one cycle per pixel at full rate.
+            let (u, v) = (Vec2::new(c, s), Vec2::new(-s, c));
+            let width = |g: Vec2| g.x.abs() + g.y.abs();
+            let faded = width(u).max(width(v));
+            for diagonal in [u + v, u - v] {
+                assert!(diagonal.abs().max_element() <= faded + 1e-6, "{degrees}");
+            }
         }
     }
 
