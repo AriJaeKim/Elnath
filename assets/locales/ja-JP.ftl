@@ -148,6 +148,11 @@ protect = Watashiba o mamoru
 settled = { $lot } banchi ni sunda
 saw-delivery = Tikku { $tick } ni haitatsu o mita
 no-memory = Mada omoide ga nai
+shared-workshop = { $count ->
+    [2] Hataraku hito futari / koubou hitotsu
+   *[other] Hataraku hito { $count } nin / koubou hitotsu
+    }
+workshop-building = { $lot } banchi no { $building }
 nobody = Chikaku ni daremo inai
 approach = Juunin no 8 m inai ni chikazukou
 reason-dose = Mazu kusuri ka bentou o tsukurou

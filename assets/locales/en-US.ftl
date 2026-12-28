@@ -148,6 +148,11 @@ protect = Keep the crossing safe
 settled = Settled on lot { $lot }
 saw-delivery = Saw a delivery at tick { $tick }
 no-memory = No memories yet
+shared-workshop = { $count ->
+    [2] Two workers / one workshop
+   *[other] { $count } workers / one workshop
+    }
+workshop-building = { $building } on lot { $lot }
 nobody = No one in reach
 approach = Walk within 8 m of a resident
 reason-dose = Craft a tonic or ration first

@@ -7,16 +7,21 @@ use super::{
 };
 #[cfg(test)]
 use crate::REGION;
-use crate::dialogue::{Speech, tr, wrap_jlreq};
-use bevy::prelude::*;
+use crate::dialogue::{Speech, display_cols, tr, wrap_jlreq};
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::*,
+    ui::{ComputedNode, UiGlobalTransform},
+};
 use elnath_core::{
-    Background, BuildingKind, Commission, INVENTORY_SLOTS, Item, ItemKind, Maker, Memory,
-    Motivation, Personality, QualityTier, Skill, TICKS_PER_SECOND,
+    Background, Building, BuildingKind, Commission, INVENTORY_SLOTS, Item, ItemKind, LotId, Maker,
+    Memory, Motivation, Personality, QualityTier, RegionId, Skill, TICKS_PER_SECOND,
 };
 use elnath_sim::{
     DAY_SECONDS, Event, Goal, LocalEvent, RegionIntent, Routine, Task, TimeOfDay, Weather,
     WorldClock,
 };
+use std::collections::BTreeMap;
 
 fn maker_label(s: &Speech, maker: Maker) -> String {
     match maker {
@@ -36,6 +41,9 @@ pub struct Feedback {
     message: String,
     until_tick: u64,
     generation: u64,
+    /// Resident slot that says the current message. The HUD scopes it to the
+    /// region it first sees this generation in.
+    speaker: Option<usize>,
 }
 
 impl Feedback {
@@ -43,10 +51,12 @@ impl Feedback {
         self.message = message.into();
         self.until_tick = tick.saturating_add(3 * u64::from(TICKS_PER_SECOND));
         self.generation = self.generation.wrapping_add(1);
+        self.speaker = None;
     }
 
-    pub fn speech(&mut self, tick: u64, speaker: &str, line: &str) {
+    pub fn speech(&mut self, tick: u64, slot: usize, speaker: &str, line: &str) {
         self.show(tick, format!("{speaker}   /   {line}"));
+        self.speaker = Some(slot);
         let speech_ticks = (crate::viseme::duration(line) * TICKS_PER_SECOND as f32).ceil() as u64;
         self.until_tick = self.until_tick.max(tick.saturating_add(speech_ticks));
     }
@@ -434,7 +444,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
         Node {
             position_type: PositionType::Absolute,
             left: px(TOAST_LEFT_PX),
-            bottom: px(24),
+            bottom: px(TOAST_BOTTOM_PX),
             max_width: px(TOAST_MAX_WIDTH_PX),
             padding: UiRect::axes(px(TOAST_PAD_PX.x), px(TOAST_PAD_PX.y)),
             ..default()
@@ -1044,6 +1054,310 @@ impl RowLabels {
     }
 }
 
+/// Head centre above an actor's feet, and half the face's width and height.
+const FACE_HEIGHT_M: f32 = 1.55;
+const FACE_HALF_M: Vec2 = Vec2::new(0.17, 0.22);
+const CAPTION_GAP_PX: f32 = 8.;
+const CAPTION_HYSTERESIS_PX: f32 = 12.;
+/// Another face this close to as near the caption as the speaker's is a tie.
+const CAPTION_TIE_PX: f32 = 4.;
+/// Bevy's default line height over the toast font.
+const TOAST_LINE_PX: f32 = 1.2 * TOAST_FONT_PX;
+const TOAST_BOTTOM_PX: f32 = 24.;
+
+/// Space between two rectangles. Zero when they touch.
+fn rect_gap(a: Rect, b: Rect) -> f32 {
+    (a.min - b.max).max(b.min - a.max).max(Vec2::ZERO).length()
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
+/// The caption rectangle for a speaker's `face`: below it, then left, then
+/// right. All arguments share one screen space. `previous` stays while it is
+/// legal and within 12 px of the best displacement. `None` keeps the toast.
+fn place_caption(
+    face: Rect,
+    others: &[Rect],
+    protected: &[Rect],
+    viewport: Vec2,
+    size: Vec2,
+    gap: f32,
+    previous: Option<Rect>,
+) -> Option<Rect> {
+    let legal = |r: Rect| {
+        let mine = rect_gap(r, face);
+        r.min.cmpge(Vec2::ZERO).all()
+            && r.max.cmple(viewport).all()
+            && !overlaps(r, face)
+            && !protected.iter().any(|&area| overlaps(r, area))
+            && others
+                .iter()
+                .all(|&other| !overlaps(r, other) && rect_gap(r, other) > mine + CAPTION_TIE_PX)
+    };
+    let displacement = |r: Rect| r.center().distance(face.center());
+    let centre = face.center();
+    let mut best: Option<Rect> = None;
+    for min in [
+        Vec2::new(centre.x - size.x / 2., face.max.y + gap),
+        Vec2::new(face.min.x - gap - size.x, centre.y - size.y / 2.),
+        Vec2::new(face.max.x + gap, centre.y - size.y / 2.),
+    ] {
+        let min = min.round();
+        let candidate = Rect::from_corners(min, min + size);
+        // Strictly nearer, so equal displacements keep the earlier side.
+        if legal(candidate) && best.is_none_or(|b| displacement(candidate) < displacement(b)) {
+            best = Some(candidate);
+        }
+    }
+    let kept = previous.filter(|&p| {
+        p.size().abs_diff_eq(size, 0.5)
+            && legal(p)
+            && best.is_none_or(|b| displacement(p) <= displacement(b) + CAPTION_HYSTERESIS_PX)
+    });
+    // A previous rectangle only stays beside a face it still sits next to.
+    kept.filter(|&p| rect_gap(p, face) <= gap + CAPTION_HYSTERESIS_PX)
+        .or(best)
+}
+
+/// Whether a building stands between the camera and `to`.
+fn walled(houses: &[Building], from: Vec3, to: Vec3) -> bool {
+    let along = to - from;
+    houses.iter().any(|house| {
+        let base = Vec3::from_array(house.base.metres());
+        let [x, y, z] = house.size_mm.map(|mm| mm as f32 / 1000.);
+        let low = base - Vec3::new(x / 2., 0., z / 2.);
+        let high = base + Vec3::new(x / 2., y, z / 2.);
+        let inverse = along.recip();
+        let (a, b) = ((low - from) * inverse, (high - from) * inverse);
+        let enter = a.min(b).max_element().max(0.);
+        let leave = a.max(b).min_element().min(1.);
+        enter < leave
+    })
+}
+
+/// A face on screen, in physical pixels. `None` behind the camera.
+fn face_rect(camera: &Camera, view: &GlobalTransform, head: Vec3) -> Option<Rect> {
+    let scale = camera.target_scaling_factor()?;
+    let at = |point| {
+        camera
+            .world_to_viewport(view, point)
+            .ok()
+            .map(|p| p * scale)
+    };
+    let centre = at(head)?;
+    let half = Vec2::new(
+        at(head + view.right() * FACE_HALF_M.x)?.distance(centre),
+        at(head + view.up() * FACE_HALF_M.y)?.distance(centre),
+    );
+    Some(Rect::from_center_half_size(centre, half))
+}
+
+/// Everyone with a face the caption must not cover.
+type Actors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static GlobalTransform,
+        Option<&'static InheritedVisibility>,
+        Option<&'static crate::Resident>,
+    ),
+    Or<(
+        With<crate::Resident>,
+        With<crate::Player>,
+        With<elnath_net::Who>,
+    )>,
+>;
+
+/// Painted HUD nodes the caption must not cover.
+type Areas<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        Option<&'static InheritedVisibility>,
+        Option<&'static BackgroundColor>,
+        Has<ImageNode>,
+        Has<Text>,
+    ),
+>;
+
+/// What the speaker-anchored caption reads from the drawn world and HUD.
+#[derive(SystemParam)]
+pub struct Stage<'w, 's> {
+    camera: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<crate::Chase>>,
+    actors: Actors<'w, 's>,
+    areas: Areas<'w, 's>,
+    photo: Option<Res<'w, crate::framing::PhotoCameraRig>>,
+}
+
+/// Anchor state. Buffers are reused, so a steady caption allocates nothing.
+#[derive(Default)]
+struct Caption {
+    /// The message generation and the region it was said in.
+    scope: Option<(u64, RegionId)>,
+    /// Message generation and wrap columns that `size` was measured for.
+    measured: Option<(u64, usize)>,
+    size: Vec2,
+    anchor: Option<Rect>,
+    faces: Vec<Rect>,
+    protected: Vec<Rect>,
+}
+
+impl Caption {
+    /// The toast's size in UI pixels for `message` broken at `cols`.
+    fn measure(&mut self, generation: u64, message: &str, cols: usize) -> Vec2 {
+        if self.measured != Some((generation, cols)) {
+            let lines = wrap_jlreq(message, cols);
+            let widest = lines
+                .iter()
+                .map(|line| line.chars().map(display_cols).sum::<usize>())
+                .max()
+                .unwrap_or(0);
+            // One spare pixel so rounding never adds a wrap.
+            self.size = Vec2::new(
+                widest as f32 * Fit::char_em('0') * TOAST_FONT_PX + 2. * TOAST_PAD_PX.x + 1.,
+                lines.len() as f32 * TOAST_LINE_PX + 2. * TOAST_PAD_PX.y,
+            );
+            self.measured = Some((generation, cols));
+        }
+        self.size
+    }
+
+    /// The anchored rectangle in physical pixels for a resident's reply, or
+    /// `None` for the fixed toast. `size` and `gap` are physical too.
+    fn solve(
+        &mut self,
+        stage: &Stage,
+        houses: &[Building],
+        toast: Entity,
+        slot: usize,
+        size: Vec2,
+        gap: f32,
+    ) -> Option<Rect> {
+        if stage.photo.as_ref().is_some_and(|p| p.reduce_motion) {
+            return None;
+        }
+        let (camera, view) = stage.camera.single().ok()?;
+        let viewport = camera.physical_viewport_size()?.as_vec2();
+        let drawn = |v: Option<&InheritedVisibility>| v.is_none_or(|v| v.get());
+        let head = |at: &GlobalTransform| at.translation() + Vec3::Y * FACE_HEIGHT_M;
+        let speaker = stage
+            .actors
+            .iter()
+            .find(|(_, shown, r)| drawn(*shown) && r.is_some_and(|r| r.slot == slot))
+            .map(|(at, ..)| head(at))?;
+        let face = face_rect(camera, view, speaker)?;
+        if face.min.cmplt(Vec2::ZERO).any()
+            || face.max.cmpgt(viewport).any()
+            || walled(houses, view.translation(), speaker)
+        {
+            return None;
+        }
+        let depth = view.translation().distance_squared(speaker);
+        self.faces.clear();
+        for (at, shown, resident) in &stage.actors {
+            if !drawn(shown) || resident.is_some_and(|r| r.slot == slot) {
+                continue;
+            }
+            let other = head(at);
+            let Some(rect) = face_rect(camera, view, other) else {
+                continue;
+            };
+            if overlaps(rect, face) && view.translation().distance_squared(other) <= depth {
+                return None;
+            }
+            self.faces.push(rect);
+        }
+        self.protected.clear();
+        for (entity, node, at, shown, background, image, text) in &stage.areas {
+            let painted = image || text || background.is_some_and(|b| b.0.alpha() > 0.);
+            if entity != toast && painted && drawn(shown) && node.size.min_element() > 0. {
+                self.protected
+                    .push(Rect::from_center_size(at.translation, node.size));
+            }
+        }
+        place_caption(
+            face,
+            &self.faces,
+            &self.protected,
+            viewport,
+            size,
+            gap,
+            self.anchor,
+        )
+    }
+}
+
+/// Moves the toast to `anchor` in UI pixels, or back to its labeled corner.
+fn pin_toast(node: &mut Mut<Node>, anchor: Option<Rect>) {
+    let (left, top, bottom, width) = match anchor {
+        Some(r) => (px(r.min.x), px(r.min.y), Val::Auto, px(r.width())),
+        None => (px(TOAST_LEFT_PX), Val::Auto, px(TOAST_BOTTOM_PX), Val::Auto),
+    };
+    if (node.left, node.top, node.bottom, node.width) != (left, top, bottom, width) {
+        (node.left, node.top, node.bottom, node.width) = (left, top, bottom, width);
+    }
+}
+
+/// Public residents by the workplace lot they share. The key keeps the region,
+/// so one slot in two regions is two workshops. An unknown lot joins no group.
+fn workshops<'a>(
+    profiles: impl IntoIterator<Item = (&'a str, Option<LotId>)>,
+) -> BTreeMap<(RegionId, u8), Vec<&'a str>> {
+    let mut shops = BTreeMap::<_, Vec<_>>::new();
+    for (name, lot) in profiles {
+        if let Some(lot) = lot {
+            shops.entry((lot.region, lot.slot)).or_default().push(name);
+        }
+    }
+    shops
+}
+
+/// Names the workers beneath the building they share. Empty for one worker.
+/// It says where people work, never where anyone is now.
+fn workshop_label(s: &Speech, building: BuildingKind, lot: LotId, names: &[&str]) -> String {
+    if names.len() < 2 {
+        return String::new();
+    }
+    let kind = s.label(match building {
+        BuildingKind::Cottage => "cottage",
+        BuildingKind::Forge => "forge",
+    });
+    format!(
+        "{}\n{}\n{}",
+        tr!(s, "shared-workshop", count = names.len()),
+        tr!(
+            s,
+            "workshop-building",
+            building = kind,
+            lot = u16::from(lot.slot) + 1
+        ),
+        names.join(", ")
+    )
+}
+
+/// The inspected resident's shared workshop among this valley's public profiles.
+fn shared_workshop(s: &Speech, houses: &[Building], inspected: LotId) -> String {
+    // Only a lot that has a building here is a known workplace.
+    let known = |lot: LotId| houses.iter().find(|house| house.id == lot);
+    let Some(building) = known(inspected) else {
+        return String::new();
+    };
+    let shops = workshops(houses.iter().map(|house| {
+        let lot = house.resident.workplace;
+        (house.resident.name.as_str(), known(lot).map(|_| lot))
+    }));
+    shops
+        .get(&(inspected.region, inspected.slot))
+        .map_or_else(String::new, |names| {
+            workshop_label(s, building.kind, inspected, names)
+        })
+}
+
 /// Zero-allocation snapshot of every HUD input. Only fields whose key moved
 /// re-localize and write their `Text` component.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1097,7 +1411,7 @@ impl HudState {
             Field::Toast => self.toast != prev.toast || feedback_dirty,
             Field::Prompt => self.prompt != prev.prompt,
             Field::Bond => self.bond != prev.bond,
-            Field::Memories => self.memories != prev.memories,
+            Field::Memories => self.memories != prev.memories || self.profile != prev.profile,
             Field::Profile => self.profile != prev.profile,
             Field::Name => self.name != prev.name,
             Field::Story => self.story != prev.story,
@@ -1111,6 +1425,7 @@ pub struct HudCache {
     labels: Option<RowLabels>,
     /// Whether the gift row exists.
     gift_row: bool,
+    caption: Caption,
 }
 
 type HudWrap = (
@@ -1122,6 +1437,7 @@ type HudFieldQuery<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
         Ref<'static, Field>,
         &'static mut Text,
         &'static mut Node,
@@ -1159,6 +1475,7 @@ pub fn refresh(
         Local<HudCache>,
     ),
     (added, mut fields): HudFieldSet,
+    stage: Stage,
 ) {
     let (player, pack, skills, material, task, tick, clock, event_key) =
         if let Some(view) = &snapshot {
@@ -1324,6 +1641,46 @@ pub fn refresh(
     };
 
     let cache = &mut *cache;
+    // A reply follows its speaker every frame, so this runs before the early
+    // return. Work progress and expired messages keep the fixed toast.
+    let generation = feedback.generation;
+    if cache.caption.scope.is_none_or(|(g, _)| g != generation) {
+        cache.caption.scope = Some((generation, valley.id));
+        cache.caption.anchor = None;
+    }
+    let speaker = feedback.speaker.filter(|_| {
+        matches!(state.toast, ToastKey::Message(_))
+            && cache.caption.scope == Some((generation, valley.id))
+    });
+    for (entity, field, _, mut node, wrap) in &mut fields {
+        if !matches!(*field, Field::Toast) {
+            continue;
+        }
+        let pinned = speaker.zip(wrap).and_then(|(slot, (kinsoku, target, _))| {
+            let scale = target.scale_factor();
+            let cols = kinsoku.columns(&s, target).unwrap_or(
+                ((TOAST_MAX_WIDTH_PX - 2. * TOAST_PAD_PX.x) / (Fit::char_em('0') * TOAST_FONT_PX))
+                    as usize,
+            );
+            let size = cache.caption.measure(generation, &feedback.message, cols);
+            cache
+                .caption
+                .solve(
+                    &stage,
+                    &valley.houses,
+                    entity,
+                    slot,
+                    size * scale,
+                    CAPTION_GAP_PX * scale,
+                )
+                .map(|rect| (rect, scale))
+        });
+        cache.caption.anchor = pinned.map(|(rect, _)| rect);
+        pin_toast(
+            &mut node,
+            pinned.map(|(r, scale)| Rect::from_corners(r.min / scale, r.max / scale)),
+        );
+    }
     if s.is_changed() {
         cache.labels = None;
     }
@@ -1348,7 +1705,7 @@ pub fn refresh(
     let prev = cache.state.replace(state);
     let pos = Vec3::from_array(player.metres());
     cache.gift_row = false;
-    for (field, mut text, mut node, wrap) in &mut fields {
+    for (_, field, mut text, mut node, wrap) in &mut fields {
         cache.gift_row |= matches!(&*field, Field::Gift);
         let dirty = force_all
             || field.is_added()
@@ -1474,9 +1831,19 @@ pub fn refresh(
             (Field::Bond, _) => {
                 local.map_or_else(String::new, |(r, _)| standing(&s, &r.routine, clock.day))
             }
-            (Field::Memories, _) => local.map_or_else(String::new, |(r, _)| {
-                memories(&s, &r.routine, journal.as_ref().unwrap().sim().residents())
-            }),
+            (Field::Memories, _) => {
+                let mut block = nearest.map_or_else(String::new, |(npc, _, _)| {
+                    shared_workshop(&s, &valley.houses, npc.workplace)
+                });
+                let remembered = local.map_or_else(String::new, |(r, _)| {
+                    memories(&s, &r.routine, journal.as_ref().unwrap().sim().residents())
+                });
+                if !block.is_empty() && !remembered.is_empty() {
+                    block.push('\n');
+                }
+                block.push_str(&remembered);
+                block
+            }
             (Field::Profile, Some((npc, _, _))) => {
                 let goal = local.map(|(r, _)| {
                     s.label(match r.routine.goal {
@@ -2644,6 +3011,355 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shared_workshop_matrix_counts_lots_and_never_claims_presence() {
+        let region = elnath_worldgen::generate(REGION).unwrap().region;
+        let houses = &region.settlement.buildings;
+        let (first, second, third) = (houses[0].id, houses[1].id, houses[2].id);
+        let elsewhere = LotId {
+            region: RegionId {
+                x: first.region.x + 1,
+                ..first.region
+            },
+            ..first
+        };
+        let mut cases = 0;
+        for same_lot in [true, false] {
+            for same_name in [true, false] {
+                for lives_at_work in [true, false] {
+                    for swapped in [false, true] {
+                        for locale in ["en-US", "ja-JP"] {
+                            let s = Speech::new(locale);
+                            let mut town = houses[..3].to_vec();
+                            let other = if same_lot { first } else { elsewhere };
+                            let mut workers = [
+                                ("Aoi Kawa".to_owned(), first),
+                                (
+                                    if same_name { "Aoi Kawa" } else { "Ren Oka" }.to_owned(),
+                                    other,
+                                ),
+                            ];
+                            if swapped {
+                                workers.swap(0, 1);
+                            }
+                            for (house, (name, work)) in town.iter_mut().zip(&workers) {
+                                house.resident.name.clone_from(name);
+                                house.resident.workplace = *work;
+                                house.resident.home = if lives_at_work { *work } else { second };
+                            }
+                            // The third neighbour works at an unknown lot.
+                            town[2].resident.workplace = LotId { slot: 250, ..third };
+
+                            let shops = workshops(
+                                workers
+                                    .iter()
+                                    .map(|(name, lot)| (name.as_str(), Some(*lot))),
+                            );
+                            assert_eq!(shops.len(), if same_lot { 1 } else { 2 });
+                            let kind = match (town[0].kind, locale) {
+                                (BuildingKind::Cottage, "en-US") => "Cottage",
+                                (BuildingKind::Forge, "en-US") => "Forge",
+                                (BuildingKind::Cottage, _) => "Koya",
+                                (BuildingKind::Forge, _) => "Kajiya",
+                            };
+                            let lot = u16::from(first.slot) + 1;
+                            let names = format!("{}, {}", workers[0].0, workers[1].0);
+                            let want = match (same_lot, locale) {
+                                (false, _) => String::new(),
+                                (true, "en-US") => format!(
+                                    "Two workers / one workshop\n{kind} on lot {lot}\n{names}"
+                                ),
+                                (true, _) => format!(
+                                    "Hataraku hito futari / koubou hitotsu\n{lot} banchi no {kind}\n{names}"
+                                ),
+                            };
+                            assert_eq!(shared_workshop(&s, &town, first), want);
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 32);
+    }
+
+    #[test]
+    fn workshops_keep_regions_apart_and_skip_unknown_lots() {
+        let here = LotId {
+            region: REGION,
+            slot: 3,
+        };
+        let there = LotId {
+            region: RegionId {
+                z: REGION.z + 1,
+                ..REGION
+            },
+            slot: 3,
+        };
+        let shops = workshops([("a", Some(here)), ("b", Some(there)), ("c", None)]);
+        assert_eq!(shops.len(), 2);
+        assert!(shops.values().all(|names| names.len() == 1));
+    }
+
+    #[test]
+    fn caption_sides_hysteresis_and_ties() {
+        let face = Rect::new(480., 340., 520., 380.);
+        let view = Vec2::new(1000., 720.);
+        let size = Vec2::new(200., 40.);
+        let place = |others: &[Rect], protected: &[Rect], previous| {
+            place_caption(face, others, protected, view, size, 8., previous)
+        };
+        let below = place(&[], &[], None).unwrap();
+        assert_eq!(below, Rect::new(400., 388., 600., 428.));
+        let under = Rect::new(380., 390., 620., 500.);
+        let left = place(&[], &[under], None).unwrap();
+        assert_eq!(left, Rect::new(272., 340., 472., 380.));
+        let right = place(&[], &[under, Rect::new(0., 300., 470., 400.)], None).unwrap();
+        assert_eq!(right, Rect::new(528., 340., 728., 380.));
+        // A far better side replaces a previous one. Within 12 px it stays.
+        assert_eq!(place(&[], &[], Some(left)), Some(below));
+        let nudged = Rect::from_corners(below.min + Vec2::X * 9., below.max + Vec2::X * 9.);
+        assert_eq!(place(&[], &[], Some(nudged)), Some(nudged));
+        let drifted = Rect::from_corners(below.min + Vec2::X * 90., below.max + Vec2::X * 90.);
+        assert_eq!(place(&[], &[], Some(drifted)), Some(below));
+        // A second face as near as the speaker's makes each side ambiguous.
+        let twins = [
+            Rect::new(480., 436., 520., 476.),
+            Rect::new(224., 340., 264., 380.),
+            Rect::new(736., 340., 776., 380.),
+        ];
+        assert_eq!(place(&twins, &[], None), None);
+        assert_eq!(place(&[], &[Rect::new(0., 0., 1000., 720.)], None), None);
+    }
+
+    #[test]
+    fn a_building_between_camera_and_speaker_is_occlusion() {
+        let region = elnath_worldgen::generate(REGION).unwrap().region;
+        let house = &region.settlement.buildings[..1];
+        let middle = Vec3::from_array(house[0].base.metres()) + Vec3::Y;
+        let across = Vec3::X * 40.;
+        assert!(walled(house, middle - across, middle + across));
+        let above = Vec3::Y * 100.;
+        assert!(!walled(
+            house,
+            middle - across + above,
+            middle + across + above
+        ));
+    }
+
+    #[test]
+    fn caption_anchor_matrix_stays_on_the_speaker_and_off_protected_areas() {
+        use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
+        const FLOOR_M: f32 = 200.;
+        let eye_level = FLOOR_M + FACE_HEIGHT_M;
+        let mut sequences = 0;
+        for speaker in [0_usize, 1] {
+            for approach in [-0.4_f32, 0.4] {
+                for locale in ["en-US", "ja-JP"] {
+                    for width in [960_u32, 1280, 1920] {
+                        for sight in ["visible", "occluded", "offscreen"] {
+                            let case = format!("{speaker} {approach} {locale} {width} {sight}");
+                            let mut app = layout(Speech::new(locale));
+                            let bundle = elnath_worldgen::generate(REGION).unwrap();
+                            let atlas =
+                                elnath_sim::Atlas::new(REGION.seed, 1, elnath_worldgen::generate)
+                                    .unwrap();
+                            app.insert_resource(Valley::new(&bundle.region))
+                                .insert_resource(RegionJournal::new(atlas))
+                                .init_resource::<Feedback>()
+                                .init_resource::<Controls>()
+                                .add_systems(Update, refresh.before(fit));
+                            resize(&mut app, width);
+                            let world = app.world_mut();
+                            let ui = world
+                                .query_filtered::<Entity, With<Camera2d>>()
+                                .single(world)
+                                .unwrap();
+                            world.entity_mut(ui).insert(IsDefaultUiCamera);
+                            let lens = PerspectiveProjection {
+                                fov: 55_f32.to_radians(),
+                                aspect_ratio: width as f32 / 720.,
+                                ..default()
+                            };
+                            let camera = world
+                                .spawn((
+                                    Camera {
+                                        computed: ComputedCameraValues {
+                                            clip_from_view: lens.get_clip_from_view(),
+                                            target_info: Some(RenderTargetInfo {
+                                                physical_size: UVec2::new(width, 720),
+                                                scale_factor: 1.,
+                                            }),
+                                            ..default()
+                                        },
+                                        order: -1,
+                                        ..default()
+                                    },
+                                    Transform::default(),
+                                    crate::Chase {
+                                        yaw: 0.,
+                                        distance: 0.,
+                                    },
+                                ))
+                                .id();
+                            let talker = Vec3::new(
+                                if sight == "offscreen" { 60. } else { 0. },
+                                FLOOR_M,
+                                -6.,
+                            );
+                            let talker_id = world
+                                .spawn((
+                                    crate::Resident { slot: speaker },
+                                    Transform::from_translation(talker),
+                                    Visibility::default(),
+                                ))
+                                .id();
+                            // The witness stands nearer the camera than the speaker.
+                            let witness_id = world
+                                .spawn((
+                                    crate::Resident { slot: 1 - speaker },
+                                    Transform::from_xyz(1., FLOOR_M, -4.),
+                                    Visibility::default(),
+                                ))
+                                .id();
+                            let line = world
+                                .resource::<Speech>()
+                                .resolve(elnath_core::Dialogue::Greeting(Personality::Patient));
+                            world
+                                .resource_mut::<Feedback>()
+                                .speech(0, speaker, "Aoi Kawa", &line);
+                            let frame = |app: &mut App, z: f32| {
+                                let eye = Vec3::new(approach, eye_level, z);
+                                let world = app.world_mut();
+                                world.get_mut::<Transform>(camera).unwrap().translation = eye;
+                                if sight == "occluded" {
+                                    let between = eye.lerp(talker + Vec3::Y * FACE_HEIGHT_M, 0.6);
+                                    world.get_mut::<Transform>(witness_id).unwrap().translation =
+                                        between - Vec3::Y * FACE_HEIGHT_M;
+                                }
+                                for _ in 0..3 {
+                                    app.update();
+                                }
+                            };
+                            for z in [1.0_f32, 0.7, 0.4, 0.] {
+                                frame(&mut app, z);
+                                let toast = toast_entity(app.world_mut());
+                                let node = app.world().get::<Node>(toast).unwrap();
+                                if sight != "visible" {
+                                    assert_fixed_toast(node, &case);
+                                    continue;
+                                }
+                                assert_eq!(node.bottom, Val::Auto, "{case} z{z}: not anchored");
+                                let shown = painted_rect(app.world(), toast);
+                                let world = app.world_mut();
+                                let areas: Vec<Rect> = world
+                                    .query_filtered::<(
+                                        Entity,
+                                        Option<&InheritedVisibility>,
+                                        Option<&BackgroundColor>,
+                                        Has<ImageNode>,
+                                        Has<Text>,
+                                    ), With<ComputedNode>>()
+                                    .iter(world)
+                                    .filter(|(e, shown, bg, image, text)| {
+                                        *e != toast
+                                            && shown.is_none_or(|v| v.get())
+                                            && (*image
+                                                || *text
+                                                || bg.is_some_and(|b| b.0.alpha() > 0.))
+                                    })
+                                    .map(|(e, ..)| painted_rect(world, e))
+                                    .filter(|r| r.size().min_element() > 0.)
+                                    .collect();
+                                assert!(!areas.is_empty());
+                                for area in areas {
+                                    assert!(!overlaps(shown, area), "{case}: {shown:?} {area:?}");
+                                }
+                                let lens = world.get::<Camera>(camera).unwrap();
+                                let view = world.get::<GlobalTransform>(camera).unwrap();
+                                let [face, other] = [talker_id, witness_id].map(|id| {
+                                    let at = world.get::<GlobalTransform>(id).unwrap();
+                                    let head = at.translation() + Vec3::Y * FACE_HEIGHT_M;
+                                    face_rect(lens, view, head).unwrap()
+                                });
+                                assert!(!overlaps(shown, face) && !overlaps(shown, other));
+                                assert!(shown.min.cmpge(Vec2::ZERO).all(), "{case}");
+                                assert!(shown.max.x <= width as f32 && shown.max.y <= 720.);
+                                let mine = rect_gap(shown, face);
+                                assert!(mine <= 21., "{case}: {mine} from the speaker");
+                                assert!(mine < rect_gap(shown, other), "{case}: wrong anchor");
+                            }
+
+                            let mut photo = crate::framing::PhotoCameraRig::default();
+                            photo.reduce_motion = true;
+                            app.insert_resource(photo);
+                            for z in [1.0_f32, 0.] {
+                                frame(&mut app, z);
+                                let toast = toast_entity(app.world_mut());
+                                assert_fixed_toast(app.world().get(toast).unwrap(), &case);
+                            }
+                            app.world_mut()
+                                .remove_resource::<crate::framing::PhotoCameraRig>();
+
+                            // Work progress outranks a live reply.
+                            let mut atlas =
+                                elnath_sim::Atlas::new(REGION.seed, 1, elnath_worldgen::generate)
+                                    .unwrap();
+                            atlas.step(&[RegionIntent::Gather]).unwrap();
+                            app.insert_resource(RegionJournal::new(atlas));
+                            assert!(
+                                app.world()
+                                    .resource::<RegionJournal>()
+                                    .sim()
+                                    .task(0)
+                                    .is_some()
+                            );
+                            frame(&mut app, 0.);
+                            let toast = toast_entity(app.world_mut());
+                            assert_fixed_toast(app.world().get(toast).unwrap(), &case);
+                            let text = &app.world().get::<Text>(toast).unwrap().0;
+                            assert!(text.contains('%'), "{case}: {text}");
+                            sequences += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(sequences, 72);
+    }
+
+    fn toast_entity(world: &mut World) -> Entity {
+        world
+            .query::<(Entity, &Field)>()
+            .iter(world)
+            .find(|(_, field)| matches!(field, Field::Toast))
+            .unwrap()
+            .0
+    }
+
+    fn painted_rect(world: &World, entity: Entity) -> Rect {
+        let node = world.get::<ComputedNode>(entity).unwrap();
+        let at = world.get::<UiGlobalTransform>(entity).unwrap();
+        Rect::from_center_size(at.translation, node.size)
+    }
+
+    fn assert_fixed_toast(node: &Node, case: &str) {
+        assert_eq!(
+            (node.left, node.top, node.bottom, node.width),
+            (px(TOAST_LEFT_PX), Val::Auto, px(TOAST_BOTTOM_PX), Val::Auto),
+            "{case}"
+        );
+    }
+
+    #[test]
+    fn a_reply_names_its_speaker_until_another_message_replaces_it() {
+        let mut feedback = Feedback::default();
+        feedback.speech(0, 3, "Aoi", "Hello");
+        assert_eq!(feedback.speaker, Some(3));
+        feedback.show(1, "No room");
+        assert_eq!(feedback.speaker, None);
+    }
+
+    #[test]
     fn steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites() {
         #[derive(Resource, Default)]
         struct Meter {
@@ -2736,6 +3452,47 @@ pub(crate) mod tests {
             .0
             .clone();
         assert!(pack_text.starts_with("KABAN"), "{pack_text}");
+
+        // A reply anchored to its speaker is followed without allocating.
+        use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo};
+        let lens = PerspectiveProjection {
+            aspect_ratio: 1280. / 720.,
+            ..default()
+        };
+        world.spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    clip_from_view: lens.get_clip_from_view(),
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(1280, 720),
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+            GlobalTransform::from_xyz(0., 200. + FACE_HEIGHT_M, 0.),
+            crate::Chase {
+                yaw: 0.,
+                distance: 0.,
+            },
+        ));
+        world.spawn((
+            crate::Resident { slot: 0 },
+            GlobalTransform::from_xyz(0., 200., -6.),
+        ));
+        world
+            .resource_mut::<Feedback>()
+            .speech(0, 0, "Aoi", "Hello");
+        update.run(&mut world);
+        update.run(&mut world);
+        let toast = toast_entity(&mut world);
+        assert_eq!(world.get::<Node>(toast).unwrap().bottom, Val::Auto);
+        world.resource_mut::<Meter>().allocs = 0;
+        for _ in 0..30 {
+            update.run(&mut world);
+        }
+        assert_eq!(world.resource::<Meter>().allocs, 0);
     }
 
     fn srgb_to_linear(c: f32) -> f32 {

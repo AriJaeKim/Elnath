@@ -265,7 +265,7 @@ impl Conversation<'_> {
 
     pub fn present_reply(&mut self, tick: u64, slot: usize, speaker: &str, dialogue: Dialogue) {
         let line = self.speech.resolve(dialogue);
-        self.feedback.speech(tick, speaker, &line);
+        self.feedback.speech(tick, slot, speaker, &line);
         self.replies.write(Reply {
             slot,
             line,
