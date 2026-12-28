@@ -87,15 +87,15 @@ graph TD
 | `crates/elnath_client/build.rs` | elnath_client | build | 59 | 3 | 0 |
 | `crates/elnath_client/src/ajian_gait.rs` | elnath_client | bin | 577 | 23 | 8 |
 | `crates/elnath_client/src/ajian_gestures.rs` | elnath_client | bin | 1074 | 30 | 11 |
-| `crates/elnath_client/src/atmosphere.rs` | elnath_client | bin | 2885 | 56 | 30 |
+| `crates/elnath_client/src/atmosphere.rs` | elnath_client | bin | 3129 | 59 | 36 |
 | `crates/elnath_client/src/avatar.rs` | elnath_client | bin | 873 | 15 | 13 |
 | `crates/elnath_client/src/carried_props.rs` | elnath_client | bin | 246 | 8 | 0 |
 | `crates/elnath_client/src/carried_props_tests.rs` | elnath_client | bin | 621 | 6 | 10 |
 | `crates/elnath_client/src/cone.rs` | elnath_client | bin | 1218 | 27 | 16 |
 | `crates/elnath_client/src/customizer.rs` | elnath_client | bin | 1098 | 21 | 10 |
 | `crates/elnath_client/src/detail.rs` | elnath_client | bin | 322 | 11 | 4 |
-| `crates/elnath_client/src/dialogue.rs` | elnath_client | bin | 1126 | 27 | 14 |
-| `crates/elnath_client/src/exposure.rs` | elnath_client | bin | 780 | 24 | 11 |
+| `crates/elnath_client/src/dialogue.rs` | elnath_client | bin | 1129 | 27 | 14 |
+| `crates/elnath_client/src/exposure.rs` | elnath_client | bin | 905 | 25 | 15 |
 | `crates/elnath_client/src/expression.rs` | elnath_client | bin | 1752 | 35 | 28 |
 | `crates/elnath_client/src/facade.rs` | elnath_client | bin | 2945 | 63 | 17 |
 | `crates/elnath_client/src/fallback.rs` | elnath_client | bin | 146 | 2 | 0 |
@@ -110,14 +110,14 @@ graph TD
 | `crates/elnath_client/src/help.rs` | elnath_client | bin | 314 | 8 | 0 |
 | `crates/elnath_client/src/help_tests.rs` | elnath_client | bin | 373 | 4 | 8 |
 | `crates/elnath_client/src/holdout.rs` | elnath_client | bin | 710 | 24 | 11 |
-| `crates/elnath_client/src/horizon.rs` | elnath_client | bin | 1372 | 29 | 12 |
-| `crates/elnath_client/src/hud.rs` | elnath_client | bin | 2910 | 57 | 19 |
+| `crates/elnath_client/src/horizon.rs` | elnath_client | bin | 1453 | 29 | 13 |
+| `crates/elnath_client/src/hud.rs` | elnath_client | bin | 3816 | 75 | 28 |
 | `crates/elnath_client/src/ik.rs` | elnath_client | bin | 1139 | 21 | 21 |
 | `crates/elnath_client/src/impostor.rs` | elnath_client | bin | 882 | 24 | 7 |
 | `crates/elnath_client/src/input.rs` | elnath_client | bin | 1343 | 49 | 13 |
 | `crates/elnath_client/src/introspect.rs` | elnath_client | bin | 1983 | 60 | 15 |
 | `crates/elnath_client/src/lipsync_cues.rs` | elnath_client | bin | 274 | 7 | 5 |
-| `crates/elnath_client/src/live.rs` | elnath_client | bin | 5880 | 97 | 73 |
+| `crates/elnath_client/src/live.rs` | elnath_client | bin | 5920 | 98 | 74 |
 | `crates/elnath_client/src/live/input_owner.rs` | elnath_client | bin | 609 | 14 | 10 |
 | `crates/elnath_client/src/live/panels.rs` | elnath_client | bin | 158 | 7 | 1 |
 | `crates/elnath_client/src/live/panels/civics.rs` | elnath_client | bin | 2017 | 30 | 13 |
@@ -129,16 +129,17 @@ graph TD
 | `crates/elnath_client/src/live/panels/plots.rs` | elnath_client | bin | 1020 | 15 | 8 |
 | `crates/elnath_client/src/live/panels/wilds.rs` | elnath_client | bin | 1304 | 27 | 12 |
 | `crates/elnath_client/src/live/profile.rs` | elnath_client | bin | 119 | 5 | 1 |
-| `crates/elnath_client/src/locomotion.rs` | elnath_client | bin | 4103 | 119 | 25 |
-| `crates/elnath_client/src/look.rs` | elnath_client | bin | 517 | 14 | 5 |
-| `crates/elnath_client/src/main.rs` | elnath_client | bin | 1123 | 11 | 7 |
+| `crates/elnath_client/src/locomotion.rs` | elnath_client | bin | 4273 | 123 | 28 |
+| `crates/elnath_client/src/look.rs` | elnath_client | bin | 897 | 23 | 9 |
+| `crates/elnath_client/src/main.rs` | elnath_client | bin | 1142 | 13 | 7 |
 | `crates/elnath_client/src/masonry.rs` | elnath_client | bin | 3176 | 47 | 29 |
 | `crates/elnath_client/src/mesh_lod.rs` | elnath_client | bin | 2615 | 66 | 25 |
-| `crates/elnath_client/src/motion_qa.rs` | elnath_client | bin | 696 | 19 | 0 |
+| `crates/elnath_client/src/motion_qa.rs` | elnath_client | bin | 736 | 22 | 0 |
 | `crates/elnath_client/src/motion_qa/angles.rs` | elnath_client | bin | 169 | 11 | 0 |
-| `crates/elnath_client/src/motion_qa/continuity.rs` | elnath_client | bin | 147 | 2 | 0 |
+| `crates/elnath_client/src/motion_qa/continuity.rs` | elnath_client | bin | 201 | 5 | 0 |
 | `crates/elnath_client/src/motion_qa/scalp.rs` | elnath_client | bin | 320 | 4 | 0 |
-| `crates/elnath_client/src/motion_qa/tests.rs` | elnath_client | bin | 861 | 14 | 22 |
+| `crates/elnath_client/src/motion_qa/session_tests.rs` | elnath_client | bin | 253 | 4 | 4 |
+| `crates/elnath_client/src/motion_qa/tests.rs` | elnath_client | bin | 865 | 14 | 22 |
 | `crates/elnath_client/src/mp3.rs` | elnath_client | bin | 1073 | 27 | 8 |
 | `crates/elnath_client/src/music.rs` | elnath_client | bin | 2335 | 72 | 12 |
 | `crates/elnath_client/src/music_bus.rs` | elnath_client | bin | 1948 | 64 | 12 |
@@ -149,10 +150,10 @@ graph TD
 | `crates/elnath_client/src/practice.rs` | elnath_client | bin | 1144 | 26 | 3 |
 | `crates/elnath_client/src/practice_tests.rs` | elnath_client | bin | 632 | 9 | 16 |
 | `crates/elnath_client/src/qa.rs` | elnath_client | bin | 326 | 13 | 2 |
-| `crates/elnath_client/src/render_qa.rs` | elnath_client | bin | 1856 | 39 | 12 |
-| `crates/elnath_client/src/room.rs` | elnath_client | bin | 232 | 9 | 3 |
+| `crates/elnath_client/src/render_qa.rs` | elnath_client | bin | 1955 | 41 | 13 |
+| `crates/elnath_client/src/room.rs` | elnath_client | bin | 588 | 19 | 10 |
 | `crates/elnath_client/src/scaffold.rs` | elnath_client | bin | 328 | 16 | 3 |
-| `crates/elnath_client/src/scenery.rs` | elnath_client | bin | 1567 | 33 | 17 |
+| `crates/elnath_client/src/scenery.rs` | elnath_client | bin | 1580 | 34 | 17 |
 | `crates/elnath_client/src/secondary.rs` | elnath_client | bin | 1216 | 23 | 13 |
 | `crates/elnath_client/src/secondary/bench.rs` | elnath_client | bin | 290 | 7 | 1 |
 | `crates/elnath_client/src/secondary/bind.rs` | elnath_client | bin | 1091 | 28 | 8 |
@@ -167,12 +168,12 @@ graph TD
 | `crates/elnath_client/src/secondary/soft_tissue.rs` | elnath_client | bin | 3473 | 77 | 32 |
 | `crates/elnath_client/src/secondary/spring.rs` | elnath_client | bin | 2636 | 42 | 21 |
 | `crates/elnath_client/src/secondary/threadfit.rs` | elnath_client | bin | 339 | 8 | 2 |
-| `crates/elnath_client/src/silk.rs` | elnath_client | bin | 4897 | 76 | 64 |
+| `crates/elnath_client/src/silk.rs` | elnath_client | bin | 5211 | 82 | 70 |
 | `crates/elnath_client/src/smoke.rs` | elnath_client | bin | 785 | 15 | 3 |
 | `crates/elnath_client/src/sound.rs` | elnath_client | bin | 3186 | 79 | 29 |
 | `crates/elnath_client/src/stamina.rs` | elnath_client | bin | 299 | 7 | 2 |
 | `crates/elnath_client/src/stamina_tests.rs` | elnath_client | bin | 309 | 8 | 8 |
-| `crates/elnath_client/src/street.rs` | elnath_client | bin | 1201 | 23 | 9 |
+| `crates/elnath_client/src/street.rs` | elnath_client | bin | 1289 | 26 | 10 |
 | `crates/elnath_client/src/svf_gi.rs` | elnath_client | bin | 1210 | 40 | 12 |
 | `crates/elnath_client/src/sway.rs` | elnath_client | bin | 1167 | 30 | 11 |
 | `crates/elnath_client/src/tea.rs` | elnath_client | bin | 914 | 22 | 10 |
@@ -182,7 +183,7 @@ graph TD
 | `crates/elnath_client/src/voice.rs` | elnath_client | bin | 281 | 15 | 4 |
 | `crates/elnath_client/src/water.rs` | elnath_client | bin | 1850 | 61 | 22 |
 | `crates/elnath_client/tests/motion_qa.rs` | elnath_client | test | 433 | 7 | 11 |
-| `crates/elnath_client/tests/qa_suite.rs` | elnath_client | test | 140 | 2 | 3 |
+| `crates/elnath_client/tests/qa_suite.rs` | elnath_client | test | 138 | 2 | 3 |
 | `crates/elnath_client/tests/render_qa.rs` | elnath_client | test | 98 | 1 | 4 |
 | `crates/elnath_core/src/agronomy.rs` | elnath_core | lib | 1530 | 43 | 14 |
 | `crates/elnath_core/src/character.rs` | elnath_core | lib | 742 | 38 | 6 |
@@ -401,20 +402,20 @@ graph TD
 |---|---|---|---|---|
 | `elnath_client` | `First` | `elnath_client::stamp` `crates/elnath_client/src/introspect.rs:1028` | `elnath_client::register` `crates/elnath_client/src/introspect.rs:1019` | Bevy app runner |
 | `elnath_client` | `First` | `elnath_client::stamp` `crates/elnath_client/src/introspect.rs:1028` | `elnath_client::register_live` `crates/elnath_client/src/introspect.rs:1058` | Bevy app runner |
-| `elnath_client` | `FixedUpdate` | `elnath_client::advance` `crates/elnath_client/src/live.rs:881` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:76` | Bevy app runner |
-| `elnath_client` | `FixedUpdate` | `elnath_client::dodges` `crates/elnath_client/src/sound.rs:1473` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:77` | Bevy app runner |
+| `elnath_client` | `FixedUpdate` | `elnath_client::advance` `crates/elnath_client/src/live.rs:882` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:77` | Bevy app runner |
+| `elnath_client` | `FixedUpdate` | `elnath_client::dodges` `crates/elnath_client/src/sound.rs:1473` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:78` | Bevy app runner |
 | `elnath_client` | `FixedUpdate` | `elnath_client::fight` `crates/elnath_client/src/practice.rs:496` | `elnath_client::register` `crates/elnath_client/src/practice.rs:362` | Bevy app runner |
-| `elnath_client` | `FixedUpdate` | `elnath_client::react` `crates/elnath_client/src/locomotion.rs:897` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:70` | Bevy app runner |
+| `elnath_client` | `FixedUpdate` | `elnath_client::react` `crates/elnath_client/src/locomotion.rs:916` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:71` | Bevy app runner |
 | `elnath_client` | `FixedUpdate` | `elnath_client::solo` `crates/elnath_client/src/secondary.rs:159` | `elnath_client::register` `crates/elnath_client/src/secondary.rs:60` | Bevy app runner |
 | `elnath_client` | `FixedUpdate` | `elnath_client::stage` `crates/elnath_client/src/practice.rs:432` | `elnath_client::register` `crates/elnath_client/src/practice.rs:362` | Bevy app runner |
-| `elnath_client` | `FixedUpdate` | `elnath_client::stream` `crates/elnath_client/src/main.rs:709` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:76` | Bevy app runner |
+| `elnath_client` | `FixedUpdate` | `elnath_client::stream` `crates/elnath_client/src/main.rs:728` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:77` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::adopt_avatars` `crates/elnath_client/src/mesh_lod.rs:1029` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::adopt_late` `crates/elnath_client/src/mesh_lod.rs:1077` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::adopt_props` `crates/elnath_client/src/mesh_lod.rs:1126` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
-| `elnath_client` | `Last` | `elnath_client::clear_pool` `crates/elnath_client/src/atmosphere.rs:655` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:27` | Bevy app runner |
+| `elnath_client` | `Last` | `elnath_client::clear_pool` `crates/elnath_client/src/atmosphere.rs:684` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:27` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::export` `crates/elnath_client/src/introspect.rs:1216` | `elnath_client::register` `crates/elnath_client/src/introspect.rs:1020` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::forget` `crates/elnath_client/src/mesh_lod.rs:1301` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
-| `elnath_client` | `Last` | `elnath_client::record` `crates/elnath_client/src/motion_qa.rs:495` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:368` | Bevy app runner |
+| `elnath_client` | `Last` | `elnath_client::record` `crates/elnath_client/src/motion_qa.rs:529` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:378` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::serve_live` `crates/elnath_client/src/introspect.rs:1192` | `elnath_client::register_live` `crates/elnath_client/src/introspect.rs:1065` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::switch` `crates/elnath_client/src/mesh_lod.rs:1153` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
 | `elnath_client` | `Last` | `elnath_client::work` `crates/elnath_client/src/mesh_lod.rs:1214` | `elnath_client::MeshLodPlugin::build` `crates/elnath_client/src/mesh_lod.rs:998` | Bevy app runner |
@@ -424,7 +425,7 @@ graph TD
 | `elnath_client` | `PostUpdate` | `elnath_client::attach` `crates/elnath_client/src/secondary/render.rs:299` | `elnath_client::register` `crates/elnath_client/src/secondary/render.rs:212` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::attach` `crates/elnath_client/src/secondary/soft_tissue.rs:1282` | `elnath_client::register` `crates/elnath_client/src/secondary/soft_tissue.rs:1267` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::blend` `crates/elnath_client/src/sound.rs:1505` | `elnath_client::mixer` `crates/elnath_client/src/sound.rs:1302` | Bevy app runner |
-| `elnath_client` | `PostUpdate` | `elnath_client::blink` `crates/elnath_client/src/render_qa.rs:1019` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:959` | Bevy app runner |
+| `elnath_client` | `PostUpdate` | `elnath_client::blink` `crates/elnath_client/src/render_qa.rs:1046` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:986` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::breathe` `crates/elnath_client/src/secondary.rs:271` | `elnath_client::register` `crates/elnath_client/src/secondary.rs:64` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::clamp_gaze` `crates/elnath_client/src/expression.rs:543` | `elnath_client::register` `crates/elnath_client/src/expression.rs:538` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::combat_edges` `crates/elnath_client/src/sound.rs:1433` | `elnath_client::controls` `crates/elnath_client/src/sound.rs:1260` | Bevy app runner |
@@ -440,11 +441,12 @@ graph TD
 | `elnath_client` | `PostUpdate` | `elnath_client::pad` `crates/elnath_client/src/secondary/render.rs:234` | `elnath_client::register` `crates/elnath_client/src/secondary/render.rs:219` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::paint_expression` `crates/elnath_client/src/silk.rs:1148` | `elnath_client::register` `crates/elnath_client/src/silk.rs:57` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::playback` `crates/elnath_client/src/sound.rs:1549` | `elnath_client::mixer` `crates/elnath_client/src/sound.rs:1302` | Bevy app runner |
-| `elnath_client` | `PostUpdate` | `elnath_client::pose` `crates/elnath_client/src/locomotion.rs:2215` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:889` | Bevy app runner |
-| `elnath_client` | `PostUpdate` | `elnath_client::raise_cascades` `crates/elnath_client/src/scenery.rs:718` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:50` | Bevy app runner |
+| `elnath_client` | `PostUpdate` | `elnath_client::pose` `crates/elnath_client/src/locomotion.rs:2247` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:908` | Bevy app runner |
+| `elnath_client` | `PostUpdate` | `elnath_client::raise_cascades` `crates/elnath_client/src/scenery.rs:718` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:51` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::restore` `crates/elnath_client/src/secondary.rs:591` | `elnath_client::register` `crates/elnath_client/src/secondary.rs:75` | Bevy app runner |
-| `elnath_client` | `PostUpdate` | `elnath_client::restore_clip` `crates/elnath_client/src/locomotion.rs:1907` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:888` | Bevy app runner |
+| `elnath_client` | `PostUpdate` | `elnath_client::restore_clip` `crates/elnath_client/src/locomotion.rs:1939` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:907` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::serve` `crates/elnath_client/src/tea.rs:509` | `elnath_client::register` `crates/elnath_client/src/tea.rs:219` | Bevy app runner |
+| `elnath_client` | `PostUpdate` | `elnath_client::smooth_edges` `crates/elnath_client/src/main.rs:620` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:50` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::soak` `crates/elnath_client/src/silk.rs:185` | `elnath_client::register` `crates/elnath_client/src/silk.rs:63` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::solve` `crates/elnath_client/src/secondary/spring.rs:1031` | `elnath_client::register` `crates/elnath_client/src/secondary/spring.rs:226` | Bevy app runner |
 | `elnath_client` | `PostUpdate` | `elnath_client::sync` `crates/elnath_client/src/secondary/render.rs:109` | `elnath_client::register` `crates/elnath_client/src/secondary/render.rs:212` | Bevy app runner |
@@ -452,9 +454,9 @@ graph TD
 | `elnath_client` | `PreUpdate` | `elnath_client::choose` `crates/elnath_client/src/detail.rs:150` | `elnath_client::controls` `crates/elnath_client/src/detail.rs:139` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::cycle` `crates/elnath_client/src/detail.rs:143` | `elnath_client::controls` `crates/elnath_client/src/detail.rs:139` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::cycle` `crates/elnath_client/src/silk.rs:151` | `elnath_client::controls` `crates/elnath_client/src/silk.rs:144` | Bevy app runner |
-| `elnath_client` | `PreUpdate` | `elnath_client::cycle_wind` `crates/elnath_client/src/atmosphere.rs:233` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:44` | Bevy app runner |
+| `elnath_client` | `PreUpdate` | `elnath_client::cycle_wind` `crates/elnath_client/src/atmosphere.rs:262` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:44` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::drink` `crates/elnath_client/src/tea.rs:227` | `elnath_client::register` `crates/elnath_client/src/tea.rs:217` | Bevy app runner |
-| `elnath_client` | `PreUpdate` | `elnath_client::drive` `crates/elnath_client/src/motion_qa.rs:384` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:354` | Bevy app runner |
+| `elnath_client` | `PreUpdate` | `elnath_client::drive` `crates/elnath_client/src/motion_qa.rs:394` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:364` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::gather` `crates/elnath_client/src/smoke.rs:165` | `elnath_client::register_gather` `crates/elnath_client/src/smoke.rs:146` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::handle_input` `crates/elnath_client/src/live/panels/civics.rs:456` | `elnath_client::register` `crates/elnath_client/src/live/panels/civics.rs:420` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::handle_input` `crates/elnath_client/src/live/panels/plots.rs:126` | `elnath_client::register` `crates/elnath_client/src/live/panels/plots.rs:76` | Bevy app runner |
@@ -464,78 +466,78 @@ graph TD
 | `elnath_client` | `PreUpdate` | `elnath_client::online_input` `crates/elnath_client/src/live/panels/combat.rs:82` | `elnath_client::register` `crates/elnath_client/src/live/panels/combat.rs:70` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::present` `crates/elnath_client/src/online.rs:535` | `elnath_client::register` `crates/elnath_client/src/online.rs:228` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::preview` `crates/elnath_client/src/expression.rs:568` | `elnath_client::register` `crates/elnath_client/src/expression.rs:536` | Bevy app runner |
-| `elnath_client` | `PreUpdate` | `elnath_client::react` `crates/elnath_client/src/locomotion.rs:897` | `elnath_client::register` `crates/elnath_client/src/online.rs:226` | Bevy app runner |
+| `elnath_client` | `PreUpdate` | `elnath_client::react` `crates/elnath_client/src/locomotion.rs:916` | `elnath_client::register` `crates/elnath_client/src/online.rs:226` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::read_pad` `crates/elnath_client/src/input.rs:702` | `elnath_client::register` `crates/elnath_client/src/input.rs:669` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::receive` `crates/elnath_client/src/online.rs:314` | `elnath_client::register` `crates/elnath_client/src/online.rs:227` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::resolve` `crates/elnath_client/src/live/input_owner.rs:112` | `elnath_client::register` `crates/elnath_client/src/live/input_owner.rs:106` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::restore_animation` `crates/elnath_client/src/secondary/spring.rs:681` | `elnath_client::register` `crates/elnath_client/src/secondary/spring.rs:219` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::restore_arrows` `crates/elnath_client/src/live/panels/civics.rs:447` | `elnath_client::register` `crates/elnath_client/src/live/panels/civics.rs:427` | Bevy app runner |
-| `elnath_client` | `PreUpdate` | `elnath_client::sample` `crates/elnath_client/src/live.rs:391` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:48` | Bevy app runner |
+| `elnath_client` | `PreUpdate` | `elnath_client::sample` `crates/elnath_client/src/live.rs:392` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:48` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::sample` `crates/elnath_client/src/practice.rs:372` | `elnath_client::register` `crates/elnath_client/src/practice.rs:360` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::send` `crates/elnath_client/src/online.rs:413` | `elnath_client::register` `crates/elnath_client/src/online.rs:228` | Bevy app runner |
-| `elnath_client` | `PreUpdate` | `elnath_client::stream` `crates/elnath_client/src/main.rs:709` | `elnath_client::register` `crates/elnath_client/src/online.rs:227` | Bevy app runner |
+| `elnath_client` | `PreUpdate` | `elnath_client::stream` `crates/elnath_client/src/main.rs:728` | `elnath_client::register` `crates/elnath_client/src/online.rs:227` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::sync_avatars` `crates/elnath_client/src/online.rs:551` | `elnath_client::register` `crates/elnath_client/src/online.rs:228` | Bevy app runner |
 | `elnath_client` | `PreUpdate` | `elnath_client::toggle` `crates/elnath_client/src/sound.rs:1397` | `elnath_client::controls` `crates/elnath_client/src/sound.rs:1259` | Bevy app runner |
-| `elnath_client` | `RenderGraph` | `elnath_client::close_span` `crates/elnath_client/src/render_qa.rs:1006` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:987` | Bevy app runner |
-| `elnath_client` | `RenderGraph` | `elnath_client::open_span` `crates/elnath_client/src/render_qa.rs:1000` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:987` | Bevy app runner |
+| `elnath_client` | `RenderGraph` | `elnath_client::close_span` `crates/elnath_client/src/render_qa.rs:1033` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:1014` | Bevy app runner |
+| `elnath_client` | `RenderGraph` | `elnath_client::open_span` `crates/elnath_client/src/render_qa.rs:1027` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:1014` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::backdrop` `crates/elnath_client/src/holdout.rs:37` | `elnath_client::main` `crates/elnath_client/src/main.rs:397` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::board` `crates/elnath_client/src/practice.rs:588` | `elnath_client::register` `crates/elnath_client/src/practice.rs:361` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::lay_sheets` `crates/elnath_client/src/vfx.rs:695` | `elnath_client::register` `crates/elnath_client/src/vfx.rs:664` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::prepare` `crates/elnath_client/src/horizon.rs:217` | `elnath_client::install` `crates/elnath_client/src/horizon.rs:212` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::prepare` `crates/elnath_client/src/sound.rs:1340` | `elnath_client::mixer` `crates/elnath_client/src/sound.rs:1302` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::prepare` `crates/elnath_client/src/trails.rs:467` | `elnath_client::register` `crates/elnath_client/src/trails.rs:345` | Bevy app runner |
-| `elnath_client` | `Startup` | `elnath_client::setup` `crates/elnath_client/src/main.rs:609` | `elnath_client::main` `crates/elnath_client/src/main.rs:536` | Bevy app runner |
+| `elnath_client` | `Startup` | `elnath_client::setup` `crates/elnath_client/src/main.rs:628` | `elnath_client::main` `crates/elnath_client/src/main.rs:536` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/customizer.rs:288` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:33` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/live/panels/combat.rs:116` | `elnath_client::register` `crates/elnath_client/src/live/panels/combat.rs:69` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/live/panels/craft.rs:238` | `elnath_client::register` `crates/elnath_client/src/live/panels/craft.rs:234` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/live/panels/focus.rs:72` | `elnath_client::register` `crates/elnath_client/src/live/panels/focus.rs:64` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/live/panels/forge.rs:126` | `elnath_client::register` `crates/elnath_client/src/live/panels/forge.rs:121` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/live/panels/wilds.rs:63` | `elnath_client::register` `crates/elnath_client/src/live/panels/wilds.rs:59` | Bevy app runner |
-| `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/hud.rs:389` | `elnath_client::main` `crates/elnath_client/src/main.rs:416` | Bevy app runner |
+| `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/hud.rs:398` | `elnath_client::main` `crates/elnath_client/src/main.rs:416` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::spawn` `crates/elnath_client/src/stamina.rs:33` | `elnath_client::register` `crates/elnath_client/src/stamina.rs:30` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::stage` `crates/elnath_client/src/practice.rs:432` | `elnath_client::register` `crates/elnath_client/src/practice.rs:361` | Bevy app runner |
-| `elnath_client` | `Startup` | `elnath_client::stream` `crates/elnath_client/src/main.rs:709` | `elnath_client::main` `crates/elnath_client/src/main.rs:536` | Bevy app runner |
+| `elnath_client` | `Startup` | `elnath_client::stream` `crates/elnath_client/src/main.rs:728` | `elnath_client::main` `crates/elnath_client/src/main.rs:536` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::unpack` `crates/elnath_client/src/carried_props.rs:156` | `elnath_client::register` `crates/elnath_client/src/carried_props.rs:37` | Bevy app runner |
 | `elnath_client` | `Startup` | `elnath_client::unpack` `crates/elnath_client/src/tea.rs:466` | `elnath_client::register` `crates/elnath_client/src/tea.rs:216` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::adapt` `crates/elnath_client/src/exposure.rs:25` | `elnath_client::register` `crates/elnath_client/src/exposure.rs:14` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::animate` `crates/elnath_client/src/atmosphere.rs:1026` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:36` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::animate` `crates/elnath_client/src/atmosphere.rs:1055` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:36` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::animate` `crates/elnath_client/src/expression.rs:594` | `elnath_client::register` `crates/elnath_client/src/expression.rs:537` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::attach_missing_cones` `crates/elnath_client/src/atmosphere.rs:890` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::bind` `crates/elnath_client/src/locomotion.rs:1806` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:880` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::blow` `crates/elnath_client/src/atmosphere.rs:240` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:45` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::attach_missing_cones` `crates/elnath_client/src/atmosphere.rs:919` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::bind` `crates/elnath_client/src/locomotion.rs:1838` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:899` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::blow` `crates/elnath_client/src/atmosphere.rs:269` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:45` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::capture` `crates/elnath_client/src/smoke.rs:288` | `elnath_client::Smoke::build` `crates/elnath_client/src/smoke.rs:112` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::choose` `crates/elnath_client/src/framing.rs:1370` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:36` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::clear_view` `crates/elnath_client/src/framing.rs:1281` | `elnath_client::register` `crates/elnath_client/src/framing.rs:1221` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::conduct` `crates/elnath_client/src/sound.rs:1314` | `elnath_client::score` `crates/elnath_client/src/sound.rs:1297` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::draw` `crates/elnath_client/src/trails.rs:530` | `elnath_client::register` `crates/elnath_client/src/trails.rs:349` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::draw` `crates/elnath_client/src/vfx.rs:842` | `elnath_client::register` `crates/elnath_client/src/vfx.rs:666` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::drive` `crates/elnath_client/src/render_qa.rs:1096` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:958` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::ease` `crates/elnath_client/src/atmosphere.rs:330` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:35` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::drive` `crates/elnath_client/src/render_qa.rs:1124` | `elnath_client::register` `crates/elnath_client/src/render_qa.rs:985` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::ease` `crates/elnath_client/src/atmosphere.rs:359` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:35` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::edit` `crates/elnath_client/src/customizer.rs:487` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:35` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::emit` `crates/elnath_client/src/vfx.rs:727` | `elnath_client::register` `crates/elnath_client/src/vfx.rs:666` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::fade_flecks` `crates/elnath_client/src/atmosphere.rs:1006` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:36` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::fit` `crates/elnath_client/src/hud.rs:262` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:56` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::fade_flecks` `crates/elnath_client/src/atmosphere.rs:1035` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:36` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::fit` `crates/elnath_client/src/hud.rs:271` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:57` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::frame_custom_avatar` `crates/elnath_client/src/smoke.rs:134` | `elnath_client::Smoke::build` `crates/elnath_client/src/smoke.rs:113` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::glow` `crates/elnath_client/src/atmosphere.rs:935` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::glow` `crates/elnath_client/src/atmosphere.rs:964` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::handle_buttons` `crates/elnath_client/src/live/panels/craft.rs:533` | `elnath_client::register` `crates/elnath_client/src/live/panels/craft.rs:235` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::illuminate` `crates/elnath_client/src/atmosphere.rs:820` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::interpolate` `crates/elnath_client/src/live.rs:1053` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:78` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::illuminate` `crates/elnath_client/src/atmosphere.rs:849` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:28` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::interpolate` `crates/elnath_client/src/live.rs:1054` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:79` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::isolate` `crates/elnath_client/src/holdout.rs:52` | `elnath_client::main` `crates/elnath_client/src/main.rs:398` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::isolate` `crates/elnath_client/src/holdout.rs:52` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:360` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::isolate` `crates/elnath_client/src/holdout.rs:52` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:370` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::lay` `crates/elnath_client/src/tea.rs:411` | `elnath_client::register` `crates/elnath_client/src/tea.rs:218` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::lighten` `crates/elnath_client/src/locomotion.rs:1667` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:880` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::lighting` `crates/elnath_client/src/scenery.rs:938` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:56` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::lighten` `crates/elnath_client/src/locomotion.rs:1699` | `elnath_client::register` `crates/elnath_client/src/locomotion.rs:899` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::lighting` `crates/elnath_client/src/scenery.rs:951` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:57` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::match_sky` `crates/elnath_client/src/horizon.rs:364` | `elnath_client::install` `crates/elnath_client/src/horizon.rs:214` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::observe` `crates/elnath_client/src/live.rs:844` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:66` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::orbit` `crates/elnath_client/src/motion_qa.rs:372` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:360` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::observe` `crates/elnath_client/src/live.rs:845` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:67` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::orbit` `crates/elnath_client/src/motion_qa.rs:382` | `elnath_client::register` `crates/elnath_client/src/motion_qa.rs:370` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::play` `crates/elnath_client/src/voice.rs:148` | `elnath_client::register` `crates/elnath_client/src/voice.rs:132` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::portrait` `crates/elnath_client/src/smoke.rs:568` | `elnath_client::Smoke::build` `crates/elnath_client/src/smoke.rs:128` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::pose` `crates/elnath_client/src/framing.rs:1230` | `elnath_client::register` `crates/elnath_client/src/framing.rs:1221` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::present` `crates/elnath_client/src/practice.rs:559` | `elnath_client::register` `crates/elnath_client/src/practice.rs:369` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::read_sky` `crates/elnath_client/src/atmosphere.rs:258` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:35` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::read_sky` `crates/elnath_client/src/atmosphere.rs:287` | `elnath_client::register` `crates/elnath_client/src/atmosphere.rs:35` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::record` `crates/elnath_client/src/trails.rs:362` | `elnath_client::register` `crates/elnath_client/src/trails.rs:349` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/horizon.rs:266` | `elnath_client::install` `crates/elnath_client/src/horizon.rs:213` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/hud.rs:1151` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:56` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/hud.rs:1462` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:57` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/live/panels/combat.rs:317` | `elnath_client::register` `crates/elnath_client/src/live/panels/combat.rs:78` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/live/panels/craft.rs:681` | `elnath_client::register` `crates/elnath_client/src/live/panels/craft.rs:235` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::refresh` `crates/elnath_client/src/live/panels/focus.rs:307` | `elnath_client::register` `crates/elnath_client/src/live/panels/focus.rs:69` | Bevy app runner |
@@ -546,8 +548,8 @@ graph TD
 | `elnath_client` | `Update` | `elnath_client::replicated` `crates/elnath_client/src/secondary.rs:196` | `elnath_client::register` `crates/elnath_client/src/secondary.rs:58` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::restyle` `crates/elnath_client/src/silk.rs:168` | `elnath_client::controls` `crates/elnath_client/src/silk.rs:145` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::shoot` `crates/elnath_client/src/photo_export.rs:37` | `elnath_client::register` `crates/elnath_client/src/photo_export.rs:34` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::soak` `crates/elnath_client/src/paint.rs:348` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:56` | Bevy app runner |
-| `elnath_client` | `Update` | `elnath_client::soak` `crates/elnath_client/src/masonry.rs:746` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:56` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::soak` `crates/elnath_client/src/paint.rs:348` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:57` | Bevy app runner |
+| `elnath_client` | `Update` | `elnath_client::soak` `crates/elnath_client/src/masonry.rs:746` | `elnath_client::RegionPlugin::build` `crates/elnath_client/src/live.rs:57` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::soak` `crates/elnath_client/src/water.rs:156` | `elnath_client::controls` `crates/elnath_client/src/water.rs:137` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::stage_neighbours` `crates/elnath_client/src/horizon.rs:343` | `elnath_client::install` `crates/elnath_client/src/horizon.rs:213` | Bevy app runner |
 | `elnath_client` | `Update` | `elnath_client::stage_shot` `crates/elnath_client/src/qa.rs:208` | `elnath_client::main` `crates/elnath_client/src/main.rs:405` | Bevy app runner |
@@ -667,7 +669,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   elnath_client::Options::parse_cli  crates/elnath_client/src/main.rs:127
     elnath_client::RenderStyleMode::parse  crates/elnath_client/src/silk.rs:85
     elnath_client::Detail::parse  crates/elnath_client/src/detail.rs:26
-    elnath_client::Part::parse  crates/elnath_client/src/render_qa.rs:182
+    elnath_client::Part::parse  crates/elnath_client/src/render_qa.rs:183
     elnath_net::load_connect_token_file  crates/elnath_net/src/login.rs:32
       elnath_net::decode_connect_token_hex  crates/elnath_net/src/login.rs:145
         elnath_net::unhex  crates/elnath_net/src/token.rs:711
@@ -695,7 +697,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   elnath_client::cli_version  crates/elnath_client/src/help.rs:75
   elnath_client::cli_error  crates/elnath_client/src/help.rs:84
   elnath_client::Speech::new  crates/elnath_client/src/dialogue.rs:80
-    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
     elnath_client::Speech::from_sources  crates/elnath_client/src/dialogue.rs:94
       elnath_client::load  crates/elnath_client/src/dialogue.rs:57
       elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
@@ -843,7 +845,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     elnath_net::read_save  crates/elnath_net/src/persistence.rs:39
       elnath_sim::MemoryEvent::kind  crates/elnath_sim/src/npc_memory.rs:85
   elnath_sim::Atlas::actors  crates/elnath_sim/src/atlas.rs:328
-  elnath_client::RegionJournal::new  crates/elnath_client/src/live.rs:118
+  elnath_client::RegionJournal::new  crates/elnath_client/src/live.rs:119
   elnath_net::enable_saves  crates/elnath_net/src/persistence.rs:248
     elnath_net::schedule  crates/elnath_net/src/persistence.rs:267
       [schedule Last] elnath_net::tick  crates/elnath_net/src/server.rs:1916
@@ -967,11 +969,11 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
   elnath_client::register  crates/elnath_client/src/avatar.rs:95
     elnath_client::register_from  crates/elnath_client/src/avatar.rs:99
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       elnath_client::Model::shipped  crates/elnath_client/src/avatar.rs:71
       elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
       elnath_client::Model::register  crates/elnath_client/src/avatar.rs:49
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       [schedule PostUpdate] elnath_client::normalize_skins  crates/elnath_client/src/avatar.rs:324
         elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
         elnath_client::normalize_weights  crates/elnath_client/src/avatar.rs:368
@@ -980,24 +982,24 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33
     elnath_client::scale  crates/elnath_client/src/secondary/contact.rs:17
   elnath_client::Wardrobe::player_path  crates/elnath_client/src/avatar.rs:203
-    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-  elnath_client::Run::new  crates/elnath_client/src/motion_qa.rs:205
-    elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:161
-    elnath_client::fresh_dir  crates/elnath_client/src/motion_qa.rs:181
+    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+  elnath_client::Run::new  crates/elnath_client/src/motion_qa.rs:213
+    elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:169
+    elnath_client::fresh_dir  crates/elnath_client/src/motion_qa.rs:189
       elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
-    elnath_client::write_report  crates/elnath_client/src/motion_qa.rs:345
+    elnath_client::write_report  crates/elnath_client/src/motion_qa.rs:355
     elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
-  elnath_client::Run::new  crates/elnath_client/src/render_qa.rs:361
-    elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:161
-    elnath_client::fresh_dir  crates/elnath_client/src/motion_qa.rs:181  (expanded above)
-    elnath_client::plan  crates/elnath_client/src/render_qa.rs:251
-      elnath_client::all_steps  crates/elnath_client/src/render_qa.rs:265
-        elnath_client::plan  crates/elnath_client/src/look.rs:89
-  elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+  elnath_client::Run::new  crates/elnath_client/src/render_qa.rs:386
+    elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:169
+    elnath_client::fresh_dir  crates/elnath_client/src/motion_qa.rs:189  (expanded above)
+    elnath_client::plan  crates/elnath_client/src/render_qa.rs:276
+      elnath_client::all_steps  crates/elnath_client/src/render_qa.rs:290
+        elnath_client::plan  crates/elnath_client/src/look.rs:91
+  elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
   elnath_client::Suite::new  crates/elnath_client/src/qa.rs:90
-  elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+  elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
   elnath_client::Wardrobe::player_is_aster  crates/elnath_client/src/avatar.rs:197
-    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
   elnath_client::check_output  crates/elnath_client/src/smoke.rs:39
     elnath_client::Suite::planned_pngs  crates/elnath_client/src/qa.rs:123
       elnath_client::planned_pngs  crates/elnath_client/src/holdout.rs:194
@@ -1018,13 +1020,12 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     [schedule Last] elnath_client::export  crates/elnath_client/src/introspect.rs:1216
       elnath_client::Snapshot::read  crates/elnath_client/src/introspect.rs:923
         elnath_client::Simulation::read  crates/elnath_client/src/introspect.rs:769
-          elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::Presentation::read  crates/elnath_client/src/introspect.rs:838
           elnath_client::millimetres  crates/elnath_client/src/introspect.rs:651
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
           elnath_client::Skin::cloth  crates/elnath_client/src/secondary/render.rs:714
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::scene  crates/elnath_client/src/introspect.rs:712
           elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
           elnath_client::describe  crates/elnath_client/src/introspect.rs:688
@@ -1191,7 +1192,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
               elnath_client::sanitize_gain  crates/elnath_client/src/music_bus.rs:352  (expanded above)
             elnath_client::sanitize_gain  crates/elnath_client/src/music_bus.rs:352  (expanded above)
     elnath_client::mixer  crates/elnath_client/src/sound.rs:1301
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule Startup] elnath_client::prepare  crates/elnath_client/src/sound.rs:1340
         elnath_client::Clip::add  crates/elnath_client/src/sound.rs:1001
           elnath_client::Voice::pcm  crates/elnath_client/src/voice.rs:29
@@ -1241,7 +1242,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::FakeSink::unmute  crates/elnath_client/src/sound.rs:2256
       [schedule PostUpdate] elnath_client::playback  crates/elnath_client/src/sound.rs:1549
         elnath_client::Voices::reap  crates/elnath_client/src/sound.rs:1065
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::Mix::gain  crates/elnath_client/src/sound.rs:1241
         elnath_client::FakeSink::mute  crates/elnath_client/src/sound.rs:2253
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
@@ -1260,15 +1261,15 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::step_variation  crates/elnath_client/src/sound.rs:815
         elnath_client::priority  crates/elnath_client/src/sound.rs:1173
         elnath_client::Voices::limit  crates/elnath_client/src/sound.rs:1133
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::Mix::gain  crates/elnath_client/src/sound.rs:1241
         elnath_client::FakeSink::set_volume  crates/elnath_client/src/sound.rs:2228
   elnath_client::register  crates/elnath_client/src/help.rs:89
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
     elnath_client::edit  crates/elnath_client/src/customizer.rs:487
       elnath_client::RigCaps::collect_roots  crates/elnath_client/src/customizer.rs:385
       elnath_client::RigCaps::wardrobe_tick  crates/elnath_client/src/customizer.rs:397
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::RigCaps::active_rows  crates/elnath_client/src/customizer.rs:401
         elnath_core::AnimePalette::default  crates/elnath_core/src/character.rs:78
         elnath_client::Layer::from_material  crates/elnath_client/src/fitting.rs:232
@@ -1286,13 +1287,13 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::Studio::preset  crates/elnath_client/src/customizer.rs:195
           elnath_core::CharacterProfile::from_seed  crates/elnath_core/src/character.rs:492
       elnath_client::Studio::values  crates/elnath_client/src/customizer.rs:234
-    elnath_client::fit  crates/elnath_client/src/hud.rs:262
-      elnath_client::Fit::font_size  crates/elnath_client/src/hud.rs:225
-        elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:220
-      elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:220
-      elnath_client::Fit::ellipsize_in_place  crates/elnath_client/src/hud.rs:237
-        elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:220
-        elnath_client::Fit::char_em  crates/elnath_client/src/hud.rs:216
+    elnath_client::fit  crates/elnath_client/src/hud.rs:271
+      elnath_client::Fit::font_size  crates/elnath_client/src/hud.rs:234
+        elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:229
+      elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:229
+      elnath_client::Fit::ellipsize_in_place  crates/elnath_client/src/hud.rs:246
+        elnath_client::Fit::ems  crates/elnath_client/src/hud.rs:229
+        elnath_client::Fit::char_em  crates/elnath_client/src/hud.rs:225
         elnath_net::WorldInstanceId::truncate  crates/elnath_net/src/world_id.rs:56
     [schedule Update] elnath_client::toggle  crates/elnath_client/src/help.rs:197
       elnath_client::OnboardingScaffold::active_prompt  crates/elnath_client/src/scaffold.rs:173
@@ -1309,8 +1310,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
       elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
       elnath_client::spawn_for  crates/elnath_client/src/help.rs:255
-        elnath_client::panel  crates/elnath_client/src/hud.rs:364
-        elnath_client::row  crates/elnath_client/src/hud.rs:337
+        elnath_client::panel  crates/elnath_client/src/hud.rs:373
+        elnath_client::row  crates/elnath_client/src/hud.rs:346
         elnath_client::ActiveGlyphFamily::label_with_hotbar  crates/elnath_client/src/glyphs.rs:330
           elnath_client::glyph_label_with_hotbar  crates/elnath_client/src/glyphs.rs:185  (expanded above)
         elnath_client::Cap::text  crates/elnath_client/src/help.rs:107
@@ -1342,8 +1343,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       [schedule Update] elnath_client::soak  crates/elnath_client/src/water.rs:156
         elnath_client::WaterOptics::under  crates/elnath_client/src/water.rs:322
   elnath_client::register  crates/elnath_client/src/framing.rs:1220
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-    elnath_client::follow  crates/elnath_client/src/main.rs:799
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+    elnath_client::follow  crates/elnath_client/src/main.rs:818
       elnath_client::Director::gameplay_reach  crates/elnath_client/src/framing.rs:699
         elnath_client::boom  crates/elnath_client/src/framing.rs:336
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
@@ -1362,12 +1363,12 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     [schedule Update] elnath_client::clear_view  crates/elnath_client/src/framing.rs:1281
       elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
   elnath_client::register  crates/elnath_client/src/photo_export.rs:30
-    elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
+    elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
     [schedule Update] elnath_client::shoot  crates/elnath_client/src/photo_export.rs:37
   elnath_client::register  crates/elnath_client/src/vfx.rs:661
     elnath_client::SakugaPool::new  crates/elnath_client/src/vfx.rs:338
       elnath_client::VfxRng::new  crates/elnath_client/src/vfx.rs:114
-    elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
+    elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
     [schedule Startup] elnath_client::lay_sheets  crates/elnath_client/src/vfx.rs:695
       elnath_client::blank_sheet  crates/elnath_client/src/vfx.rs:675
     [schedule Update] elnath_client::emit  crates/elnath_client/src/vfx.rs:727
@@ -1646,23 +1647,23 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
   elnath_client::register  crates/elnath_client/src/svf_gi.rs:568
   elnath_client::register  crates/elnath_client/src/exposure.rs:11
-    elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
+    elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
     [schedule Update] elnath_client::adapt  crates/elnath_client/src/exposure.rs:25
       elnath_client::PlazaSvfGi::eave_height_m  crates/elnath_client/src/svf_gi.rs:540
-      elnath_client::ExposureRig::set_reduce_motion  crates/elnath_client/src/exposure.rs:269
-      elnath_client::ExposureRig::snap  crates/elnath_client/src/exposure.rs:306
-        elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:104
+      elnath_client::ExposureRig::set_reduce_motion  crates/elnath_client/src/exposure.rs:295
+      elnath_client::ExposureRig::snap  crates/elnath_client/src/exposure.rs:332
+        elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:108
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::target_ev100  crates/elnath_client/src/exposure.rs:127
-          elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:104  (expanded above)
-          elnath_client::clamp_ev100  crates/elnath_client/src/exposure.rs:114
+        elnath_client::target_ev100  crates/elnath_client/src/exposure.rs:149
+          elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:108  (expanded above)
+          elnath_client::clamp_ev100  crates/elnath_client/src/exposure.rs:136
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-      elnath_client::ExposureRig::purkinje_tint_now  crates/elnath_client/src/exposure.rs:299
-        elnath_client::purkinje_tint  crates/elnath_client/src/exposure.rs:151
-          elnath_client::clamp_ev100  crates/elnath_client/src/exposure.rs:114  (expanded above)
-          elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:104  (expanded above)
+      elnath_client::ExposureRig::purkinje_tint_now  crates/elnath_client/src/exposure.rs:325
+        elnath_client::purkinje_tint  crates/elnath_client/src/exposure.rs:173
+          elnath_client::clamp_ev100  crates/elnath_client/src/exposure.rs:136  (expanded above)
+          elnath_client::sanitize_unit  crates/elnath_client/src/exposure.rs:108  (expanded above)
   elnath_client::register  crates/elnath_client/src/trails.rs:342
-    elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
+    elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
     [schedule Startup] elnath_client::prepare  crates/elnath_client/src/trails.rs:467
       elnath_client::mask  crates/elnath_client/src/trails.rs:434
       elnath_client::ramp  crates/elnath_client/src/expression.rs:81
@@ -1700,7 +1701,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   elnath_client::register  crates/elnath_client/src/silk.rs:30
     elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
     elnath_client::still  crates/elnath_client/src/secondary/soft_tissue.rs:357
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
     [schedule PostUpdate] elnath_client::dress  crates/elnath_client/src/silk.rs:918
       elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
       elnath_client::custom_surface  crates/elnath_client/src/silk.rs:860
@@ -1708,7 +1709,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_client::surface  crates/elnath_client/src/silk.rs:853
         elnath_client::named_surface  crates/elnath_client/src/silk.rs:814  (expanded above)
       elnath_client::custom_colors  crates/elnath_client/src/silk.rs:870
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
       elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
       elnath_client::linear_hdmf  crates/elnath_client/src/silk.rs:741
@@ -1743,7 +1744,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     [schedule PostUpdate] elnath_client::soak  crates/elnath_client/src/silk.rs:185
       elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
   elnath_client::register  crates/elnath_client/src/fitting.rs:15
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
     elnath_client::dress  crates/elnath_client/src/silk.rs:918  (expanded above)
     [schedule PostUpdate] elnath_client::fit  crates/elnath_client/src/fitting.rs:309
       elnath_core::CharacterProfile::for_home  crates/elnath_core/src/character.rs:482
@@ -1763,10 +1764,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_client::multiply  crates/elnath_client/src/fitting.rs:43
       elnath_client::linear  crates/elnath_client/src/fitting.rs:39
   elnath_client::register  crates/elnath_client/src/secondary.rs:50
-    elnath_client::register  crates/elnath_client/src/locomotion.rs:877
+    elnath_client::register  crates/elnath_client/src/locomotion.rs:896
       elnath_client::register  crates/elnath_client/src/carried_props.rs:27
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
         [schedule Startup] elnath_client::unpack  crates/elnath_client/src/carried_props.rs:156
           elnath_client::Kit::shape  crates/elnath_client/src/facade.rs:381
             elnath_client::Kit::add  crates/elnath_client/src/facade.rs:365
@@ -1782,107 +1783,107 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         [schedule PostUpdate] elnath_client::attach  crates/elnath_client/src/carried_props.rs:207
           elnath_client::placement  crates/elnath_client/src/carried_props.rs:179
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-            elnath_client::Skeleton::grip_frame  crates/elnath_client/src/locomotion.rs:1474
+            elnath_client::Skeleton::grip_frame  crates/elnath_client/src/locomotion.rs:1501
               elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-              elnath_client::frame_rotation  crates/elnath_client/src/locomotion.rs:1431
+              elnath_client::frame_rotation  crates/elnath_client/src/locomotion.rs:1458
                 elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
-            elnath_client::Skeleton::grips  crates/elnath_client/src/locomotion.rs:1463
-              elnath_client::Skeleton::grip_frame  crates/elnath_client/src/locomotion.rs:1474  (expanded above)
-            elnath_client::frame_rotation  crates/elnath_client/src/locomotion.rs:1431  (expanded above)
+            elnath_client::Skeleton::grips  crates/elnath_client/src/locomotion.rs:1490
+              elnath_client::Skeleton::grip_frame  crates/elnath_client/src/locomotion.rs:1501  (expanded above)
+            elnath_client::frame_rotation  crates/elnath_client/src/locomotion.rs:1458  (expanded above)
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      [schedule Update] elnath_client::bind  crates/elnath_client/src/locomotion.rs:1806
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      [schedule Update] elnath_client::bind  crates/elnath_client/src/locomotion.rs:1838
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_client::Hands::bind  crates/elnath_client/src/hand_pose.rs:500
           elnath_client::joint  crates/elnath_client/src/hand_pose.rs:714
-        elnath_client::Footwear::sole  crates/elnath_client/src/locomotion.rs:1757
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::Footwear::sole  crates/elnath_client/src/locomotion.rs:1789
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_net::WorldInstanceId::truncate  crates/elnath_net/src/world_id.rs:56
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
           elnath_client::shoe_ends  crates/elnath_client/src/ajian_gait.rs:340
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
-      [schedule Update] elnath_client::lighten  crates/elnath_client/src/locomotion.rs:1667
-        elnath_client::footprint  crates/elnath_client/src/locomotion.rs:1663
-      [schedule PostUpdate] elnath_client::restore_clip  crates/elnath_client/src/locomotion.rs:1907
-      [schedule PostUpdate] elnath_client::pose  crates/elnath_client/src/locomotion.rs:2215
+      [schedule Update] elnath_client::lighten  crates/elnath_client/src/locomotion.rs:1699
+        elnath_client::footprint  crates/elnath_client/src/locomotion.rs:1695
+      [schedule PostUpdate] elnath_client::restore_clip  crates/elnath_client/src/locomotion.rs:1939
+      [schedule PostUpdate] elnath_client::pose  crates/elnath_client/src/locomotion.rs:2247
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-        elnath_client::hold  crates/elnath_client/src/motion_qa.rs:41
-        elnath_client::FootPinState::step_actor  crates/elnath_client/src/locomotion.rs:708
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+        elnath_client::hold  crates/elnath_client/src/motion_qa.rs:45
+        elnath_client::FootPinState::step_actor  crates/elnath_client/src/locomotion.rs:722
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-          elnath_client::FootPinState::reset  crates/elnath_client/src/locomotion.rs:699
+          elnath_client::FootPinState::reset  crates/elnath_client/src/locomotion.rs:705
         elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
-        elnath_client::PivotTurn::yaw_offset_rad  crates/elnath_client/src/locomotion.rs:644
-          elnath_client::wrap_pi  crates/elnath_client/src/locomotion.rs:559
+        elnath_client::PivotTurn::yaw_offset_rad  crates/elnath_client/src/locomotion.rs:647
+          elnath_client::wrap_pi  crates/elnath_client/src/locomotion.rs:562
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::CombatPose::guard_turn  crates/elnath_client/src/locomotion.rs:985
-          elnath_client::wrap_pi  crates/elnath_client/src/locomotion.rs:559  (expanded above)
-        elnath_client::Leg::new  crates/elnath_client/src/locomotion.rs:1995
-        elnath_client::Gait::flight_pose  crates/elnath_client/src/locomotion.rs:1354
+        elnath_client::CombatPose::guard_turn  crates/elnath_client/src/locomotion.rs:1004
+          elnath_client::wrap_pi  crates/elnath_client/src/locomotion.rs:562  (expanded above)
+        elnath_client::Leg::new  crates/elnath_client/src/locomotion.rs:2027
+        elnath_client::Gait::flight_pose  crates/elnath_client/src/locomotion.rs:1381
         elnath_client::Overlay::pelvis  crates/elnath_client/src/gesture_track.rs:193
-        elnath_client::sole_patch  crates/elnath_client/src/locomotion.rs:2114
+        elnath_client::sole_patch  crates/elnath_client/src/locomotion.rs:2146
           elnath_client::edge  crates/elnath_client/src/live/panels/civics.rs:94
             elnath_client::PadState::menu_pressed  crates/elnath_client/src/input.rs:592
-          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
-        elnath_client::PivotTurn::crouch_drop_m  crates/elnath_client/src/locomotion.rs:648
-          elnath_client::PivotTurn::is_active  crates/elnath_client/src/locomotion.rs:640
-          elnath_client::QuinticBlend::progress  crates/elnath_client/src/locomotion.rs:259
-        elnath_client::PivotTurn::bank_rad  crates/elnath_client/src/locomotion.rs:656
-          elnath_client::PivotTurn::is_active  crates/elnath_client/src/locomotion.rs:640
-          elnath_client::QuinticBlend::progress  crates/elnath_client/src/locomotion.rs:259
+          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
+        elnath_client::PivotTurn::crouch_drop_m  crates/elnath_client/src/locomotion.rs:651
+          elnath_client::PivotTurn::is_active  crates/elnath_client/src/locomotion.rs:643
+          elnath_client::QuinticBlend::progress  crates/elnath_client/src/locomotion.rs:262
+        elnath_client::PivotTurn::bank_rad  crates/elnath_client/src/locomotion.rs:659
+          elnath_client::PivotTurn::is_active  crates/elnath_client/src/locomotion.rs:643
+          elnath_client::QuinticBlend::progress  crates/elnath_client/src/locomotion.rs:262
         elnath_client::Overlay::drop_m  crates/elnath_client/src/gesture_track.rs:203
-        elnath_client::Gait::foot_path  crates/elnath_client/src/locomotion.rs:1323
-          elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1364
-            elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
-            elnath_client::run_share  crates/elnath_client/src/locomotion.rs:1130
-              elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
-          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1295
-            elnath_client::Gait::contact  crates/elnath_client/src/locomotion.rs:1291
-              elnath_client::contact_at  crates/elnath_client/src/locomotion.rs:1134
-              elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1364  (expanded above)
-          elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1285
-            elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1364  (expanded above)
-          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
-        elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1089
-        elnath_client::pitch  crates/elnath_client/src/locomotion.rs:1934
-          elnath_client::turn  crates/elnath_client/src/locomotion.rs:1917
+        elnath_client::Gait::foot_path  crates/elnath_client/src/locomotion.rs:1350
+          elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1391
+            elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
+            elnath_client::run_share  crates/elnath_client/src/locomotion.rs:1151
+              elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
+          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1322
+            elnath_client::Gait::contact  crates/elnath_client/src/locomotion.rs:1318
+              elnath_client::contact_at  crates/elnath_client/src/locomotion.rs:1155
+              elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1391  (expanded above)
+          elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1312
+            elnath_client::Gait::weights  crates/elnath_client/src/locomotion.rs:1391  (expanded above)
+          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
+        elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1110
+        elnath_client::pitch  crates/elnath_client/src/locomotion.rs:1966
+          elnath_client::turn  crates/elnath_client/src/locomotion.rs:1949
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::turn  crates/elnath_client/src/locomotion.rs:1917  (expanded above)
-        elnath_client::Gait::carriage  crates/elnath_client/src/locomotion.rs:1338
-          elnath_client::run_share  crates/elnath_client/src/locomotion.rs:1130  (expanded above)
+        elnath_client::turn  crates/elnath_client/src/locomotion.rs:1949  (expanded above)
+        elnath_client::Gait::carriage  crates/elnath_client/src/locomotion.rs:1365
+          elnath_client::run_share  crates/elnath_client/src/locomotion.rs:1151  (expanded above)
           elnath_client::Cadence::new  crates/elnath_client/src/ajian_gait.rs:185
             elnath_client::finite  crates/elnath_client/src/ajian_gait.rs:371
               elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-          elnath_client::contact_at  crates/elnath_client/src/locomotion.rs:1134
+          elnath_client::contact_at  crates/elnath_client/src/locomotion.rs:1155
         elnath_client::Trunk::scaled  crates/elnath_client/src/ajian_gait.rs:125
-        elnath_client::turned  crates/elnath_client/src/locomotion.rs:1939
-          elnath_client::turn  crates/elnath_client/src/locomotion.rs:1917  (expanded above)
-          elnath_client::pitch  crates/elnath_client/src/locomotion.rs:1934  (expanded above)
-        elnath_client::Gait::roll_off  crates/elnath_client/src/locomotion.rs:1345
-          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1295  (expanded above)
-          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
+        elnath_client::turned  crates/elnath_client/src/locomotion.rs:1971
+          elnath_client::turn  crates/elnath_client/src/locomotion.rs:1949  (expanded above)
+          elnath_client::pitch  crates/elnath_client/src/locomotion.rs:1966  (expanded above)
+        elnath_client::Gait::roll_off  crates/elnath_client/src/locomotion.rs:1372
+          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1322  (expanded above)
+          elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
           elnath_client::Cadence::new  crates/elnath_client/src/ajian_gait.rs:185  (expanded above)
-          elnath_client::Gait::contact  crates/elnath_client/src/locomotion.rs:1291  (expanded above)
+          elnath_client::Gait::contact  crates/elnath_client/src/locomotion.rs:1318  (expanded above)
           elnath_client::Cadence::foot_pitch  crates/elnath_client/src/ajian_gait.rs:296
             elnath_client::Cadence::split  crates/elnath_client/src/ajian_gait.rs:312
               elnath_client::finite  crates/elnath_client/src/ajian_gait.rs:371  (expanded above)
             elnath_client::keyed  crates/elnath_client/src/ajian_gait.rs:377
               elnath_client::tangent  crates/elnath_client/src/secondary/kawaii.rs:141
                 elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
-            elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1089
+            elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1110
         elnath_client::rocker  crates/elnath_client/src/ajian_gait.rs:350
         elnath_client::soft_over  crates/elnath_client/src/ajian_gait.rs:361
-        elnath_client::Reach::raised  crates/elnath_client/src/locomotion.rs:2072
-        elnath_client::Reach::new  crates/elnath_client/src/locomotion.rs:2056
+        elnath_client::Reach::raised  crates/elnath_client/src/locomotion.rs:2104
+        elnath_client::Reach::new  crates/elnath_client/src/locomotion.rs:2088
         elnath_client::Reach::new  crates/elnath_client/src/secondary/cloth.rs:160
-        elnath_client::soft_min  crates/elnath_client/src/locomotion.rs:1124
-        elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1285  (expanded above)
-        elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
-        elnath_client::mix  crates/elnath_client/src/locomotion.rs:1093
-          elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1089
-        elnath_client::Leg::aloft  crates/elnath_client/src/locomotion.rs:2034
+        elnath_client::soft_min  crates/elnath_client/src/locomotion.rs:1145
+        elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1312  (expanded above)
+        elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
+        elnath_client::mix  crates/elnath_client/src/locomotion.rs:1114
+          elnath_client::lerp  crates/elnath_client/src/locomotion.rs:1110
+        elnath_client::Leg::aloft  crates/elnath_client/src/locomotion.rs:2066
         elnath_client::Turn::within  crates/elnath_client/src/ajian_gait.rs:105
         elnath_client::support  crates/elnath_client/src/carried_props.rs:46
           elnath_client::arm  crates/elnath_client/src/carried_props.rs:79
@@ -1901,22 +1902,23 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_client::across  crates/elnath_client/src/ik.rs:190  (expanded above)
             elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
         elnath_client::Layer::bundle_weight  crates/elnath_client/src/hand_pose.rs:369
-        elnath_client::Skeleton::tea_arms  crates/elnath_client/src/locomotion.rs:1508
+        elnath_client::Skeleton::tea_arms  crates/elnath_client/src/locomotion.rs:1535
           elnath_client::Arm::hold  crates/elnath_client/src/tea.rs:150
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
             elnath_client::solve_two_bone_ik  crates/elnath_client/src/ik.rs:73  (expanded above)
           elnath_client::arm  crates/elnath_client/src/carried_props.rs:79  (expanded above)
         elnath_client::TeaBreak::lift  crates/elnath_client/src/tea.rs:123
-        elnath_client::FootPinState::detect_treadmill  crates/elnath_client/src/locomotion.rs:732
+        elnath_client::FootPinState::detect_treadmill  crates/elnath_client/src/locomotion.rs:746
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::FootPinState::resolve_foot  crates/elnath_client/src/locomotion.rs:802
+        elnath_client::FootPinState::resolve_foot  crates/elnath_client/src/locomotion.rs:816
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-          elnath_client::QuinticBlend::clamped  crates/elnath_client/src/locomotion.rs:191
+          elnath_client::turned_xz  crates/elnath_client/src/locomotion.rs:892
+          elnath_client::QuinticBlend::clamped  crates/elnath_client/src/locomotion.rs:194
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-            elnath_client::QuinticBlend::new  crates/elnath_client/src/locomotion.rs:163
+            elnath_client::QuinticBlend::new  crates/elnath_client/src/locomotion.rs:166
               elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-          elnath_client::QuinticBlend::new  crates/elnath_client/src/locomotion.rs:163  (expanded above)
-        elnath_client::FootPinState::release_weight  crates/elnath_client/src/locomotion.rs:784
+          elnath_client::QuinticBlend::new  crates/elnath_client/src/locomotion.rs:166  (expanded above)
+        elnath_client::FootPinState::release_weight  crates/elnath_client/src/locomotion.rs:798
         elnath_client::solve_feet_ground_ik  crates/elnath_client/src/ik.rs:391
           elnath_client::foot_ground_target_ik  crates/elnath_client/src/ik.rs:276
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
@@ -1927,28 +1929,28 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
               elnath_client::solve_with_root_turn  crates/elnath_client/src/ik.rs:82  (expanded above)
               elnath_client::posed  crates/elnath_client/src/ik.rs:157  (expanded above)
               elnath_client::bounded  crates/elnath_client/src/ik.rs:220
-        elnath_client::leg_turns  crates/elnath_client/src/locomotion.rs:2201
+        elnath_client::leg_turns  crates/elnath_client/src/locomotion.rs:2233
           elnath_client::compensate_pelvis_drop  crates/elnath_client/src/ik.rs:348
             elnath_client::across_with_sin  crates/elnath_client/src/ik.rs:194
             elnath_client::arc  crates/elnath_client/src/ik.rs:210  (expanded above)
             elnath_client::across  crates/elnath_client/src/ik.rs:190  (expanded above)
-            elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1097
+            elnath_client::smooth  crates/elnath_client/src/locomotion.rs:1118
             elnath_client::solve_leg  crates/elnath_client/src/ik.rs:336  (expanded above)
           elnath_client::bounded  crates/elnath_client/src/ik.rs:220
-        elnath_client::blend  crates/elnath_client/src/locomotion.rs:1926
-        elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1379
-        elnath_client::Joint::over  crates/elnath_client/src/locomotion.rs:1386
-          elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1379
+        elnath_client::blend  crates/elnath_client/src/locomotion.rs:1958
+        elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1406
+        elnath_client::Joint::over  crates/elnath_client/src/locomotion.rs:1413
+          elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1406
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_client::Hands::blend_hands  crates/elnath_client/src/hand_pose.rs:556
-          elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1379
+          elnath_client::Joint::rotated  crates/elnath_client/src/locomotion.rs:1406
           elnath_client::Pose::joint_delta  crates/elnath_client/src/hand_pose.rs:256
-            elnath_client::turn  crates/elnath_client/src/locomotion.rs:1917  (expanded above)
+            elnath_client::turn  crates/elnath_client/src/locomotion.rs:1949  (expanded above)
           elnath_client::digit_weight  crates/elnath_client/src/hand_pose.rs:494
-          elnath_client::Joint::over  crates/elnath_client/src/locomotion.rs:1386  (expanded above)
+          elnath_client::Joint::over  crates/elnath_client/src/locomotion.rs:1413  (expanded above)
     elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
     elnath_client::register  crates/elnath_client/src/secondary/spring.rs:218
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule PreUpdate] elnath_client::restore_animation  crates/elnath_client/src/secondary/spring.rs:681
       [schedule PostUpdate] elnath_client::takeover  crates/elnath_client/src/secondary/spring.rs:234
         elnath_client::claim  crates/elnath_client/src/secondary/spring.rs:621
@@ -1967,10 +1969,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                 elnath_client::Limits::sample  crates/elnath_client/src/secondary/kawaii.rs:49
                   elnath_client::basis  crates/elnath_client/src/secondary/clock.rs:48  (expanded above)
                   elnath_client::Shape::segment  crates/elnath_client/src/secondary/contact.rs:1132
-                  elnath_client::EnvironmentWind::default  crates/elnath_client/src/atmosphere.rs:136
+                  elnath_client::EnvironmentWind::default  crates/elnath_client/src/atmosphere.rs:165
                 elnath_client::pelvis  crates/elnath_client/src/secondary/threadfit.rs:18
                   elnath_client::Shape::segment  crates/elnath_client/src/secondary/contact.rs:1132
-              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
               elnath_client::hangs_from_trunk  crates/elnath_client/src/secondary/spring.rs:472
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
               elnath_client::scale  crates/elnath_client/src/secondary/contact.rs:17
@@ -1980,16 +1982,16 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
               elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
               elnath_client::cover  crates/elnath_client/src/secondary/contact.rs:585
                 elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::Inventory::transfer  crates/elnath_client/src/secondary/bind.rs:45
       [schedule PostUpdate] elnath_client::solve  crates/elnath_client/src/secondary/spring.rs:1031
         elnath_client::Captures::running  crates/elnath_client/src/secondary.rs:417
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
     elnath_client::register  crates/elnath_client/src/secondary/render.rs:192
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
       elnath_client::detach  crates/elnath_client/src/secondary/render.rs:263
         elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule PostUpdate] elnath_client::attach  crates/elnath_client/src/secondary/render.rs:299
         elnath_client::detach  crates/elnath_client/src/secondary/render.rs:263  (expanded above)
         elnath_client::Wardrobe::player_path  crates/elnath_client/src/avatar.rs:203  (expanded above)
@@ -1999,19 +2001,19 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_client::bounded  crates/elnath_client/src/secondary/bind.rs:509
             elnath_client::sha  crates/elnath_client/src/secondary/bind.rs:524
               elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:778
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
             elnath_client::authored  crates/elnath_client/src/secondary/bind.rs:582
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
               elnath_client::hex_digest  crates/elnath_client/src/secondary/bind.rs:778
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
             elnath_client::decode  crates/elnath_client/src/secondary/bind.rs:532
-              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
               elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
               elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
             elnath_client::Mp3Loader::extensions  crates/elnath_client/src/mp3.rs:597
-            elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1554
-              elnath_client::Skeleton::without_hands  crates/elnath_client/src/locomotion.rs:1574
-              elnath_client::Skeleton::joints_mut  crates/elnath_client/src/locomotion.rs:1523
+            elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1586
+              elnath_client::Skeleton::without_hands  crates/elnath_client/src/locomotion.rs:1606
+              elnath_client::Skeleton::joints_mut  crates/elnath_client/src/locomotion.rs:1550
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
             elnath_client::Cage::new  crates/elnath_client/src/secondary/region.rs:146
             elnath_client::rendered  crates/elnath_client/src/secondary/bind.rs:619
@@ -2028,7 +2030,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_client::Rig::bind  crates/elnath_client/src/secondary/corrective.rs:22
             elnath_client::Site::bind  crates/elnath_client/src/secondary/contact.rs:1026
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
             elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
             elnath_client::Cloth::install  crates/elnath_client/src/secondary/cloth.rs:451
               elnath_client::Cloth::pattern  crates/elnath_client/src/secondary/cloth.rs:545
@@ -2051,7 +2053,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       [schedule PostUpdate] elnath_client::animate  crates/elnath_client/src/secondary/render.rs:581
         elnath_client::Cloth::set_camera_distance  crates/elnath_client/src/secondary/cloth.rs:782
           elnath_client::holds  crates/elnath_client/src/secondary/cloth.rs:53
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::Cloth::present  crates/elnath_client/src/secondary/cloth.rs:1612
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
           elnath_client::still  crates/elnath_client/src/secondary/kawaii.rs:23
@@ -2061,7 +2063,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       [schedule PostUpdate] elnath_client::pad  crates/elnath_client/src/secondary/render.rs:234
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
     elnath_client::register  crates/elnath_client/src/secondary/soft_tissue.rs:1265
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       elnath_client::animate  crates/elnath_client/src/secondary/render.rs:581  (expanded above)
       [schedule PostUpdate] elnath_client::attach  crates/elnath_client/src/secondary/soft_tissue.rs:1282
         elnath_client::detach  crates/elnath_client/src/secondary/soft_tissue.rs:1315
@@ -2098,7 +2100,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_client::bake  crates/elnath_client/src/secondary/soft_tissue.rs:288
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
           elnath_client::still  crates/elnath_client/src/secondary/soft_tissue.rs:357
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::point  crates/elnath_client/src/secondary/soft_tissue.rs:1338
           elnath_client::authored  crates/elnath_client/src/secondary/soft_tissue.rs:604
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
@@ -2135,40 +2137,39 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::extreme  crates/elnath_client/src/secondary/soft_tissue.rs:943
           elnath_client::side  crates/elnath_client/src/secondary/soft_tissue.rs:374
         elnath_client::Vertex::shift  crates/elnath_client/src/secondary/soft_tissue.rs:578
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-    elnath_client::advance  crates/elnath_client/src/live.rs:881
-      elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+    elnath_client::advance  crates/elnath_client/src/live.rs:882
       elnath_client::permille  crates/elnath_client/src/practice.rs:101
-      elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:262
-        elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:42
+      elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:264
+        elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:49
         elnath_client::Speech::literal  crates/elnath_client/src/dialogue.rs:126
           elnath_client::Speech::label  crates/elnath_client/src/dialogue.rs:132
             elnath_client::Speech::format  crates/elnath_client/src/dialogue.rs:152
               elnath_client::Speech::render  crates/elnath_client/src/dialogue.rs:162
               elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
-      elnath_client::interaction  crates/elnath_client/src/live.rs:339
+      elnath_client::interaction  crates/elnath_client/src/live.rs:340
         elnath_sim::Routine::has_met  crates/elnath_sim/src/routine.rs:272
-      elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:513
-        elnath_client::GiftView::agrees  crates/elnath_client/src/live.rs:280
-          elnath_client::GiftView::status  crates/elnath_client/src/live.rs:266
-        elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:483
-      elnath_client::Controls::intent  crates/elnath_client/src/live.rs:535
-        elnath_client::Controls::choose  crates/elnath_client/src/live.rs:545
-          elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:513  (expanded above)
-          elnath_client::newest_dose  crates/elnath_client/src/live.rs:474
+      elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:514
+        elnath_client::GiftView::agrees  crates/elnath_client/src/live.rs:281
+          elnath_client::GiftView::status  crates/elnath_client/src/live.rs:267
+        elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:484
+      elnath_client::Controls::intent  crates/elnath_client/src/live.rs:536
+        elnath_client::Controls::choose  crates/elnath_client/src/live.rs:546
+          elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:514  (expanded above)
+          elnath_client::newest_dose  crates/elnath_client/src/live.rs:475
             elnath_core::ItemKind::consumable  crates/elnath_core/src/craft.rs:128
-          elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:483
-          elnath_client::workshop  crates/elnath_client/src/live.rs:317
+          elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:484
+          elnath_client::workshop  crates/elnath_client/src/live.rs:318
           elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-      elnath_client::travelled  crates/elnath_client/src/live.rs:629
+      elnath_client::travelled  crates/elnath_client/src/live.rs:630
       elnath_client::OnboardingScaffold::record_action  crates/elnath_client/src/scaffold.rs:146
         elnath_client::OnboardingScaffold::is_current_tier_satisfied  crates/elnath_client/src/scaffold.rs:161
-      elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:42
+      elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:49
       elnath_sim::Simulation::residents  crates/elnath_sim/src/simulation/state.rs:174
       elnath_sim::Resident::gift_reply  crates/elnath_sim/src/dialogue.rs:106
-      elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:266
-        elnath_client::Feedback::speech  crates/elnath_client/src/hud.rs:48
-          elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:42
+      elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:268
+        elnath_client::Feedback::speech  crates/elnath_client/src/hud.rs:56
+          elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:49
           elnath_client::duration  crates/elnath_client/src/viseme.rs:375
             elnath_client::sounds  crates/elnath_client/src/viseme.rs:307
               elnath_client::is_combining_voicing_mark  crates/elnath_client/src/viseme.rs:196
@@ -2188,24 +2189,24 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_sim::Relationship::news_already_shared  crates/elnath_sim/src/routine.rs:108
         elnath_sim::Simulation::commission  crates/elnath_sim/src/simulation/state.rs:206
           elnath_sim::Simulation::local_event  crates/elnath_sim/src/simulation/state.rs:183
-      elnath_client::produced  crates/elnath_client/src/live.rs:634
-      elnath_client::Feedback::product  crates/elnath_client/src/hud.rs:54
-        elnath_client::maker_label  crates/elnath_client/src/hud.rs:21
-        elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:42
-      elnath_client::Motion::new  crates/elnath_client/src/live.rs:617
-        elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611
+      elnath_client::produced  crates/elnath_client/src/live.rs:635
+      elnath_client::Feedback::product  crates/elnath_client/src/hud.rs:63
+        elnath_client::maker_label  crates/elnath_client/src/hud.rs:26
+        elnath_client::Feedback::show  crates/elnath_client/src/hud.rs:49
+      elnath_client::Motion::new  crates/elnath_client/src/live.rs:618
+        elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612
           elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-      elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611  (expanded above)
+      elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612  (expanded above)
     [schedule Update] elnath_client::replicated  crates/elnath_client/src/secondary.rs:196
-      elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611  (expanded above)
-      elnath_client::Gait::combat_tick  crates/elnath_client/src/locomotion.rs:1145
+      elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612  (expanded above)
+      elnath_client::Gait::combat_tick  crates/elnath_client/src/locomotion.rs:1166
       elnath_client::ground_height  crates/elnath_client/src/secondary.rs:37
         elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
     [schedule FixedUpdate] elnath_client::solo  crates/elnath_client/src/secondary.rs:159
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::Bout::blow  crates/elnath_client/src/practice.rs:237
         elnath_client::smooth  crates/elnath_client/src/practice.rs:106
-      elnath_client::Gait::combat_tick  crates/elnath_client/src/locomotion.rs:1145
+      elnath_client::Gait::combat_tick  crates/elnath_client/src/locomotion.rs:1166
       elnath_client::ground_height  crates/elnath_client/src/secondary.rs:37  (expanded above)
     [schedule PostUpdate] elnath_client::breathe  crates/elnath_client/src/secondary.rs:271
       elnath_client::Timing::phase_rad  crates/elnath_client/src/avatar.rs:190
@@ -2291,7 +2292,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::cache_order  crates/elnath_client/src/mesh_lod.rs:227
           elnath_client::score  crates/elnath_client/src/sound.rs:1278  (expanded above)
           elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-          elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1001
+          elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1030
           elnath_net::WorldInstanceId::truncate  crates/elnath_net/src/world_id.rs:56
           elnath_client::misses  crates/elnath_client/src/mesh_lod.rs:323
         elnath_client::same_width  crates/elnath_client/src/mesh_lod.rs:368
@@ -2323,7 +2324,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
         elnath_client::cache_order  crates/elnath_client/src/mesh_lod.rs:227  (expanded above)
         elnath_client::compact  crates/elnath_client/src/mesh_lod.rs:338  (expanded above)
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::finish  crates/elnath_client/src/mesh_lod.rs:1292
         elnath_sim::check_ready  crates/elnath_sim/src/simulation/melee.rs:210
           elnath_sim::Fighter::check_control  crates/elnath_sim/src/fighter.rs:398
@@ -2332,13 +2333,14 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   [plugin] elnath_client::Smoke::build  crates/elnath_client/src/smoke.rs:70
     elnath_sim::Routine::store  crates/elnath_sim/src/routine.rs:411  (expanded above)
     elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-    elnath_client::register  crates/elnath_client/src/motion_qa.rs:353
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
-      [schedule PreUpdate] elnath_client::drive  crates/elnath_client/src/motion_qa.rs:384
+    elnath_client::register  crates/elnath_client/src/motion_qa.rs:363
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
+      [schedule PreUpdate] elnath_client::drive  crates/elnath_client/src/motion_qa.rs:394
+        elnath_client::script  crates/elnath_client/src/motion_qa.rs:411
         elnath_client::PadState::press  crates/elnath_client/src/input.rs:627
           elnath_client::PadState::hold_on  crates/elnath_client/src/input.rs:609
-      [schedule Update] elnath_client::orbit  crates/elnath_client/src/motion_qa.rs:372
+      [schedule Update] elnath_client::orbit  crates/elnath_client/src/motion_qa.rs:382
         elnath_client::Sweep::captured  crates/elnath_client/src/motion_qa/angles.rs:123
         elnath_client::camera  crates/elnath_client/src/motion_qa/angles.rs:23
           elnath_client::offset  crates/elnath_client/src/holdout.rs:25
@@ -2346,66 +2348,76 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_client::angles  crates/elnath_client/src/holdout.rs:21
       [schedule Update] elnath_client::isolate  crates/elnath_client/src/holdout.rs:52
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
-      [schedule Last] elnath_client::record  crates/elnath_client/src/motion_qa.rs:495
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      [schedule Last] elnath_client::record  crates/elnath_client/src/motion_qa.rs:529
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::Inventory::counts  crates/elnath_client/src/secondary/bind.rs:53
         elnath_client::Response::wind  crates/elnath_client/src/secondary.rs:143
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-        elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1554  (expanded above)
+        elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1586  (expanded above)
         elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-        elnath_client::shoot  crates/elnath_client/src/motion_qa.rs:476
+        elnath_client::Turntable::hip_parent  crates/elnath_client/src/motion_qa.rs:481
+          elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1586  (expanded above)
+          elnath_client::rest_parent  crates/elnath_client/src/motion_qa/continuity.rs:55
+        elnath_client::split_heading  crates/elnath_client/src/motion_qa/continuity.rs:74
+          elnath_client::valid  crates/elnath_client/src/motion_qa/continuity.rs:63
+            elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
+        elnath_client::Skeleton::heading  crates/elnath_client/src/locomotion.rs:1581
+        elnath_client::shoot  crates/elnath_client/src/motion_qa.rs:510
           elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
           elnath_client::write_png  crates/elnath_client/src/smoke.rs:667
-          elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:161
+          elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:169
         elnath_client::Sweep::captured  crates/elnath_client/src/motion_qa/angles.rs:123
         elnath_client::yaw  crates/elnath_client/src/motion_qa/angles.rs:15  (expanded above)
         elnath_client::png  crates/elnath_client/src/motion_qa/angles.rs:19
           elnath_client::filename  crates/elnath_client/src/holdout.rs:198  (expanded above)
         elnath_client::Sweep::attach  crates/elnath_client/src/motion_qa/angles.rs:127
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-        elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:161
-        elnath_client::Run::continuity  crates/elnath_client/src/motion_qa.rs:242
-          elnath_client::Skeleton::gait_cycle  crates/elnath_client/src/locomotion.rs:1593
-            elnath_client::Skeleton::without_hands  crates/elnath_client/src/locomotion.rs:1574
-            elnath_client::Skeleton::joints_mut  crates/elnath_client/src/locomotion.rs:1523
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+        elnath_client::sha256  crates/elnath_client/src/motion_qa.rs:169
+        elnath_client::Run::continuity  crates/elnath_client/src/motion_qa.rs:251
+          elnath_client::Skeleton::gait_cycle  crates/elnath_client/src/locomotion.rs:1625
+            elnath_client::Skeleton::without_hands  crates/elnath_client/src/locomotion.rs:1606
+            elnath_client::Skeleton::joints_mut  crates/elnath_client/src/locomotion.rs:1550
             elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
-            elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1554  (expanded above)
-            elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1285  (expanded above)
+            elnath_client::Skeleton::joints  crates/elnath_client/src/locomotion.rs:1586  (expanded above)
+            elnath_client::Gait::stride_m  crates/elnath_client/src/locomotion.rs:1312  (expanded above)
             elnath_net::PgStore::run  crates/elnath_net/src/persistence/pg_store.rs:366  (expanded above)
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-          elnath_client::check  crates/elnath_client/src/motion_qa/continuity.rs:66
+          elnath_client::check  crates/elnath_client/src/motion_qa/continuity.rs:123
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
+            elnath_client::valid  crates/elnath_client/src/motion_qa/continuity.rs:63  (expanded above)
             elnath_client::step  crates/elnath_client/src/vfx.rs:838
             elnath_client::raise  crates/elnath_client/src/scenery.rs:727
-            elnath_client::leg  crates/elnath_client/src/motion_qa/continuity.rs:16
-        elnath_client::regression  crates/elnath_client/src/motion_qa.rs:138
+            elnath_client::leg  crates/elnath_client/src/motion_qa/continuity.rs:17
+        elnath_client::regression  crates/elnath_client/src/motion_qa.rs:146
           elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
           elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
-    elnath_client::register  crates/elnath_client/src/render_qa.rs:950
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+    elnath_client::register  crates/elnath_client/src/render_qa.rs:977
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       elnath_sim::HarvestPressure::is_zero  crates/elnath_sim/src/ecology.rs:134
-      elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
-      [schedule Update] elnath_client::drive  crates/elnath_client/src/render_qa.rs:1096
-        elnath_client::advance  crates/elnath_client/src/render_qa.rs:1121
+      elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
+      [schedule Update] elnath_client::drive  crates/elnath_client/src/render_qa.rs:1124
+        elnath_client::advance  crates/elnath_client/src/render_qa.rs:1149
           elnath_client::Capture::check_within  crates/elnath_client/src/smoke.rs:224
+          elnath_client::smooth  crates/elnath_client/src/render_qa.rs:257
           elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
-          elnath_client::View::lens  crates/elnath_client/src/render_qa.rs:132
-          elnath_client::draw  crates/elnath_client/src/render_qa.rs:1428
+          elnath_client::View::lens  crates/elnath_client/src/render_qa.rs:133
+          elnath_client::draw  crates/elnath_client/src/render_qa.rs:1457
             elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
           elnath_client::SoftTissue::take_costs  crates/elnath_client/src/secondary/soft_tissue.rs:1199
           elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
-          elnath_client::Run::time  crates/elnath_client/src/render_qa.rs:590
+          elnath_client::Run::time  crates/elnath_client/src/render_qa.rs:615
             elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
           elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-          elnath_client::Run::record_time  crates/elnath_client/src/render_qa.rs:620
-            elnath_client::percentile  crates/elnath_client/src/render_qa.rs:727
+          elnath_client::Run::record_time  crates/elnath_client/src/render_qa.rs:645
+            elnath_client::percentile  crates/elnath_client/src/render_qa.rs:754
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
+            elnath_client::smaa_name  crates/elnath_client/src/render_qa.rs:267
             elnath_client::CostReport::new  crates/elnath_client/src/secondary/soft_tissue.rs:1123
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-              elnath_client::percentile  crates/elnath_client/src/render_qa.rs:727
+              elnath_client::percentile  crates/elnath_client/src/render_qa.rs:754
           elnath_worldgen::generate  crates/elnath_worldgen/src/lib.rs:95  (expanded above)
           elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-          elnath_client::walk  crates/elnath_client/src/render_qa.rs:879
+          elnath_client::walk  crates/elnath_client/src/render_qa.rs:906
             elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
             elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
@@ -2425,36 +2437,35 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                 elnath_client::turned  crates/elnath_client/src/facade.rs:331
                   elnath_client::point  crates/elnath_client/src/secondary/soft_tissue.rs:1338
                   elnath_client::Brush::triangle  crates/elnath_client/src/garden.rs:19  (expanded above)
-          elnath_client::Site::new  crates/elnath_client/src/look.rs:145
+          elnath_client::Site::new  crates/elnath_client/src/look.rs:359
             elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
-            elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:583
+            elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:612
               elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
             elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-          elnath_client::Sunlight::casters  crates/elnath_client/src/render_qa.rs:153
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-          elnath_client::Site::sight  crates/elnath_client/src/look.rs:168
-          elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      [schedule PostUpdate] elnath_client::blink  crates/elnath_client/src/render_qa.rs:1019
-      [schedule RenderGraph] elnath_client::open_span  crates/elnath_client/src/render_qa.rs:1000
-        elnath_client::mark  crates/elnath_client/src/render_qa.rs:1010
+          elnath_client::Sunlight::casters  crates/elnath_client/src/render_qa.rs:154
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+          elnath_client::Site::sight  crates/elnath_client/src/look.rs:382
+          elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      [schedule PostUpdate] elnath_client::blink  crates/elnath_client/src/render_qa.rs:1046
+      [schedule RenderGraph] elnath_client::open_span  crates/elnath_client/src/render_qa.rs:1027
+        elnath_client::mark  crates/elnath_client/src/render_qa.rs:1037
           elnath_client::write  crates/elnath_client/src/secondary/soft_tissue.rs:878  (expanded above)
-      [schedule RenderGraph] elnath_client::close_span  crates/elnath_client/src/render_qa.rs:1006
-        elnath_client::mark  crates/elnath_client/src/render_qa.rs:1010  (expanded above)
+      [schedule RenderGraph] elnath_client::close_span  crates/elnath_client/src/render_qa.rs:1033
+        elnath_client::mark  crates/elnath_client/src/render_qa.rs:1037  (expanded above)
     elnath_client::register_gather  crates/elnath_client/src/smoke.rs:145
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       elnath_client::resolve  crates/elnath_client/src/live/input_owner.rs:112
         elnath_client::InputOwner::civics  crates/elnath_client/src/live/input_owner.rs:34
           elnath_client::InputOwner::owns  crates/elnath_client/src/live/input_owner.rs:46
       [schedule PreUpdate] elnath_client::gather  crates/elnath_client/src/smoke.rs:165
         elnath_client::PadState::press  crates/elnath_client/src/input.rs:627  (expanded above)
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-    elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+    elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
     [schedule Update] elnath_client::capture  crates/elnath_client/src/smoke.rs:288
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-      elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
-      elnath_client::Skeleton::sole_positions  crates/elnath_client/src/locomotion.rs:1445
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+      elnath_client::Skeleton::sole_positions  crates/elnath_client/src/locomotion.rs:1472
         elnath_worldgen::position  crates/elnath_worldgen/src/lib.rs:46
       elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
       elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
@@ -2464,26 +2475,26 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     [schedule Update] elnath_client::portrait  crates/elnath_client/src/smoke.rs:568
   [plugin] elnath_client::RegionPlugin::build  crates/elnath_client/src/live.rs:22
     elnath_client::register  crates/elnath_client/src/expression.rs:534
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule PreUpdate] elnath_client::preview  crates/elnath_client/src/expression.rs:568
       [schedule Update] elnath_client::animate  crates/elnath_client/src/expression.rs:594
         elnath_client::Performance::say  crates/elnath_client/src/expression.rs:344
           elnath_client::duration  crates/elnath_client/src/viseme.rs:375  (expanded above)
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::work_down_gaze  crates/elnath_client/src/expression.rs:129
       [schedule PostUpdate] elnath_client::clamp_gaze  crates/elnath_client/src/expression.rs:543
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
     elnath_client::register  crates/elnath_client/src/atmosphere.rs:25
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      elnath_client::lighting  crates/elnath_client/src/scenery.rs:938
-        elnath_client::RimLight::at  crates/elnath_client/src/scenery.rs:922
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      elnath_client::lighting  crates/elnath_client/src/scenery.rs:951
+        elnath_client::RimLight::at  crates/elnath_client/src/scenery.rs:935
         elnath_client::palette  crates/elnath_client/src/scenery.rs:856  (expanded above)
-      elnath_client::follow  crates/elnath_client/src/main.rs:799  (expanded above)
-      [schedule Last] elnath_client::clear_pool  crates/elnath_client/src/atmosphere.rs:655
+      elnath_client::follow  crates/elnath_client/src/main.rs:818  (expanded above)
+      [schedule Last] elnath_client::clear_pool  crates/elnath_client/src/atmosphere.rs:684
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
         elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
-      [schedule Update] elnath_client::attach_missing_cones  crates/elnath_client/src/atmosphere.rs:890
-        elnath_client::shelter_gain_at  crates/elnath_client/src/atmosphere.rs:375
+      [schedule Update] elnath_client::attach_missing_cones  crates/elnath_client/src/atmosphere.rs:919
+        elnath_client::shelter_gain_at  crates/elnath_client/src/atmosphere.rs:404
           elnath_client::PlazaSvfGi::eave_height_m  crates/elnath_client/src/svf_gi.rs:540
           elnath_client::lantern_shelter_gain  crates/elnath_client/src/svf_gi.rs:577
             elnath_client::sanitize_unit  crates/elnath_client/src/svf_gi.rs:763
@@ -2501,38 +2512,38 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                 elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_client::cone_intensity_from_lumens  crates/elnath_client/src/cone.rs:296
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
-      [schedule Update] elnath_client::illuminate  crates/elnath_client/src/atmosphere.rs:820
-        elnath_client::fade  crates/elnath_client/src/atmosphere.rs:803
-        elnath_client::night_warmth  crates/elnath_client/src/atmosphere.rs:810
-        elnath_client::paper_emissive_rgba  crates/elnath_client/src/exposure.rs:222
-          elnath_client::paper_emissive_soft_cap  crates/elnath_client/src/exposure.rs:202
+      [schedule Update] elnath_client::illuminate  crates/elnath_client/src/atmosphere.rs:849
+        elnath_client::fade  crates/elnath_client/src/atmosphere.rs:832
+        elnath_client::night_warmth  crates/elnath_client/src/atmosphere.rs:839
+        elnath_client::paper_emissive_rgba  crates/elnath_client/src/exposure.rs:244
+          elnath_client::paper_emissive_soft_cap  crates/elnath_client/src/exposure.rs:224
             elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-            elnath_client::soft_cap_channel  crates/elnath_client/src/exposure.rs:182
+            elnath_client::soft_cap_channel  crates/elnath_client/src/exposure.rs:204
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-      [schedule Update] elnath_client::glow  crates/elnath_client/src/atmosphere.rs:935
+      [schedule Update] elnath_client::glow  crates/elnath_client/src/atmosphere.rs:964
         elnath_client::cones_enabled  crates/elnath_client/src/cone.rs:288
         elnath_client::cone_intensity_from_lumens  crates/elnath_client/src/cone.rs:296
         elnath_client::GaslampConeUniform::instanced  crates/elnath_client/src/cone.rs:216  (expanded above)
-      [schedule Update] elnath_client::read_sky  crates/elnath_client/src/atmosphere.rs:258
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      [schedule Update] elnath_client::read_sky  crates/elnath_client/src/atmosphere.rs:287
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::Suite::lighting  crates/elnath_client/src/qa.rs:111
           elnath_client::Suite::light  crates/elnath_client/src/qa.rs:100
-      [schedule Update] elnath_client::ease  crates/elnath_client/src/atmosphere.rs:330
-        elnath_client::live  crates/elnath_client/src/atmosphere.rs:323
-        elnath_client::Front::settled  crates/elnath_client/src/atmosphere.rs:288
-      [schedule Update] elnath_client::fade_flecks  crates/elnath_client/src/atmosphere.rs:1006
-        elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1001
-      [schedule Update] elnath_client::animate  crates/elnath_client/src/atmosphere.rs:1026
-        elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1001
-        elnath_client::live  crates/elnath_client/src/atmosphere.rs:323
-        elnath_client::ShelterGrid::candidates  crates/elnath_client/src/atmosphere.rs:548
-          elnath_client::ShelterGrid::cell  crates/elnath_client/src/atmosphere.rs:536
-        elnath_client::RoofFootprint::occludes  crates/elnath_client/src/atmosphere.rs:439
-      [schedule PreUpdate] elnath_client::cycle_wind  crates/elnath_client/src/atmosphere.rs:233
-      [schedule Update] elnath_client::blow  crates/elnath_client/src/atmosphere.rs:240
-        elnath_client::EnvironmentWind::sample  crates/elnath_client/src/atmosphere.rs:151
+      [schedule Update] elnath_client::ease  crates/elnath_client/src/atmosphere.rs:359
+        elnath_client::live  crates/elnath_client/src/atmosphere.rs:352
+        elnath_client::Front::settled  crates/elnath_client/src/atmosphere.rs:317
+      [schedule Update] elnath_client::fade_flecks  crates/elnath_client/src/atmosphere.rs:1035
+        elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1030
+      [schedule Update] elnath_client::animate  crates/elnath_client/src/atmosphere.rs:1055
+        elnath_client::swap  crates/elnath_client/src/atmosphere.rs:1030
+        elnath_client::live  crates/elnath_client/src/atmosphere.rs:352
+        elnath_client::ShelterGrid::candidates  crates/elnath_client/src/atmosphere.rs:577
+          elnath_client::ShelterGrid::cell  crates/elnath_client/src/atmosphere.rs:565
+        elnath_client::RoofFootprint::occludes  crates/elnath_client/src/atmosphere.rs:468
+      [schedule PreUpdate] elnath_client::cycle_wind  crates/elnath_client/src/atmosphere.rs:262
+      [schedule Update] elnath_client::blow  crates/elnath_client/src/atmosphere.rs:269
+        elnath_client::EnvironmentWind::sample  crates/elnath_client/src/atmosphere.rs:180
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
-          elnath_client::EnvironmentWind::default  crates/elnath_client/src/atmosphere.rs:136
+          elnath_client::EnvironmentWind::default  crates/elnath_client/src/atmosphere.rs:165
       [schedule Update] elnath_client::swing  crates/elnath_client/src/sway.rs:596
         elnath_client::Hold::limit_rad  crates/elnath_client/src/sway.rs:77
           elnath_client::Hold::give  crates/elnath_client/src/sway.rs:62
@@ -2543,8 +2554,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::Mix::bus_mut  crates/elnath_client/src/sound.rs:1236
         elnath_client::BusControl::default  crates/elnath_client/src/sound.rs:1220
       [schedule PostUpdate] elnath_client::movement  crates/elnath_client/src/sound.rs:1448
-        elnath_client::Gait::footfall  crates/elnath_client/src/locomotion.rs:1300
-          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1295  (expanded above)
+        elnath_client::Gait::footfall  crates/elnath_client/src/locomotion.rs:1327
+          elnath_client::Gait::contact_phase  crates/elnath_client/src/locomotion.rs:1322  (expanded above)
       [schedule PostUpdate] elnath_client::combat_edges  crates/elnath_client/src/sound.rs:1433
         elnath_client::EncounterAudio::intensity  crates/elnath_client/src/sound.rs:116
           elnath_client::sanitize_gain  crates/elnath_client/src/music_bus.rs:352  (expanded above)
@@ -2560,7 +2571,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::dress  crates/elnath_client/src/detail.rs:171
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
     elnath_client::register  crates/elnath_client/src/input.rs:657
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule PreUpdate] elnath_client::lift_pad  crates/elnath_client/src/input.rs:649
       [schedule PreUpdate] elnath_client::read_pad  crates/elnath_client/src/input.rs:702
         elnath_client::in_use  crates/elnath_client/src/input.rs:689
@@ -2578,23 +2589,23 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_client::trigger  crates/elnath_client/src/input.rs:695
         elnath_client::PadState::read_menu  crates/elnath_client/src/input.rs:596
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::InputOwner::civics  crates/elnath_client/src/live/input_owner.rs:34  (expanded above)
         elnath_client::PadState::menu_pressed  crates/elnath_client/src/input.rs:592
         elnath_client::CrossHotbarLite::dispatch  crates/elnath_client/src/input.rs:441
           elnath_client::HotbarSlot::new  crates/elnath_client/src/input.rs:289
         elnath_client::PadState::press  crates/elnath_client/src/input.rs:627  (expanded above)
     elnath_client::register  crates/elnath_client/src/live/input_owner.rs:105
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule PreUpdate] elnath_client::resolve  crates/elnath_client/src/live/input_owner.rs:112  (expanded above)
     elnath_client::register  crates/elnath_client/src/live/panels.rs:65
-      elnath_client::panel  crates/elnath_client/src/hud.rs:364
+      elnath_client::panel  crates/elnath_client/src/hud.rs:373
       elnath_client::register  crates/elnath_client/src/live/panels/focus.rs:59
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-        elnath_client::stream  crates/elnath_client/src/main.rs:709
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+        elnath_client::stream  crates/elnath_client/src/main.rs:728
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
           elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
           elnath_client::Horizon::tile  crates/elnath_client/src/horizon.rs:148
@@ -2607,8 +2618,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
           elnath_client::Valley::new  crates/elnath_client/src/main.rs:548
             elnath_client::height_map  crates/elnath_client/src/scenery.rs:248
-          elnath_client::spawn  crates/elnath_client/src/atmosphere.rs:718
-            elnath_client::spawn_pool  crates/elnath_client/src/atmosphere.rs:667
+          elnath_client::spawn  crates/elnath_client/src/atmosphere.rs:747
+            elnath_client::spawn_pool  crates/elnath_client/src/atmosphere.rs:696
               elnath_client::cone_volume_mesh  crates/elnath_client/src/cone.rs:308
                 elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
               elnath_client::unit  crates/elnath_client/src/expression.rs:155
@@ -2635,18 +2646,18 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                       elnath_client::encode_snorm8_to_unorm8  crates/elnath_client/src/svf_gi.rs:777
                         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
                     elnath_client::horizon_slopes  crates/elnath_client/src/svf_gi.rs:585
-            elnath_client::ShelterGrid::bake  crates/elnath_client/src/atmosphere.rs:481
-              elnath_client::RoofFootprint::shelter_bounds  crates/elnath_client/src/atmosphere.rs:430
-              elnath_client::ShelterGrid::cells  crates/elnath_client/src/atmosphere.rs:542
-                elnath_client::RoofFootprint::shelter_bounds  crates/elnath_client/src/atmosphere.rs:430
-                elnath_client::ShelterGrid::cell  crates/elnath_client/src/atmosphere.rs:536
-            elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:583  (expanded above)
-            elnath_client::lantern  crates/elnath_client/src/atmosphere.rs:566
+            elnath_client::ShelterGrid::bake  crates/elnath_client/src/atmosphere.rs:510
+              elnath_client::RoofFootprint::shelter_bounds  crates/elnath_client/src/atmosphere.rs:459
+              elnath_client::ShelterGrid::cells  crates/elnath_client/src/atmosphere.rs:571
+                elnath_client::RoofFootprint::shelter_bounds  crates/elnath_client/src/atmosphere.rs:459
+                elnath_client::ShelterGrid::cell  crates/elnath_client/src/atmosphere.rs:565
+            elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:612  (expanded above)
+            elnath_client::lantern  crates/elnath_client/src/atmosphere.rs:595
             elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
-            elnath_client::shelter_gain_at  crates/elnath_client/src/atmosphere.rs:375  (expanded above)
+            elnath_client::shelter_gain_at  crates/elnath_client/src/atmosphere.rs:404  (expanded above)
             elnath_client::GaslampConeUniform::instanced  crates/elnath_client/src/cone.rs:216  (expanded above)
             elnath_client::cone_intensity_from_lumens  crates/elnath_client/src/cone.rs:296
-            elnath_client::lamp_parts  crates/elnath_client/src/atmosphere.rs:619
+            elnath_client::lamp_parts  crates/elnath_client/src/atmosphere.rs:648
           elnath_client::GrassAssets::plant  crates/elnath_client/src/garden.rs:337
             elnath_client::GrassMask::new  crates/elnath_client/src/garden.rs:408
               elnath_client::paving_bounds  crates/elnath_client/src/garden.rs:381
@@ -2686,7 +2697,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                     elnath_client::paving_bounds  crates/elnath_client/src/garden.rs:381  (expanded above)
                 elnath_client::Valley::new  crates/elnath_client/src/main.rs:548  (expanded above)
               elnath_client::place  crates/elnath_client/src/online.rs:526
-                elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611  (expanded above)
+                elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612  (expanded above)
               elnath_client::Sway::new  crates/elnath_client/src/sway.rs:95
               elnath_client::trunk  crates/elnath_client/src/garden.rs:97
               elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
@@ -2867,25 +2878,25 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
               elnath_client::wall_height  crates/elnath_client/src/facade.rs:520  (expanded above)
               elnath_client::pane_span  crates/elnath_client/src/facade.rs:84
                 elnath_client::Rows::attribute  crates/elnath_client/src/mesh_lod.rs:148
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
             elnath_client::footprint  crates/elnath_client/src/room.rs:59
             elnath_client::furnish  crates/elnath_client/src/scenery.rs:602
-              elnath_client::dress  crates/elnath_client/src/street.rs:723
-                elnath_client::nearest_first  crates/elnath_client/src/street.rs:659
+              elnath_client::dress  crates/elnath_client/src/street.rs:787
+                elnath_client::nearest_first  crates/elnath_client/src/street.rs:723
                 elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-                elnath_client::lamps  crates/elnath_client/src/street.rs:667
+                elnath_client::lamps  crates/elnath_client/src/street.rs:731
                   elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-                  elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:583  (expanded above)
+                  elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:612  (expanded above)
                   elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
                   elnath_client::verge  crates/elnath_client/src/garden.rs:486  (expanded above)
-                  elnath_client::nearest_first  crates/elnath_client/src/street.rs:659
-                  elnath_client::lamp_spots  crates/elnath_client/src/street.rs:634
+                  elnath_client::nearest_first  crates/elnath_client/src/street.rs:723
+                  elnath_client::lamp_spots  crates/elnath_client/src/street.rs:698
                     elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
                   elnath_client::paved  crates/elnath_client/src/garden.rs:394  (expanded above)
-                elnath_client::banner_spots  crates/elnath_client/src/street.rs:701
+                elnath_client::banner_spots  crates/elnath_client/src/street.rs:765
                   elnath_client::two_storeys  crates/elnath_client/src/facade.rs:529  (expanded above)
-                elnath_client::PropKind::entities  crates/elnath_client/src/street.rs:408
-              elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:583  (expanded above)
+                elnath_client::PropKind::entities  crates/elnath_client/src/street.rs:421
+              elnath_client::lamp_sites  crates/elnath_client/src/atmosphere.rs:612  (expanded above)
               elnath_client::Prop::sway  crates/elnath_client/src/street.rs:358
                 elnath_client::Sway::new  crates/elnath_client/src/sway.rs:95
                 elnath_client::Prop::pose  crates/elnath_client/src/street.rs:352
@@ -2898,10 +2909,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                   elnath_client::extrude  crates/elnath_client/src/facade.rs:265  (expanded above)
                 elnath_client::cuboid  crates/elnath_client/src/facade.rs:350  (expanded above)
                 elnath_client::clad  crates/elnath_client/src/masonry.rs:869  (expanded above)
-              elnath_client::lights  crates/elnath_client/src/street.rs:780
-              elnath_client::lantern  crates/elnath_client/src/atmosphere.rs:566
+              elnath_client::lights  crates/elnath_client/src/street.rs:844
+              elnath_client::lantern  crates/elnath_client/src/atmosphere.rs:595
           elnath_sim::Simulation::residents  crates/elnath_sim/src/simulation/state.rs:174
-          elnath_client::Motion::new  crates/elnath_client/src/live.rs:617  (expanded above)
+          elnath_client::Motion::new  crates/elnath_client/src/live.rs:618  (expanded above)
           elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
           elnath_client::Horizon::remember  crates/elnath_client/src/horizon.rs:160
             elnath_client::in_window  crates/elnath_client/src/horizon.rs:258
@@ -2912,26 +2923,26 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                   elnath_worldgen::DistantRegionLod::sample  crates/elnath_worldgen/src/lod.rs:56
                 elnath_client::tree_sites  crates/elnath_client/src/garden.rs:552  (expanded above)
             elnath_core::VerifiedBundle::new  crates/elnath_core/src/region.rs:253  (expanded above)
-        elnath_client::fit  crates/elnath_client/src/hud.rs:262  (expanded above)
+        elnath_client::fit  crates/elnath_client/src/hud.rs:271  (expanded above)
         [schedule Startup] elnath_client::spawn  crates/elnath_client/src/live/panels/focus.rs:72
-          elnath_client::panel  crates/elnath_client/src/hud.rs:364
-          elnath_client::row  crates/elnath_client/src/hud.rs:337
+          elnath_client::panel  crates/elnath_client/src/hud.rs:373
+          elnath_client::row  crates/elnath_client/src/hud.rs:346
         [schedule PreUpdate] elnath_client::input  crates/elnath_client/src/live/panels/focus.rs:147
           elnath_client::PanelData::session  crates/elnath_client/src/live/panels.rs:34
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::PanelSession::continues  crates/elnath_client/src/live/panels.rs:28
           elnath_client::InputOwner::owns  crates/elnath_client/src/live/input_owner.rs:46
           elnath_core::RulesRegistry::builtin  crates/elnath_core/src/registry.rs:319
           elnath_core::RulesRegistry::class  crates/elnath_core/src/registry.rs:610
           elnath_client::PanelData::mastery  crates/elnath_client/src/live/panels.rs:43
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
             elnath_sim::Simulation::owner_mastery  crates/elnath_sim/src/simulation/views.rs:38  (expanded above)
           elnath_client::next_focus_discipline  crates/elnath_client/src/live/panels/focus.rs:118
         [schedule Update] elnath_client::refresh  crates/elnath_client/src/live/panels/focus.rs:307
           elnath_client::read_snapshot  crates/elnath_client/src/live/panels/focus.rs:287
             elnath_client::PanelData::mastery  crates/elnath_client/src/live/panels.rs:43  (expanded above)
             elnath_core::ClassProgress::active_class  crates/elnath_core/src/specialization.rs:475
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_core::RulesRegistry::builtin  crates/elnath_core/src/registry.rs:319
           elnath_client::class_label  crates/elnath_client/src/live/panels/focus.rs:251
             elnath_core::RulesRegistry::builtin  crates/elnath_core/src/registry.rs:319
@@ -2949,17 +2960,16 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
         [schedule Startup] elnath_client::spawn  crates/elnath_client/src/live/panels/craft.rs:238
-          elnath_client::panel  crates/elnath_client/src/hud.rs:364
-          elnath_client::row  crates/elnath_client/src/hud.rs:337
+          elnath_client::panel  crates/elnath_client/src/hud.rs:373
+          elnath_client::row  crates/elnath_client/src/hud.rs:346
         [schedule Update] elnath_client::track_presses  crates/elnath_client/src/live/panels/craft.rs:434
           elnath_client::PanelData::session  crates/elnath_client/src/live/panels.rs:34  (expanded above)
           elnath_client::PanelSession::continues  crates/elnath_client/src/live/panels.rs:28
           elnath_client::step_target  crates/elnath_client/src/live/panels/craft.rs:376
             elnath_client::PanelData::mastery  crates/elnath_client/src/live/panels.rs:43  (expanded above)
             elnath_client::nearby_recipe  crates/elnath_client/src/live/panels/craft.rs:340
-              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-              elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
-              elnath_client::workshop  crates/elnath_client/src/live.rs:317
+              elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
+              elnath_client::workshop  crates/elnath_client/src/live.rs:318
               elnath_client::recipe_for_output  crates/elnath_client/src/live/panels/craft.rs:322
                 elnath_core::RulesRegistry::builtin  crates/elnath_core/src/registry.rs:319
                 elnath_client::Studio::values  crates/elnath_client/src/customizer.rs:234
@@ -2986,38 +2996,38 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_client::recipe_index  crates/elnath_client/src/live/panels/craft.rs:330
             elnath_core::RulesRegistry::builtin  crates/elnath_core/src/registry.rs:319
           elnath_client::RefreshCache::max_recipe_len  crates/elnath_client/src/live/panels/craft.rs:665
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_core::quality  crates/elnath_core/src/craft.rs:93
           elnath_core::quantized_skill_level  crates/elnath_core/src/craft_session.rs:1286
       elnath_client::register  crates/elnath_client/src/live/panels/combat.rs:65
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-        elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+        elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
         [schedule Startup] elnath_client::spawn  crates/elnath_client/src/live/panels/combat.rs:116
-          elnath_client::panel  crates/elnath_client/src/hud.rs:364
-          elnath_client::row  crates/elnath_client/src/hud.rs:337
+          elnath_client::panel  crates/elnath_client/src/hud.rs:373
+          elnath_client::row  crates/elnath_client/src/hud.rs:346
         [schedule PreUpdate] elnath_client::online_input  crates/elnath_client/src/live/panels/combat.rs:82
           elnath_client::InputOwner::gameplay  crates/elnath_client/src/live/input_owner.rs:38
           elnath_client::permille  crates/elnath_client/src/practice.rs:101
         [schedule Update] elnath_client::refresh  crates/elnath_client/src/live/panels/combat.rs:317
           elnath_client::read_key  crates/elnath_client/src/live/panels/combat.rs:276
             elnath_client::PanelData::mastery  crates/elnath_client/src/live/panels.rs:43  (expanded above)
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
             elnath_sim::Simulation::training_spirit  crates/elnath_sim/src/simulation/melee.rs:907
           elnath_client::hp_tone  crates/elnath_client/src/live/panels/combat.rs:152
           elnath_client::reserve_at_least  crates/elnath_client/src/live/panels/combat.rs:251
           elnath_client::write_pair  crates/elnath_client/src/live/panels/combat.rs:257
             elnath_client::reserve_at_least  crates/elnath_client/src/live/panels/combat.rs:251
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::RefreshCache::spirit_max_cap  crates/elnath_client/src/live/panels/combat.rs:238
-            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+            elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::register  crates/elnath_client/src/live/panels/wilds.rs:55
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
         [schedule Startup] elnath_client::spawn  crates/elnath_client/src/live/panels/wilds.rs:63
-          elnath_client::panel  crates/elnath_client/src/hud.rs:364
-          elnath_client::row  crates/elnath_client/src/hud.rs:337
+          elnath_client::panel  crates/elnath_client/src/hud.rs:373
+          elnath_client::row  crates/elnath_client/src/hud.rs:346
         [schedule Update] elnath_client::refresh  crates/elnath_client/src/live/panels/wilds.rs:296
           elnath_client::RefreshCache::forget  crates/elnath_client/src/live/panels/wilds.rs:230
           elnath_sim::Simulation::wilds_biome  crates/elnath_sim/src/simulation/wilds.rs:891
@@ -3079,24 +3089,23 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_sim::WildlifeMember::new  crates/elnath_sim/src/pve.rs:729
             elnath_sim::WildlifeStateDelta::validate_for_member  crates/elnath_sim/src/pve.rs:463  (expanded above)
           elnath_client::state_tint  crates/elnath_client/src/live/panels/wilds.rs:508
-          elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611  (expanded above)
+          elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612  (expanded above)
       elnath_client::register  crates/elnath_client/src/live/panels/plots.rs:74
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-        elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+        elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
         elnath_client::edit  crates/elnath_client/src/customizer.rs:487  (expanded above)
-        elnath_client::fit  crates/elnath_client/src/hud.rs:262  (expanded above)
+        elnath_client::fit  crates/elnath_client/src/hud.rs:271  (expanded above)
         [schedule PreUpdate] elnath_client::handle_input  crates/elnath_client/src/live/panels/plots.rs:126
           elnath_client::InputOwner::owns  crates/elnath_client/src/live/input_owner.rs:46
           elnath_client::PlotsPanelState::select_slot  crates/elnath_client/src/live/panels/plots.rs:44
           elnath_client::PlotsPanelState::cycle_cultivar  crates/elnath_client/src/live/panels/plots.rs:50
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_sim::Simulation::living  crates/elnath_sim/src/simulation/state.rs:238
           elnath_core::TeaPlot::shade_bp  crates/elnath_core/src/agronomy.rs:498
         [schedule Update] elnath_client::sync_panel  crates/elnath_client/src/live/panels/plots.rs:274
           elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
           elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
           elnath_client::snapshot_slots  crates/elnath_client/src/live/panels/plots.rs:207
-            elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
             elnath_sim::Simulation::living  crates/elnath_sim/src/simulation/state.rs:238
             elnath_sim::Simulation::hydrology_cached  crates/elnath_sim/src/simulation/plots.rs:336
             elnath_sim::Simulation::plot_sites  crates/elnath_sim/src/simulation/plots.rs:344
@@ -3120,8 +3129,8 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
                 elnath_core::Cultivar::base_theanine_bp  crates/elnath_core/src/agronomy.rs:124
                 elnath_core::Cultivar::honzu_affinity_bonus  crates/elnath_core/src/agronomy.rs:114
               elnath_core::TeaPlot::set_shade  crates/elnath_core/src/agronomy.rs:741
-            elnath_client::panel  crates/elnath_client/src/hud.rs:364
-            elnath_client::row  crates/elnath_client/src/hud.rs:337
+            elnath_client::panel  crates/elnath_client/src/hud.rs:373
+            elnath_client::row  crates/elnath_client/src/hud.rs:346
             elnath_client::cultivar_key  crates/elnath_client/src/live/panels/plots.rs:87
             elnath_client::stage_key  crates/elnath_client/src/live/panels/plots.rs:96
             elnath_core::TeaPlot::flush_readiness_bp  crates/elnath_core/src/agronomy.rs:506
@@ -3131,9 +3140,9 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_client::register  crates/elnath_client/src/live/panels/civics.rs:395
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-        elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
-        elnath_client::fit  crates/elnath_client/src/hud.rs:262  (expanded above)
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+        elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
+        elnath_client::fit  crates/elnath_client/src/hud.rs:271  (expanded above)
         [schedule PreUpdate] elnath_client::handle_input  crates/elnath_client/src/live/panels/civics.rs:456
           elnath_client::InputOwner::civics  crates/elnath_client/src/live/input_owner.rs:34  (expanded above)
           elnath_client::edge  crates/elnath_client/src/live/panels/civics.rs:94  (expanded above)
@@ -3146,18 +3155,18 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_client::Pattern::new  crates/elnath_client/src/live/panels/civics.rs:561
               elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
             elnath_core::NoticeKind::uses_quantity  crates/elnath_core/src/notice.rs:65
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::spawn_panel  crates/elnath_client/src/live/panels/civics.rs:943
-            elnath_client::panel  crates/elnath_client/src/hud.rs:364
-            elnath_client::row  crates/elnath_client/src/hud.rs:337
+            elnath_client::panel  crates/elnath_client/src/hud.rs:373
+            elnath_client::row  crates/elnath_client/src/hud.rs:346
       elnath_client::register  crates/elnath_client/src/live/panels/forge.rs:116
         elnath_client::staged  crates/elnath_client/src/qa.rs:85
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-        elnath_client::fit  crates/elnath_client/src/hud.rs:262  (expanded above)
+        elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+        elnath_client::fit  crates/elnath_client/src/hud.rs:271  (expanded above)
         [schedule Startup] elnath_client::spawn  crates/elnath_client/src/live/panels/forge.rs:126
-          elnath_client::panel  crates/elnath_client/src/hud.rs:364
-          elnath_client::row  crates/elnath_client/src/hud.rs:337
+          elnath_client::panel  crates/elnath_client/src/hud.rs:373
+          elnath_client::row  crates/elnath_client/src/hud.rs:346
         [schedule PreUpdate] elnath_client::input  crates/elnath_client/src/live/panels/forge.rs:164
           elnath_client::InputOwner::owns  crates/elnath_client/src/live/input_owner.rs:46
           elnath_client::InputOwner::gameplay  crates/elnath_client/src/live/input_owner.rs:38
@@ -3218,40 +3227,40 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
             elnath_client::catalyst_key  crates/elnath_client/src/live/panels/forge.rs:251
             elnath_client::follow_key  crates/elnath_client/src/live/panels/forge.rs:268
       elnath_client::register  crates/elnath_client/src/live/panels/duel.rs:3
-    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+    elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
     elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
     elnath_client::register  crates/elnath_client/src/online.rs:223
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
-      [schedule PreUpdate] elnath_client::react  crates/elnath_client/src/locomotion.rs:897
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
+      [schedule PreUpdate] elnath_client::react  crates/elnath_client/src/locomotion.rs:916
         elnath_client::Layer::carry  crates/elnath_client/src/hand_pose.rs:385
         elnath_client::Gestures::ask  crates/elnath_client/src/gesture_track.rs:105
       [schedule PreUpdate] elnath_client::receive  crates/elnath_client/src/online.rs:314
         elnath_net::Owner::disconnected  crates/elnath_net/src/client.rs:80
-        elnath_client::Controls::set_view_usable  crates/elnath_client/src/live.rs:499
-          elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:483
+        elnath_client::Controls::set_view_usable  crates/elnath_client/src/live.rs:500
+          elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:484
         elnath_client::Snapshot::read  crates/elnath_client/src/introspect.rs:923  (expanded above)
         elnath_client::Snapshot::read  crates/elnath_client/src/online.rs:38  (expanded above)
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::confirmed_work  crates/elnath_client/src/sound.rs:1486
         elnath_client::finished  crates/elnath_client/src/online.rs:302
-        elnath_client::Feedback::product  crates/elnath_client/src/hud.rs:54  (expanded above)
-        elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:262  (expanded above)
+        elnath_client::Feedback::product  crates/elnath_client/src/hud.rs:63  (expanded above)
+        elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:264  (expanded above)
         elnath_client::OnboardingScaffold::record_action  crates/elnath_client/src/scaffold.rs:146  (expanded above)
-        elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:266  (expanded above)
+        elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:268  (expanded above)
         elnath_client::present_help  crates/elnath_client/src/online.rs:268
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
           elnath_client::help_dialogue  crates/elnath_client/src/online.rs:234
-          elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:266  (expanded above)
+          elnath_client::Conversation::present_reply  crates/elnath_client/src/dialogue.rs:268  (expanded above)
         elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-        elnath_client::Spending::confirm  crates/elnath_client/src/live.rs:707
-          elnath_client::reached  crates/elnath_client/src/live.rs:643
+        elnath_client::Spending::confirm  crates/elnath_client/src/live.rs:708
+          elnath_client::reached  crates/elnath_client/src/live.rs:644
       [schedule PreUpdate] elnath_client::send  crates/elnath_client/src/online.rs:413
-        elnath_client::Controls::view_usable  crates/elnath_client/src/live.rs:493
-        elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:513  (expanded above)
-        elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:262  (expanded above)
-        elnath_client::Controls::intent  crates/elnath_client/src/live.rs:535  (expanded above)
-        elnath_client::Controls::end_work  crates/elnath_client/src/live.rs:479
+        elnath_client::Controls::view_usable  crates/elnath_client/src/live.rs:494
+        elnath_client::Controls::review_gift  crates/elnath_client/src/live.rs:514  (expanded above)
+        elnath_client::Conversation::rejection  crates/elnath_client/src/dialogue.rs:264  (expanded above)
+        elnath_client::Controls::intent  crates/elnath_client/src/live.rs:536  (expanded above)
+        elnath_client::Controls::end_work  crates/elnath_client/src/live.rs:480
         elnath_net::submit  crates/elnath_net/src/client.rs:322
           elnath_net::send  crates/elnath_net/src/client.rs:349
             elnath_net::newer  crates/elnath_net/src/lib.rs:87
@@ -3261,13 +3270,13 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::place  crates/elnath_client/src/online.rs:526  (expanded above)
         elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
         elnath_net::Cells::despawn  crates/elnath_net/src/server.rs:847  (expanded above)
-        elnath_client::Motion::feet  crates/elnath_client/src/live.rs:611  (expanded above)
+        elnath_client::Motion::feet  crates/elnath_client/src/live.rs:612  (expanded above)
         elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
     elnath_client::register  crates/elnath_client/src/practice.rs:355
       elnath_client::staged  crates/elnath_client/src/qa.rs:85
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
-      elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
+      elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
       [schedule PreUpdate] elnath_client::sample  crates/elnath_client/src/practice.rs:372
         elnath_client::InputOwner::gameplay  crates/elnath_client/src/live/input_owner.rs:38
       [schedule Startup] elnath_client::stage  crates/elnath_client/src/practice.rs:432
@@ -3288,10 +3297,9 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::Bout::new  crates/elnath_client/src/practice.rs:112
           elnath_sim::PracticeDummy::new  crates/elnath_sim/src/hitbox.rs:375
       [schedule Startup] elnath_client::board  crates/elnath_client/src/practice.rs:588
-        elnath_client::panel  crates/elnath_client/src/hud.rs:364
-        elnath_client::row  crates/elnath_client/src/hud.rs:337
+        elnath_client::panel  crates/elnath_client/src/hud.rs:373
+        elnath_client::row  crates/elnath_client/src/hud.rs:346
       [schedule FixedUpdate] elnath_client::fight  crates/elnath_client/src/practice.rs:496
-        elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
         elnath_sim::Simulation::in_sanctuary  crates/elnath_sim/src/simulation/sanctuary.rs:150
         elnath_client::outside_sanctuary_skill  crates/elnath_client/src/practice.rs:487
         elnath_client::permille  crates/elnath_client/src/practice.rs:101
@@ -3303,22 +3311,22 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_client::smooth  crates/elnath_client/src/practice.rs:106
       [schedule Update] elnath_client::refresh  crates/elnath_client/src/practice.rs:728
         elnath_client::ReadoutCache::row_capacity  crates/elnath_client/src/practice.rs:653
-          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_client::ReadoutCache::write_row  crates/elnath_client/src/practice.rs:679
           elnath_client::ReadoutCache::row_capacity  crates/elnath_client/src/practice.rs:653  (expanded above)
     elnath_client::register  crates/elnath_client/src/stamina.rs:26
       elnath_client::staged  crates/elnath_client/src/qa.rs:85
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
       [schedule Startup] elnath_client::spawn  crates/elnath_client/src/stamina.rs:33
-        elnath_client::panel  crates/elnath_client/src/hud.rs:364
-        elnath_client::row  crates/elnath_client/src/hud.rs:337
+        elnath_client::panel  crates/elnath_client/src/hud.rs:373
+        elnath_client::row  crates/elnath_client/src/hud.rs:346
       [schedule Update] elnath_client::refresh  crates/elnath_client/src/stamina.rs:92
         elnath_client::tone  crates/elnath_client/src/stamina.rs:64
           elnath_core::Stamina::regen_delay  crates/elnath_core/src/stamina.rs:35
         elnath_client::reserve_at_least  crates/elnath_client/src/stamina.rs:86
     elnath_client::register  crates/elnath_client/src/tea.rs:208
       elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
-      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1422
+      elnath_client::Passes::before  crates/elnath_client/src/render_qa.rs:1451
       [schedule Startup] elnath_client::unpack  crates/elnath_client/src/tea.rs:466
         elnath_client::batch  crates/elnath_client/src/facade.rs:138  (expanded above)
         elnath_client::puff  crates/elnath_client/src/tea.rs:445
@@ -3335,108 +3343,117 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_client::moved  crates/elnath_client/src/tea.rs:338
           elnath_client::batch  crates/elnath_client/src/facade.rs:138  (expanded above)
       [schedule PostUpdate] elnath_client::serve  crates/elnath_client/src/tea.rs:509
-        elnath_client::Skeleton::grips  crates/elnath_client/src/locomotion.rs:1463  (expanded above)
+        elnath_client::Skeleton::grips  crates/elnath_client/src/locomotion.rs:1490  (expanded above)
         elnath_client::TeaBreak::lift  crates/elnath_client/src/tea.rs:123
         elnath_client::ShortCord3::is_finite  crates/elnath_client/src/sway.rs:587
         elnath_client::TeaBreak::tilt  crates/elnath_client/src/tea.rs:129
-    elnath_client::refresh  crates/elnath_client/src/hud.rs:1151
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-      elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
+    elnath_client::refresh  crates/elnath_client/src/hud.rs:1462
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_sim::Simulation::task_ticks  crates/elnath_sim/src/simulation/state.rs:275  (expanded above)
       elnath_sim::Simulation::local_event  crates/elnath_sim/src/simulation/state.rs:183
-      elnath_client::interaction  crates/elnath_client/src/live.rs:339  (expanded above)
-      elnath_client::product_slot  crates/elnath_client/src/hud.rs:882
-      elnath_client::workshop  crates/elnath_client/src/live.rs:317
-      elnath_client::Controls::view_usable  crates/elnath_client/src/live.rs:493
-      elnath_client::newest_dose  crates/elnath_client/src/live.rs:474  (expanded above)
-      elnath_client::OrderKey::new  crates/elnath_client/src/hud.rs:916
-        elnath_client::recipe_choice  crates/elnath_client/src/live.rs:298
+      elnath_client::interaction  crates/elnath_client/src/live.rs:340  (expanded above)
+      elnath_client::product_slot  crates/elnath_client/src/hud.rs:891
+      elnath_client::workshop  crates/elnath_client/src/live.rs:318
+      elnath_client::Controls::view_usable  crates/elnath_client/src/live.rs:494
+      elnath_client::newest_dose  crates/elnath_client/src/live.rs:475  (expanded above)
+      elnath_client::OrderKey::new  crates/elnath_client/src/hud.rs:925
+        elnath_client::recipe_choice  crates/elnath_client/src/live.rs:299
           elnath_core::Commission::daily  crates/elnath_core/src/content.rs:152
             elnath_core::quality  crates/elnath_core/src/craft.rs:93
-        elnath_client::still_needed  crates/elnath_client/src/live.rs:311
-      elnath_client::bond_key  crates/elnath_client/src/hud.rs:674
+        elnath_client::still_needed  crates/elnath_client/src/live.rs:312
+      elnath_client::bond_key  crates/elnath_client/src/hud.rs:683
         elnath_sim::Relationship::met  crates/elnath_sim/src/routine.rs:81
       elnath_sim::Routine::confidences  crates/elnath_sim/src/social.rs:149
-      elnath_client::RowLabels::new  crates/elnath_client/src/hud.rs:950
-        elnath_core::Commission::daily  crates/elnath_core/src/content.rs:152  (expanded above)
-        elnath_client::recipe_choice  crates/elnath_client/src/live.rs:298  (expanded above)
-        elnath_client::short_item  crates/elnath_client/src/hud.rs:929
-      elnath_client::Kinsoku::columns  crates/elnath_client/src/hud.rs:303
+      elnath_client::Kinsoku::columns  crates/elnath_client/src/hud.rs:312
         elnath_client::Speech::is_japanese  crates/elnath_client/src/dialogue.rs:120
-        elnath_client::Fit::char_em  crates/elnath_client/src/hud.rs:216
-      elnath_client::Controls::show_gift  crates/elnath_client/src/live.rs:489
+        elnath_client::Fit::char_em  crates/elnath_client/src/hud.rs:225
+      elnath_client::Fit::char_em  crates/elnath_client/src/hud.rs:225
+      elnath_client::pin_toast  crates/elnath_client/src/hud.rs:1291
+        elnath_client::Bounds::width  crates/elnath_client/src/secondary/ccd.rs:71
+      elnath_client::RowLabels::new  crates/elnath_client/src/hud.rs:959
+        elnath_core::Commission::daily  crates/elnath_core/src/content.rs:152  (expanded above)
+        elnath_client::recipe_choice  crates/elnath_client/src/live.rs:299  (expanded above)
+        elnath_client::short_item  crates/elnath_client/src/hud.rs:938
+      elnath_client::Controls::show_gift  crates/elnath_client/src/live.rs:490
       elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-      elnath_client::HudState::field_dirty  crates/elnath_client/src/hud.rs:1076
-        elnath_client::product_slot  crates/elnath_client/src/hud.rs:882
-        elnath_client::skill_slot  crates/elnath_client/src/hud.rs:892
-      elnath_client::RowLabels::put  crates/elnath_client/src/hud.rs:1037
-      elnath_client::RowLabels::gift  crates/elnath_client/src/hud.rs:1030
-      elnath_client::materials_label  crates/elnath_client/src/hud.rs:1134
-      elnath_client::short_item  crates/elnath_client/src/hud.rs:929
-      elnath_client::skill_label  crates/elnath_client/src/hud.rs:786
-      elnath_client::skill_slot  crates/elnath_client/src/hud.rs:892
-      elnath_client::progress  crates/elnath_client/src/hud.rs:812
-      elnath_client::clock_label  crates/elnath_client/src/hud.rs:623
-      elnath_client::bridge_label  crates/elnath_client/src/hud.rs:759
+      elnath_client::HudState::field_dirty  crates/elnath_client/src/hud.rs:1385
+        elnath_client::product_slot  crates/elnath_client/src/hud.rs:891
+        elnath_client::skill_slot  crates/elnath_client/src/hud.rs:901
+      elnath_client::RowLabels::put  crates/elnath_client/src/hud.rs:1046
+      elnath_client::RowLabels::gift  crates/elnath_client/src/hud.rs:1039
+      elnath_client::materials_label  crates/elnath_client/src/hud.rs:1445
+      elnath_client::short_item  crates/elnath_client/src/hud.rs:938
+      elnath_client::skill_label  crates/elnath_client/src/hud.rs:795
+      elnath_client::skill_slot  crates/elnath_client/src/hud.rs:901
+      elnath_client::progress  crates/elnath_client/src/hud.rs:821
+      elnath_client::clock_label  crates/elnath_client/src/hud.rs:632
+      elnath_client::bridge_label  crates/elnath_client/src/hud.rs:768
         elnath_sim::BridgeState::distinct_maker  crates/elnath_sim/src/expedition.rs:26
         elnath_sim::BridgeState::fittings  crates/elnath_sim/src/expedition.rs:22
           elnath_sim::BridgeState::inspection_available  crates/elnath_sim/src/expedition.rs:18
-      elnath_client::event_label  crates/elnath_client/src/hud.rs:646
-      elnath_client::standing  crates/elnath_client/src/hud.rs:654
+      elnath_client::event_label  crates/elnath_client/src/hud.rs:655
+      elnath_client::standing  crates/elnath_client/src/hud.rs:663
         elnath_sim::Relationship::met  crates/elnath_sim/src/routine.rs:81
-      elnath_client::memories  crates/elnath_client/src/hud.rs:724
-        elnath_client::describe  crates/elnath_client/src/hud.rs:687
-          elnath_client::resident_name  crates/elnath_client/src/hud.rs:683
-          elnath_client::maker_label  crates/elnath_client/src/hud.rs:21
+      elnath_client::shared_workshop  crates/elnath_client/src/hud.rs:1339
+        elnath_client::workshops  crates/elnath_client/src/hud.rs:1303
+          elnath_sim::Simulation::entry  crates/elnath_sim/src/simulation/state.rs:315
+        elnath_client::workshop_label  crates/elnath_client/src/hud.rs:1317
+          elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
+      elnath_client::memories  crates/elnath_client/src/hud.rs:733
+        elnath_client::describe  crates/elnath_client/src/hud.rs:696
+          elnath_client::resident_name  crates/elnath_client/src/hud.rs:692
+          elnath_client::maker_label  crates/elnath_client/src/hud.rs:26
         elnath_sim::Routine::confidences  crates/elnath_sim/src/social.rs:149
-        elnath_client::resident_name  crates/elnath_client/src/hud.rs:683
+        elnath_client::resident_name  crates/elnath_client/src/hud.rs:692
         elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
       elnath_sim::Simulation::residents  crates/elnath_sim/src/simulation/state.rs:174
-      elnath_client::trait_label  crates/elnath_client/src/hud.rs:803
+      elnath_client::trait_label  crates/elnath_client/src/hud.rs:812
       elnath_client::Speech::literal  crates/elnath_client/src/dialogue.rs:126  (expanded above)
-      elnath_client::Kinsoku::lay  crates/elnath_client/src/hud.rs:318
-        elnath_client::Kinsoku::columns  crates/elnath_client/src/hud.rs:303  (expanded above)
-        elnath_client::wrap_jlreq  crates/elnath_client/src/dialogue.rs:463
-          elnath_client::wrap_paragraph_jlreq  crates/elnath_client/src/dialogue.rs:479
-            elnath_client::display_cols  crates/elnath_client/src/dialogue.rs:441
-              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:394
-              elnath_client::is_fullwidth  crates/elnath_client/src/dialogue.rs:409
-              elnath_client::is_wide_symbol  crates/elnath_client/src/dialogue.rs:433
+      elnath_client::Kinsoku::lay  crates/elnath_client/src/hud.rs:327
+        elnath_client::Kinsoku::columns  crates/elnath_client/src/hud.rs:312  (expanded above)
+        elnath_client::wrap_jlreq  crates/elnath_client/src/dialogue.rs:466
+          elnath_client::wrap_paragraph_jlreq  crates/elnath_client/src/dialogue.rs:482
+            elnath_client::display_cols  crates/elnath_client/src/dialogue.rs:444
+              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:397
+              elnath_client::is_fullwidth  crates/elnath_client/src/dialogue.rs:412
+              elnath_client::is_wide_symbol  crates/elnath_client/src/dialogue.rs:436
             elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-            elnath_client::trim_trailing_ws  crates/elnath_client/src/dialogue.rs:566
-            elnath_client::slice_chars  crates/elnath_client/src/dialogue.rs:626
-            elnath_client::prev_base_char  crates/elnath_client/src/dialogue.rs:573
-              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:394
-            elnath_client::is_line_end_prohibited  crates/elnath_client/src/dialogue.rs:369
-            elnath_client::is_line_start_prohibited  crates/elnath_client/src/dialogue.rs:284
-            elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:394
-            elnath_client::find_legal_break  crates/elnath_client/src/dialogue.rs:584
-              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:394
-              elnath_client::is_line_start_prohibited  crates/elnath_client/src/dialogue.rs:284
-              elnath_client::trim_trailing_ws  crates/elnath_client/src/dialogue.rs:566
-              elnath_client::prev_base_char  crates/elnath_client/src/dialogue.rs:573  (expanded above)
-              elnath_client::is_line_end_prohibited  crates/elnath_client/src/dialogue.rs:369
-              elnath_client::is_cjk_breakable  crates/elnath_client/src/dialogue.rs:427
-                elnath_client::is_fullwidth  crates/elnath_client/src/dialogue.rs:409
+            elnath_client::trim_trailing_ws  crates/elnath_client/src/dialogue.rs:569
+            elnath_client::slice_chars  crates/elnath_client/src/dialogue.rs:629
+            elnath_client::prev_base_char  crates/elnath_client/src/dialogue.rs:576
+              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:397
+            elnath_client::is_line_end_prohibited  crates/elnath_client/src/dialogue.rs:372
+            elnath_client::is_line_start_prohibited  crates/elnath_client/src/dialogue.rs:287
+            elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:397
+            elnath_client::find_legal_break  crates/elnath_client/src/dialogue.rs:587
+              elnath_client::is_zero_width  crates/elnath_client/src/dialogue.rs:397
+              elnath_client::is_line_start_prohibited  crates/elnath_client/src/dialogue.rs:287
+              elnath_client::trim_trailing_ws  crates/elnath_client/src/dialogue.rs:569
+              elnath_client::prev_base_char  crates/elnath_client/src/dialogue.rs:576  (expanded above)
+              elnath_client::is_line_end_prohibited  crates/elnath_client/src/dialogue.rs:372
+              elnath_client::is_cjk_breakable  crates/elnath_client/src/dialogue.rs:430
+                elnath_client::is_fullwidth  crates/elnath_client/src/dialogue.rs:412
         elnath_client::Palette::join  crates/elnath_client/src/secondary/soft_tissue.rs:1644  (expanded above)
     elnath_client::resolve  crates/elnath_client/src/live/input_owner.rs:112  (expanded above)
+    elnath_client::smooth_edges  crates/elnath_client/src/main.rs:620
+      elnath_client::smaa_preset  crates/elnath_client/src/main.rs:612
     elnath_client::raise_cascades  crates/elnath_client/src/scenery.rs:718
       elnath_client::raise  crates/elnath_client/src/scenery.rs:727
-    elnath_client::fit  crates/elnath_client/src/hud.rs:262  (expanded above)
-    elnath_client::lighting  crates/elnath_client/src/scenery.rs:938  (expanded above)
+    elnath_client::fit  crates/elnath_client/src/hud.rs:271  (expanded above)
+    elnath_client::lighting  crates/elnath_client/src/scenery.rs:951  (expanded above)
     elnath_client::soak  crates/elnath_client/src/paint.rs:348
-    elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
+    elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
     [schedule Startup] elnath_client::spawn  crates/elnath_client/src/customizer.rs:288
-      elnath_client::panel  crates/elnath_client/src/hud.rs:364
-      elnath_client::row  crates/elnath_client/src/hud.rs:337
+      elnath_client::panel  crates/elnath_client/src/hud.rs:373
+      elnath_client::row  crates/elnath_client/src/hud.rs:346
       elnath_client::buttons  crates/elnath_client/src/framing.rs:1306
-        elnath_client::row  crates/elnath_client/src/hud.rs:337
+        elnath_client::row  crates/elnath_client/src/hud.rs:346
     [schedule Update] elnath_client::edit  crates/elnath_client/src/customizer.rs:487  (expanded above)
     [schedule Update] elnath_client::choose  crates/elnath_client/src/framing.rs:1370
       elnath_client::Framing::toggle_telephoto  crates/elnath_client/src/framing.rs:563
         elnath_client::Framing::choose  crates/elnath_client/src/framing.rs:555
-    [schedule PreUpdate] elnath_client::sample  crates/elnath_client/src/live.rs:391
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+    [schedule PreUpdate] elnath_client::sample  crates/elnath_client/src/live.rs:392
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::PadState::stick  crates/elnath_client/src/input.rs:605
       elnath_net::SeatKeyRing::rotate  crates/elnath_net/src/token.rs:358
         elnath_net::replace  crates/elnath_net/src/persistence.rs:144
@@ -3446,10 +3463,10 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
       elnath_client::OnboardingScaffold::set_glyph_family  crates/elnath_client/src/scaffold.rs:118
       elnath_client::OnboardingScaffold::set_suppressed  crates/elnath_client/src/scaffold.rs:124
       elnath_client::InputOwner::gameplay  crates/elnath_client/src/live/input_owner.rs:38
-      elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:483
+      elnath_client::Controls::drop_gift  crates/elnath_client/src/live.rs:484
     [schedule Update] elnath_client::soak  crates/elnath_client/src/masonry.rs:746
       elnath_client::nocturne  crates/elnath_client/src/masonry.rs:84
-      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+      elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
       elnath_client::detect_plaza  crates/elnath_client/src/masonry.rs:674
         elnath_client::Rows::attribute  crates/elnath_client/src/mesh_lod.rs:148
       elnath_client::pack_wall_blockers  crates/elnath_client/src/masonry.rs:322
@@ -3457,22 +3474,22 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
         elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
       elnath_client::refresh  crates/elnath_client/src/masonry.rs:797
         elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
-    [schedule Update] elnath_client::observe  crates/elnath_client/src/live.rs:844
-      elnath_client::Seen::new  crates/elnath_client/src/live.rs:823
-        elnath_client::crafted_tick  crates/elnath_client/src/live.rs:837
-      elnath_client::travelled  crates/elnath_client/src/live.rs:629
+    [schedule Update] elnath_client::observe  crates/elnath_client/src/live.rs:845
+      elnath_client::Seen::new  crates/elnath_client/src/live.rs:824
+        elnath_client::crafted_tick  crates/elnath_client/src/live.rs:838
+      elnath_client::travelled  crates/elnath_client/src/live.rs:630
       elnath_client::OnboardingScaffold::record_action  crates/elnath_client/src/scaffold.rs:146  (expanded above)
-      elnath_client::crafted_tick  crates/elnath_client/src/live.rs:837
-      elnath_client::produced  crates/elnath_client/src/live.rs:634
-    [schedule FixedUpdate] elnath_client::react  crates/elnath_client/src/locomotion.rs:897  (expanded above)
-    [schedule FixedUpdate] elnath_client::advance  crates/elnath_client/src/live.rs:881  (expanded above)
+      elnath_client::crafted_tick  crates/elnath_client/src/live.rs:838
+      elnath_client::produced  crates/elnath_client/src/live.rs:635
+    [schedule FixedUpdate] elnath_client::react  crates/elnath_client/src/locomotion.rs:916  (expanded above)
+    [schedule FixedUpdate] elnath_client::advance  crates/elnath_client/src/live.rs:882  (expanded above)
     [schedule FixedUpdate] elnath_client::dodges  crates/elnath_client/src/sound.rs:1473
-    [schedule Update] elnath_client::interpolate  crates/elnath_client/src/live.rs:1053
+    [schedule Update] elnath_client::interpolate  crates/elnath_client/src/live.rs:1054
   [plugin] elnath_client::HorizonPlugin::build  crates/elnath_client/src/horizon.rs:203
     elnath_client::register  crates/elnath_client/src/impostor.rs:414
       elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
     elnath_client::install  crates/elnath_client/src/horizon.rs:210
-      elnath_client::ease  crates/elnath_client/src/atmosphere.rs:330  (expanded above)
+      elnath_client::ease  crates/elnath_client/src/atmosphere.rs:359  (expanded above)
       [schedule Startup] elnath_client::prepare  crates/elnath_client/src/horizon.rs:217
         elnath_client::Impostor::bake  crates/elnath_client/src/impostor.rs:369
           elnath_client::bake  crates/elnath_client/src/impostor.rs:251
@@ -3512,14 +3529,15 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
           elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
           elnath_client::Bone::entity  crates/elnath_client/src/secondary/soft_tissue.rs:114
       [schedule Update] elnath_client::stage_neighbours  crates/elnath_client/src/horizon.rs:343
-        elnath_client::RegionJournal::missing_neighbours  crates/elnath_client/src/live.rs:126
+        elnath_client::RegionJournal::missing_neighbours  crates/elnath_client/src/live.rs:127
           elnath_sim::Atlas::prefetch_plan  crates/elnath_sim/src/atlas.rs:425
             elnath_sim::Atlas::prefetch_plan_for  crates/elnath_sim/src/atlas.rs:433  (expanded above)
         elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
       [schedule Update] elnath_client::match_sky  crates/elnath_client/src/horizon.rs:364
-        elnath_client::Air::at  crates/elnath_client/src/atmosphere.rs:88
+        elnath_client::Air::at  crates/elnath_client/src/atmosphere.rs:91
           elnath_client::palette  crates/elnath_client/src/scenery.rs:856  (expanded above)
-        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+          elnath_client::slate_shadow  crates/elnath_client/src/scenery.rs:917
+        elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
         elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
         elnath_client::refresh  crates/elnath_client/src/masonry.rs:797  (expanded above)
   elnath_client::backdrop  crates/elnath_client/src/holdout.rs:37
@@ -3529,7 +3547,7 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
     elnath_client::Scalp::new  crates/elnath_client/src/motion_qa/scalp.rs:76
       elnath_sim::LowestOutputs::collect  crates/elnath_sim/src/market.rs:92
     elnath_client::angles  crates/elnath_client/src/holdout.rs:21
-    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
+    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
     elnath_client::Scalp::at_yaw  crates/elnath_client/src/motion_qa/scalp.rs:140
       elnath_client::offset  crates/elnath_client/src/holdout.rs:25
       elnath_sim::Atlas::cross  crates/elnath_sim/src/atlas.rs:840  (expanded above)
@@ -3541,29 +3559,29 @@ elnath_client::main  crates/elnath_client/src/main.rs:266
   elnath_client::stage_shot  crates/elnath_client/src/qa.rs:208
     elnath_client::facade_subject  crates/elnath_client/src/qa.rs:190
       elnath_core::PositionMm::metres  crates/elnath_core/src/region.rs:10
-  elnath_client::spawn  crates/elnath_client/src/hud.rs:389
-    elnath_client::panel  crates/elnath_client/src/hud.rs:364
-    elnath_client::row  crates/elnath_client/src/hud.rs:337
-    elnath_client::line  crates/elnath_client/src/hud.rs:184
-    elnath_client::Kinsoku::new  crates/elnath_client/src/hud.rs:291
-    elnath_client::plate  crates/elnath_client/src/hud.rs:173
-      elnath_client::plate_with  crates/elnath_client/src/hud.rs:139
+  elnath_client::spawn  crates/elnath_client/src/hud.rs:398
+    elnath_client::panel  crates/elnath_client/src/hud.rs:373
+    elnath_client::row  crates/elnath_client/src/hud.rs:346
+    elnath_client::line  crates/elnath_client/src/hud.rs:193
+    elnath_client::Kinsoku::new  crates/elnath_client/src/hud.rs:300
+    elnath_client::plate  crates/elnath_client/src/hud.rs:182
+      elnath_client::plate_with  crates/elnath_client/src/hud.rs:148
         elnath_client::Bounds::width  crates/elnath_client/src/secondary/ccd.rs:71
         elnath_client::Paving::height  crates/elnath_client/src/scenery.rs:76  (expanded above)
-    elnath_client::plate_with  crates/elnath_client/src/hud.rs:139  (expanded above)
-    elnath_client::png_width  crates/elnath_client/src/hud.rs:135
+    elnath_client::plate_with  crates/elnath_client/src/hud.rs:148  (expanded above)
+    elnath_client::png_width  crates/elnath_client/src/hud.rs:144
   elnath_client::recorder  crates/elnath_client/src/introspect.rs:271
     elnath_client::Shape::world  crates/elnath_client/src/secondary/contact.rs:33  (expanded above)
   [schedule PostUpdate] elnath_client::hold_eyes_open  crates/elnath_client/src/qa.rs:178
-  [schedule Startup] elnath_client::setup  crates/elnath_client/src/main.rs:609
+  [schedule Startup] elnath_client::setup  crates/elnath_client/src/main.rs:628
     elnath_client::Avatars::new  crates/elnath_client/src/fallback.rs:19
     elnath_client::grading  crates/elnath_client/src/main.rs:599
+    elnath_client::smaa_preset  crates/elnath_client/src/main.rs:612
     elnath_sim::Atlas::id  crates/elnath_sim/src/atlas.rs:497
-    elnath_client::Motion::new  crates/elnath_client/src/live.rs:617  (expanded above)
-    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:97
-    elnath_sim::Simulation::actor  crates/elnath_sim/src/simulation/state.rs:165
+    elnath_client::Motion::new  crates/elnath_client/src/live.rs:618  (expanded above)
+    elnath_client::RegionJournal::as_ref  crates/elnath_client/src/live.rs:98
     elnath_client::Cast::new  crates/elnath_client/src/online.rs:503
-  [schedule Startup] elnath_client::stream  crates/elnath_client/src/main.rs:709  (expanded above)
+  [schedule Startup] elnath_client::stream  crates/elnath_client/src/main.rs:728  (expanded above)
 ```
 
 ### `elnath_cli` from `elnath_net::main`
@@ -5594,44 +5612,44 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::two_hand_offer` | private | `crates/elnath_client/src/ajian_gestures.rs:549` | `elnath_client::sample_gesture` | - |
 | `elnath_client::solve` | private | `crates/elnath_client/src/ajian_gestures.rs:576` | `elnath_client::sample_gesture` | - |
 | `elnath_client::register` | pub | `crates/elnath_client/src/atmosphere.rs:25` | `elnath_client::RegionPlugin::build` | - |
-| `elnath_client::Air::at` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:88` | `elnath_client::match_sky` | `crates/elnath_client/src/atmosphere.rs` (8), `crates/elnath_client/src/horizon.rs` (2), `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::EnvironmentWind::default` | private | `crates/elnath_client/src/atmosphere.rs:136` | `elnath_client::EnvironmentWind::sample`, `elnath_client::Limits::sample` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
-| `elnath_client::EnvironmentWind::push` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:147` | - | - |
-| `elnath_client::EnvironmentWind::sample` | private | `crates/elnath_client/src/atmosphere.rs:151` | `elnath_client::blow` | `crates/elnath_client/src/atmosphere.rs` (2) |
-| `elnath_client::WindLevel::new` | private | `crates/elnath_client/src/atmosphere.rs:177` | `elnath_client::WindLevel::of`, `elnath_client::WindPreset::level` | - |
-| `elnath_client::WindLevel::of` | private | `crates/elnath_client/src/atmosphere.rs:181` | `elnath_client::WindPreset::level` | `crates/elnath_client/src/atmosphere.rs` (1) |
-| `elnath_client::WindLevel::toward` | private | `crates/elnath_client/src/atmosphere.rs:190` | - | - |
-| `elnath_client::WindPreset::next` | private | `crates/elnath_client/src/atmosphere.rs:214` | - | - |
-| `elnath_client::WindPreset::level` | private | `crates/elnath_client/src/atmosphere.rs:223` | - | - |
-| `elnath_client::cycle_wind` | private | `crates/elnath_client/src/atmosphere.rs:233` | `elnath_client::register` | - |
-| `elnath_client::blow` | private | `crates/elnath_client/src/atmosphere.rs:240` | `elnath_client::register` | - |
-| `elnath_client::read_sky` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:258` | `elnath_client::register` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::Front::settled` | private | `crates/elnath_client/src/atmosphere.rs:288` | `elnath_client::Front::advance`, `elnath_client::ease` | `crates/elnath_client/src/atmosphere.rs` (2) |
-| `elnath_client::Front::advance` | private | `crates/elnath_client/src/atmosphere.rs:300` | - | - |
-| `elnath_client::live` | private | `crates/elnath_client/src/atmosphere.rs:323` | `elnath_client::animate`, `elnath_client::ease` | - |
-| `elnath_client::ease` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:330` | `elnath_client::install`, `elnath_client::register` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::shelter_gain_at` | private | `crates/elnath_client/src/atmosphere.rs:375` | `elnath_client::attach_missing_cones`, `elnath_client::spawn` | - |
-| `elnath_client::RoofFootprint::from_building` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:409` | `elnath_client::BuildingBox::from_building` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/facade.rs` (1) |
-| `elnath_client::RoofFootprint::shelter_bounds` | private | `crates/elnath_client/src/atmosphere.rs:430` | `elnath_client::ShelterGrid::bake`, `elnath_client::ShelterGrid::cells` | - |
-| `elnath_client::RoofFootprint::occludes` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:439` | `elnath_client::animate` | `crates/elnath_client/src/atmosphere.rs` (4) |
-| `elnath_client::ShelterGrid::bake` | private | `crates/elnath_client/src/atmosphere.rs:481` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (2) |
-| `elnath_client::ShelterGrid::cell` | private | `crates/elnath_client/src/atmosphere.rs:536` | `elnath_client::ShelterGrid::candidates`, `elnath_client::ShelterGrid::cells` | - |
-| `elnath_client::ShelterGrid::cells` | private | `crates/elnath_client/src/atmosphere.rs:542` | `elnath_client::ShelterGrid::bake` | - |
-| `elnath_client::ShelterGrid::candidates` | private | `crates/elnath_client/src/atmosphere.rs:548` | `elnath_client::animate` | `crates/elnath_client/src/atmosphere.rs` (3) |
-| `elnath_client::lantern` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:566` | `elnath_client::furnish`, `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (4) |
-| `elnath_client::lamp_sites` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:583` | `elnath_client::Site::new`, `elnath_client::furnish`, `elnath_client::lamps`, `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::lamp_parts` | private | `crates/elnath_client/src/atmosphere.rs:619` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (2) |
-| `elnath_client::clear_pool` | private | `crates/elnath_client/src/atmosphere.rs:655` | `elnath_client::register` | - |
-| `elnath_client::spawn_pool` | private | `crates/elnath_client/src/atmosphere.rs:667` | `elnath_client::spawn` | - |
-| `elnath_client::spawn` | pub | `crates/elnath_client/src/atmosphere.rs:718` | `elnath_client::stream` | `crates/elnath_client/src/atmosphere.rs` (4) |
-| `elnath_client::fade` | private | `crates/elnath_client/src/atmosphere.rs:803` | `elnath_client::illuminate` | `crates/elnath_client/src/atmosphere.rs` (1) |
-| `elnath_client::night_warmth` | private | `crates/elnath_client/src/atmosphere.rs:810` | `elnath_client::illuminate` | - |
-| `elnath_client::illuminate` | private | `crates/elnath_client/src/atmosphere.rs:820` | `elnath_client::register` | - |
-| `elnath_client::attach_missing_cones` | private | `crates/elnath_client/src/atmosphere.rs:890` | `elnath_client::register` | - |
-| `elnath_client::glow` | private | `crates/elnath_client/src/atmosphere.rs:935` | `elnath_client::register` | `crates/elnath_client/src/cone.rs` (2) |
-| `elnath_client::swap` | private | `crates/elnath_client/src/atmosphere.rs:1001` | `elnath_client::Chain::sample`, `elnath_client::animate`, `elnath_client::cache_order`, `elnath_client::fade_flecks` | `crates/elnath_client/src/atmosphere.rs` (1) |
-| `elnath_client::fade_flecks` | private | `crates/elnath_client/src/atmosphere.rs:1006` | `elnath_client::register` | - |
-| `elnath_client::animate` | private | `crates/elnath_client/src/atmosphere.rs:1026` | `elnath_client::register` | - |
+| `elnath_client::Air::at` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:91` | `elnath_client::match_sky` | `crates/elnath_client/src/atmosphere.rs` (14), `crates/elnath_client/src/horizon.rs` (3), `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::EnvironmentWind::default` | private | `crates/elnath_client/src/atmosphere.rs:165` | `elnath_client::EnvironmentWind::sample`, `elnath_client::Limits::sample` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
+| `elnath_client::EnvironmentWind::push` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:176` | - | - |
+| `elnath_client::EnvironmentWind::sample` | private | `crates/elnath_client/src/atmosphere.rs:180` | `elnath_client::blow` | `crates/elnath_client/src/atmosphere.rs` (2) |
+| `elnath_client::WindLevel::new` | private | `crates/elnath_client/src/atmosphere.rs:206` | `elnath_client::WindLevel::of`, `elnath_client::WindPreset::level` | - |
+| `elnath_client::WindLevel::of` | private | `crates/elnath_client/src/atmosphere.rs:210` | `elnath_client::WindPreset::level` | `crates/elnath_client/src/atmosphere.rs` (1) |
+| `elnath_client::WindLevel::toward` | private | `crates/elnath_client/src/atmosphere.rs:219` | - | - |
+| `elnath_client::WindPreset::next` | private | `crates/elnath_client/src/atmosphere.rs:243` | - | - |
+| `elnath_client::WindPreset::level` | private | `crates/elnath_client/src/atmosphere.rs:252` | - | - |
+| `elnath_client::cycle_wind` | private | `crates/elnath_client/src/atmosphere.rs:262` | `elnath_client::register` | - |
+| `elnath_client::blow` | private | `crates/elnath_client/src/atmosphere.rs:269` | `elnath_client::register` | - |
+| `elnath_client::read_sky` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:287` | `elnath_client::register` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::Front::settled` | private | `crates/elnath_client/src/atmosphere.rs:317` | `elnath_client::Front::advance`, `elnath_client::ease` | `crates/elnath_client/src/atmosphere.rs` (2) |
+| `elnath_client::Front::advance` | private | `crates/elnath_client/src/atmosphere.rs:329` | - | - |
+| `elnath_client::live` | private | `crates/elnath_client/src/atmosphere.rs:352` | `elnath_client::animate`, `elnath_client::ease` | - |
+| `elnath_client::ease` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:359` | `elnath_client::install`, `elnath_client::register` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::shelter_gain_at` | private | `crates/elnath_client/src/atmosphere.rs:404` | `elnath_client::attach_missing_cones`, `elnath_client::spawn` | - |
+| `elnath_client::RoofFootprint::from_building` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:438` | `elnath_client::BuildingBox::from_building` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/facade.rs` (1) |
+| `elnath_client::RoofFootprint::shelter_bounds` | private | `crates/elnath_client/src/atmosphere.rs:459` | `elnath_client::ShelterGrid::bake`, `elnath_client::ShelterGrid::cells` | - |
+| `elnath_client::RoofFootprint::occludes` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:468` | `elnath_client::animate` | `crates/elnath_client/src/atmosphere.rs` (4) |
+| `elnath_client::ShelterGrid::bake` | private | `crates/elnath_client/src/atmosphere.rs:510` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (2) |
+| `elnath_client::ShelterGrid::cell` | private | `crates/elnath_client/src/atmosphere.rs:565` | `elnath_client::ShelterGrid::candidates`, `elnath_client::ShelterGrid::cells` | - |
+| `elnath_client::ShelterGrid::cells` | private | `crates/elnath_client/src/atmosphere.rs:571` | `elnath_client::ShelterGrid::bake` | - |
+| `elnath_client::ShelterGrid::candidates` | private | `crates/elnath_client/src/atmosphere.rs:577` | `elnath_client::animate` | `crates/elnath_client/src/atmosphere.rs` (3) |
+| `elnath_client::lantern` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:595` | `elnath_client::furnish`, `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (4) |
+| `elnath_client::lamp_sites` | pub(crate) | `crates/elnath_client/src/atmosphere.rs:612` | `elnath_client::Site::new`, `elnath_client::furnish`, `elnath_client::lamps`, `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::lamp_parts` | private | `crates/elnath_client/src/atmosphere.rs:648` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (2) |
+| `elnath_client::clear_pool` | private | `crates/elnath_client/src/atmosphere.rs:684` | `elnath_client::register` | - |
+| `elnath_client::spawn_pool` | private | `crates/elnath_client/src/atmosphere.rs:696` | `elnath_client::spawn` | - |
+| `elnath_client::spawn` | pub | `crates/elnath_client/src/atmosphere.rs:747` | `elnath_client::stream` | `crates/elnath_client/src/atmosphere.rs` (4) |
+| `elnath_client::fade` | private | `crates/elnath_client/src/atmosphere.rs:832` | `elnath_client::illuminate` | `crates/elnath_client/src/atmosphere.rs` (1) |
+| `elnath_client::night_warmth` | private | `crates/elnath_client/src/atmosphere.rs:839` | `elnath_client::illuminate` | - |
+| `elnath_client::illuminate` | private | `crates/elnath_client/src/atmosphere.rs:849` | `elnath_client::register` | - |
+| `elnath_client::attach_missing_cones` | private | `crates/elnath_client/src/atmosphere.rs:919` | `elnath_client::register` | - |
+| `elnath_client::glow` | private | `crates/elnath_client/src/atmosphere.rs:964` | `elnath_client::register` | `crates/elnath_client/src/cone.rs` (2) |
+| `elnath_client::swap` | private | `crates/elnath_client/src/atmosphere.rs:1030` | `elnath_client::Chain::sample`, `elnath_client::animate`, `elnath_client::cache_order`, `elnath_client::fade_flecks` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::fade_flecks` | private | `crates/elnath_client/src/atmosphere.rs:1035` | `elnath_client::register` | - |
+| `elnath_client::animate` | private | `crates/elnath_client/src/atmosphere.rs:1055` | `elnath_client::register` | - |
 | `elnath_client::Model::register` | private | `crates/elnath_client/src/avatar.rs:49` | `elnath_client::register_from` | - |
 | `elnath_client::Model::shipped` | private | `crates/elnath_client/src/avatar.rs:71` | `elnath_client::register_from` | - |
 | `elnath_client::register` | pub | `crates/elnath_client/src/avatar.rs:95` | `elnath_client::main` | `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1) |
@@ -5691,7 +5709,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Studio::packed_cosmetics` | pub | `crates/elnath_client/src/customizer.rs:192` | - | `crates/elnath_client/src/customizer.rs` (1) |
 | `elnath_client::Studio::preset` | private | `crates/elnath_client/src/customizer.rs:195` | `elnath_client::Studio::adjust` | - |
 | `elnath_client::Studio::adjust` | private | `crates/elnath_client/src/customizer.rs:204` | `elnath_client::edit` | `crates/elnath_client/src/customizer.rs` (1) |
-| `elnath_client::Studio::values` | private | `crates/elnath_client/src/customizer.rs:234` | `elnath_client::Metrics::check`, `elnath_client::edit`, `elnath_client::recipe_for_output` | `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/silk.rs` (1) |
+| `elnath_client::Studio::values` | private | `crates/elnath_client/src/customizer.rs:234` | `elnath_client::Metrics::check`, `elnath_client::edit`, `elnath_client::recipe_for_output` | `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/silk.rs` (1) |
 | `elnath_client::spawn` | pub | `crates/elnath_client/src/customizer.rs:288` | `elnath_client::RegionPlugin::build` | - |
 | `elnath_client::RigCaps::collect_roots` | private | `crates/elnath_client/src/customizer.rs:385` | `elnath_client::edit` | - |
 | `elnath_client::RigCaps::wardrobe_tick` | private | `crates/elnath_client/src/customizer.rs:397` | `elnath_client::edit` | - |
@@ -5710,7 +5728,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::dress` | private | `crates/elnath_client/src/detail.rs:171` | `elnath_client::outfit` | - |
 | `elnath_client::Speech::default` | private | `crates/elnath_client/src/dialogue.rs:50` | - | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/hud.rs` (6), `crates/elnath_client/src/practice_tests.rs` (3) |
 | `elnath_client::load` | private | `crates/elnath_client/src/dialogue.rs:57` | `elnath_client::Speech::from_sources` | `crates/elnath_client/src/dialogue.rs` (3) |
-| `elnath_client::Speech::new` | pub | `crates/elnath_client/src/dialogue.rs:80` | `elnath_client::Speech::default`, `elnath_client::main` | `crates/elnath_client/src/customizer.rs` (2), `crates/elnath_client/src/dialogue.rs` (7), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/hud.rs` (11), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (3), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (3), `crates/elnath_client/src/live/panels/focus.rs` (1), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (6), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/scaffold.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1) |
+| `elnath_client::Speech::new` | pub | `crates/elnath_client/src/dialogue.rs:80` | `elnath_client::Speech::default`, `elnath_client::main` | `crates/elnath_client/src/customizer.rs` (2), `crates/elnath_client/src/dialogue.rs` (7), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/hud.rs` (14), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (3), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (3), `crates/elnath_client/src/live/panels/focus.rs` (1), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (6), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/scaffold.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1) |
 | `elnath_client::Speech::from_sources` | private | `crates/elnath_client/src/dialogue.rs:94` | `elnath_client::Speech::new` | `crates/elnath_client/src/dialogue.rs` (1) |
 | `elnath_client::Speech::is_japanese` | pub | `crates/elnath_client/src/dialogue.rs:120` | `elnath_client::Kinsoku::columns` | `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (1) |
 | `elnath_client::Speech::literal` | pub | `crates/elnath_client/src/dialogue.rs:126` | `elnath_client::Conversation::rejection`, `elnath_client::refresh` | `crates/elnath_client/src/dialogue.rs` (4) |
@@ -5719,36 +5737,37 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Speech::format` | pub | `crates/elnath_client/src/dialogue.rs:152` | `elnath_client::Speech::label`, `elnath_client::Speech::resolve` | - |
 | `elnath_client::Speech::render` | private | `crates/elnath_client/src/dialogue.rs:162` | `elnath_client::Speech::format` | - |
 | `elnath_client::Speech::resolve` | pub | `crates/elnath_client/src/dialogue.rs:182` | - | - |
-| `elnath_client::Conversation::rejection` | pub | `crates/elnath_client/src/dialogue.rs:262` | `elnath_client::advance`, `elnath_client::receive`, `elnath_client::send` | - |
-| `elnath_client::Conversation::present_reply` | pub | `crates/elnath_client/src/dialogue.rs:266` | `elnath_client::advance`, `elnath_client::present_help`, `elnath_client::receive` | - |
-| `elnath_client::is_line_start_prohibited` | pub | `crates/elnath_client/src/dialogue.rs:284` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (1) |
-| `elnath_client::is_line_end_prohibited` | pub | `crates/elnath_client/src/dialogue.rs:369` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (1) |
-| `elnath_client::is_zero_width` | private | `crates/elnath_client/src/dialogue.rs:394` | `elnath_client::display_cols`, `elnath_client::find_legal_break`, `elnath_client::prev_base_char`, `elnath_client::wrap_paragraph_jlreq` | - |
-| `elnath_client::is_fullwidth` | private | `crates/elnath_client/src/dialogue.rs:409` | `elnath_client::display_cols`, `elnath_client::is_cjk_breakable` | - |
-| `elnath_client::is_cjk_breakable` | private | `crates/elnath_client/src/dialogue.rs:427` | `elnath_client::find_legal_break` | - |
-| `elnath_client::is_wide_symbol` | private | `crates/elnath_client/src/dialogue.rs:433` | `elnath_client::display_cols` | - |
-| `elnath_client::display_cols` | pub | `crates/elnath_client/src/dialogue.rs:441` | `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (2) |
-| `elnath_client::wrap_jlreq` | pub | `crates/elnath_client/src/dialogue.rs:463` | `elnath_client::Kinsoku::lay` | `crates/elnath_client/src/dialogue.rs` (6) |
-| `elnath_client::wrap_paragraph_jlreq` | private | `crates/elnath_client/src/dialogue.rs:479` | `elnath_client::wrap_jlreq` | - |
-| `elnath_client::trim_trailing_ws` | private | `crates/elnath_client/src/dialogue.rs:566` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | - |
-| `elnath_client::prev_base_char` | private | `crates/elnath_client/src/dialogue.rs:573` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | - |
-| `elnath_client::find_legal_break` | private | `crates/elnath_client/src/dialogue.rs:584` | `elnath_client::wrap_paragraph_jlreq` | - |
-| `elnath_client::slice_chars` | private | `crates/elnath_client/src/dialogue.rs:626` | `elnath_client::wrap_paragraph_jlreq` | - |
+| `elnath_client::Conversation::rejection` | pub | `crates/elnath_client/src/dialogue.rs:264` | `elnath_client::advance`, `elnath_client::receive`, `elnath_client::send` | - |
+| `elnath_client::Conversation::present_reply` | pub | `crates/elnath_client/src/dialogue.rs:268` | `elnath_client::advance`, `elnath_client::present_help`, `elnath_client::receive` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::is_line_start_prohibited` | pub | `crates/elnath_client/src/dialogue.rs:287` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (1) |
+| `elnath_client::is_line_end_prohibited` | pub | `crates/elnath_client/src/dialogue.rs:372` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (1) |
+| `elnath_client::is_zero_width` | private | `crates/elnath_client/src/dialogue.rs:397` | `elnath_client::display_cols`, `elnath_client::find_legal_break`, `elnath_client::prev_base_char`, `elnath_client::wrap_paragraph_jlreq` | - |
+| `elnath_client::is_fullwidth` | private | `crates/elnath_client/src/dialogue.rs:412` | `elnath_client::display_cols`, `elnath_client::is_cjk_breakable` | - |
+| `elnath_client::is_cjk_breakable` | private | `crates/elnath_client/src/dialogue.rs:430` | `elnath_client::find_legal_break` | - |
+| `elnath_client::is_wide_symbol` | private | `crates/elnath_client/src/dialogue.rs:436` | `elnath_client::display_cols` | - |
+| `elnath_client::display_cols` | pub | `crates/elnath_client/src/dialogue.rs:444` | `elnath_client::Caption::measure`, `elnath_client::wrap_paragraph_jlreq` | `crates/elnath_client/src/dialogue.rs` (2) |
+| `elnath_client::wrap_jlreq` | pub | `crates/elnath_client/src/dialogue.rs:466` | `elnath_client::Caption::measure`, `elnath_client::Kinsoku::lay` | `crates/elnath_client/src/dialogue.rs` (6) |
+| `elnath_client::wrap_paragraph_jlreq` | private | `crates/elnath_client/src/dialogue.rs:482` | `elnath_client::wrap_jlreq` | - |
+| `elnath_client::trim_trailing_ws` | private | `crates/elnath_client/src/dialogue.rs:569` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | - |
+| `elnath_client::prev_base_char` | private | `crates/elnath_client/src/dialogue.rs:576` | `elnath_client::find_legal_break`, `elnath_client::wrap_paragraph_jlreq` | - |
+| `elnath_client::find_legal_break` | private | `crates/elnath_client/src/dialogue.rs:587` | `elnath_client::wrap_paragraph_jlreq` | - |
+| `elnath_client::slice_chars` | private | `crates/elnath_client/src/dialogue.rs:629` | `elnath_client::wrap_paragraph_jlreq` | - |
 | `elnath_client::register` | pub(crate) | `crates/elnath_client/src/exposure.rs:11` | `elnath_client::main` | `crates/elnath_client/src/exposure.rs` (1) |
 | `elnath_client::adapt` | private | `crates/elnath_client/src/exposure.rs:25` | `elnath_client::register` | - |
-| `elnath_client::sanitize_unit` | private | `crates/elnath_client/src/exposure.rs:104` | `elnath_client::ExposureRig::advance`, `elnath_client::ExposureRig::snap`, `elnath_client::purkinje_tint`, `elnath_client::target_ev100` | - |
-| `elnath_client::clamp_ev100` | private | `crates/elnath_client/src/exposure.rs:114` | `elnath_client::ExposureRig::advance`, `elnath_client::purkinje_tint`, `elnath_client::target_ev100` | - |
-| `elnath_client::target_ev100` | pub(crate) | `crates/elnath_client/src/exposure.rs:127` | `elnath_client::ExposureRig::advance`, `elnath_client::ExposureRig::snap` | `crates/elnath_client/src/exposure.rs` (3) |
-| `elnath_client::purkinje_tint` | pub(crate) | `crates/elnath_client/src/exposure.rs:151` | `elnath_client::ExposureRig::purkinje_tint_now` | `crates/elnath_client/src/exposure.rs` (2) |
-| `elnath_client::soft_cap_channel` | pub(crate) | `crates/elnath_client/src/exposure.rs:182` | `elnath_client::paper_emissive_soft_cap` | - |
-| `elnath_client::paper_emissive_soft_cap` | pub(crate) | `crates/elnath_client/src/exposure.rs:202` | `elnath_client::paper_emissive_rgba` | `crates/elnath_client/src/exposure.rs` (2) |
-| `elnath_client::paper_emissive_rgba` | pub(crate) | `crates/elnath_client/src/exposure.rs:222` | `elnath_client::illuminate` | `crates/elnath_client/src/exposure.rs` (1) |
-| `elnath_client::ExposureRig::default` | private | `crates/elnath_client/src/exposure.rs:242` | - | - |
-| `elnath_client::ExposureRig::new` | pub(crate) | `crates/elnath_client/src/exposure.rs:250` | `elnath_client::ExposureRig::default` | `crates/elnath_client/src/exposure.rs` (6) |
-| `elnath_client::ExposureRig::set_reduce_motion` | pub(crate) | `crates/elnath_client/src/exposure.rs:269` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (1) |
-| `elnath_client::ExposureRig::purkinje_tint_now` | pub(crate) | `crates/elnath_client/src/exposure.rs:299` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (1) |
-| `elnath_client::ExposureRig::snap` | pub(crate) | `crates/elnath_client/src/exposure.rs:306` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (2) |
-| `elnath_client::ExposureRig::advance` | pub(crate) | `crates/elnath_client/src/exposure.rs:321` | - | - |
+| `elnath_client::sanitize_unit` | private | `crates/elnath_client/src/exposure.rs:108` | `elnath_client::ExposureRig::advance`, `elnath_client::ExposureRig::snap`, `elnath_client::purkinje_tint`, `elnath_client::target_ev100` | - |
+| `elnath_client::approach` | private | `crates/elnath_client/src/exposure.rs:119` | `elnath_client::ExposureRig::advance` | - |
+| `elnath_client::clamp_ev100` | private | `crates/elnath_client/src/exposure.rs:136` | `elnath_client::ExposureRig::advance`, `elnath_client::purkinje_tint`, `elnath_client::target_ev100` | - |
+| `elnath_client::target_ev100` | pub(crate) | `crates/elnath_client/src/exposure.rs:149` | `elnath_client::ExposureRig::advance`, `elnath_client::ExposureRig::snap` | `crates/elnath_client/src/exposure.rs` (5) |
+| `elnath_client::purkinje_tint` | pub(crate) | `crates/elnath_client/src/exposure.rs:173` | `elnath_client::ExposureRig::purkinje_tint_now` | `crates/elnath_client/src/exposure.rs` (4) |
+| `elnath_client::soft_cap_channel` | pub(crate) | `crates/elnath_client/src/exposure.rs:204` | `elnath_client::paper_emissive_soft_cap` | - |
+| `elnath_client::paper_emissive_soft_cap` | pub(crate) | `crates/elnath_client/src/exposure.rs:224` | `elnath_client::paper_emissive_rgba` | `crates/elnath_client/src/exposure.rs` (2) |
+| `elnath_client::paper_emissive_rgba` | pub(crate) | `crates/elnath_client/src/exposure.rs:244` | `elnath_client::illuminate` | `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/room.rs` (1) |
+| `elnath_client::ExposureRig::default` | private | `crates/elnath_client/src/exposure.rs:267` | - | - |
+| `elnath_client::ExposureRig::new` | pub(crate) | `crates/elnath_client/src/exposure.rs:275` | `elnath_client::ExposureRig::default` | `crates/elnath_client/src/exposure.rs` (8) |
+| `elnath_client::ExposureRig::set_reduce_motion` | pub(crate) | `crates/elnath_client/src/exposure.rs:295` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (1) |
+| `elnath_client::ExposureRig::purkinje_tint_now` | pub(crate) | `crates/elnath_client/src/exposure.rs:325` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (3) |
+| `elnath_client::ExposureRig::snap` | pub(crate) | `crates/elnath_client/src/exposure.rs:332` | `elnath_client::adapt` | `crates/elnath_client/src/exposure.rs` (4) |
+| `elnath_client::ExposureRig::advance` | pub(crate) | `crates/elnath_client/src/exposure.rs:348` | - | - |
 | `elnath_client::ramp` | private | `crates/elnath_client/src/expression.rs:81` | `elnath_client::prepare`, `elnath_client::view_correction` | `crates/elnath_client/src/look.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
 | `elnath_client::view_correction` | private | `crates/elnath_client/src/expression.rs:88` | `elnath_client::Performance::correct_view` | `crates/elnath_client/src/expression.rs` (1) |
 | `elnath_client::gaze_lid_follow` | private | `crates/elnath_client/src/expression.rs:116` | `elnath_client::Performance::advance` | `crates/elnath_client/src/expression.rs` (1) |
@@ -5773,7 +5792,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::preview` | private | `crates/elnath_client/src/expression.rs:568` | `elnath_client::register` | - |
 | `elnath_client::animate` | private | `crates/elnath_client/src/expression.rs:594` | `elnath_client::register` | - |
 | `elnath_client::Finish::name` | private | `crates/elnath_client/src/facade.rs:33` | - | - |
-| `elnath_client::Facade::build` | pub(crate) | `crates/elnath_client/src/facade.rs:60` | `elnath_client::spawn` | `crates/elnath_client/src/facade.rs` (5), `crates/elnath_client/src/street.rs` (3) |
+| `elnath_client::Facade::build` | pub(crate) | `crates/elnath_client/src/facade.rs:60` | `elnath_client::spawn` | `crates/elnath_client/src/facade.rs` (5), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/street.rs` (3) |
 | `elnath_client::pane_span` | private | `crates/elnath_client/src/facade.rs:84` | `elnath_client::Facade::build` | - |
 | `elnath_client::batch` | pub(crate) | `crates/elnath_client/src/facade.rs:138` | `elnath_client::Facade::build`, `elnath_client::PropKind::model`, `elnath_client::stage`, `elnath_client::table`, `elnath_client::unpack` | `crates/elnath_client/src/facade.rs` (1) |
 | `elnath_client::variant` | private | `crates/elnath_client/src/facade.rs:244` | `elnath_client::pieces` | `crates/elnath_client/src/facade.rs` (3) |
@@ -5784,7 +5803,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::prism` | private | `crates/elnath_client/src/facade.rs:319` | `elnath_client::bay_crown`, `elnath_client::oriel` | - |
 | `elnath_client::lathe` | pub(crate) | `crates/elnath_client/src/facade.rs:326` | `elnath_client::cornice_returns`, `elnath_client::figure`, `elnath_client::lamp`, `elnath_client::planters`, `elnath_client::roof`, `elnath_client::stack`, `elnath_client::stand`, `elnath_client::table` | - |
 | `elnath_client::turned` | pub(crate) | `crates/elnath_client/src/facade.rs:331` | `elnath_client::downpipes`, `elnath_client::lathe`, `elnath_client::roof` | - |
-| `elnath_client::cuboid` | pub(crate) | `crates/elnath_client/src/facade.rs:350` | `elnath_client::Kit::block`, `elnath_client::Kit::solid`, `elnath_client::banner`, `elnath_client::bundle`, `elnath_client::cup`, `elnath_client::figure`, `elnath_client::lamp`, `elnath_client::lantern_brackets_mesh`, `elnath_client::quoins`, `elnath_client::teapot`, `elnath_client::tool` | `crates/elnath_client/src/masonry.rs` (1) |
+| `elnath_client::cuboid` | pub(crate) | `crates/elnath_client/src/facade.rs:350` | `elnath_client::Kit::block`, `elnath_client::Kit::solid`, `elnath_client::bundle`, `elnath_client::cup`, `elnath_client::figure`, `elnath_client::lamp`, `elnath_client::lantern_brackets_mesh`, `elnath_client::quoins`, `elnath_client::teapot`, `elnath_client::tool` | `crates/elnath_client/src/masonry.rs` (1) |
 | `elnath_client::Kit::add` | pub(crate) | `crates/elnath_client/src/facade.rs:365` | `elnath_client::Kit::block`, `elnath_client::Kit::shape` | - |
 | `elnath_client::Kit::shape` | pub(crate) | `crates/elnath_client/src/facade.rs:381` | `elnath_client::Kit::solid`, `elnath_client::banner`, `elnath_client::bay_crown`, `elnath_client::cornice_returns`, `elnath_client::cup`, `elnath_client::door`, `elnath_client::downpipes`, `elnath_client::figure`, `elnath_client::gablet`, `elnath_client::lamp`, `elnath_client::oriel`, `elnath_client::pediment_trim`, `elnath_client::planters`, `elnath_client::roof`, `elnath_client::room`, `elnath_client::saucer`, `elnath_client::shell`, `elnath_client::slates`, `elnath_client::stack`, `elnath_client::stand`, `elnath_client::surround`, `elnath_client::table`, `elnath_client::unpack`, `elnath_client::window` | `crates/elnath_client/src/masonry.rs` (1) |
 | `elnath_client::Kit::solid` | pub(crate) | `crates/elnath_client/src/facade.rs:393` | - | - |
@@ -5874,7 +5893,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::CompositionGuide::grid_lines` | pub | `crates/elnath_client/src/framing.rs:903` | - | `crates/elnath_client/src/framing.rs` (1) |
 | `elnath_client::CompositionGuide::next` | pub | `crates/elnath_client/src/framing.rs:911` | - | - |
 | `elnath_client::GazeAnchor::resolve` | pub | `crates/elnath_client/src/framing.rs:930` | `elnath_client::PhotoCameraRig::place` | `crates/elnath_client/src/framing.rs` (1) |
-| `elnath_client::PhotoCameraRig::default` | private | `crates/elnath_client/src/framing.rs:992` | `elnath_client::PhotoCameraRig::reset` | `crates/elnath_client/src/framing.rs` (1) |
+| `elnath_client::PhotoCameraRig::default` | private | `crates/elnath_client/src/framing.rs:992` | `elnath_client::PhotoCameraRig::reset` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/hud.rs` (1) |
 | `elnath_client::PhotoCameraRig::clamp` | pub | `crates/elnath_client/src/framing.rs:1011` | `elnath_client::PhotoCameraRig::place` | - |
 | `elnath_client::PhotoCameraRig::set_focal_mm` | pub | `crates/elnath_client/src/framing.rs:1049` | `elnath_client::pose` | `crates/elnath_client/src/framing.rs` (1) |
 | `elnath_client::PhotoCameraRig::set_roll_deg` | pub | `crates/elnath_client/src/framing.rs:1055` | `elnath_client::pose` | `crates/elnath_client/src/framing.rs` (1) |
@@ -5891,7 +5910,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::buttons` | pub(crate) | `crates/elnath_client/src/framing.rs:1306` | `elnath_client::spawn` | - |
 | `elnath_client::click` | private | `crates/elnath_client/src/framing.rs:1345` | - | `crates/elnath_client/src/hud.rs` (1) |
 | `elnath_client::choose` | pub(crate) | `crates/elnath_client/src/framing.rs:1370` | `elnath_client::RegionPlugin::build` | - |
-| `elnath_client::Brush::triangle` | pub(crate) | `crates/elnath_client/src/garden.rs:19` | `elnath_client::Brush::base`, `elnath_client::Brush::sprig`, `elnath_client::Brush::tier`, `elnath_client::extrude`, `elnath_client::tuft`, `elnath_client::turned` | `crates/elnath_client/src/facade.rs` (1) |
+| `elnath_client::Brush::triangle` | pub(crate) | `crates/elnath_client/src/garden.rs:19` | `elnath_client::Brush::base`, `elnath_client::Brush::sprig`, `elnath_client::Brush::tier`, `elnath_client::extrude`, `elnath_client::medallion`, `elnath_client::tuft`, `elnath_client::turned` | `crates/elnath_client/src/facade.rs` (1) |
 | `elnath_client::Brush::face` | private | `crates/elnath_client/src/garden.rs:27` | `elnath_client::Brush::surface`, `elnath_client::Brush::triangle` | - |
 | `elnath_client::Brush::surface` | private | `crates/elnath_client/src/garden.rs:33` | - | - |
 | `elnath_client::Brush::finish` | pub(crate) | `crates/elnath_client/src/garden.rs:38` | - | - |
@@ -6016,47 +6035,58 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::chord_gap` | private | `crates/elnath_client/src/horizon.rs:540` | `elnath_client::CachedTile::surface` | `crates/elnath_client/src/horizon.rs` (1) |
 | `elnath_client::coarse_height` | private | `crates/elnath_client/src/horizon.rs:567` | `elnath_client::DrawnTile::place` | `crates/elnath_client/src/horizon.rs` (3) |
 | `elnath_client::distant_mesh` | private | `crates/elnath_client/src/horizon.rs:586` | `elnath_client::CachedTile::surface` | `crates/elnath_client/src/horizon.rs` (2) |
-| `elnath_client::maker_label` | private | `crates/elnath_client/src/hud.rs:21` | `elnath_client::Feedback::product`, `elnath_client::describe` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::Feedback::show` | pub | `crates/elnath_client/src/hud.rs:42` | `elnath_client::Conversation::rejection`, `elnath_client::Feedback::product`, `elnath_client::Feedback::speech`, `elnath_client::advance` | `crates/elnath_client/src/hud.rs` (4) |
-| `elnath_client::Feedback::speech` | pub | `crates/elnath_client/src/hud.rs:48` | `elnath_client::Conversation::present_reply` | - |
-| `elnath_client::Feedback::product` | pub | `crates/elnath_client/src/hud.rs:54` | `elnath_client::advance`, `elnath_client::receive` | `crates/elnath_client/src/gesture_track.rs` (1), `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::png_width` | private | `crates/elnath_client/src/hud.rs:135` | `elnath_client::spawn` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::plate_with` | private | `crates/elnath_client/src/hud.rs:139` | `elnath_client::plate`, `elnath_client::spawn` | - |
-| `elnath_client::plate` | private | `crates/elnath_client/src/hud.rs:173` | `elnath_client::spawn` | - |
-| `elnath_client::line` | pub(crate) | `crates/elnath_client/src/hud.rs:184` | `elnath_client::spawn` | - |
-| `elnath_client::Fit::char_em` | private | `crates/elnath_client/src/hud.rs:216` | `elnath_client::Fit::ellipsize_in_place`, `elnath_client::Kinsoku::columns` | - |
-| `elnath_client::Fit::ems` | private | `crates/elnath_client/src/hud.rs:220` | `elnath_client::Fit::ellipsize_in_place`, `elnath_client::Fit::font_size`, `elnath_client::fit` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::Fit::font_size` | private | `crates/elnath_client/src/hud.rs:225` | `elnath_client::fit` | `crates/elnath_client/src/hud.rs` (2) |
-| `elnath_client::Fit::ellipsize_in_place` | private | `crates/elnath_client/src/hud.rs:237` | `elnath_client::fit` | - |
-| `elnath_client::fit` | pub | `crates/elnath_client/src/hud.rs:262` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
-| `elnath_client::Kinsoku::new` | private | `crates/elnath_client/src/hud.rs:291` | `elnath_client::spawn` | - |
-| `elnath_client::Kinsoku::columns` | private | `crates/elnath_client/src/hud.rs:303` | `elnath_client::Kinsoku::lay`, `elnath_client::refresh` | - |
-| `elnath_client::Kinsoku::lay` | private | `crates/elnath_client/src/hud.rs:318` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::row` | pub(crate) | `crates/elnath_client/src/hud.rs:337` | `elnath_client::board`, `elnath_client::buttons`, `elnath_client::crown`, `elnath_client::spawn_for`, `elnath_client::spawn_panel`, `elnath_client::spawn` | - |
-| `elnath_client::panel` | pub(crate) | `crates/elnath_client/src/hud.rs:364` | `elnath_client::board`, `elnath_client::register`, `elnath_client::spawn_for`, `elnath_client::spawn_panel`, `elnath_client::spawn` | - |
-| `elnath_client::spawn` | pub | `crates/elnath_client/src/hud.rs:389` | `elnath_client::main` | `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (2) |
-| `elnath_client::clock_label` | private | `crates/elnath_client/src/hud.rs:623` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (4) |
-| `elnath_client::event_label` | private | `crates/elnath_client/src/hud.rs:646` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (3) |
-| `elnath_client::standing` | private | `crates/elnath_client/src/hud.rs:654` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (4) |
-| `elnath_client::bond_key` | private | `crates/elnath_client/src/hud.rs:674` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::resident_name` | private | `crates/elnath_client/src/hud.rs:683` | `elnath_client::describe`, `elnath_client::memories` | - |
-| `elnath_client::describe` | private | `crates/elnath_client/src/hud.rs:687` | `elnath_client::memories` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::memories` | private | `crates/elnath_client/src/hud.rs:724` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (3) |
-| `elnath_client::bridge_label` | private | `crates/elnath_client/src/hud.rs:759` | `elnath_client::refresh` | - |
-| `elnath_client::skill_label` | private | `crates/elnath_client/src/hud.rs:786` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (2) |
-| `elnath_client::trait_label` | private | `crates/elnath_client/src/hud.rs:803` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::progress` | private | `crates/elnath_client/src/hud.rs:812` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::product_slot` | private | `crates/elnath_client/src/hud.rs:882` | `elnath_client::HudState::field_dirty`, `elnath_client::refresh` | - |
-| `elnath_client::skill_slot` | private | `crates/elnath_client/src/hud.rs:892` | `elnath_client::HudState::field_dirty`, `elnath_client::refresh` | - |
-| `elnath_client::OrderKey::new` | private | `crates/elnath_client/src/hud.rs:916` | `elnath_client::refresh` | - |
-| `elnath_client::short_item` | private | `crates/elnath_client/src/hud.rs:929` | `elnath_client::RowLabels::new`, `elnath_client::refresh` | - |
-| `elnath_client::RowLabels::new` | private | `crates/elnath_client/src/hud.rs:950` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::RowLabels::order` | private | `crates/elnath_client/src/hud.rs:1025` | - | - |
-| `elnath_client::RowLabels::gift` | private | `crates/elnath_client/src/hud.rs:1030` | `elnath_client::refresh` | - |
-| `elnath_client::RowLabels::put` | private | `crates/elnath_client/src/hud.rs:1037` | `elnath_client::refresh` | - |
-| `elnath_client::HudState::field_dirty` | private | `crates/elnath_client/src/hud.rs:1076` | `elnath_client::refresh` | - |
-| `elnath_client::materials_label` | private | `crates/elnath_client/src/hud.rs:1134` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::refresh` | pub | `crates/elnath_client/src/hud.rs:1151` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/live.rs` (3) |
+| `elnath_client::maker_label` | private | `crates/elnath_client/src/hud.rs:26` | `elnath_client::Feedback::product`, `elnath_client::describe` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::Feedback::show` | pub | `crates/elnath_client/src/hud.rs:49` | `elnath_client::Conversation::rejection`, `elnath_client::Feedback::product`, `elnath_client::Feedback::speech`, `elnath_client::advance` | `crates/elnath_client/src/hud.rs` (5) |
+| `elnath_client::Feedback::speech` | pub | `crates/elnath_client/src/hud.rs:56` | `elnath_client::Conversation::present_reply` | `crates/elnath_client/src/hud.rs` (3) |
+| `elnath_client::Feedback::product` | pub | `crates/elnath_client/src/hud.rs:63` | `elnath_client::advance`, `elnath_client::receive` | `crates/elnath_client/src/gesture_track.rs` (1), `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::png_width` | private | `crates/elnath_client/src/hud.rs:144` | `elnath_client::spawn` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::plate_with` | private | `crates/elnath_client/src/hud.rs:148` | `elnath_client::plate`, `elnath_client::spawn` | - |
+| `elnath_client::plate` | private | `crates/elnath_client/src/hud.rs:182` | `elnath_client::spawn` | - |
+| `elnath_client::line` | pub(crate) | `crates/elnath_client/src/hud.rs:193` | `elnath_client::spawn` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::Fit::char_em` | private | `crates/elnath_client/src/hud.rs:225` | `elnath_client::Caption::measure`, `elnath_client::Fit::ellipsize_in_place`, `elnath_client::Kinsoku::columns`, `elnath_client::refresh` | - |
+| `elnath_client::Fit::ems` | private | `crates/elnath_client/src/hud.rs:229` | `elnath_client::Fit::ellipsize_in_place`, `elnath_client::Fit::font_size`, `elnath_client::fit` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::Fit::font_size` | private | `crates/elnath_client/src/hud.rs:234` | `elnath_client::fit` | `crates/elnath_client/src/hud.rs` (2) |
+| `elnath_client::Fit::ellipsize_in_place` | private | `crates/elnath_client/src/hud.rs:246` | `elnath_client::fit` | - |
+| `elnath_client::fit` | pub | `crates/elnath_client/src/hud.rs:271` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
+| `elnath_client::Kinsoku::new` | private | `crates/elnath_client/src/hud.rs:300` | `elnath_client::spawn` | - |
+| `elnath_client::Kinsoku::columns` | private | `crates/elnath_client/src/hud.rs:312` | `elnath_client::Kinsoku::lay`, `elnath_client::refresh` | - |
+| `elnath_client::Kinsoku::lay` | private | `crates/elnath_client/src/hud.rs:327` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::row` | pub(crate) | `crates/elnath_client/src/hud.rs:346` | `elnath_client::board`, `elnath_client::buttons`, `elnath_client::crown`, `elnath_client::spawn_for`, `elnath_client::spawn_panel`, `elnath_client::spawn` | - |
+| `elnath_client::panel` | pub(crate) | `crates/elnath_client/src/hud.rs:373` | `elnath_client::board`, `elnath_client::register`, `elnath_client::spawn_for`, `elnath_client::spawn_panel`, `elnath_client::spawn` | - |
+| `elnath_client::spawn` | pub | `crates/elnath_client/src/hud.rs:398` | `elnath_client::main` | `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (2) |
+| `elnath_client::clock_label` | private | `crates/elnath_client/src/hud.rs:632` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (4) |
+| `elnath_client::event_label` | private | `crates/elnath_client/src/hud.rs:655` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (3) |
+| `elnath_client::standing` | private | `crates/elnath_client/src/hud.rs:663` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (4) |
+| `elnath_client::bond_key` | private | `crates/elnath_client/src/hud.rs:683` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::resident_name` | private | `crates/elnath_client/src/hud.rs:692` | `elnath_client::describe`, `elnath_client::memories` | - |
+| `elnath_client::describe` | private | `crates/elnath_client/src/hud.rs:696` | `elnath_client::memories` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::memories` | private | `crates/elnath_client/src/hud.rs:733` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (3) |
+| `elnath_client::bridge_label` | private | `crates/elnath_client/src/hud.rs:768` | `elnath_client::refresh` | - |
+| `elnath_client::skill_label` | private | `crates/elnath_client/src/hud.rs:795` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (2) |
+| `elnath_client::trait_label` | private | `crates/elnath_client/src/hud.rs:812` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::progress` | private | `crates/elnath_client/src/hud.rs:821` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::product_slot` | private | `crates/elnath_client/src/hud.rs:891` | `elnath_client::HudState::field_dirty`, `elnath_client::refresh` | - |
+| `elnath_client::skill_slot` | private | `crates/elnath_client/src/hud.rs:901` | `elnath_client::HudState::field_dirty`, `elnath_client::refresh` | - |
+| `elnath_client::OrderKey::new` | private | `crates/elnath_client/src/hud.rs:925` | `elnath_client::refresh` | - |
+| `elnath_client::short_item` | private | `crates/elnath_client/src/hud.rs:938` | `elnath_client::RowLabels::new`, `elnath_client::refresh` | - |
+| `elnath_client::RowLabels::new` | private | `crates/elnath_client/src/hud.rs:959` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::RowLabels::order` | private | `crates/elnath_client/src/hud.rs:1034` | - | - |
+| `elnath_client::RowLabels::gift` | private | `crates/elnath_client/src/hud.rs:1039` | `elnath_client::refresh` | - |
+| `elnath_client::RowLabels::put` | private | `crates/elnath_client/src/hud.rs:1046` | `elnath_client::refresh` | - |
+| `elnath_client::rect_gap` | private | `crates/elnath_client/src/hud.rs:1068` | `elnath_client::place_caption` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::overlaps` | private | `crates/elnath_client/src/hud.rs:1072` | `elnath_client::Caption::solve`, `elnath_client::place_caption` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::place_caption` | private | `crates/elnath_client/src/hud.rs:1080` | `elnath_client::Caption::solve` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::walled` | private | `crates/elnath_client/src/hud.rs:1120` | `elnath_client::Caption::solve` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::face_rect` | private | `crates/elnath_client/src/hud.rs:1136` | `elnath_client::Caption::solve` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::Caption::measure` | private | `crates/elnath_client/src/hud.rs:1207` | - | - |
+| `elnath_client::Caption::solve` | private | `crates/elnath_client/src/hud.rs:1227` | - | - |
+| `elnath_client::pin_toast` | private | `crates/elnath_client/src/hud.rs:1291` | `elnath_client::refresh` | - |
+| `elnath_client::workshops` | private | `crates/elnath_client/src/hud.rs:1303` | `elnath_client::shared_workshop` | `crates/elnath_client/src/hud.rs` (2) |
+| `elnath_client::workshop_label` | private | `crates/elnath_client/src/hud.rs:1317` | `elnath_client::shared_workshop` | - |
+| `elnath_client::shared_workshop` | private | `crates/elnath_client/src/hud.rs:1339` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::HudState::field_dirty` | private | `crates/elnath_client/src/hud.rs:1385` | `elnath_client::refresh` | - |
+| `elnath_client::materials_label` | private | `crates/elnath_client/src/hud.rs:1445` | `elnath_client::refresh` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::refresh` | pub | `crates/elnath_client/src/hud.rs:1462` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/live.rs` (3) |
 | `elnath_client::solve_two_bone_ik` | pub(crate) | `crates/elnath_client/src/ik.rs:73` | `elnath_client::Arm::hold`, `elnath_client::arm` | `crates/elnath_client/src/ik.rs` (9) |
 | `elnath_client::solve_with_root_turn` | private | `crates/elnath_client/src/ik.rs:82` | `elnath_client::solve_leg`, `elnath_client::solve_two_bone_ik` | - |
 | `elnath_client::posed` | private | `crates/elnath_client/src/ik.rs:157` | `elnath_client::solve_leg`, `elnath_client::solve_with_root_turn` | `crates/elnath_client/src/hand_pose.rs` (1) |
@@ -6197,52 +6227,52 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::CueTrack::has_remaining` | pub | `crates/elnath_client/src/lipsync_cues.rs:93` | `elnath_client::Voice::at` | - |
 | `elnath_client::CueTrack::at` | pub | `crates/elnath_client/src/lipsync_cues.rs:97` | - | - |
 | `elnath_client::RegionPlugin::build` | private | `crates/elnath_client/src/live.rs:22` | `elnath_client::main` | `crates/elnath_client/src/live.rs` (6) |
-| `elnath_client::RegionJournal::as_ref` | private | `crates/elnath_client/src/live.rs:97` | `elnath_client::Completed::publish`, `elnath_client::Context::refresh`, `elnath_client::Director::photograph`, `elnath_client::DressingRoom::dress`, `elnath_client::Footwear::sole`, `elnath_client::Gestures::owns_arms`, `elnath_client::Gestures::playing`, `elnath_client::Gestures::sample`, `elnath_client::Joints::clips`, `elnath_client::Metrics::record`, `elnath_client::Owned::evaluate_inputs`, `elnath_client::Owned::evaluate_source`, `elnath_client::Owned::frame`, `elnath_client::Pair::confine`, `elnath_client::Pair::integrate`, `elnath_client::Pair::project_display`, `elnath_client::PanelData::mastery`, `elnath_client::PanelData::session`, `elnath_client::Reader::poll`, `elnath_client::ReadoutCache::row_capacity`, `elnath_client::RefreshCache::spirit_max_cap`, `elnath_client::RigCaps::wardrobe_tick`, `elnath_client::Run::analyze`, `elnath_client::Run::report`, `elnath_client::Simulation::read`, `elnath_client::Skin::cloth`, `elnath_client::Skin::update`, `elnath_client::SoftTissue::report`, `elnath_client::Speech::new`, `elnath_client::Spending::settle`, `elnath_client::Suite::json`, `elnath_client::Sweep::attach`, `elnath_client::Turntable::view`, `elnath_client::View::new`, `elnath_client::Voices::limit`, `elnath_client::Wardrobe::player_is_aster`, `elnath_client::Wardrobe::player_path`, `elnath_client::advance`, `elnath_client::animate`, `elnath_client::bind`, `elnath_client::capture`, `elnath_client::decode`, `elnath_client::dress`, `elnath_client::fit_hems`, `elnath_client::handle_input`, `elnath_client::inspect_stock`, `elnath_client::install_binding`, `elnath_client::main`, `elnath_client::match_sky`, `elnath_client::measure_scalp`, `elnath_client::nearby_recipe`, `elnath_client::playback`, `elnath_client::pose`, `elnath_client::prepare`, `elnath_client::present_help`, `elnath_client::read_key`, `elnath_client::read_pad`, `elnath_client::read_sky`, `elnath_client::read_snapshot`, `elnath_client::receive`, `elnath_client::record`, `elnath_client::refresh`, `elnath_client::regional`, `elnath_client::register_from`, `elnath_client::sample`, `elnath_client::save`, `elnath_client::setup`, `elnath_client::soak`, `elnath_client::solo`, `elnath_client::solve`, `elnath_client::spawn`, `elnath_client::stream`, `elnath_client::sync_panel`, `elnath_client::work` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/impostor.rs` (1), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (3), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (2), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/secondary/spring.rs` (6), `crates/elnath_client/src/silk.rs` (2), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1) |
-| `elnath_client::RegionJournal::sim` | pub | `crates/elnath_client/src/live.rs:103` | `elnath_client::RegionJournal::nearest`, `elnath_client::RegionJournal::offer` | - |
-| `elnath_client::RegionJournal::region` | pub | `crates/elnath_client/src/live.rs:109` | `elnath_client::RegionJournal::offer` | - |
-| `elnath_client::RegionJournal::new` | pub | `crates/elnath_client/src/live.rs:118` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/live.rs` (7), `crates/elnath_client/src/live/input_owner.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (4), `crates/elnath_client/src/live/panels/combat.rs` (2), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (2), `crates/elnath_client/src/live/panels/wilds.rs` (9), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1) |
-| `elnath_client::RegionJournal::missing_neighbours` | pub(crate) | `crates/elnath_client/src/live.rs:126` | `elnath_client::stage_neighbours` | - |
-| `elnath_client::RegionJournal::stage` | pub(crate) | `crates/elnath_client/src/live.rs:131` | - | - |
-| `elnath_client::RegionJournal::submit` | private | `crates/elnath_client/src/live.rs:135` | - | - |
-| `elnath_client::RegionJournal::nearest` | pub | `crates/elnath_client/src/live.rs:147` | - | - |
-| `elnath_client::RegionJournal::offer` | pub(crate) | `crates/elnath_client/src/live.rs:161` | - | - |
-| `elnath_client::distance_sq` | pub | `crates/elnath_client/src/live.rs:184` | `elnath_client::RegionJournal::nearest`, `elnath_client::Snapshot::nearest` | - |
-| `elnath_client::newest_craft` | pub | `crates/elnath_client/src/live.rs:193` | `elnath_client::newest_gift` | `crates/elnath_client/src/live.rs` (4) |
-| `elnath_client::newest_gift` | pub(crate) | `crates/elnath_client/src/live.rs:201` | `elnath_client::RegionJournal::offer`, `elnath_client::Snapshot::offer` | `crates/elnath_client/src/live.rs` (2) |
-| `elnath_client::Request::sent` | pub(crate) | `crates/elnath_client/src/live.rs:216` | `elnath_client::Snapshot::offer` | - |
-| `elnath_client::GiftView::status` | pub(crate) | `crates/elnath_client/src/live.rs:266` | `elnath_client::GiftView::agrees` | - |
-| `elnath_client::GiftView::agrees` | private | `crates/elnath_client/src/live.rs:280` | `elnath_client::Controls::review_gift` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::recipe_choice` | pub(crate) | `crates/elnath_client/src/live.rs:298` | `elnath_client::OrderKey::new`, `elnath_client::RowLabels::new` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::still_needed` | pub(crate) | `crates/elnath_client/src/live.rs:311` | `elnath_client::OrderKey::new` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::workshop` | pub | `crates/elnath_client/src/live.rs:317` | `elnath_client::Controls::choose`, `elnath_client::nearby_recipe`, `elnath_client::refresh` | - |
-| `elnath_client::interaction` | pub | `crates/elnath_client/src/live.rs:339` | `elnath_client::advance`, `elnath_client::refresh` | - |
-| `elnath_client::sample` | pub(crate) | `crates/elnath_client/src/live.rs:391` | `elnath_client::RegionPlugin::build` | - |
-| `elnath_client::newest_dose` | pub | `crates/elnath_client/src/live.rs:474` | `elnath_client::Controls::choose`, `elnath_client::refresh` | `crates/elnath_client/src/live.rs` (2) |
-| `elnath_client::Controls::end_work` | pub | `crates/elnath_client/src/live.rs:479` | `elnath_client::send` | - |
-| `elnath_client::Controls::drop_gift` | private | `crates/elnath_client/src/live.rs:483` | `elnath_client::Controls::choose`, `elnath_client::Controls::review_gift`, `elnath_client::Controls::set_view_usable`, `elnath_client::sample` | - |
-| `elnath_client::Controls::show_gift` | pub | `crates/elnath_client/src/live.rs:489` | `elnath_client::refresh` | - |
-| `elnath_client::Controls::view_usable` | pub | `crates/elnath_client/src/live.rs:493` | `elnath_client::refresh`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::Controls::set_view_usable` | pub | `crates/elnath_client/src/live.rs:499` | `elnath_client::receive` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::Controls::review_gift` | pub | `crates/elnath_client/src/live.rs:513` | `elnath_client::Controls::choose`, `elnath_client::advance`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::Controls::intent` | pub | `crates/elnath_client/src/live.rs:535` | `elnath_client::advance`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (3) |
-| `elnath_client::Controls::choose` | private | `crates/elnath_client/src/live.rs:545` | `elnath_client::Controls::intent` | - |
-| `elnath_client::Motion::feet` | pub | `crates/elnath_client/src/live.rs:611` | `elnath_client::Motion::new`, `elnath_client::advance`, `elnath_client::place`, `elnath_client::replicated`, `elnath_client::sync_avatars`, `elnath_client::sync_wildlife_meshes` | `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/practice_tests.rs` (1) |
-| `elnath_client::Motion::new` | pub | `crates/elnath_client/src/live.rs:617` | `elnath_client::advance`, `elnath_client::setup`, `elnath_client::stream` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/practice.rs` (1) |
-| `elnath_client::travelled` | private | `crates/elnath_client/src/live.rs:629` | `elnath_client::advance`, `elnath_client::observe` | - |
-| `elnath_client::produced` | private | `crates/elnath_client/src/live.rs:634` | `elnath_client::advance`, `elnath_client::observe` | - |
-| `elnath_client::reached` | private | `crates/elnath_client/src/live.rs:643` | `elnath_client::Spending::confirm`, `elnath_client::Spending::settle_crafts`, `elnath_client::Spending::settle`, `elnath_client::answered` | - |
-| `elnath_client::items_spent` | private | `crates/elnath_client/src/live.rs:650` | `elnath_client::Spending::settle` | - |
-| `elnath_client::answered` | private | `crates/elnath_client/src/live.rs:672` | `elnath_client::Spending::settle_crafts`, `elnath_client::Spending::settle` | - |
-| `elnath_client::Spending::is_empty` | pub | `crates/elnath_client/src/live.rs:698` | - | - |
-| `elnath_client::Spending::confirm` | pub | `crates/elnath_client/src/live.rs:707` | `elnath_client::receive` | `crates/elnath_client/src/live.rs` (1) |
-| `elnath_client::Spending::submitted` | pub | `crates/elnath_client/src/live.rs:716` | - | - |
-| `elnath_client::Spending::settle_crafts` | private | `crates/elnath_client/src/live.rs:739` | `elnath_client::Spending::settle` | - |
-| `elnath_client::Spending::settle` | pub | `crates/elnath_client/src/live.rs:772` | - | - |
-| `elnath_client::Seen::new` | private | `crates/elnath_client/src/live.rs:823` | `elnath_client::observe` | - |
-| `elnath_client::crafted_tick` | private | `crates/elnath_client/src/live.rs:837` | `elnath_client::Seen::new`, `elnath_client::observe` | - |
-| `elnath_client::observe` | private | `crates/elnath_client/src/live.rs:844` | `elnath_client::RegionPlugin::build` | - |
-| `elnath_client::advance` | pub(crate) | `crates/elnath_client/src/live.rs:881` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
-| `elnath_client::interpolate` | private | `crates/elnath_client/src/live.rs:1053` | `elnath_client::RegionPlugin::build` | - |
+| `elnath_client::RegionJournal::as_ref` | private | `crates/elnath_client/src/live.rs:98` | `elnath_client::Caption::solve`, `elnath_client::Completed::publish`, `elnath_client::Context::refresh`, `elnath_client::Director::photograph`, `elnath_client::DressingRoom::dress`, `elnath_client::Footwear::sole`, `elnath_client::Gestures::owns_arms`, `elnath_client::Gestures::playing`, `elnath_client::Gestures::sample`, `elnath_client::Joints::clips`, `elnath_client::Metrics::record`, `elnath_client::Owned::evaluate_inputs`, `elnath_client::Owned::evaluate_source`, `elnath_client::Owned::frame`, `elnath_client::Pair::confine`, `elnath_client::Pair::integrate`, `elnath_client::Pair::project_display`, `elnath_client::PanelData::mastery`, `elnath_client::PanelData::session`, `elnath_client::Reader::poll`, `elnath_client::ReadoutCache::row_capacity`, `elnath_client::RefreshCache::spirit_max_cap`, `elnath_client::RigCaps::wardrobe_tick`, `elnath_client::Run::analyze`, `elnath_client::Run::report`, `elnath_client::Simulation::read`, `elnath_client::Skin::cloth`, `elnath_client::Skin::update`, `elnath_client::SoftTissue::report`, `elnath_client::Speech::new`, `elnath_client::Spending::settle`, `elnath_client::Suite::json`, `elnath_client::Sweep::attach`, `elnath_client::Turntable::view`, `elnath_client::View::new`, `elnath_client::Voices::limit`, `elnath_client::Wardrobe::player_is_aster`, `elnath_client::Wardrobe::player_path`, `elnath_client::advance`, `elnath_client::animate`, `elnath_client::bind`, `elnath_client::capture`, `elnath_client::decode`, `elnath_client::dress`, `elnath_client::fit_hems`, `elnath_client::handle_input`, `elnath_client::inspect_stock`, `elnath_client::install_binding`, `elnath_client::main`, `elnath_client::match_sky`, `elnath_client::measure_scalp`, `elnath_client::nearby_recipe`, `elnath_client::playback`, `elnath_client::pose`, `elnath_client::prepare`, `elnath_client::present_help`, `elnath_client::read_key`, `elnath_client::read_pad`, `elnath_client::read_sky`, `elnath_client::read_snapshot`, `elnath_client::receive`, `elnath_client::record`, `elnath_client::refresh`, `elnath_client::regional`, `elnath_client::register_from`, `elnath_client::sample`, `elnath_client::save`, `elnath_client::setup`, `elnath_client::soak`, `elnath_client::solo`, `elnath_client::solve`, `elnath_client::spawn`, `elnath_client::stream`, `elnath_client::sync_panel`, `elnath_client::work` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/impostor.rs` (1), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (3), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (2), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/secondary/spring.rs` (6), `crates/elnath_client/src/silk.rs` (2), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1) |
+| `elnath_client::RegionJournal::sim` | pub | `crates/elnath_client/src/live.rs:104` | `elnath_client::RegionJournal::nearest`, `elnath_client::RegionJournal::offer` | - |
+| `elnath_client::RegionJournal::region` | pub | `crates/elnath_client/src/live.rs:110` | `elnath_client::RegionJournal::offer` | - |
+| `elnath_client::RegionJournal::new` | pub | `crates/elnath_client/src/live.rs:119` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live.rs` (7), `crates/elnath_client/src/live/input_owner.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (4), `crates/elnath_client/src/live/panels/combat.rs` (2), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (2), `crates/elnath_client/src/live/panels/wilds.rs` (9), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1) |
+| `elnath_client::RegionJournal::missing_neighbours` | pub(crate) | `crates/elnath_client/src/live.rs:127` | `elnath_client::stage_neighbours` | - |
+| `elnath_client::RegionJournal::stage` | pub(crate) | `crates/elnath_client/src/live.rs:132` | - | - |
+| `elnath_client::RegionJournal::submit` | private | `crates/elnath_client/src/live.rs:136` | - | - |
+| `elnath_client::RegionJournal::nearest` | pub | `crates/elnath_client/src/live.rs:148` | - | - |
+| `elnath_client::RegionJournal::offer` | pub(crate) | `crates/elnath_client/src/live.rs:162` | - | - |
+| `elnath_client::distance_sq` | pub | `crates/elnath_client/src/live.rs:185` | `elnath_client::RegionJournal::nearest`, `elnath_client::Snapshot::nearest` | - |
+| `elnath_client::newest_craft` | pub | `crates/elnath_client/src/live.rs:194` | `elnath_client::newest_gift` | `crates/elnath_client/src/live.rs` (4) |
+| `elnath_client::newest_gift` | pub(crate) | `crates/elnath_client/src/live.rs:202` | `elnath_client::RegionJournal::offer`, `elnath_client::Snapshot::offer` | `crates/elnath_client/src/live.rs` (2) |
+| `elnath_client::Request::sent` | pub(crate) | `crates/elnath_client/src/live.rs:217` | `elnath_client::Snapshot::offer` | - |
+| `elnath_client::GiftView::status` | pub(crate) | `crates/elnath_client/src/live.rs:267` | `elnath_client::GiftView::agrees` | - |
+| `elnath_client::GiftView::agrees` | private | `crates/elnath_client/src/live.rs:281` | `elnath_client::Controls::review_gift` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::recipe_choice` | pub(crate) | `crates/elnath_client/src/live.rs:299` | `elnath_client::OrderKey::new`, `elnath_client::RowLabels::new` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::still_needed` | pub(crate) | `crates/elnath_client/src/live.rs:312` | `elnath_client::OrderKey::new` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::workshop` | pub | `crates/elnath_client/src/live.rs:318` | `elnath_client::Controls::choose`, `elnath_client::nearby_recipe`, `elnath_client::refresh` | - |
+| `elnath_client::interaction` | pub | `crates/elnath_client/src/live.rs:340` | `elnath_client::advance`, `elnath_client::refresh` | - |
+| `elnath_client::sample` | pub(crate) | `crates/elnath_client/src/live.rs:392` | `elnath_client::RegionPlugin::build` | - |
+| `elnath_client::newest_dose` | pub | `crates/elnath_client/src/live.rs:475` | `elnath_client::Controls::choose`, `elnath_client::refresh` | `crates/elnath_client/src/live.rs` (2) |
+| `elnath_client::Controls::end_work` | pub | `crates/elnath_client/src/live.rs:480` | `elnath_client::send` | - |
+| `elnath_client::Controls::drop_gift` | private | `crates/elnath_client/src/live.rs:484` | `elnath_client::Controls::choose`, `elnath_client::Controls::review_gift`, `elnath_client::Controls::set_view_usable`, `elnath_client::sample` | - |
+| `elnath_client::Controls::show_gift` | pub | `crates/elnath_client/src/live.rs:490` | `elnath_client::refresh` | - |
+| `elnath_client::Controls::view_usable` | pub | `crates/elnath_client/src/live.rs:494` | `elnath_client::refresh`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::Controls::set_view_usable` | pub | `crates/elnath_client/src/live.rs:500` | `elnath_client::receive` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::Controls::review_gift` | pub | `crates/elnath_client/src/live.rs:514` | `elnath_client::Controls::choose`, `elnath_client::advance`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::Controls::intent` | pub | `crates/elnath_client/src/live.rs:536` | `elnath_client::advance`, `elnath_client::send` | `crates/elnath_client/src/live.rs` (3) |
+| `elnath_client::Controls::choose` | private | `crates/elnath_client/src/live.rs:546` | `elnath_client::Controls::intent` | - |
+| `elnath_client::Motion::feet` | pub | `crates/elnath_client/src/live.rs:612` | `elnath_client::Motion::new`, `elnath_client::advance`, `elnath_client::place`, `elnath_client::replicated`, `elnath_client::sync_avatars`, `elnath_client::sync_wildlife_meshes` | `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/practice_tests.rs` (1) |
+| `elnath_client::Motion::new` | pub | `crates/elnath_client/src/live.rs:618` | `elnath_client::advance`, `elnath_client::setup`, `elnath_client::stream` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/practice.rs` (1) |
+| `elnath_client::travelled` | private | `crates/elnath_client/src/live.rs:630` | `elnath_client::advance`, `elnath_client::observe` | - |
+| `elnath_client::produced` | private | `crates/elnath_client/src/live.rs:635` | `elnath_client::advance`, `elnath_client::observe` | - |
+| `elnath_client::reached` | private | `crates/elnath_client/src/live.rs:644` | `elnath_client::Spending::confirm`, `elnath_client::Spending::settle_crafts`, `elnath_client::Spending::settle`, `elnath_client::answered` | - |
+| `elnath_client::items_spent` | private | `crates/elnath_client/src/live.rs:651` | `elnath_client::Spending::settle` | - |
+| `elnath_client::answered` | private | `crates/elnath_client/src/live.rs:673` | `elnath_client::Spending::settle_crafts`, `elnath_client::Spending::settle` | - |
+| `elnath_client::Spending::is_empty` | pub | `crates/elnath_client/src/live.rs:699` | - | - |
+| `elnath_client::Spending::confirm` | pub | `crates/elnath_client/src/live.rs:708` | `elnath_client::receive` | `crates/elnath_client/src/live.rs` (1) |
+| `elnath_client::Spending::submitted` | pub | `crates/elnath_client/src/live.rs:717` | - | - |
+| `elnath_client::Spending::settle_crafts` | private | `crates/elnath_client/src/live.rs:740` | `elnath_client::Spending::settle` | - |
+| `elnath_client::Spending::settle` | pub | `crates/elnath_client/src/live.rs:773` | - | - |
+| `elnath_client::Seen::new` | private | `crates/elnath_client/src/live.rs:824` | `elnath_client::observe` | - |
+| `elnath_client::crafted_tick` | private | `crates/elnath_client/src/live.rs:838` | `elnath_client::Seen::new`, `elnath_client::observe` | - |
+| `elnath_client::observe` | private | `crates/elnath_client/src/live.rs:845` | `elnath_client::RegionPlugin::build` | - |
+| `elnath_client::advance` | pub(crate) | `crates/elnath_client/src/live.rs:882` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
+| `elnath_client::interpolate` | private | `crates/elnath_client/src/live.rs:1054` | `elnath_client::RegionPlugin::build` | - |
 | `elnath_client::InputOwner::civics` | pub(crate) | `crates/elnath_client/src/live/input_owner.rs:34` | `elnath_client::InputOwner::next`, `elnath_client::handle_input`, `elnath_client::read_pad`, `elnath_client::resolve` | `crates/elnath_client/src/live.rs` (1) |
 | `elnath_client::InputOwner::gameplay` | pub(crate) | `crates/elnath_client/src/live/input_owner.rs:38` | `elnath_client::InputOwner::gameplay_generation`, `elnath_client::drink`, `elnath_client::input`, `elnath_client::online_input`, `elnath_client::sample` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/input_owner.rs` (3) |
 | `elnath_client::InputOwner::gameplay_generation` | pub(super) | `crates/elnath_client/src/live/input_owner.rs:42` | `elnath_client::on_step_click`, `elnath_client::on_step_press` | - |
@@ -6254,7 +6284,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::PanelData::session` | private | `crates/elnath_client/src/live/panels.rs:34` | `elnath_client::input`, `elnath_client::on_step_click`, `elnath_client::on_step_press`, `elnath_client::refresh`, `elnath_client::step_target`, `elnath_client::track_presses` | - |
 | `elnath_client::PanelData::mastery` | private | `crates/elnath_client/src/live/panels.rs:43` | `elnath_client::input`, `elnath_client::read_key`, `elnath_client::read_snapshot`, `elnath_client::refresh`, `elnath_client::step_target` | - |
 | `elnath_client::register` | pub(super) | `crates/elnath_client/src/live/panels.rs:65` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/live/profile.rs` (1) |
-| `elnath_client::edge` | private | `crates/elnath_client/src/live/panels/civics.rs:94` | `elnath_client::handle_input`, `elnath_client::sole_patch` | `crates/elnath_client/src/masonry.rs` (1) |
+| `elnath_client::edge` | private | `crates/elnath_client/src/live/panels/civics.rs:94` | `elnath_client::handle_input`, `elnath_client::read_badge`, `elnath_client::sole_patch` | `crates/elnath_client/src/masonry.rs` (1) |
 | `elnath_client::wrap` | private | `crates/elnath_client/src/live/panels/civics.rs:137` | `elnath_client::CivicsPanel::apply` | `crates/elnath_client/src/live/panels/civics.rs` (1) |
 | `elnath_client::CivicsPanel::select` | private | `crates/elnath_client/src/live/panels/civics.rs:142` | `elnath_client::CivicsPanel::apply`, `elnath_client::CivicsPanel::reconcile` | - |
 | `elnath_client::CivicsPanel::position` | private | `crates/elnath_client/src/live/panels/civics.rs:149` | `elnath_client::CivicsPanel::apply`, `elnath_client::CivicsPanel::reconcile` | - |
@@ -6373,141 +6403,155 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::WildlifeMeshCache::parts` | private | `crates/elnath_client/src/live/panels/wilds.rs:482` | - | - |
 | `elnath_client::state_tint` | private | `crates/elnath_client/src/live/panels/wilds.rs:508` | `elnath_client::sync_wildlife_meshes` | - |
 | `elnath_client::sync_wildlife_meshes` | private | `crates/elnath_client/src/live/panels/wilds.rs:526` | `elnath_client::register` | - |
-| `elnath_client::QuinticBlend::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:163` | `elnath_client::FootPinState::resolve_foot`, `elnath_client::QuatInertializer::build`, `elnath_client::QuinticBlend::clamped`, `elnath_client::Vec3Inertializer::new` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::QuinticBlend::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:191` | `elnath_client::FootPinState::resolve_foot`, `elnath_client::Inertializer::trigger`, `elnath_client::PivotTurn::update`, `elnath_client::QuatInertializer::build`, `elnath_client::Vec3Inertializer::clamped` | `crates/elnath_client/src/locomotion.rs` (2) |
-| `elnath_client::QuinticBlend::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:250` | `elnath_client::QuinticBlend::acceleration`, `elnath_client::QuinticBlend::advance`, `elnath_client::QuinticBlend::value`, `elnath_client::QuinticBlend::velocity` | - |
-| `elnath_client::QuinticBlend::duration_s` | pub(crate) | `crates/elnath_client/src/locomotion.rs:255` | - | - |
-| `elnath_client::QuinticBlend::progress` | pub(crate) | `crates/elnath_client/src/locomotion.rs:259` | `elnath_client::PivotTurn::bank_rad`, `elnath_client::PivotTurn::crouch_drop_m` | - |
-| `elnath_client::QuinticBlend::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:267` | - | - |
-| `elnath_client::QuinticBlend::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:281` | - | - |
-| `elnath_client::QuinticBlend::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:290` | - | - |
-| `elnath_client::QuinticBlend::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:302` | - | - |
-| `elnath_client::QuinticBlend::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:318` | - | - |
-| `elnath_client::Inertializer::trigger` | pub(crate) | `crates/elnath_client/src/locomotion.rs:333` | `elnath_client::Model::spawn` | `crates/elnath_client/src/live/input_owner.rs` (2), `crates/elnath_client/src/live/panels/craft.rs` (4), `crates/elnath_client/src/locomotion.rs` (2), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1) |
-| `elnath_client::Inertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:344` | - | - |
-| `elnath_client::Inertializer::offset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:348` | - | - |
-| `elnath_client::Inertializer::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:352` | - | - |
-| `elnath_client::Inertializer::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:356` | - | - |
-| `elnath_client::Inertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:360` | - | - |
-| `elnath_client::Inertializer::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:364` | - | - |
-| `elnath_client::Vec3Inertializer::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:378` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Vec3Inertializer::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:388` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Vec3Inertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:398` | - | - |
-| `elnath_client::Vec3Inertializer::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:404` | - | - |
-| `elnath_client::Vec3Inertializer::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:412` | - | - |
-| `elnath_client::Vec3Inertializer::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:420` | - | - |
-| `elnath_client::Vec3Inertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:428` | - | - |
-| `elnath_client::QuatInertializer::default` | private | `crates/elnath_client/src/locomotion.rs:443` | `elnath_client::QuatInertializer::build` | - |
-| `elnath_client::QuatInertializer::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:453` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::QuatInertializer::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:457` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::QuatInertializer::build` | private | `crates/elnath_client/src/locomotion.rs:466` | `elnath_client::QuatInertializer::clamped`, `elnath_client::QuatInertializer::new` | - |
-| `elnath_client::QuatInertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:505` | - | - |
-| `elnath_client::QuatInertializer::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:509` | - | - |
-| `elnath_client::QuatInertializer::angle_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:521` | - | `crates/elnath_client/src/locomotion.rs` (2) |
-| `elnath_client::QuatInertializer::angular_speed_rad_s` | pub(crate) | `crates/elnath_client/src/locomotion.rs:525` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::QuatInertializer::angular_accel_rad_s2` | pub(crate) | `crates/elnath_client/src/locomotion.rs:529` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::QuatInertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:533` | - | - |
-| `elnath_client::wrap_pi` | private | `crates/elnath_client/src/locomotion.rs:559` | `elnath_client::CombatPose::guard_turn`, `elnath_client::PivotTurn::update`, `elnath_client::PivotTurn::yaw_offset_rad` | `crates/elnath_client/src/locomotion.rs` (2) |
-| `elnath_client::PivotTurn::update` | pub(crate) | `crates/elnath_client/src/locomotion.rs:568` | - | - |
-| `elnath_client::PivotTurn::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:640` | `elnath_client::PivotTurn::bank_rad`, `elnath_client::PivotTurn::crouch_drop_m` | - |
-| `elnath_client::PivotTurn::yaw_offset_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:644` | `elnath_client::PivotTurn::update`, `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (6) |
-| `elnath_client::PivotTurn::crouch_drop_m` | pub(crate) | `crates/elnath_client/src/locomotion.rs:648` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::PivotTurn::bank_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:656` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::PivotTurn::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:664` | `elnath_client::PivotTurn::update` | - |
-| `elnath_client::FootPinState::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:699` | `elnath_client::FootPinState::step_actor` | - |
-| `elnath_client::FootPinState::step_actor` | pub(crate) | `crates/elnath_client/src/locomotion.rs:708` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::FootPinState::detect_treadmill` | pub(crate) | `crates/elnath_client/src/locomotion.rs:732` | `elnath_client::pose` | - |
-| `elnath_client::FootPinState::release_weight` | pub(crate) | `crates/elnath_client/src/locomotion.rs:784` | `elnath_client::pose` | - |
-| `elnath_client::FootPinState::resolve_foot` | pub(crate) | `crates/elnath_client/src/locomotion.rs:802` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (2) |
-| `elnath_client::register` | pub | `crates/elnath_client/src/locomotion.rs:877` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (1) |
-| `elnath_client::react` | pub(crate) | `crates/elnath_client/src/locomotion.rs:897` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
-| `elnath_client::CombatPose::advance` | private | `crates/elnath_client/src/locomotion.rs:949` | - | - |
-| `elnath_client::CombatPose::weight` | private | `crates/elnath_client/src/locomotion.rs:980` | `elnath_client::CombatPose::apply` | - |
-| `elnath_client::CombatPose::guard_turn` | private | `crates/elnath_client/src/locomotion.rs:985` | `elnath_client::pose` | - |
-| `elnath_client::CombatPose::apply` | private | `crates/elnath_client/src/locomotion.rs:1001` | - | - |
-| `elnath_client::lerp` | private | `crates/elnath_client/src/locomotion.rs:1089` | `elnath_client::Arm::lerp`, `elnath_client::Cadence::foot_pitch`, `elnath_client::Pose::sample`, `elnath_client::Trunk::lerp`, `elnath_client::Turn::lerp`, `elnath_client::mix`, `elnath_client::pose` | - |
-| `elnath_client::mix` | private | `crates/elnath_client/src/locomotion.rs:1093` | `elnath_client::Reach::mix`, `elnath_client::pose` | `crates/elnath_client/src/hud.rs` (1) |
-| `elnath_client::smooth` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1097` | `elnath_client::Gait::foot_path`, `elnath_client::Gait::roll_off`, `elnath_client::Gait::weights`, `elnath_client::compensate_pelvis_drop`, `elnath_client::pose`, `elnath_client::run_share`, `elnath_client::sole_patch` | - |
-| `elnath_client::settle` | private | `crates/elnath_client/src/locomotion.rs:1104` | `elnath_client::CombatPose::advance`, `elnath_client::Gait::advance`, `elnath_client::Gestures::advance`, `elnath_client::follow` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::follow` | private | `crates/elnath_client/src/locomotion.rs:1113` | `elnath_client::Gait::advance` | - |
-| `elnath_client::soft_min` | private | `crates/elnath_client/src/locomotion.rs:1124` | `elnath_client::pose` | - |
-| `elnath_client::run_share` | private | `crates/elnath_client/src/locomotion.rs:1130` | `elnath_client::Gait::carriage`, `elnath_client::Gait::weights` | - |
-| `elnath_client::contact_at` | private | `crates/elnath_client/src/locomotion.rs:1134` | `elnath_client::Gait::carriage`, `elnath_client::Gait::contact` | - |
-| `elnath_client::Gait::combat_tick` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1145` | `elnath_client::replicated`, `elnath_client::solo` | `crates/elnath_client/src/gait_continuity.rs` (3) |
-| `elnath_client::Gait::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1149` | - | - |
-| `elnath_client::Gait::social` | private | `crates/elnath_client/src/locomotion.rs:1274` | `elnath_client::Gait::advance` | - |
-| `elnath_client::Gait::stride_m` | private | `crates/elnath_client/src/locomotion.rs:1285` | `elnath_client::Gait::advance`, `elnath_client::Gait::foot_path`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Gait::contact` | private | `crates/elnath_client/src/locomotion.rs:1291` | `elnath_client::Gait::cadence`, `elnath_client::Gait::contact_phase`, `elnath_client::Gait::roll_off` | - |
-| `elnath_client::Gait::contact_phase` | private | `crates/elnath_client/src/locomotion.rs:1295` | `elnath_client::Gait::foot_path`, `elnath_client::Gait::footfall`, `elnath_client::Gait::roll_off` | - |
-| `elnath_client::Gait::footfall` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1300` | `elnath_client::Response::sample`, `elnath_client::movement` | `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/secondary.rs` (1) |
-| `elnath_client::Gait::stance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1315` | - | - |
-| `elnath_client::Gait::foot_path` | private | `crates/elnath_client/src/locomotion.rs:1323` | `elnath_client::Gait::stance`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Gait::cadence` | private | `crates/elnath_client/src/locomotion.rs:1333` | - | - |
-| `elnath_client::Gait::carriage` | private | `crates/elnath_client/src/locomotion.rs:1338` | `elnath_client::pose` | - |
-| `elnath_client::Gait::roll_off` | private | `crates/elnath_client/src/locomotion.rs:1345` | `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1) |
-| `elnath_client::Gait::flight_pose` | private | `crates/elnath_client/src/locomotion.rs:1354` | `elnath_client::pose` | - |
-| `elnath_client::Gait::weights` | private | `crates/elnath_client/src/locomotion.rs:1364` | `elnath_client::Gait::advance`, `elnath_client::Gait::cadence`, `elnath_client::Gait::contact`, `elnath_client::Gait::foot_path`, `elnath_client::Gait::stride_m` | - |
-| `elnath_client::Joint::rotated` | private | `crates/elnath_client/src/locomotion.rs:1379` | `elnath_client::Hands::blend_hands`, `elnath_client::Joint::over`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Joint::over` | private | `crates/elnath_client/src/locomotion.rs:1386` | `elnath_client::Hands::blend_hands`, `elnath_client::pose` | - |
-| `elnath_client::frame_rotation` | private | `crates/elnath_client/src/locomotion.rs:1431` | `elnath_client::Skeleton::grip_frame`, `elnath_client::placement` | `crates/elnath_client/src/carried_props_tests.rs` (1) |
-| `elnath_client::Skeleton::sole_positions` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1445` | `elnath_client::capture` | - |
-| `elnath_client::Skeleton::head` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1456` | - | `crates/elnath_client/src/expression.rs` (1) |
-| `elnath_client::Skeleton::grips` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1463` | `elnath_client::placement`, `elnath_client::serve` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Skeleton::grip_frame` | private | `crates/elnath_client/src/locomotion.rs:1474` | `elnath_client::Skeleton::grips`, `elnath_client::placement` | `crates/elnath_client/src/carried_props_tests.rs` (2) |
-| `elnath_client::Skeleton::tea_arms` | private | `crates/elnath_client/src/locomotion.rs:1508` | `elnath_client::pose` | - |
-| `elnath_client::Skeleton::joints_mut` | private | `crates/elnath_client/src/locomotion.rs:1523` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints` | - |
-| `elnath_client::Skeleton::joints` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1554` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::record`, `elnath_client::regional` | `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (1) |
-| `elnath_client::Skeleton::seen_from` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1564` | - | - |
-| `elnath_client::Skeleton::without_hands` | private | `crates/elnath_client/src/locomotion.rs:1574` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Skeleton::gait_cycle` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1593` | `elnath_client::Run::continuity` | `crates/elnath_client/src/motion_qa/tests.rs` (1) |
-| `elnath_client::contact_tone` | private | `crates/elnath_client/src/locomotion.rs:1652` | `elnath_client::footprint_mesh` | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::footprint` | private | `crates/elnath_client/src/locomotion.rs:1663` | `elnath_client::ContactShadow::from_world`, `elnath_client::lighten` | - |
-| `elnath_client::lighten` | private | `crates/elnath_client/src/locomotion.rs:1667` | `elnath_client::register` | - |
-| `elnath_client::footprint_mesh` | private | `crates/elnath_client/src/locomotion.rs:1687` | `elnath_client::ContactShadow::from_world` | - |
-| `elnath_client::ContactShadow::from_world` | private | `crates/elnath_client/src/locomotion.rs:1729` | - | `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Footwear::sole` | private | `crates/elnath_client/src/locomotion.rs:1757` | `elnath_client::bind` | - |
-| `elnath_client::bind` | private | `crates/elnath_client/src/locomotion.rs:1806` | `elnath_client::register` | - |
-| `elnath_client::restore_clip` | private | `crates/elnath_client/src/locomotion.rs:1907` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (3) |
-| `elnath_client::turn` | private | `crates/elnath_client/src/locomotion.rs:1917` | `elnath_client::CombatPose::apply`, `elnath_client::Pose::joint_delta`, `elnath_client::pitch`, `elnath_client::pose`, `elnath_client::turned` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::blend` | private | `crates/elnath_client/src/locomotion.rs:1926` | `elnath_client::pose` | - |
-| `elnath_client::pitch` | private | `crates/elnath_client/src/locomotion.rs:1934` | `elnath_client::CombatPose::apply`, `elnath_client::pose`, `elnath_client::turned` | `crates/elnath_client/src/locomotion.rs` (3) |
-| `elnath_client::turned` | private | `crates/elnath_client/src/locomotion.rs:1939` | `elnath_client::pose` | - |
-| `elnath_client::Step::support` | private | `crates/elnath_client/src/locomotion.rs:1956` | - | - |
-| `elnath_client::Step::angles` | private | `crates/elnath_client/src/locomotion.rs:1961` | - | - |
-| `elnath_client::Leg::new` | private | `crates/elnath_client/src/locomotion.rs:1995` | `elnath_client::pose` | - |
-| `elnath_client::Leg::step` | private | `crates/elnath_client/src/locomotion.rs:2016` | - | - |
-| `elnath_client::Leg::advance` | private | `crates/elnath_client/src/locomotion.rs:2027` | - | - |
-| `elnath_client::Leg::aloft` | private | `crates/elnath_client/src/locomotion.rs:2034` | `elnath_client::pose` | - |
-| `elnath_client::Reach::new` | private | `crates/elnath_client/src/locomotion.rs:2056` | `elnath_client::Cloth::prepare_display`, `elnath_client::Cloth::reseed`, `elnath_client::Cloth::step`, `elnath_client::pose` | `crates/elnath_client/src/secondary/cloth.rs` (2) |
-| `elnath_client::Reach::raised` | private | `crates/elnath_client/src/locomotion.rs:2072` | `elnath_client::pose` | - |
-| `elnath_client::Reach::support` | private | `crates/elnath_client/src/locomotion.rs:2081` | - | - |
-| `elnath_client::Reach::angles` | private | `crates/elnath_client/src/locomotion.rs:2092` | - | - |
-| `elnath_client::sole_patch` | private | `crates/elnath_client/src/locomotion.rs:2114` | `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1) |
-| `elnath_client::leg_turns` | private | `crates/elnath_client/src/locomotion.rs:2201` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (2) |
-| `elnath_client::pose` | private | `crates/elnath_client/src/locomotion.rs:2215` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
-| `elnath_client::Look::light` | pub | `crates/elnath_client/src/look.rs:61` | `elnath_client::Look::name` | - |
-| `elnath_client::Look::name` | private | `crates/elnath_client/src/look.rs:70` | - | - |
-| `elnath_client::plan` | pub(crate) | `crates/elnath_client/src/look.rs:89` | `elnath_client::all_steps` | `crates/elnath_client/src/look.rs` (1) |
-| `elnath_client::Sight::pixel` | private | `crates/elnath_client/src/look.rs:116` | `elnath_client::Sight::read` | `crates/elnath_client/src/look.rs` (2) |
-| `elnath_client::Sight::read` | private | `crates/elnath_client/src/look.rs:126` | - | - |
-| `elnath_client::Site::new` | pub | `crates/elnath_client/src/look.rs:145` | `elnath_client::advance` | - |
-| `elnath_client::Site::sight` | pub | `crates/elnath_client/src/look.rs:168` | `elnath_client::advance` | - |
-| `elnath_client::exposure` | private | `crates/elnath_client/src/look.rs:190` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
-| `elnath_client::highlight` | private | `crates/elnath_client/src/look.rs:207` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
-| `elnath_client::sparkle` | private | `crates/elnath_client/src/look.rs:227` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
-| `elnath_client::contrast` | private | `crates/elnath_client/src/look.rs:252` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
-| `elnath_client::judge` | pub(crate) | `crates/elnath_client/src/look.rs:286` | `elnath_client::Run::analyze` | - |
-| `elnath_client::Still::file` | pub | `crates/elnath_client/src/look.rs:400` | `elnath_client::Run::analyze` | - |
+| `elnath_client::QuinticBlend::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:166` | `elnath_client::FootPinState::resolve_foot`, `elnath_client::QuatInertializer::build`, `elnath_client::QuinticBlend::clamped`, `elnath_client::Vec3Inertializer::new` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::QuinticBlend::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:194` | `elnath_client::FootPinState::resolve_foot`, `elnath_client::Inertializer::trigger`, `elnath_client::PivotTurn::update`, `elnath_client::QuatInertializer::build`, `elnath_client::Vec3Inertializer::clamped` | `crates/elnath_client/src/locomotion.rs` (3) |
+| `elnath_client::QuinticBlend::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:253` | `elnath_client::QuinticBlend::acceleration`, `elnath_client::QuinticBlend::advance`, `elnath_client::QuinticBlend::value`, `elnath_client::QuinticBlend::velocity` | - |
+| `elnath_client::QuinticBlend::duration_s` | pub(crate) | `crates/elnath_client/src/locomotion.rs:258` | - | - |
+| `elnath_client::QuinticBlend::progress` | pub(crate) | `crates/elnath_client/src/locomotion.rs:262` | `elnath_client::PivotTurn::bank_rad`, `elnath_client::PivotTurn::crouch_drop_m` | - |
+| `elnath_client::QuinticBlend::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:270` | - | - |
+| `elnath_client::QuinticBlend::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:284` | - | - |
+| `elnath_client::QuinticBlend::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:293` | - | - |
+| `elnath_client::QuinticBlend::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:305` | - | - |
+| `elnath_client::QuinticBlend::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:321` | - | - |
+| `elnath_client::Inertializer::trigger` | pub(crate) | `crates/elnath_client/src/locomotion.rs:336` | `elnath_client::Model::spawn` | `crates/elnath_client/src/live/input_owner.rs` (2), `crates/elnath_client/src/live/panels/craft.rs` (4), `crates/elnath_client/src/locomotion.rs` (2), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1) |
+| `elnath_client::Inertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:347` | - | - |
+| `elnath_client::Inertializer::offset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:351` | - | - |
+| `elnath_client::Inertializer::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:355` | - | - |
+| `elnath_client::Inertializer::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:359` | - | - |
+| `elnath_client::Inertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:363` | - | - |
+| `elnath_client::Inertializer::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:367` | - | - |
+| `elnath_client::Vec3Inertializer::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:381` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Vec3Inertializer::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:391` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Vec3Inertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:401` | - | - |
+| `elnath_client::Vec3Inertializer::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:407` | - | - |
+| `elnath_client::Vec3Inertializer::velocity` | pub(crate) | `crates/elnath_client/src/locomotion.rs:415` | - | - |
+| `elnath_client::Vec3Inertializer::acceleration` | pub(crate) | `crates/elnath_client/src/locomotion.rs:423` | - | - |
+| `elnath_client::Vec3Inertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:431` | - | - |
+| `elnath_client::QuatInertializer::default` | private | `crates/elnath_client/src/locomotion.rs:446` | `elnath_client::QuatInertializer::build` | - |
+| `elnath_client::QuatInertializer::new` | pub(crate) | `crates/elnath_client/src/locomotion.rs:456` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::QuatInertializer::clamped` | pub(crate) | `crates/elnath_client/src/locomotion.rs:460` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::QuatInertializer::build` | private | `crates/elnath_client/src/locomotion.rs:469` | `elnath_client::QuatInertializer::clamped`, `elnath_client::QuatInertializer::new` | - |
+| `elnath_client::QuatInertializer::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:508` | - | - |
+| `elnath_client::QuatInertializer::value` | pub(crate) | `crates/elnath_client/src/locomotion.rs:512` | - | - |
+| `elnath_client::QuatInertializer::angle_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:524` | - | `crates/elnath_client/src/locomotion.rs` (2) |
+| `elnath_client::QuatInertializer::angular_speed_rad_s` | pub(crate) | `crates/elnath_client/src/locomotion.rs:528` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::QuatInertializer::angular_accel_rad_s2` | pub(crate) | `crates/elnath_client/src/locomotion.rs:532` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::QuatInertializer::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:536` | - | - |
+| `elnath_client::wrap_pi` | private | `crates/elnath_client/src/locomotion.rs:562` | `elnath_client::CombatPose::guard_turn`, `elnath_client::PivotTurn::update`, `elnath_client::PivotTurn::yaw_offset_rad` | `crates/elnath_client/src/locomotion.rs` (2) |
+| `elnath_client::PivotTurn::update` | pub(crate) | `crates/elnath_client/src/locomotion.rs:571` | - | - |
+| `elnath_client::PivotTurn::is_active` | pub(crate) | `crates/elnath_client/src/locomotion.rs:643` | `elnath_client::PivotTurn::bank_rad`, `elnath_client::PivotTurn::crouch_drop_m` | - |
+| `elnath_client::PivotTurn::yaw_offset_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:647` | `elnath_client::PivotTurn::update`, `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (6) |
+| `elnath_client::PivotTurn::crouch_drop_m` | pub(crate) | `crates/elnath_client/src/locomotion.rs:651` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::PivotTurn::bank_rad` | pub(crate) | `crates/elnath_client/src/locomotion.rs:659` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::PivotTurn::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:667` | `elnath_client::PivotTurn::update` | - |
+| `elnath_client::FootPinState::reset` | pub(crate) | `crates/elnath_client/src/locomotion.rs:705` | `elnath_client::FootPinState::step_actor` | - |
+| `elnath_client::FootPinState::face` | pub(crate) | `crates/elnath_client/src/locomotion.rs:715` | - | - |
+| `elnath_client::FootPinState::step_actor` | pub(crate) | `crates/elnath_client/src/locomotion.rs:722` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::FootPinState::detect_treadmill` | pub(crate) | `crates/elnath_client/src/locomotion.rs:746` | `elnath_client::pose` | - |
+| `elnath_client::FootPinState::release_weight` | pub(crate) | `crates/elnath_client/src/locomotion.rs:798` | `elnath_client::pose` | - |
+| `elnath_client::FootPinState::resolve_foot` | pub(crate) | `crates/elnath_client/src/locomotion.rs:816` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (3) |
+| `elnath_client::turned_xz` | private | `crates/elnath_client/src/locomotion.rs:892` | `elnath_client::FootPinState::resolve_foot` | - |
+| `elnath_client::register` | pub | `crates/elnath_client/src/locomotion.rs:896` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (1) |
+| `elnath_client::react` | pub(crate) | `crates/elnath_client/src/locomotion.rs:916` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
+| `elnath_client::CombatPose::advance` | private | `crates/elnath_client/src/locomotion.rs:968` | - | - |
+| `elnath_client::CombatPose::weight` | private | `crates/elnath_client/src/locomotion.rs:999` | `elnath_client::CombatPose::apply` | - |
+| `elnath_client::CombatPose::guard_turn` | private | `crates/elnath_client/src/locomotion.rs:1004` | `elnath_client::pose` | - |
+| `elnath_client::CombatPose::apply` | private | `crates/elnath_client/src/locomotion.rs:1020` | - | - |
+| `elnath_client::lerp` | private | `crates/elnath_client/src/locomotion.rs:1110` | `elnath_client::Arm::lerp`, `elnath_client::Cadence::foot_pitch`, `elnath_client::Pose::sample`, `elnath_client::Trunk::lerp`, `elnath_client::Turn::lerp`, `elnath_client::mix`, `elnath_client::pose` | - |
+| `elnath_client::mix` | private | `crates/elnath_client/src/locomotion.rs:1114` | `elnath_client::Reach::mix`, `elnath_client::pose` | `crates/elnath_client/src/hud.rs` (1) |
+| `elnath_client::smooth` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1118` | `elnath_client::Gait::foot_path`, `elnath_client::Gait::roll_off`, `elnath_client::Gait::weights`, `elnath_client::compensate_pelvis_drop`, `elnath_client::pose`, `elnath_client::run_share`, `elnath_client::sole_patch` | - |
+| `elnath_client::settle` | private | `crates/elnath_client/src/locomotion.rs:1125` | `elnath_client::CombatPose::advance`, `elnath_client::Gait::advance`, `elnath_client::Gestures::advance`, `elnath_client::follow` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::follow` | private | `crates/elnath_client/src/locomotion.rs:1134` | `elnath_client::Gait::advance` | - |
+| `elnath_client::soft_min` | private | `crates/elnath_client/src/locomotion.rs:1145` | `elnath_client::pose` | - |
+| `elnath_client::run_share` | private | `crates/elnath_client/src/locomotion.rs:1151` | `elnath_client::Gait::carriage`, `elnath_client::Gait::weights` | - |
+| `elnath_client::contact_at` | private | `crates/elnath_client/src/locomotion.rs:1155` | `elnath_client::Gait::carriage`, `elnath_client::Gait::contact` | - |
+| `elnath_client::Gait::combat_tick` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1166` | `elnath_client::replicated`, `elnath_client::solo` | `crates/elnath_client/src/gait_continuity.rs` (3) |
+| `elnath_client::Gait::advance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1170` | - | - |
+| `elnath_client::Gait::social` | private | `crates/elnath_client/src/locomotion.rs:1301` | `elnath_client::Gait::advance` | - |
+| `elnath_client::Gait::stride_m` | private | `crates/elnath_client/src/locomotion.rs:1312` | `elnath_client::Gait::advance`, `elnath_client::Gait::foot_path`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Gait::contact` | private | `crates/elnath_client/src/locomotion.rs:1318` | `elnath_client::Gait::cadence`, `elnath_client::Gait::contact_phase`, `elnath_client::Gait::roll_off` | - |
+| `elnath_client::Gait::contact_phase` | private | `crates/elnath_client/src/locomotion.rs:1322` | `elnath_client::Gait::foot_path`, `elnath_client::Gait::footfall`, `elnath_client::Gait::roll_off` | - |
+| `elnath_client::Gait::footfall` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1327` | `elnath_client::Response::sample`, `elnath_client::movement` | `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/secondary.rs` (1) |
+| `elnath_client::Gait::stance` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1342` | - | - |
+| `elnath_client::Gait::foot_path` | private | `crates/elnath_client/src/locomotion.rs:1350` | `elnath_client::Gait::stance`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Gait::cadence` | private | `crates/elnath_client/src/locomotion.rs:1360` | - | - |
+| `elnath_client::Gait::carriage` | private | `crates/elnath_client/src/locomotion.rs:1365` | `elnath_client::pose` | - |
+| `elnath_client::Gait::roll_off` | private | `crates/elnath_client/src/locomotion.rs:1372` | `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1) |
+| `elnath_client::Gait::flight_pose` | private | `crates/elnath_client/src/locomotion.rs:1381` | `elnath_client::pose` | - |
+| `elnath_client::Gait::weights` | private | `crates/elnath_client/src/locomotion.rs:1391` | `elnath_client::Gait::advance`, `elnath_client::Gait::cadence`, `elnath_client::Gait::contact`, `elnath_client::Gait::foot_path`, `elnath_client::Gait::stride_m` | - |
+| `elnath_client::Joint::rotated` | private | `crates/elnath_client/src/locomotion.rs:1406` | `elnath_client::Hands::blend_hands`, `elnath_client::Joint::over`, `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Joint::over` | private | `crates/elnath_client/src/locomotion.rs:1413` | `elnath_client::Hands::blend_hands`, `elnath_client::pose` | - |
+| `elnath_client::frame_rotation` | private | `crates/elnath_client/src/locomotion.rs:1458` | `elnath_client::Skeleton::grip_frame`, `elnath_client::placement` | `crates/elnath_client/src/carried_props_tests.rs` (1) |
+| `elnath_client::Skeleton::sole_positions` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1472` | `elnath_client::capture` | - |
+| `elnath_client::Skeleton::head` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1483` | - | `crates/elnath_client/src/expression.rs` (1) |
+| `elnath_client::Skeleton::grips` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1490` | `elnath_client::placement`, `elnath_client::serve` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Skeleton::grip_frame` | private | `crates/elnath_client/src/locomotion.rs:1501` | `elnath_client::Skeleton::grips`, `elnath_client::placement` | `crates/elnath_client/src/carried_props_tests.rs` (2) |
+| `elnath_client::Skeleton::tea_arms` | private | `crates/elnath_client/src/locomotion.rs:1535` | `elnath_client::pose` | - |
+| `elnath_client::Skeleton::joints_mut` | private | `crates/elnath_client/src/locomotion.rs:1550` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Skeleton::heading` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1581` | `elnath_client::record` | `crates/elnath_client/src/motion_qa/session_tests.rs` (1) |
+| `elnath_client::Skeleton::joints` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1586` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::Turntable::hip_parent`, `elnath_client::record`, `elnath_client::regional` | `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/motion_qa/session_tests.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (1) |
+| `elnath_client::Skeleton::seen_from` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1596` | - | - |
+| `elnath_client::Skeleton::without_hands` | private | `crates/elnath_client/src/locomotion.rs:1606` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Skeleton::gait_cycle` | pub(crate) | `crates/elnath_client/src/locomotion.rs:1625` | `elnath_client::Run::continuity` | `crates/elnath_client/src/motion_qa/tests.rs` (1) |
+| `elnath_client::contact_tone` | private | `crates/elnath_client/src/locomotion.rs:1684` | `elnath_client::footprint_mesh` | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::footprint` | private | `crates/elnath_client/src/locomotion.rs:1695` | `elnath_client::ContactShadow::from_world`, `elnath_client::lighten` | - |
+| `elnath_client::lighten` | private | `crates/elnath_client/src/locomotion.rs:1699` | `elnath_client::register` | - |
+| `elnath_client::footprint_mesh` | private | `crates/elnath_client/src/locomotion.rs:1719` | `elnath_client::ContactShadow::from_world` | - |
+| `elnath_client::ContactShadow::from_world` | private | `crates/elnath_client/src/locomotion.rs:1761` | - | `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Footwear::sole` | private | `crates/elnath_client/src/locomotion.rs:1789` | `elnath_client::bind` | - |
+| `elnath_client::bind` | private | `crates/elnath_client/src/locomotion.rs:1838` | `elnath_client::register` | - |
+| `elnath_client::restore_clip` | private | `crates/elnath_client/src/locomotion.rs:1939` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (3) |
+| `elnath_client::turn` | private | `crates/elnath_client/src/locomotion.rs:1949` | `elnath_client::CombatPose::apply`, `elnath_client::Pose::joint_delta`, `elnath_client::pitch`, `elnath_client::pose`, `elnath_client::turned` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/silk.rs` (1) |
+| `elnath_client::blend` | private | `crates/elnath_client/src/locomotion.rs:1958` | `elnath_client::pose` | - |
+| `elnath_client::pitch` | private | `crates/elnath_client/src/locomotion.rs:1966` | `elnath_client::CombatPose::apply`, `elnath_client::pose`, `elnath_client::turned` | `crates/elnath_client/src/locomotion.rs` (3) |
+| `elnath_client::turned` | private | `crates/elnath_client/src/locomotion.rs:1971` | `elnath_client::pose` | - |
+| `elnath_client::Step::support` | private | `crates/elnath_client/src/locomotion.rs:1988` | - | - |
+| `elnath_client::Step::angles` | private | `crates/elnath_client/src/locomotion.rs:1993` | - | - |
+| `elnath_client::Leg::new` | private | `crates/elnath_client/src/locomotion.rs:2027` | `elnath_client::pose` | - |
+| `elnath_client::Leg::step` | private | `crates/elnath_client/src/locomotion.rs:2048` | - | - |
+| `elnath_client::Leg::advance` | private | `crates/elnath_client/src/locomotion.rs:2059` | - | - |
+| `elnath_client::Leg::aloft` | private | `crates/elnath_client/src/locomotion.rs:2066` | `elnath_client::pose` | - |
+| `elnath_client::Reach::new` | private | `crates/elnath_client/src/locomotion.rs:2088` | `elnath_client::Cloth::prepare_display`, `elnath_client::Cloth::reseed`, `elnath_client::Cloth::step`, `elnath_client::pose` | `crates/elnath_client/src/secondary/cloth.rs` (2) |
+| `elnath_client::Reach::raised` | private | `crates/elnath_client/src/locomotion.rs:2104` | `elnath_client::pose` | - |
+| `elnath_client::Reach::support` | private | `crates/elnath_client/src/locomotion.rs:2113` | - | - |
+| `elnath_client::Reach::angles` | private | `crates/elnath_client/src/locomotion.rs:2124` | - | - |
+| `elnath_client::sole_patch` | private | `crates/elnath_client/src/locomotion.rs:2146` | `elnath_client::pose` | `crates/elnath_client/src/gait_continuity.rs` (1) |
+| `elnath_client::leg_turns` | private | `crates/elnath_client/src/locomotion.rs:2233` | `elnath_client::pose` | `crates/elnath_client/src/locomotion.rs` (2) |
+| `elnath_client::pose` | private | `crates/elnath_client/src/locomotion.rs:2247` | `elnath_client::register` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/locomotion.rs` (1) |
+| `elnath_client::Look::light` | pub | `crates/elnath_client/src/look.rs:63` | `elnath_client::Look::name` | - |
+| `elnath_client::Look::name` | private | `crates/elnath_client/src/look.rs:72` | - | - |
+| `elnath_client::plan` | pub(crate) | `crates/elnath_client/src/look.rs:91` | `elnath_client::all_steps` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::Sight::project` | private | `crates/elnath_client/src/look.rs:123` | `elnath_client::Sight::pixel` | - |
+| `elnath_client::Sight::pixel` | private | `crates/elnath_client/src/look.rs:131` | `elnath_client::Sight::read` | `crates/elnath_client/src/look.rs` (2) |
+| `elnath_client::Sight::read` | private | `crates/elnath_client/src/look.rs:136` | - | - |
+| `elnath_client::framed` | private | `crates/elnath_client/src/look.rs:141` | `elnath_client::Sight::pixel` | - |
+| `elnath_client::BadgeRead::geometrically_readable` | private | `crates/elnath_client/src/look.rs:173` | `elnath_client::badge_geometry` | `crates/elnath_client/src/look.rs` (2) |
+| `elnath_client::BadgeRead::min_edge_px` | private | `crates/elnath_client/src/look.rs:177` | `elnath_client::badge_geometry` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::Blocker::hides` | private | `crates/elnath_client/src/look.rs:191` | `elnath_client::read_badge` | - |
+| `elnath_client::strip_px` | private | `crates/elnath_client/src/look.rs:213` | `elnath_client::read_badge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::read_badge` | private | `crates/elnath_client/src/look.rs:231` | `elnath_client::badge_geometry` | `crates/elnath_client/src/look.rs` (4) |
+| `elnath_client::badge_view` | private | `crates/elnath_client/src/look.rs:303` | `elnath_client::badge_geometry` | `crates/elnath_client/src/look.rs` (3) |
+| `elnath_client::badge_geometry` | private | `crates/elnath_client/src/look.rs:321` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::Site::new` | pub | `crates/elnath_client/src/look.rs:359` | `elnath_client::advance` | - |
+| `elnath_client::Site::sight` | pub | `crates/elnath_client/src/look.rs:382` | `elnath_client::advance` | - |
+| `elnath_client::exposure` | private | `crates/elnath_client/src/look.rs:404` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::highlight` | private | `crates/elnath_client/src/look.rs:421` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::sparkle` | private | `crates/elnath_client/src/look.rs:441` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::contrast` | private | `crates/elnath_client/src/look.rs:466` | `elnath_client::judge` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::judge` | pub(crate) | `crates/elnath_client/src/look.rs:500` | `elnath_client::Run::analyze` | - |
+| `elnath_client::Still::file` | pub | `crates/elnath_client/src/look.rs:615` | `elnath_client::Run::analyze` | - |
 | `elnath_client::Options::parse_cli` | pub(crate) | `crates/elnath_client/src/main.rs:127` | `elnath_client::main` | `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/main.rs` (1) |
 | `elnath_client::main` | private | `crates/elnath_client/src/main.rs:266` | - | `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_client/tests/render_qa.rs` (1) |
-| `elnath_client::Valley::new` | private | `crates/elnath_client/src/main.rs:548` | `elnath_client::stream`, `elnath_client::tree_sites` | `crates/elnath_client/src/atmosphere.rs` (3), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/horizon.rs` (6), `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1) |
+| `elnath_client::Valley::new` | private | `crates/elnath_client/src/main.rs:548` | `elnath_client::stream`, `elnath_client::tree_sites` | `crates/elnath_client/src/atmosphere.rs` (3), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/horizon.rs` (6), `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1) |
 | `elnath_client::Valley::point` | private | `crates/elnath_client/src/main.rs:556` | - | - |
 | `elnath_client::Valley::house_bounds` | private | `crates/elnath_client/src/main.rs:563` | `elnath_client::Director::fit_near_plane`, `elnath_client::GrassMask::new`, `elnath_client::Valley::clear`, `elnath_client::boom` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/garden.rs` (1) |
 | `elnath_client::Valley::clear` | private | `crates/elnath_client/src/main.rs:571` | - | - |
 | `elnath_client::grading` | private | `crates/elnath_client/src/main.rs:599` | `elnath_client::setup` | - |
-| `elnath_client::setup` | private | `crates/elnath_client/src/main.rs:609` | `elnath_client::main` | - |
-| `elnath_client::stream` | private | `crates/elnath_client/src/main.rs:709` | `elnath_client::RegionPlugin::build`, `elnath_client::main`, `elnath_client::register` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/water.rs` (1) |
-| `elnath_client::follow` | private | `crates/elnath_client/src/main.rs:799` | `elnath_client::Smoke::build`, `elnath_client::register` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/vfx.rs` (1) |
+| `elnath_client::smaa_preset` | private | `crates/elnath_client/src/main.rs:612` | `elnath_client::setup`, `elnath_client::smooth_edges` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::smooth_edges` | private | `crates/elnath_client/src/main.rs:620` | `elnath_client::RegionPlugin::build` | - |
+| `elnath_client::setup` | private | `crates/elnath_client/src/main.rs:628` | `elnath_client::main` | - |
+| `elnath_client::stream` | private | `crates/elnath_client/src/main.rs:728` | `elnath_client::RegionPlugin::build`, `elnath_client::main`, `elnath_client::register` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/water.rs` (1) |
+| `elnath_client::follow` | private | `crates/elnath_client/src/main.rs:818` | `elnath_client::Smoke::build`, `elnath_client::register` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/vfx.rs` (1) |
 | `elnath_client::nocturne` | pub(crate) | `crates/elnath_client/src/masonry.rs:84` | `elnath_client::soak` | `crates/elnath_client/src/masonry.rs` (1) |
 | `elnath_client::Weathered::fragment_shader` | private | `crates/elnath_client/src/masonry.rs:93` | - | - |
 | `elnath_client::Weathered::specialize` | private | `crates/elnath_client/src/masonry.rs:97` | - | - |
@@ -6531,7 +6575,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Tier::at` | private | `crates/elnath_client/src/mesh_lod.rs:95` | - | - |
 | `elnath_client::corners` | private | `crates/elnath_client/src/mesh_lod.rs:113` | `elnath_client::build_tiers`, `elnath_client::order_near` | `crates/elnath_client/src/mesh_lod.rs` (7) |
 | `elnath_client::morphs` | private | `crates/elnath_client/src/mesh_lod.rs:134` | `elnath_client::Rows::morph`, `elnath_client::Shape::new`, `elnath_client::compact`, `elnath_client::corners` | `crates/elnath_client/src/mesh_lod.rs` (3) |
-| `elnath_client::Rows::attribute` | private | `crates/elnath_client/src/mesh_lod.rs:148` | `elnath_client::Kit::add`, `elnath_client::Shape::new`, `elnath_client::clad`, `elnath_client::corners`, `elnath_client::detect_plaza`, `elnath_client::distant_mesh`, `elnath_client::pane_span`, `elnath_client::slab`, `elnath_client::weld` | `crates/elnath_client/src/avatar.rs` (3), `crates/elnath_client/src/facade.rs` (3), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/horizon.rs` (3), `crates/elnath_client/src/impostor.rs` (3), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (4), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (2), `crates/elnath_client/src/secondary/soft_tissue.rs` (2), `crates/elnath_client/src/vfx.rs` (1) |
+| `elnath_client::Rows::attribute` | private | `crates/elnath_client/src/mesh_lod.rs:148` | `elnath_client::Kit::add`, `elnath_client::Shape::new`, `elnath_client::clad`, `elnath_client::corners`, `elnath_client::detect_plaza`, `elnath_client::distant_mesh`, `elnath_client::pane_span`, `elnath_client::slab`, `elnath_client::weld` | `crates/elnath_client/src/avatar.rs` (3), `crates/elnath_client/src/facade.rs` (3), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/horizon.rs` (3), `crates/elnath_client/src/impostor.rs` (3), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (4), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (2), `crates/elnath_client/src/secondary/soft_tissue.rs` (2), `crates/elnath_client/src/vfx.rs` (1) |
 | `elnath_client::Rows::morph` | private | `crates/elnath_client/src/mesh_lod.rs:157` | `elnath_client::Shape::new`, `elnath_client::weld` | `crates/elnath_client/src/mesh_lod.rs` (1) |
 | `elnath_client::Row::parts` | private | `crates/elnath_client/src/mesh_lod.rs:182` | `elnath_client::Row::eq`, `elnath_client::Row::hash` | - |
 | `elnath_client::Row::hash` | private | `crates/elnath_client/src/mesh_lod.rs:190` | - | - |
@@ -6571,25 +6615,28 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::work` | private | `crates/elnath_client/src/mesh_lod.rs:1214` | `elnath_client::MeshLodPlugin::build` | `crates/elnath_client/src/secondary/cloth.rs` (1) |
 | `elnath_client::finish` | private | `crates/elnath_client/src/mesh_lod.rs:1292` | `elnath_client::work` | - |
 | `elnath_client::forget` | private | `crates/elnath_client/src/mesh_lod.rs:1301` | `elnath_client::MeshLodPlugin::build` | - |
-| `elnath_client::hold` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:41` | `elnath_client::Surface::step`, `elnath_client::pose` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/introspect.rs` (3) |
-| `elnath_client::contacts_enabled` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:48` | `elnath_client::Metrics::check`, `elnath_client::Run::report`, `elnath_client::Skin::update` | - |
-| `elnath_client::Joints::clips` | private | `crates/elnath_client/src/motion_qa.rs:111` | `elnath_client::Joints::failures`, `elnath_client::Joints::verdict` | - |
-| `elnath_client::Joints::verdict` | private | `crates/elnath_client/src/motion_qa.rs:120` | - | - |
-| `elnath_client::Joints::failures` | private | `crates/elnath_client/src/motion_qa.rs:128` | - | - |
-| `elnath_client::regression` | private | `crates/elnath_client/src/motion_qa.rs:138` | `elnath_client::record` | `crates/elnath_client/src/motion_qa/tests.rs` (1) |
-| `elnath_client::sha256` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:161` | `elnath_client::Run::new`, `elnath_client::record`, `elnath_client::shoot` | - |
-| `elnath_client::fresh_dir` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:181` | `elnath_client::Run::new` | - |
-| `elnath_client::Run::new` | pub | `crates/elnath_client/src/motion_qa.rs:205` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/render_qa.rs` (2) |
-| `elnath_client::Run::continuity` | private | `crates/elnath_client/src/motion_qa.rs:242` | `elnath_client::record` | - |
-| `elnath_client::Run::report` | private | `crates/elnath_client/src/motion_qa.rs:263` | - | - |
-| `elnath_client::write_report` | private | `crates/elnath_client/src/motion_qa.rs:345` | `elnath_client::Run::new`, `elnath_client::Run::report` | - |
-| `elnath_client::register` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:353` | `elnath_client::Smoke::build` | - |
-| `elnath_client::orbit` | private | `crates/elnath_client/src/motion_qa.rs:372` | `elnath_client::register` | - |
-| `elnath_client::drive` | private | `crates/elnath_client/src/motion_qa.rs:384` | `elnath_client::register` | - |
-| `elnath_client::Turntable::model` | private | `crates/elnath_client/src/motion_qa.rs:443` | - | - |
-| `elnath_client::Turntable::view` | private | `crates/elnath_client/src/motion_qa.rs:457` | - | - |
-| `elnath_client::shoot` | private | `crates/elnath_client/src/motion_qa.rs:476` | `elnath_client::record` | - |
-| `elnath_client::record` | private | `crates/elnath_client/src/motion_qa.rs:495` | `elnath_client::register` | - |
+| `elnath_client::hold` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:45` | `elnath_client::Surface::step`, `elnath_client::pose` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/introspect.rs` (3) |
+| `elnath_client::contacts_enabled` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:52` | `elnath_client::Metrics::check`, `elnath_client::Run::report`, `elnath_client::Skin::update` | - |
+| `elnath_client::Joints::clips` | private | `crates/elnath_client/src/motion_qa.rs:118` | `elnath_client::Joints::failures`, `elnath_client::Joints::verdict` | - |
+| `elnath_client::Joints::verdict` | private | `crates/elnath_client/src/motion_qa.rs:128` | - | - |
+| `elnath_client::Joints::failures` | private | `crates/elnath_client/src/motion_qa.rs:136` | - | - |
+| `elnath_client::regression` | private | `crates/elnath_client/src/motion_qa.rs:146` | `elnath_client::record` | `crates/elnath_client/src/motion_qa/tests.rs` (1) |
+| `elnath_client::sha256` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:169` | `elnath_client::Run::new`, `elnath_client::record`, `elnath_client::shoot` | - |
+| `elnath_client::fresh_dir` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:189` | `elnath_client::Run::new` | - |
+| `elnath_client::Run::new` | pub | `crates/elnath_client/src/motion_qa.rs:213` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/render_qa.rs` (3) |
+| `elnath_client::Run::continuity` | private | `crates/elnath_client/src/motion_qa.rs:251` | `elnath_client::record` | - |
+| `elnath_client::Run::report` | private | `crates/elnath_client/src/motion_qa.rs:273` | - | - |
+| `elnath_client::write_report` | private | `crates/elnath_client/src/motion_qa.rs:355` | `elnath_client::Run::new`, `elnath_client::Run::report` | - |
+| `elnath_client::register` | pub(crate) | `crates/elnath_client/src/motion_qa.rs:363` | `elnath_client::Smoke::build` | - |
+| `elnath_client::orbit` | private | `crates/elnath_client/src/motion_qa.rs:382` | `elnath_client::register` | - |
+| `elnath_client::drive` | private | `crates/elnath_client/src/motion_qa.rs:394` | `elnath_client::register` | - |
+| `elnath_client::script` | private | `crates/elnath_client/src/motion_qa.rs:411` | `elnath_client::drive` | `crates/elnath_client/src/motion_qa/session_tests.rs` (1) |
+| `elnath_client::Turntable::model` | private | `crates/elnath_client/src/motion_qa.rs:461` | - | - |
+| `elnath_client::Turntable::actor` | private | `crates/elnath_client/src/motion_qa.rs:475` | `elnath_client::Turntable::view` | - |
+| `elnath_client::Turntable::hip_parent` | private | `crates/elnath_client/src/motion_qa.rs:481` | `elnath_client::record` | - |
+| `elnath_client::Turntable::view` | private | `crates/elnath_client/src/motion_qa.rs:492` | - | - |
+| `elnath_client::shoot` | private | `crates/elnath_client/src/motion_qa.rs:510` | `elnath_client::record` | - |
+| `elnath_client::record` | private | `crates/elnath_client/src/motion_qa.rs:529` | `elnath_client::register` | - |
 | `elnath_client::yaw` | pub(crate) | `crates/elnath_client/src/motion_qa/angles.rs:15` | `elnath_client::orbit`, `elnath_client::record` | `crates/elnath_client/src/motion_qa/tests.rs` (2) |
 | `elnath_client::png` | pub(crate) | `crates/elnath_client/src/motion_qa/angles.rs:19` | `elnath_client::View::new`, `elnath_client::record` | `crates/elnath_client/src/motion_qa/tests.rs` (1) |
 | `elnath_client::camera` | pub(crate) | `crates/elnath_client/src/motion_qa/angles.rs:23` | `elnath_client::orbit` | `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (3) |
@@ -6601,8 +6648,11 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Sweep::verdict` | pub | `crates/elnath_client/src/motion_qa/angles.rs:140` | `elnath_client::Sweep::json` | - |
 | `elnath_client::Sweep::failures` | pub | `crates/elnath_client/src/motion_qa/angles.rs:151` | - | - |
 | `elnath_client::Sweep::json` | pub | `crates/elnath_client/src/motion_qa/angles.rs:159` | - | - |
-| `elnath_client::leg` | private | `crates/elnath_client/src/motion_qa/continuity.rs:16` | `elnath_client::check` | - |
-| `elnath_client::check` | pub(crate) | `crates/elnath_client/src/motion_qa/continuity.rs:66` | `elnath_client::Run::continuity` | `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (7), `crates/elnath_client/src/secondary/spring.rs` (1) |
+| `elnath_client::leg` | private | `crates/elnath_client/src/motion_qa/continuity.rs:17` | `elnath_client::check` | - |
+| `elnath_client::rest_parent` | pub(crate) | `crates/elnath_client/src/motion_qa/continuity.rs:55` | `elnath_client::Turntable::hip_parent` | `crates/elnath_client/src/motion_qa/session_tests.rs` (1) |
+| `elnath_client::valid` | private | `crates/elnath_client/src/motion_qa/continuity.rs:63` | `elnath_client::check`, `elnath_client::split_heading` | - |
+| `elnath_client::split_heading` | pub(crate) | `crates/elnath_client/src/motion_qa/continuity.rs:74` | `elnath_client::record` | `crates/elnath_client/src/motion_qa/session_tests.rs` (3) |
+| `elnath_client::check` | pub(crate) | `crates/elnath_client/src/motion_qa/continuity.rs:123` | `elnath_client::Run::continuity` | `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/motion_qa/session_tests.rs` (3), `crates/elnath_client/src/motion_qa/tests.rs` (7), `crates/elnath_client/src/secondary/spring.rs` (1) |
 | `elnath_client::Scalp::new` | pub | `crates/elnath_client/src/motion_qa/scalp.rs:76` | `elnath_client::Turntable::model`, `elnath_client::measure_scalp` | `crates/elnath_client/src/motion_qa/tests.rs` (7) |
 | `elnath_client::Scalp::at_yaw` | pub | `crates/elnath_client/src/motion_qa/scalp.rs:140` | `elnath_client::View::new`, `elnath_client::measure_scalp` | `crates/elnath_client/src/motion_qa/tests.rs` (4) |
 | `elnath_client::Scalp::seen_from` | private | `crates/elnath_client/src/motion_qa/scalp.rs:147` | `elnath_client::Scalp::at_yaw` | - |
@@ -6856,7 +6906,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Presentation::new` | pub | `crates/elnath_client/src/online.rs:488` | `elnath_client::stream` | - |
 | `elnath_client::Cast::new` | pub | `crates/elnath_client/src/online.rs:503` | `elnath_client::setup` | - |
 | `elnath_client::Dressing::dress` | pub | `crates/elnath_client/src/online.rs:515` | - | - |
-| `elnath_client::place` | private | `crates/elnath_client/src/online.rs:526` | `elnath_client::plant`, `elnath_client::present`, `elnath_client::sync_avatars` | `crates/elnath_client/src/framing.rs` (2), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/render_qa.rs` (2) |
+| `elnath_client::place` | private | `crates/elnath_client/src/online.rs:526` | `elnath_client::plant`, `elnath_client::present`, `elnath_client::sync_avatars` | `crates/elnath_client/src/framing.rs` (2), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/render_qa.rs` (2) |
 | `elnath_client::present` | pub(crate) | `crates/elnath_client/src/online.rs:535` | `elnath_client::register` | - |
 | `elnath_client::sync_avatars` | pub(crate) | `crates/elnath_client/src/online.rs:551` | `elnath_client::register` | - |
 | `elnath_client::coverage_scale` | pub(crate) | `crates/elnath_client/src/paint.rs:25` | `elnath_client::bake`, `elnath_client::leaf_sheet` | `crates/elnath_client/src/paint.rs` (1) |
@@ -6927,47 +6977,49 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::hold_eyes_open` | pub | `crates/elnath_client/src/qa.rs:178` | `elnath_client::Smoke::build`, `elnath_client::main` | - |
 | `elnath_client::facade_subject` | private | `crates/elnath_client/src/qa.rs:190` | `elnath_client::stage_shot` | - |
 | `elnath_client::stage_shot` | pub | `crates/elnath_client/src/qa.rs:208` | `elnath_client::main` | - |
-| `elnath_client::body` | private | `crates/elnath_client/src/render_qa.rs:109` | - | `crates/elnath_client/src/silk.rs` (3), `crates/elnath_client/src/water.rs` (1) |
-| `elnath_client::View::lens` | private | `crates/elnath_client/src/render_qa.rs:132` | `elnath_client::advance` | - |
-| `elnath_client::Sunlight::casters` | private | `crates/elnath_client/src/render_qa.rs:153` | `elnath_client::advance` | - |
-| `elnath_client::Part::parse` | pub | `crates/elnath_client/src/render_qa.rs:182` | `elnath_client::Options::parse_cli` | `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::plan` | private | `crates/elnath_client/src/render_qa.rs:251` | `elnath_client::Run::new` | `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::all_steps` | private | `crates/elnath_client/src/render_qa.rs:265` | `elnath_client::plan` | - |
-| `elnath_client::Run::new` | pub | `crates/elnath_client/src/render_qa.rs:361` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/render_qa.rs` (2) |
-| `elnath_client::Run::next` | private | `crates/elnath_client/src/render_qa.rs:398` | `elnath_client::Run::record` | - |
-| `elnath_client::Run::save` | private | `crates/elnath_client/src/render_qa.rs:404` | `elnath_client::Run::analyze` | - |
-| `elnath_client::Run::reshoot` | private | `crates/elnath_client/src/render_qa.rs:410` | `elnath_client::Run::analyze` | - |
-| `elnath_client::Run::record` | private | `crates/elnath_client/src/render_qa.rs:420` | - | - |
-| `elnath_client::Run::middle` | private | `crates/elnath_client/src/render_qa.rs:427` | `elnath_client::Run::analyze` | - |
-| `elnath_client::Run::analyze` | private | `crates/elnath_client/src/render_qa.rs:432` | `elnath_client::Run::record` | - |
-| `elnath_client::Run::time` | private | `crates/elnath_client/src/render_qa.rs:590` | `elnath_client::advance` | - |
-| `elnath_client::Run::record_time` | private | `crates/elnath_client/src/render_qa.rs:620` | `elnath_client::advance` | - |
-| `elnath_client::Run::finish` | private | `crates/elnath_client/src/render_qa.rs:675` | - | - |
-| `elnath_client::percentile` | pub(crate) | `crates/elnath_client/src/render_qa.rs:727` | `elnath_client::CostReport::new`, `elnath_client::Run::record_time` | `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (1) |
-| `elnath_client::drawn` | private | `crates/elnath_client/src/render_qa.rs:742` | `elnath_client::compare`, `elnath_client::fraction`, `elnath_client::mean_luminance` | - |
-| `elnath_client::compare` | private | `crates/elnath_client/src/render_qa.rs:746` | `elnath_client::Run::analyze`, `elnath_client::Run::finish` | `crates/elnath_client/src/render_qa.rs` (3) |
-| `elnath_client::scene_failure` | private | `crates/elnath_client/src/render_qa.rs:768` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::soft_failure` | private | `crates/elnath_client/src/render_qa.rs:783` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::luminance` | pub(crate) | `crates/elnath_client/src/render_qa.rs:799` | `elnath_client::Sight::read`, `elnath_client::contrast`, `elnath_client::fraction`, `elnath_client::mean_luminance`, `elnath_client::sparkle` | `crates/elnath_client/src/look.rs` (1), `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::mean_luminance` | private | `crates/elnath_client/src/render_qa.rs:812` | `elnath_client::Run::analyze` | - |
-| `elnath_client::fraction` | private | `crates/elnath_client/src/render_qa.rs:830` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::walk` | private | `crates/elnath_client/src/render_qa.rs:879` | `elnath_client::advance` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/render_qa.rs` (1) |
-| `elnath_client::AssetCost::begin` | private | `crates/elnath_client/src/render_qa.rs:933` | - | - |
-| `elnath_client::AssetCost::end` | private | `crates/elnath_client/src/render_qa.rs:937` | - | - |
-| `elnath_client::AssetCost::count` | private | `crates/elnath_client/src/render_qa.rs:943` | - | - |
-| `elnath_client::register` | pub(crate) | `crates/elnath_client/src/render_qa.rs:950` | `elnath_client::Smoke::build` | - |
-| `elnath_client::open_span` | private | `crates/elnath_client/src/render_qa.rs:1000` | `elnath_client::register` | - |
-| `elnath_client::close_span` | private | `crates/elnath_client/src/render_qa.rs:1006` | `elnath_client::register` | - |
-| `elnath_client::mark` | private | `crates/elnath_client/src/render_qa.rs:1010` | `elnath_client::close_span`, `elnath_client::open_span` | - |
-| `elnath_client::blink` | private | `crates/elnath_client/src/render_qa.rs:1019` | `elnath_client::register` | - |
-| `elnath_client::drive` | private | `crates/elnath_client/src/render_qa.rs:1096` | `elnath_client::register` | - |
-| `elnath_client::advance` | private | `crates/elnath_client/src/render_qa.rs:1121` | `elnath_client::drive` | - |
-| `elnath_client::Passes::before` | private | `crates/elnath_client/src/render_qa.rs:1422` | `elnath_client::RegionPlugin::build`, `elnath_client::Smoke::build`, `elnath_client::advance`, `elnath_client::main`, `elnath_client::mixer`, `elnath_client::register_from`, `elnath_client::register_gather`, `elnath_client::register` | `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (3), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/input_owner.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
-| `elnath_client::draw` | private | `crates/elnath_client/src/render_qa.rs:1428` | `elnath_client::advance` | - |
-| `elnath_client::spawn_blocker` | private | `crates/elnath_client/src/render_qa.rs:1442` | - | - |
+| `elnath_client::body` | private | `crates/elnath_client/src/render_qa.rs:110` | - | `crates/elnath_client/src/silk.rs` (3), `crates/elnath_client/src/water.rs` (1) |
+| `elnath_client::View::lens` | private | `crates/elnath_client/src/render_qa.rs:133` | `elnath_client::advance` | - |
+| `elnath_client::Sunlight::casters` | private | `crates/elnath_client/src/render_qa.rs:154` | `elnath_client::advance` | - |
+| `elnath_client::Part::parse` | pub | `crates/elnath_client/src/render_qa.rs:183` | `elnath_client::Options::parse_cli` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::smooth` | private | `crates/elnath_client/src/render_qa.rs:257` | `elnath_client::advance` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::smaa_name` | private | `crates/elnath_client/src/render_qa.rs:267` | `elnath_client::Run::record_time` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::plan` | private | `crates/elnath_client/src/render_qa.rs:276` | `elnath_client::Run::new` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::all_steps` | private | `crates/elnath_client/src/render_qa.rs:290` | `elnath_client::plan` | - |
+| `elnath_client::Run::new` | pub | `crates/elnath_client/src/render_qa.rs:386` | `elnath_client::main` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/render_qa.rs` (3) |
+| `elnath_client::Run::next` | private | `crates/elnath_client/src/render_qa.rs:423` | `elnath_client::Run::record` | - |
+| `elnath_client::Run::save` | private | `crates/elnath_client/src/render_qa.rs:429` | `elnath_client::Run::analyze` | - |
+| `elnath_client::Run::reshoot` | private | `crates/elnath_client/src/render_qa.rs:435` | `elnath_client::Run::analyze` | - |
+| `elnath_client::Run::record` | private | `crates/elnath_client/src/render_qa.rs:445` | - | - |
+| `elnath_client::Run::middle` | private | `crates/elnath_client/src/render_qa.rs:452` | `elnath_client::Run::analyze` | - |
+| `elnath_client::Run::analyze` | private | `crates/elnath_client/src/render_qa.rs:457` | `elnath_client::Run::record` | - |
+| `elnath_client::Run::time` | private | `crates/elnath_client/src/render_qa.rs:615` | `elnath_client::advance` | - |
+| `elnath_client::Run::record_time` | private | `crates/elnath_client/src/render_qa.rs:645` | `elnath_client::advance` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::Run::finish` | private | `crates/elnath_client/src/render_qa.rs:702` | - | - |
+| `elnath_client::percentile` | pub(crate) | `crates/elnath_client/src/render_qa.rs:754` | `elnath_client::CostReport::new`, `elnath_client::Run::record_time` | `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (1) |
+| `elnath_client::drawn` | private | `crates/elnath_client/src/render_qa.rs:769` | `elnath_client::Caption::solve`, `elnath_client::compare`, `elnath_client::fraction`, `elnath_client::mean_luminance` | - |
+| `elnath_client::compare` | private | `crates/elnath_client/src/render_qa.rs:773` | `elnath_client::Run::analyze`, `elnath_client::Run::finish` | `crates/elnath_client/src/render_qa.rs` (3) |
+| `elnath_client::scene_failure` | private | `crates/elnath_client/src/render_qa.rs:795` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::soft_failure` | private | `crates/elnath_client/src/render_qa.rs:810` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::luminance` | pub(crate) | `crates/elnath_client/src/render_qa.rs:826` | `elnath_client::Sight::read`, `elnath_client::contrast`, `elnath_client::fraction`, `elnath_client::mean_luminance`, `elnath_client::sparkle` | `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/look.rs` (1), `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::mean_luminance` | private | `crates/elnath_client/src/render_qa.rs:839` | `elnath_client::Run::analyze` | - |
+| `elnath_client::fraction` | private | `crates/elnath_client/src/render_qa.rs:857` | `elnath_client::Run::analyze` | `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::walk` | private | `crates/elnath_client/src/render_qa.rs:906` | `elnath_client::advance` | `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/render_qa.rs` (1) |
+| `elnath_client::AssetCost::begin` | private | `crates/elnath_client/src/render_qa.rs:960` | - | - |
+| `elnath_client::AssetCost::end` | private | `crates/elnath_client/src/render_qa.rs:964` | - | - |
+| `elnath_client::AssetCost::count` | private | `crates/elnath_client/src/render_qa.rs:970` | - | - |
+| `elnath_client::register` | pub(crate) | `crates/elnath_client/src/render_qa.rs:977` | `elnath_client::Smoke::build` | - |
+| `elnath_client::open_span` | private | `crates/elnath_client/src/render_qa.rs:1027` | `elnath_client::register` | - |
+| `elnath_client::close_span` | private | `crates/elnath_client/src/render_qa.rs:1033` | `elnath_client::register` | - |
+| `elnath_client::mark` | private | `crates/elnath_client/src/render_qa.rs:1037` | `elnath_client::close_span`, `elnath_client::open_span` | - |
+| `elnath_client::blink` | private | `crates/elnath_client/src/render_qa.rs:1046` | `elnath_client::register` | - |
+| `elnath_client::drive` | private | `crates/elnath_client/src/render_qa.rs:1124` | `elnath_client::register` | - |
+| `elnath_client::advance` | private | `crates/elnath_client/src/render_qa.rs:1149` | `elnath_client::drive` | - |
+| `elnath_client::Passes::before` | private | `crates/elnath_client/src/render_qa.rs:1451` | `elnath_client::RegionPlugin::build`, `elnath_client::Smoke::build`, `elnath_client::advance`, `elnath_client::main`, `elnath_client::mixer`, `elnath_client::register_from`, `elnath_client::register_gather`, `elnath_client::register` | `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (3), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/input_owner.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
+| `elnath_client::draw` | private | `crates/elnath_client/src/render_qa.rs:1457` | `elnath_client::advance` | - |
+| `elnath_client::spawn_blocker` | private | `crates/elnath_client/src/render_qa.rs:1471` | - | - |
 | `elnath_client::Room::fragment_shader` | private | `crates/elnath_client/src/room.rs:28` | - | - |
 | `elnath_client::register` | pub(crate) | `crates/elnath_client/src/room.rs:33` | `elnath_client::main` | - |
-| `elnath_client::window` | pub(crate) | `crates/elnath_client/src/room.rs:44` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/room.rs` (2), `crates/elnath_client/src/scenery.rs` (1) |
+| `elnath_client::window` | pub(crate) | `crates/elnath_client/src/room.rs:44` | `elnath_client::spawn` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/room.rs` (3), `crates/elnath_client/src/scenery.rs` (1) |
 | `elnath_client::footprint` | pub(crate) | `crates/elnath_client/src/room.rs:59` | `elnath_client::spawn` | `crates/elnath_client/src/room.rs` (1) |
 | `elnath_client::Glazing::from` | private | `crates/elnath_client/src/room.rs:71` | - | - |
 | `elnath_client::ScaffoldTier::is_complete` | pub | `crates/elnath_client/src/scaffold.rs:26` | - | - |
@@ -7013,14 +7065,15 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::linear_srgb_to_oklab` | private | `crates/elnath_client/src/scenery.rs:813` | `elnath_client::oklab_overcast_target` | `crates/elnath_client/src/scenery.rs` (1) |
 | `elnath_client::oklab_to_linear_srgb` | private | `crates/elnath_client/src/scenery.rs:828` | `elnath_client::oklab_overcast_target` | `crates/elnath_client/src/scenery.rs` (1) |
 | `elnath_client::oklab_overcast_target` | private | `crates/elnath_client/src/scenery.rs:845` | `elnath_client::palette` | - |
-| `elnath_client::palette` | pub(crate) | `crates/elnath_client/src/scenery.rs:856` | `elnath_client::Air::at`, `elnath_client::emit`, `elnath_client::lighting` | `crates/elnath_client/src/atmosphere.rs` (3), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/water.rs` (3) |
-| `elnath_client::slate` | pub(crate) | `crates/elnath_client/src/scenery.rs:899` | `elnath_client::hour` | `crates/elnath_client/src/water.rs` (2) |
-| `elnath_client::hour` | pub(crate) | `crates/elnath_client/src/scenery.rs:905` | `elnath_client::hour_light` | `crates/elnath_client/src/water.rs` (2) |
-| `elnath_client::hour_light` | pub(crate) | `crates/elnath_client/src/scenery.rs:910` | `elnath_client::emit` | `crates/elnath_client/src/water.rs` (1) |
-| `elnath_client::RimLight::at` | pub(crate) | `crates/elnath_client/src/scenery.rs:922` | `elnath_client::lighting` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/silk.rs` (1) |
-| `elnath_client::lighting` | pub | `crates/elnath_client/src/scenery.rs:938` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
+| `elnath_client::palette` | pub(crate) | `crates/elnath_client/src/scenery.rs:856` | `elnath_client::Air::at`, `elnath_client::emit`, `elnath_client::lighting` | `crates/elnath_client/src/atmosphere.rs` (6), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/water.rs` (3) |
+| `elnath_client::slate` | pub(crate) | `crates/elnath_client/src/scenery.rs:899` | `elnath_client::hour` | `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/water.rs` (2) |
+| `elnath_client::hour` | pub(crate) | `crates/elnath_client/src/scenery.rs:905` | `elnath_client::hour_light` | `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/water.rs` (2) |
+| `elnath_client::hour_light` | pub(crate) | `crates/elnath_client/src/scenery.rs:910` | `elnath_client::emit` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/water.rs` (1) |
+| `elnath_client::slate_shadow` | pub(crate) | `crates/elnath_client/src/scenery.rs:917` | `elnath_client::Air::at` | - |
+| `elnath_client::RimLight::at` | pub(crate) | `crates/elnath_client/src/scenery.rs:935` | `elnath_client::lighting` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/silk.rs` (1) |
+| `elnath_client::lighting` | pub | `crates/elnath_client/src/scenery.rs:951` | `elnath_client::RegionPlugin::build`, `elnath_client::register` | - |
 | `elnath_client::ground_height` | private | `crates/elnath_client/src/secondary.rs:37` | `elnath_client::replicated`, `elnath_client::solo` | - |
-| `elnath_client::register` | pub | `crates/elnath_client/src/secondary.rs:50` | `elnath_client::main` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/live.rs` (10), `crates/elnath_client/src/live/panels/forge.rs` (1), `crates/elnath_client/src/practice_tests.rs` (1), `crates/elnath_client/src/secondary.rs` (3) |
+| `elnath_client::register` | pub | `crates/elnath_client/src/secondary.rs:50` | `elnath_client::main` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/live.rs` (10), `crates/elnath_client/src/live/panels/forge.rs` (1), `crates/elnath_client/src/motion_qa/session_tests.rs` (1), `crates/elnath_client/src/practice_tests.rs` (1), `crates/elnath_client/src/secondary.rs` (3) |
 | `elnath_client::Response::sample` | private | `crates/elnath_client/src/secondary.rs:96` | - | `crates/elnath_client/src/secondary.rs` (1) |
 | `elnath_client::Response::wind` | pub(crate) | `crates/elnath_client/src/secondary.rs:143` | `elnath_client::load`, `elnath_client::record` | `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/secondary.rs` (2) |
 | `elnath_client::Response::chest_scale` | private | `crates/elnath_client/src/secondary.rs:147` | `elnath_client::Skin::update`, `elnath_client::breathe` | `crates/elnath_client/src/secondary.rs` (2) |
@@ -7057,7 +7110,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Bounds::difference` | private | `crates/elnath_client/src/secondary/ccd.rs:50` | - | - |
 | `elnath_client::Bounds::midpoint` | private | `crates/elnath_client/src/secondary/ccd.rs:57` | `elnath_client::Cell::split`, `elnath_client::Solver::advance_slice` | `crates/elnath_client/src/ajian_gestures.rs` (1) |
 | `elnath_client::Bounds::union` | private | `crates/elnath_client/src/secondary/ccd.rs:64` | `elnath_client::Cell::split_axis` | `crates/elnath_client/src/live/panels/wilds.rs` (1) |
-| `elnath_client::Bounds::width` | private | `crates/elnath_client/src/secondary/ccd.rs:71` | `elnath_client::Cell::split_axis`, `elnath_client::crown`, `elnath_client::exposure`, `elnath_client::leaf_sheet`, `elnath_client::masonry_albedo`, `elnath_client::masonry_normal`, `elnath_client::masonry_orm`, `elnath_client::plate_with`, `elnath_client::search`, `elnath_client::sheet`, `elnath_client::terrain_mesh`, `elnath_client::write_photo` | `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1) |
+| `elnath_client::Bounds::width` | private | `crates/elnath_client/src/secondary/ccd.rs:71` | `elnath_client::Cell::split_axis`, `elnath_client::crown`, `elnath_client::exposure`, `elnath_client::leaf_sheet`, `elnath_client::masonry_albedo`, `elnath_client::masonry_normal`, `elnath_client::masonry_orm`, `elnath_client::pin_toast`, `elnath_client::plate_with`, `elnath_client::search`, `elnath_client::sheet`, `elnath_client::terrain_mesh`, `elnath_client::write_photo` | `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1) |
 | `elnath_client::Bounds::separated` | private | `crates/elnath_client/src/secondary/ccd.rs:75` | `elnath_client::search` | - |
 | `elnath_client::Cell::enclosure` | private | `crates/elnath_client/src/secondary/ccd.rs:106` | `elnath_client::search` | - |
 | `elnath_client::Cell::split_axis` | private | `crates/elnath_client/src/secondary/ccd.rs:113` | `elnath_client::search` | - |
@@ -7118,7 +7171,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Cloth::present` | pub | `crates/elnath_client/src/secondary/cloth.rs:1612` | `elnath_client::animate` | `crates/elnath_client/src/secondary/cloth.rs` (2), `crates/elnath_client/src/secondary/render.rs` (1) |
 | `elnath_client::smooth_normals` | private | `crates/elnath_client/src/secondary/cloth.rs:1684` | `elnath_client::Cloth::present` | - |
 | `elnath_client::scale` | pub(super) | `crates/elnath_client/src/secondary/contact.rs:17` | `elnath_client::Chain::sample`, `elnath_client::Owned::measure`, `elnath_client::Shape::world`, `elnath_client::evaluate_into`, `elnath_client::fit_hems` | `crates/elnath_client/src/secondary/contact.rs` (1) |
-| `elnath_client::Shape::world` | pub | `crates/elnath_client/src/secondary/contact.rs:33` | `elnath_client::Chain::sample`, `elnath_client::DressingRoom::dress`, `elnath_client::Owned::measure`, `elnath_client::RegionPlugin::build`, `elnath_client::Smoke::build`, `elnath_client::main`, `elnath_client::receive`, `elnath_client::recorder`, `elnath_client::register_live`, `elnath_client::register` | `crates/elnath_client/src/atmosphere.rs` (11), `crates/elnath_client/src/avatar.rs` (4), `crates/elnath_client/src/carried_props_tests.rs` (7), `crates/elnath_client/src/cone.rs` (1), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/fitting.rs` (3), `crates/elnath_client/src/framing.rs` (13), `crates/elnath_client/src/gait_continuity.rs` (11), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/horizon.rs` (5), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/input.rs` (5), `crates/elnath_client/src/introspect.rs` (7), `crates/elnath_client/src/live.rs` (63), `crates/elnath_client/src/live/input_owner.rs` (12), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (7), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (6), `crates/elnath_client/src/live/panels/focus.rs` (4), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (5), `crates/elnath_client/src/locomotion.rs` (3), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (12), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/mp3.rs` (1), `crates/elnath_client/src/online.rs` (2), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/practice_tests.rs` (3), `crates/elnath_client/src/secondary.rs` (9), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/render.rs` (12), `crates/elnath_client/src/secondary/soft_tissue.rs` (14), `crates/elnath_client/src/secondary/spring.rs` (17), `crates/elnath_client/src/silk.rs` (16), `crates/elnath_client/src/sound.rs` (11), `crates/elnath_client/src/stamina_tests.rs` (3), `crates/elnath_client/src/trails.rs` (2), `crates/elnath_client/src/vfx.rs` (2), `crates/elnath_client/src/voice.rs` (1), `crates/elnath_client/src/water.rs` (2) |
+| `elnath_client::Shape::world` | pub | `crates/elnath_client/src/secondary/contact.rs:33` | `elnath_client::Chain::sample`, `elnath_client::DressingRoom::dress`, `elnath_client::Owned::measure`, `elnath_client::RegionPlugin::build`, `elnath_client::Smoke::build`, `elnath_client::main`, `elnath_client::receive`, `elnath_client::recorder`, `elnath_client::register_live`, `elnath_client::register` | `crates/elnath_client/src/atmosphere.rs` (11), `crates/elnath_client/src/avatar.rs` (4), `crates/elnath_client/src/carried_props_tests.rs` (7), `crates/elnath_client/src/cone.rs` (1), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/exposure.rs` (2), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/fitting.rs` (3), `crates/elnath_client/src/framing.rs` (13), `crates/elnath_client/src/gait_continuity.rs` (11), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/horizon.rs` (5), `crates/elnath_client/src/hud.rs` (5), `crates/elnath_client/src/input.rs` (5), `crates/elnath_client/src/introspect.rs` (7), `crates/elnath_client/src/live.rs` (64), `crates/elnath_client/src/live/input_owner.rs` (12), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (7), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (6), `crates/elnath_client/src/live/panels/focus.rs` (4), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (5), `crates/elnath_client/src/locomotion.rs` (4), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (12), `crates/elnath_client/src/motion_qa/session_tests.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/mp3.rs` (1), `crates/elnath_client/src/online.rs` (2), `crates/elnath_client/src/paint.rs` (2), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/practice_tests.rs` (3), `crates/elnath_client/src/secondary.rs` (9), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/render.rs` (12), `crates/elnath_client/src/secondary/soft_tissue.rs` (14), `crates/elnath_client/src/secondary/spring.rs` (17), `crates/elnath_client/src/silk.rs` (16), `crates/elnath_client/src/sound.rs` (11), `crates/elnath_client/src/stamina_tests.rs` (3), `crates/elnath_client/src/trails.rs` (2), `crates/elnath_client/src/vfx.rs` (2), `crates/elnath_client/src/voice.rs` (1), `crates/elnath_client/src/water.rs` (2) |
 | `elnath_client::Shape::closest_fraction` | private | `crates/elnath_client/src/secondary/contact.rs:46` | `elnath_client::Shape::closest`, `elnath_client::Shape::sweep` | - |
 | `elnath_client::Shape::closest` | pub(super) | `crates/elnath_client/src/secondary/contact.rs:56` | `elnath_client::Cloth::clear_face`, `elnath_client::Shape::constrain`, `elnath_client::Shape::gap`, `elnath_client::Shape::path_clear`, `elnath_client::Shape::push`, `elnath_client::Shape::rotating_push`, `elnath_client::Shape::sweep`, `elnath_client::resolve_overlap`, `elnath_client::separation`, `elnath_client::swing_clear` | `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (1) |
 | `elnath_client::Shape::gap` | pub | `crates/elnath_client/src/secondary/contact.rs:60` | `elnath_client::Shape::span_gap` | - |
@@ -7182,7 +7235,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Cage::reset` | pub | `crates/elnath_client/src/secondary/region.rs:158` | `elnath_client::Cage::solve` | - |
 | `elnath_client::Cage::indent` | pub | `crates/elnath_client/src/secondary/region.rs:167` | `elnath_client::Surface::step` | `crates/elnath_client/src/secondary/region.rs` (2) |
 | `elnath_client::Cage::clamp` | pub | `crates/elnath_client/src/secondary/region.rs:198` | `elnath_client::Cage::indent` | - |
-| `elnath_client::Cage::solve` | pub | `crates/elnath_client/src/secondary/region.rs:211` | `elnath_client::Skin::update` | `crates/elnath_client/src/secondary/cloth.rs` (1), `crates/elnath_client/src/secondary/region.rs` (1) |
+| `elnath_client::Cage::solve` | pub | `crates/elnath_client/src/secondary/region.rs:211` | - | `crates/elnath_client/src/secondary/region.rs` (1) |
 | `elnath_client::Regional::prepass_vertex_shader` | private | `crates/elnath_client/src/secondary/render.rs:34` | - | - |
 | `elnath_client::Regional::specialize` | private | `crates/elnath_client/src/secondary/render.rs:37` | - | - |
 | `elnath_client::Probe::specialize` | private | `crates/elnath_client/src/secondary/render.rs:55` | - | - |
@@ -7210,7 +7263,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::far_tier` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:79` | `elnath_client::animate` | - |
 | `elnath_client::part_swapped_away` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:83` | `elnath_client::animate` | - |
 | `elnath_client::poses_still` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:91` | `elnath_client::animate` | - |
-| `elnath_client::Bone::entity` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:114` | `elnath_client::DrawnTile::place`, `elnath_client::DressingRoom::dress`, `elnath_client::Model::spawn`, `elnath_client::Voices::play`, `elnath_client::adopt_avatars`, `elnath_client::adopt_late`, `elnath_client::adopt_props`, `elnath_client::advance`, `elnath_client::attach_missing_cones`, `elnath_client::backdrop`, `elnath_client::bind`, `elnath_client::clear_pool`, `elnath_client::clear_view`, `elnath_client::draw`, `elnath_client::dress`, `elnath_client::fit`, `elnath_client::give_back`, `elnath_client::inspect_stock`, `elnath_client::inspect`, `elnath_client::isolate`, `elnath_client::outfit`, `elnath_client::plant`, `elnath_client::play`, `elnath_client::playback`, `elnath_client::refresh`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_client::sync_panel`, `elnath_client::sync_wildlife_meshes`, `elnath_client::toggle` | `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hand_pose.rs` (5), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/sound.rs` (1) |
+| `elnath_client::Bone::entity` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:114` | `elnath_client::DrawnTile::place`, `elnath_client::DressingRoom::dress`, `elnath_client::Model::spawn`, `elnath_client::Voices::play`, `elnath_client::adopt_avatars`, `elnath_client::adopt_late`, `elnath_client::adopt_props`, `elnath_client::advance`, `elnath_client::attach_missing_cones`, `elnath_client::backdrop`, `elnath_client::bind`, `elnath_client::clear_pool`, `elnath_client::clear_view`, `elnath_client::draw`, `elnath_client::dress`, `elnath_client::fit`, `elnath_client::give_back`, `elnath_client::inspect_stock`, `elnath_client::inspect`, `elnath_client::isolate`, `elnath_client::outfit`, `elnath_client::plant`, `elnath_client::play`, `elnath_client::playback`, `elnath_client::refresh`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_client::sync_panel`, `elnath_client::sync_wildlife_meshes`, `elnath_client::toggle` | `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/hand_pose.rs` (5), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/sound.rs` (1) |
 | `elnath_client::Spec::surface` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:155` | - | - |
 | `elnath_client::Spec::fade` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:174` | `elnath_client::Field::at` | `crates/elnath_client/src/secondary/soft_tissue.rs` (1) |
 | `elnath_client::inner` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:203` | - | - |
@@ -7243,7 +7296,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Shares::gate` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:806` | `elnath_client::follow` | `crates/elnath_client/src/secondary/soft_tissue.rs` (1) |
 | `elnath_client::shares` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:817` | `elnath_client::bind` | - |
 | `elnath_client::follow` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:851` | `elnath_client::bind` | `crates/elnath_client/src/secondary/soft_tissue.rs` (2) |
-| `elnath_client::write` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:878` | `elnath_client::DecisionTape::write_jsonl_file`, `elnath_client::Run::finish`, `elnath_client::animate`, `elnath_client::mark` | `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/smoke.rs` (1), `crates/elnath_client/src/voice.rs` (1) |
+| `elnath_client::write` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:878` | `elnath_client::DecisionTape::write_jsonl_file`, `elnath_client::Run::finish`, `elnath_client::animate`, `elnath_client::mark` | `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/smoke.rs` (1), `crates/elnath_client/src/voice.rs` (1) |
 | `elnath_client::stale` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:896` | `elnath_client::animate` | - |
 | `elnath_client::extreme` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:943` | `elnath_client::animate` | `crates/elnath_client/src/secondary/soft_tissue.rs` (1) |
 | `elnath_client::peaks` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:950` | `elnath_client::bind` | - |
@@ -7262,7 +7315,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::point` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1338` | `elnath_client::bind`, `elnath_client::detach`, `elnath_client::gablet`, `elnath_client::solve`, `elnath_client::turned` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/silk.rs` (3) |
 | `elnath_client::bind` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1346` | `elnath_client::attach` | `crates/elnath_client/src/secondary/soft_tissue.rs` (1) |
 | `elnath_client::Palette::new` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1625` | `elnath_client::bind` | - |
-| `elnath_client::Palette::join` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1644` | `elnath_client::Joints::failures`, `elnath_client::Kinsoku::lay`, `elnath_client::Report::failure_summary`, `elnath_client::Run::finish`, `elnath_client::Run::new`, `elnath_client::Run::report`, `elnath_client::Run::save`, `elnath_client::Speech::format`, `elnath_client::Sweep::failures`, `elnath_client::check_output`, `elnath_client::fresh_dir`, `elnath_client::join_all`, `elnath_client::load`, `elnath_client::memories`, `elnath_client::npc_turn_gbnf`, `elnath_client::regression`, `elnath_client::save`, `elnath_client::shoot` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (6), `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/heap.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_client/src/lipsync_cues.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (2), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (3), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/render_qa.rs` (2), `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/silk.rs` (3), `crates/elnath_client/src/smoke.rs` (1), `crates/elnath_client/src/voice.rs` (1) |
+| `elnath_client::Palette::join` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1644` | `elnath_client::Joints::failures`, `elnath_client::Kinsoku::lay`, `elnath_client::Report::failure_summary`, `elnath_client::Run::finish`, `elnath_client::Run::new`, `elnath_client::Run::report`, `elnath_client::Run::save`, `elnath_client::Speech::format`, `elnath_client::Sweep::failures`, `elnath_client::check_output`, `elnath_client::fresh_dir`, `elnath_client::join_all`, `elnath_client::load`, `elnath_client::memories`, `elnath_client::npc_turn_gbnf`, `elnath_client::regression`, `elnath_client::save`, `elnath_client::shoot`, `elnath_client::workshop_label` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (6), `crates/elnath_client/src/customizer.rs` (1), `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/hand_pose.rs` (1), `crates/elnath_client/src/heap.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_client/src/lipsync_cues.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/live/panels/plots.rs` (2), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (3), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/secondary/bind.rs` (1), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/silk.rs` (3), `crates/elnath_client/src/smoke.rs` (1), `crates/elnath_client/src/voice.rs` (1) |
 | `elnath_client::join_all` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1665` | `elnath_client::bind` | `crates/elnath_client/src/secondary/soft_tissue.rs` (1) |
 | `elnath_client::animate` | private | `crates/elnath_client/src/secondary/soft_tissue.rs:1682` | `elnath_client::register` | - |
 | `elnath_client::Sleep::wake` | private | `crates/elnath_client/src/secondary/spring.rs:87` | - | - |
@@ -7426,19 +7479,22 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::append_curb_runs` | pub(crate) | `crates/elnath_client/src/street.rs:204` | `elnath_client::Paving::add_curbs` | `crates/elnath_client/src/street.rs` (2) |
 | `elnath_client::iron_scroll` | pub(crate) | `crates/elnath_client/src/street.rs:296` | `elnath_client::banner`, `elnath_client::lamp`, `elnath_client::lantern_brackets_mesh` | - |
 | `elnath_client::Prop::pose` | pub(crate) | `crates/elnath_client/src/street.rs:352` | `elnath_client::Prop::sway` | - |
-| `elnath_client::Prop::sway` | pub(crate) | `crates/elnath_client/src/street.rs:358` | `elnath_client::furnish` | `crates/elnath_client/src/street.rs` (1) |
-| `elnath_client::PropKind::name` | pub(crate) | `crates/elnath_client/src/street.rs:399` | - | - |
-| `elnath_client::PropKind::entities` | private | `crates/elnath_client/src/street.rs:408` | `elnath_client::dress` | `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (3) |
-| `elnath_client::PropKind::model` | pub(crate) | `crates/elnath_client/src/street.rs:416` | - | - |
-| `elnath_client::lamp` | private | `crates/elnath_client/src/street.rs:427` | `elnath_client::PropKind::model` | - |
-| `elnath_client::banner` | private | `crates/elnath_client/src/street.rs:525` | `elnath_client::PropKind::model` | - |
-| `elnath_client::planters` | private | `crates/elnath_client/src/street.rs:591` | `elnath_client::PropKind::model` | - |
-| `elnath_client::lamp_spots` | private | `crates/elnath_client/src/street.rs:634` | `elnath_client::lamps` | - |
-| `elnath_client::nearest_first` | private | `crates/elnath_client/src/street.rs:659` | `elnath_client::dress`, `elnath_client::lamps` | - |
-| `elnath_client::lamps` | private | `crates/elnath_client/src/street.rs:667` | `elnath_client::dress` | - |
-| `elnath_client::banner_spots` | private | `crates/elnath_client/src/street.rs:701` | `elnath_client::dress` | - |
-| `elnath_client::dress` | pub(crate) | `crates/elnath_client/src/street.rs:723` | `elnath_client::furnish` | `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/street.rs` (2), `crates/elnath_client/src/tea.rs` (1) |
-| `elnath_client::lights` | pub(crate) | `crates/elnath_client/src/street.rs:780` | `elnath_client::furnish` | `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/street.rs` (2) |
+| `elnath_client::Prop::sway` | pub(crate) | `crates/elnath_client/src/street.rs:358` | `elnath_client::badge_view`, `elnath_client::furnish` | `crates/elnath_client/src/street.rs` (1) |
+| `elnath_client::PropKind::name` | pub(crate) | `crates/elnath_client/src/street.rs:412` | - | - |
+| `elnath_client::PropKind::entities` | private | `crates/elnath_client/src/street.rs:421` | `elnath_client::dress` | `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (3) |
+| `elnath_client::PropKind::model` | pub(crate) | `crates/elnath_client/src/street.rs:429` | - | - |
+| `elnath_client::lamp` | private | `crates/elnath_client/src/street.rs:440` | `elnath_client::PropKind::model` | - |
+| `elnath_client::banner` | private | `crates/elnath_client/src/street.rs:538` | `elnath_client::PropKind::model` | - |
+| `elnath_client::badge_pose` | pub(crate) | `crates/elnath_client/src/street.rs:601` | `elnath_client::badge_view`, `elnath_client::medallion` | `crates/elnath_client/src/look.rs` (1) |
+| `elnath_client::badge_corner` | pub(crate) | `crates/elnath_client/src/street.rs:606` | `elnath_client::medallion`, `elnath_client::read_badge` | `crates/elnath_client/src/look.rs` (2) |
+| `elnath_client::medallion` | private | `crates/elnath_client/src/street.rs:618` | - | `crates/elnath_client/src/street.rs` (1) |
+| `elnath_client::planters` | private | `crates/elnath_client/src/street.rs:655` | `elnath_client::PropKind::model` | - |
+| `elnath_client::lamp_spots` | private | `crates/elnath_client/src/street.rs:698` | `elnath_client::lamps` | - |
+| `elnath_client::nearest_first` | private | `crates/elnath_client/src/street.rs:723` | `elnath_client::dress`, `elnath_client::lamps` | - |
+| `elnath_client::lamps` | private | `crates/elnath_client/src/street.rs:731` | `elnath_client::dress` | - |
+| `elnath_client::banner_spots` | private | `crates/elnath_client/src/street.rs:765` | `elnath_client::dress` | - |
+| `elnath_client::dress` | pub(crate) | `crates/elnath_client/src/street.rs:787` | `elnath_client::furnish` | `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/street.rs` (2), `crates/elnath_client/src/tea.rs` (1) |
+| `elnath_client::lights` | pub(crate) | `crates/elnath_client/src/street.rs:844` | `elnath_client::furnish` | `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/street.rs` (2) |
 | `elnath_client::BuildingBox::new` | pub(crate) | `crates/elnath_client/src/svf_gi.rs:94` | `elnath_client::BuildingBox::from_roof_footprint` | `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/svf_gi.rs` (7) |
 | `elnath_client::BuildingBox::with_porch` | pub(crate) | `crates/elnath_client/src/svf_gi.rs:116` | `elnath_client::BuildingBox::from_roof_footprint` | `crates/elnath_client/src/svf_gi.rs` (1) |
 | `elnath_client::BuildingBox::from_roof_footprint` | pub(crate) | `crates/elnath_client/src/svf_gi.rs:126` | `elnath_client::BuildingBox::from_building` | - |
@@ -7503,7 +7559,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::ShortCord3::link_lengths` | pub(crate) | `crates/elnath_client/src/sway.rs:552` | - | `crates/elnath_client/src/sway.rs` (1) |
 | `elnath_client::ShortCord3::link_rotations` | pub(crate) | `crates/elnath_client/src/sway.rs:561` | - | `crates/elnath_client/src/sway.rs` (1) |
 | `elnath_client::ShortCord3::total_energy` | pub(crate) | `crates/elnath_client/src/sway.rs:570` | - | `crates/elnath_client/src/sway.rs` (1) |
-| `elnath_client::ShortCord3::is_finite` | pub(crate) | `crates/elnath_client/src/sway.rs:587` | `elnath_client::ActiveGlyphFamily::update`, `elnath_client::Arm::hold`, `elnath_client::Bend::project`, `elnath_client::BoomSpring::reach`, `elnath_client::BoomSpring::step`, `elnath_client::Cage::solve`, `elnath_client::Clock::advance_into`, `elnath_client::Clock::hold_at`, `elnath_client::Clock::would_discontinue`, `elnath_client::Cloth::present`, `elnath_client::Cloth::step`, `elnath_client::CreaseParams::sanitized`, `elnath_client::CriticallyDampedSpring3::step`, `elnath_client::CriticallyDampedSpring::omega_from_half_life`, `elnath_client::CriticallyDampedSpring::step`, `elnath_client::CueTrack::at`, `elnath_client::DampedSway::new`, `elnath_client::Director::scale`, `elnath_client::EnvironmentWind::sample`, `elnath_client::ExposureRig::advance`, `elnath_client::FootPinState::detect_treadmill`, `elnath_client::FootPinState::resolve_foot`, `elnath_client::FootPinState::step_actor`, `elnath_client::Footwear::sole`, `elnath_client::Framing::new`, `elnath_client::GazeAnchor::resolve`, `elnath_client::GesturePose::set`, `elnath_client::Inertializer::trigger`, `elnath_client::Inventory::validate`, `elnath_client::Joint::over`, `elnath_client::Metrics::check`, `elnath_client::Mp3Clip::decode_with_limits`, `elnath_client::Node::step`, `elnath_client::Owned::frame`, `elnath_client::Owned::measure`, `elnath_client::Pair::integrate`, `elnath_client::Palette::new`, `elnath_client::Performance::blink`, `elnath_client::PhotoCameraRig::clamp`, `elnath_client::PhotoCameraRig::effective_roll_deg`, `elnath_client::PhotoCameraRig::nudge`, `elnath_client::PhotoCameraRig::place`, `elnath_client::PhotoCameraRig::set_focal_mm`, `elnath_client::PhotoCameraRig::set_roll_deg`, `elnath_client::PivotTurn::update`, `elnath_client::PlazaSvfGi::bake`, `elnath_client::QuatInertializer::build`, `elnath_client::QuatInertializer::value`, `elnath_client::QuinticBlend::advance`, `elnath_client::QuinticBlend::clamped`, `elnath_client::QuinticBlend::new`, `elnath_client::Response::sample`, `elnath_client::SakugaPool::burst`, `elnath_client::SakugaPool::spawn`, `elnath_client::SakugaPool::step`, `elnath_client::ScaleMode::quantize_hz`, `elnath_client::ScaleMode::quantize_midi_f64`, `elnath_client::Scalp::seen_from`, `elnath_client::Shear::cut`, `elnath_client::Shear::project`, `elnath_client::ShortCord3::clamp_link`, `elnath_client::ShortCord3::new`, `elnath_client::ShortCord3::step`, `elnath_client::ShortCord3::total_energy`, `elnath_client::Skeleton::grip_frame`, `elnath_client::StemBuffer::from_mono`, `elnath_client::StemBuffer::from_stereo_interleaved`, `elnath_client::StickActivityHysteresis::update`, `elnath_client::Studio::step_iris_hue`, `elnath_client::SvfGiMap::bake_with`, `elnath_client::SvfGiMap::sample_world_xyz`, `elnath_client::SvfGiMap::sample_world_xz`, `elnath_client::Sway::pose_from_turn`, `elnath_client::Sway::turn`, `elnath_client::TeaBreak::step`, `elnath_client::Tier::at`, `elnath_client::TrailPool::advance_weather_erasure`, `elnath_client::TrailPool::record_dodge_skid`, `elnath_client::TrailPool::record_step`, `elnath_client::TriggerLatch::update`, `elnath_client::VfxRng::range_f32`, `elnath_client::authored`, `elnath_client::bind`, `elnath_client::boom`, `elnath_client::capture`, `elnath_client::check`, `elnath_client::clamp_ev100`, `elnath_client::clamp_gaze`, `elnath_client::clamp_vec3_length`, `elnath_client::compensated_reach`, `elnath_client::compression`, `elnath_client::cone_volume_mesh`, `elnath_client::corners`, `elnath_client::custom_outline`, `elnath_client::damp`, `elnath_client::decode`, `elnath_client::detect_surface`, `elnath_client::dihedral`, `elnath_client::dress`, `elnath_client::encode_snorm8_to_unorm8`, `elnath_client::evaluate_analytic_cone`, `elnath_client::evaluate_into`, `elnath_client::felt`, `elnath_client::finite`, `elnath_client::follow`, `elnath_client::foot_ground_target_ik`, `elnath_client::fraction`, `elnath_client::gtao_multi_bounce`, `elnath_client::in_use`, `elnath_client::millimetres`, `elnath_client::nonnegative`, `elnath_client::normalize_weights`, `elnath_client::on_timber_porch`, `elnath_client::one_pole_alpha`, `elnath_client::pad`, `elnath_client::paint_expression`, `elnath_client::palette`, `elnath_client::paper_emissive_rgba`, `elnath_client::paper_emissive_soft_cap`, `elnath_client::placement`, `elnath_client::pose`, `elnath_client::posed`, `elnath_client::projection_bounds`, `elnath_client::quantize_position`, `elnath_client::readback`, `elnath_client::record`, `elnath_client::saccade_blink_probability`, `elnath_client::safe_unit_normal`, `elnath_client::sanitize_gain`, `elnath_client::sanitize_non_neg`, `elnath_client::sanitize_sample`, `elnath_client::sanitize_unit`, `elnath_client::sanitize_vec2`, `elnath_client::sanitize_vec3`, `elnath_client::sanitize_wind`, `elnath_client::scaled_radial_deadzone`, `elnath_client::search`, `elnath_client::seconds`, `elnath_client::separation`, `elnath_client::serve`, `elnath_client::shelter_factor`, `elnath_client::shoe_ends`, `elnath_client::skin_tint`, `elnath_client::soft_limit_headroom`, `elnath_client::solve_with_root_turn`, `elnath_client::spectrum`, `elnath_client::specular_occlusion`, `elnath_client::step_critically_damped_axis`, `elnath_client::stepped_frame_t`, `elnath_client::stretch_along_velocity`, `elnath_client::substep_plan`, `elnath_client::svf_tune`, `elnath_client::telephoto`, `elnath_client::thin_lens_vfov_rad`, `elnath_client::tight_wall_fov_rad`, `elnath_client::turn`, `elnath_client::unit`, `elnath_client::valid`, `elnath_client::within`, `elnath_client::wrap_hue_deg`, `elnath_client::wrap_pi` | `crates/elnath_client/src/ajian_gait.rs` (1), `crates/elnath_client/src/ajian_gestures.rs` (2), `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/cone.rs` (3), `crates/elnath_client/src/exposure.rs` (5), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/facade.rs` (3), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (10), `crates/elnath_client/src/gait_continuity.rs` (4), `crates/elnath_client/src/hand_pose.rs` (2), `crates/elnath_client/src/ik.rs` (1), `crates/elnath_client/src/impostor.rs` (1), `crates/elnath_client/src/input.rs` (1), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/locomotion.rs` (5), `crates/elnath_client/src/masonry.rs` (2), `crates/elnath_client/src/mp3.rs` (1), `crates/elnath_client/src/music.rs` (1), `crates/elnath_client/src/music_bus.rs` (6), `crates/elnath_client/src/scenery.rs` (4), `crates/elnath_client/src/secondary/cloth.rs` (7), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/kawaii.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (2), `crates/elnath_client/src/silk.rs` (19), `crates/elnath_client/src/sound.rs` (9), `crates/elnath_client/src/street.rs` (4), `crates/elnath_client/src/svf_gi.rs` (4), `crates/elnath_client/src/sway.rs` (7), `crates/elnath_client/src/tea.rs` (3), `crates/elnath_client/src/vfx.rs` (5) |
+| `elnath_client::ShortCord3::is_finite` | pub(crate) | `crates/elnath_client/src/sway.rs:587` | `elnath_client::ActiveGlyphFamily::update`, `elnath_client::Arm::hold`, `elnath_client::Bend::project`, `elnath_client::BoomSpring::reach`, `elnath_client::BoomSpring::step`, `elnath_client::Cage::solve`, `elnath_client::Clock::advance_into`, `elnath_client::Clock::hold_at`, `elnath_client::Clock::would_discontinue`, `elnath_client::Cloth::present`, `elnath_client::Cloth::step`, `elnath_client::CreaseParams::sanitized`, `elnath_client::CriticallyDampedSpring3::step`, `elnath_client::CriticallyDampedSpring::omega_from_half_life`, `elnath_client::CriticallyDampedSpring::step`, `elnath_client::CueTrack::at`, `elnath_client::DampedSway::new`, `elnath_client::Director::scale`, `elnath_client::EnvironmentWind::sample`, `elnath_client::ExposureRig::advance`, `elnath_client::FootPinState::detect_treadmill`, `elnath_client::FootPinState::resolve_foot`, `elnath_client::FootPinState::step_actor`, `elnath_client::Footwear::sole`, `elnath_client::Framing::new`, `elnath_client::GazeAnchor::resolve`, `elnath_client::GesturePose::set`, `elnath_client::Inertializer::trigger`, `elnath_client::Inventory::validate`, `elnath_client::Joint::over`, `elnath_client::Metrics::check`, `elnath_client::Mp3Clip::decode_with_limits`, `elnath_client::Node::step`, `elnath_client::Owned::frame`, `elnath_client::Owned::measure`, `elnath_client::Pair::integrate`, `elnath_client::Palette::new`, `elnath_client::Performance::blink`, `elnath_client::PhotoCameraRig::clamp`, `elnath_client::PhotoCameraRig::effective_roll_deg`, `elnath_client::PhotoCameraRig::nudge`, `elnath_client::PhotoCameraRig::place`, `elnath_client::PhotoCameraRig::set_focal_mm`, `elnath_client::PhotoCameraRig::set_roll_deg`, `elnath_client::PivotTurn::update`, `elnath_client::PlazaSvfGi::bake`, `elnath_client::QuatInertializer::build`, `elnath_client::QuatInertializer::value`, `elnath_client::QuinticBlend::advance`, `elnath_client::QuinticBlend::clamped`, `elnath_client::QuinticBlend::new`, `elnath_client::Response::sample`, `elnath_client::SakugaPool::burst`, `elnath_client::SakugaPool::spawn`, `elnath_client::SakugaPool::step`, `elnath_client::ScaleMode::quantize_hz`, `elnath_client::ScaleMode::quantize_midi_f64`, `elnath_client::Scalp::seen_from`, `elnath_client::Shear::cut`, `elnath_client::Shear::project`, `elnath_client::ShortCord3::clamp_link`, `elnath_client::ShortCord3::new`, `elnath_client::ShortCord3::step`, `elnath_client::ShortCord3::total_energy`, `elnath_client::Skeleton::grip_frame`, `elnath_client::StemBuffer::from_mono`, `elnath_client::StemBuffer::from_stereo_interleaved`, `elnath_client::StickActivityHysteresis::update`, `elnath_client::Studio::step_iris_hue`, `elnath_client::SvfGiMap::bake_with`, `elnath_client::SvfGiMap::sample_world_xyz`, `elnath_client::SvfGiMap::sample_world_xz`, `elnath_client::Sway::pose_from_turn`, `elnath_client::Sway::turn`, `elnath_client::TeaBreak::step`, `elnath_client::Tier::at`, `elnath_client::TrailPool::advance_weather_erasure`, `elnath_client::TrailPool::record_dodge_skid`, `elnath_client::TrailPool::record_step`, `elnath_client::TriggerLatch::update`, `elnath_client::VfxRng::range_f32`, `elnath_client::authored`, `elnath_client::bind`, `elnath_client::boom`, `elnath_client::capture`, `elnath_client::check`, `elnath_client::clamp_ev100`, `elnath_client::clamp_gaze`, `elnath_client::clamp_vec3_length`, `elnath_client::compensated_reach`, `elnath_client::compression`, `elnath_client::cone_volume_mesh`, `elnath_client::corners`, `elnath_client::custom_outline`, `elnath_client::damp`, `elnath_client::decode`, `elnath_client::detect_surface`, `elnath_client::dihedral`, `elnath_client::dress`, `elnath_client::encode_snorm8_to_unorm8`, `elnath_client::evaluate_analytic_cone`, `elnath_client::evaluate_into`, `elnath_client::felt`, `elnath_client::finite`, `elnath_client::follow`, `elnath_client::foot_ground_target_ik`, `elnath_client::fraction`, `elnath_client::gtao_multi_bounce`, `elnath_client::in_use`, `elnath_client::millimetres`, `elnath_client::nonnegative`, `elnath_client::normalize_weights`, `elnath_client::on_timber_porch`, `elnath_client::one_pole_alpha`, `elnath_client::pad`, `elnath_client::paint_expression`, `elnath_client::palette`, `elnath_client::paper_emissive_rgba`, `elnath_client::paper_emissive_soft_cap`, `elnath_client::placement`, `elnath_client::pose`, `elnath_client::posed`, `elnath_client::projection_bounds`, `elnath_client::quantize_position`, `elnath_client::readback`, `elnath_client::record`, `elnath_client::saccade_blink_probability`, `elnath_client::safe_unit_normal`, `elnath_client::sanitize_gain`, `elnath_client::sanitize_non_neg`, `elnath_client::sanitize_sample`, `elnath_client::sanitize_unit`, `elnath_client::sanitize_vec2`, `elnath_client::sanitize_vec3`, `elnath_client::sanitize_wind`, `elnath_client::scaled_radial_deadzone`, `elnath_client::search`, `elnath_client::seconds`, `elnath_client::separation`, `elnath_client::serve`, `elnath_client::shelter_factor`, `elnath_client::shoe_ends`, `elnath_client::skin_tint`, `elnath_client::soft_limit_headroom`, `elnath_client::solve_with_root_turn`, `elnath_client::spectrum`, `elnath_client::specular_occlusion`, `elnath_client::step_critically_damped_axis`, `elnath_client::stepped_frame_t`, `elnath_client::stretch_along_velocity`, `elnath_client::substep_plan`, `elnath_client::svf_tune`, `elnath_client::telephoto`, `elnath_client::thin_lens_vfov_rad`, `elnath_client::tight_wall_fov_rad`, `elnath_client::turn`, `elnath_client::unit`, `elnath_client::valid`, `elnath_client::within`, `elnath_client::wrap_hue_deg`, `elnath_client::wrap_pi` | `crates/elnath_client/src/ajian_gait.rs` (1), `crates/elnath_client/src/ajian_gestures.rs` (2), `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/cone.rs` (3), `crates/elnath_client/src/exposure.rs` (5), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/facade.rs` (3), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (10), `crates/elnath_client/src/gait_continuity.rs` (4), `crates/elnath_client/src/hand_pose.rs` (2), `crates/elnath_client/src/ik.rs` (1), `crates/elnath_client/src/impostor.rs` (1), `crates/elnath_client/src/input.rs` (1), `crates/elnath_client/src/live.rs` (4), `crates/elnath_client/src/locomotion.rs` (5), `crates/elnath_client/src/look.rs` (1), `crates/elnath_client/src/masonry.rs` (2), `crates/elnath_client/src/mp3.rs` (1), `crates/elnath_client/src/music.rs` (1), `crates/elnath_client/src/music_bus.rs` (6), `crates/elnath_client/src/scenery.rs` (4), `crates/elnath_client/src/secondary/cloth.rs` (7), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/kawaii.rs` (1), `crates/elnath_client/src/secondary/render.rs` (1), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (2), `crates/elnath_client/src/silk.rs` (22), `crates/elnath_client/src/sound.rs` (9), `crates/elnath_client/src/street.rs` (4), `crates/elnath_client/src/svf_gi.rs` (4), `crates/elnath_client/src/sway.rs` (7), `crates/elnath_client/src/tea.rs` (3), `crates/elnath_client/src/vfx.rs` (5) |
 | `elnath_client::swing` | pub(crate) | `crates/elnath_client/src/sway.rs:596` | `elnath_client::register`, `elnath_client::targets`, `elnath_client::turn_wave` | - |
 | `elnath_client::TeaBreak::start` | private | `crates/elnath_client/src/tea.rs:93` | - | - |
 | `elnath_client::TeaBreak::step` | private | `crates/elnath_client/src/tea.rs:98` | - | - |
@@ -7571,7 +7627,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::SakugaPool::answer` | private | `crates/elnath_client/src/vfx.rs:756` | `elnath_client::emit` | - |
 | `elnath_client::SakugaPool::dust` | private | `crates/elnath_client/src/vfx.rs:802` | `elnath_client::SakugaPool::answer` | - |
 | `elnath_client::SakugaPool::ring` | private | `crates/elnath_client/src/vfx.rs:821` | `elnath_client::SakugaPool::answer` | - |
-| `elnath_client::step` | private | `crates/elnath_client/src/vfx.rs:838` | `elnath_client::Clock::advance_into`, `elnath_client::check`, `elnath_client::register`, `elnath_client::stepped_parapet` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/expression.rs` (2), `crates/elnath_client/src/framing.rs` (3), `crates/elnath_client/src/input.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/sound.rs` (1) |
+| `elnath_client::step` | private | `crates/elnath_client/src/vfx.rs:838` | `elnath_client::Clock::advance_into`, `elnath_client::check`, `elnath_client::register`, `elnath_client::stepped_parapet` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/expression.rs` (2), `crates/elnath_client/src/framing.rs` (3), `crates/elnath_client/src/input.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/locomotion.rs` (2), `crates/elnath_client/src/masonry.rs` (1), `crates/elnath_client/src/secondary/soft_tissue.rs` (1), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/sound.rs` (1) |
 | `elnath_client::draw` | private | `crates/elnath_client/src/vfx.rs:842` | `elnath_client::register` | - |
 | `elnath_client::weave` | private | `crates/elnath_client/src/vfx.rs:879` | `elnath_client::draw` | `crates/elnath_client/src/vfx.rs` (1) |
 | `elnath_client::VoiceFrame::weights` | pub | `crates/elnath_client/src/viseme.rs:15` | - | - |
@@ -7940,7 +7996,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::NoticeBoard::post_inner` | private | `crates/elnath_core/src/notice.rs:353` | `elnath_core::NoticeBoard::post_preserving_expired`, `elnath_core::NoticeBoard::post` | - |
 | `elnath_core::NoticeBoard::remove` | pub | `crates/elnath_core/src/notice.rs:387` | - | - |
 | `elnath_core::NoticeBoard::validate` | pub | `crates/elnath_core/src/notice.rs:393` | - | - |
-| `elnath_core::PositionMm::metres` | pub | `crates/elnath_core/src/region.rs:10` | `elnath_client::Bout::tick`, `elnath_client::Controls::choose`, `elnath_client::Motion::feet`, `elnath_client::RoofFootprint::from_building`, `elnath_client::Valley::house_bounds`, `elnath_client::advance`, `elnath_client::facade_subject`, `elnath_client::ground_density`, `elnath_client::lamp_sites`, `elnath_client::lamps`, `elnath_client::lay`, `elnath_client::on_timber_porch`, `elnath_client::pack_wall_blockers`, `elnath_client::paving_bounds`, `elnath_client::plant`, `elnath_client::refresh`, `elnath_client::shelter_factor`, `elnath_client::spawn`, `elnath_client::stage`, `elnath_client::stream`, `elnath_client::terrain_mesh`, `elnath_client::tree_sites`, `elnath_client::verge`, `elnath_client::walk`, `elnath_sim::Game::apply`, `elnath_sim::Terrain::new`, `elnath_sim::Terrain::sight_line_clear`, `elnath_sim::Terrain::spawn`, `elnath_sim::Terrain::surface_mm`, `elnath_sim::Terrain::walk` | `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/masonry.rs` (5), `crates/elnath_client/src/practice_tests.rs` (2), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_sim/src/terrain.rs` (2) |
+| `elnath_core::PositionMm::metres` | pub | `crates/elnath_core/src/region.rs:10` | `elnath_client::Bout::tick`, `elnath_client::Controls::choose`, `elnath_client::Motion::feet`, `elnath_client::RoofFootprint::from_building`, `elnath_client::Valley::house_bounds`, `elnath_client::advance`, `elnath_client::facade_subject`, `elnath_client::ground_density`, `elnath_client::lamp_sites`, `elnath_client::lamps`, `elnath_client::lay`, `elnath_client::on_timber_porch`, `elnath_client::pack_wall_blockers`, `elnath_client::paving_bounds`, `elnath_client::plant`, `elnath_client::refresh`, `elnath_client::shelter_factor`, `elnath_client::spawn`, `elnath_client::stage`, `elnath_client::stream`, `elnath_client::terrain_mesh`, `elnath_client::tree_sites`, `elnath_client::verge`, `elnath_client::walk`, `elnath_client::walled`, `elnath_sim::Game::apply`, `elnath_sim::Terrain::new`, `elnath_sim::Terrain::sight_line_clear`, `elnath_sim::Terrain::spawn`, `elnath_sim::Terrain::surface_mm`, `elnath_sim::Terrain::walk` | `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (3), `crates/elnath_client/src/masonry.rs` (5), `crates/elnath_client/src/practice_tests.rs` (2), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/svf_gi.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_sim/src/terrain.rs` (2) |
 | `elnath_core::PositionMm::is_origin` | pub | `crates/elnath_core/src/region.rs:13` | serde attribute at `crates/elnath_sim/src/lib.rs:127` | - |
 | `elnath_core::Resident::deref` | private | `crates/elnath_core/src/region.rs:99` | - | - |
 | `elnath_core::Region::valid_structure` | private | `crates/elnath_core/src/region.rs:195` | `elnath_core::VerifiedBundle::from_owned`, `elnath_core::WorldBundle::verify` | - |
@@ -8187,7 +8243,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::Owner::apply_tick_ack` | pub(crate) | `crates/elnath_net/src/client.rs:136` | `elnath_net::receive` | `crates/elnath_net/src/client.rs` (5), `crates/elnath_net/src/server.rs` (6) |
 | `elnath_net::Owner::apply_ack` | private | `crates/elnath_net/src/client.rs:151` | `elnath_net::Owner::apply_ledger_delta`, `elnath_net::Owner::apply_tick_ack` | - |
 | `elnath_net::receive` | private | `crates/elnath_net/src/client.rs:179` | `elnath_net::client` | - |
-| `elnath_net::client` | pub | `crates/elnath_net/src/client.rs:245` | `elnath_client::join` | `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/framing.rs` (10), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/introspect.rs` (5), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/input_owner.rs` (5), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (3), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/practice_tests.rs` (6), `crates/elnath_client/src/render_qa.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (6), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/login_service.rs` (1), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/seat_cleanup.rs` (1), `crates/elnath_net/tests/seat_tokens.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_net/tests/udp.rs` (3), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_net/tests/world_fence_process.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1) |
+| `elnath_net::client` | pub | `crates/elnath_net/src/client.rs:245` | `elnath_client::join` | `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/framing.rs` (10), `crates/elnath_client/src/help_tests.rs` (2), `crates/elnath_client/src/introspect.rs` (5), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/input_owner.rs` (5), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (3), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/motion_qa/session_tests.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/practice_tests.rs` (6), `crates/elnath_client/src/render_qa.rs` (2), `crates/elnath_client/src/stamina_tests.rs` (6), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/login_service.rs` (1), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/seat_cleanup.rs` (1), `crates/elnath_net/tests/seat_tokens.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_net/tests/udp.rs` (3), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_net/tests/world_fence_process.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1) |
 | `elnath_net::connect` | private | `crates/elnath_net/src/client.rs:256` | `elnath_net::join_local`, `elnath_net::join_udp` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/introspect.rs` (2), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/live/profile.rs` (1) |
 | `elnath_net::join_local` | pub | `crates/elnath_net/src/client.rs:285` | - | `crates/elnath_client/src/live.rs` (1), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/convergence.rs` (2), `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/seat_cleanup.rs` (1), `crates/elnath_net/tests/seat_tokens.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (2), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1) |
 | `elnath_net::join_udp` | pub | `crates/elnath_net/src/client.rs:299` | `elnath_client::join` | `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/login_service.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_net/tests/udp.rs` (3), `crates/elnath_net/tests/world_fence_process.rs` (1) |
@@ -8315,7 +8371,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::RemotePoses::default` | private | `crates/elnath_net/src/movement.rs:295` | - | `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/src/movement/pchip_tests.rs` (4), `crates/elnath_net/tests/udp.rs` (1) |
 | `elnath_net::RemotePoses::frame` | pub | `crates/elnath_net/src/movement.rs:306` | - | - |
 | `elnath_net::RemotePoses::sample` | pub | `crates/elnath_net/src/movement.rs:355` | - | - |
-| `elnath_net::load_atlas` | pub | `crates/elnath_net/src/persistence.rs:29` | `elnath_client::main`, `elnath_net::main` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/persistence/seat_numbers.rs` (10), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/checkpoint_failure.rs` (1), `crates/elnath_net/tests/common/gift.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/persistence.rs` (2), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/seat_recovery.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (4) |
+| `elnath_net::load_atlas` | pub | `crates/elnath_net/src/persistence.rs:29` | `elnath_client::main`, `elnath_net::main` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/persistence/seat_numbers.rs` (10), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/checkpoint_failure.rs` (1), `crates/elnath_net/tests/common/gift.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/persistence.rs` (2), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/seat_recovery.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (4) |
 | `elnath_net::read_save` | private | `crates/elnath_net/src/persistence.rs:39` | `elnath_net::load_atlas`, `elnath_net::load_zone_with_fence` | - |
 | `elnath_net::open_atlas` | private | `crates/elnath_net/src/persistence.rs:50` | `elnath_net::load_atlas`, `elnath_net::load_zone_with_fence` | - |
 | `elnath_net::load_zone` | pub | `crates/elnath_net/src/persistence.rs:76` | - | `crates/elnath_net/src/persistence/seat_numbers.rs` (8), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/persistence.rs` (2), `crates/elnath_net/tests/restart_gift.rs` (1), `crates/elnath_net/tests/restart_gift_process.rs` (1), `crates/elnath_net/tests/world_fence_process.rs` (1) |
@@ -8521,7 +8577,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::Cells::leave` | private | `crates/elnath_net/src/server.rs:806` | `elnath_net::Cells::despawn`, `elnath_net::Cells::place`, `elnath_net::Cells::watch`, `elnath_net::Seat::vacate` | - |
 | `elnath_net::Cells::recycle` | private | `crates/elnath_net/src/server.rs:818` | `elnath_net::ZoneServer::close_draining`, `elnath_net::ZoneServer::publish`, `elnath_net::links` | `crates/elnath_net/src/server.rs` (4) |
 | `elnath_net::Cells::spawn` | private | `crates/elnath_net/src/server.rs:834` | - | - |
-| `elnath_net::Cells::despawn` | private | `crates/elnath_net/src/server.rs:847` | `elnath_client::DrawnTile::place`, `elnath_client::clear_pool`, `elnath_client::detach`, `elnath_client::refresh`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_client::sync_panel`, `elnath_client::sync_wildlife_meshes`, `elnath_client::toggle`, `elnath_net::Seat::vacate`, `elnath_net::ZoneServer::close_draining`, `elnath_net::ZoneServer::close_revoked`, `elnath_net::ZoneServer::publish`, `elnath_net::connect` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/wilds.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_net/src/server.rs` (3) |
+| `elnath_net::Cells::despawn` | private | `crates/elnath_net/src/server.rs:847` | `elnath_client::DrawnTile::place`, `elnath_client::clear_pool`, `elnath_client::detach`, `elnath_client::refresh`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_client::sync_panel`, `elnath_client::sync_wildlife_meshes`, `elnath_client::toggle`, `elnath_net::Seat::vacate`, `elnath_net::ZoneServer::close_draining`, `elnath_net::ZoneServer::close_revoked`, `elnath_net::ZoneServer::publish`, `elnath_net::connect` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/avatar.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (2), `crates/elnath_client/src/live/panels/wilds.rs` (1), `crates/elnath_client/src/mesh_lod.rs` (2), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_net/src/server.rs` (3) |
 | `elnath_net::Cells::place` | private | `crates/elnath_net/src/server.rs:854` | `elnath_net::ZoneServer::publish` | `crates/elnath_net/src/server.rs` (3) |
 | `elnath_net::Cells::watch` | private | `crates/elnath_net/src/server.rs:877` | `elnath_net::ZoneServer::publish`, `elnath_net::ZoneServer::seat` | `crates/elnath_net/src/server.rs` (3) |
 | `elnath_net::Scratch::begin_publication` | private | `crates/elnath_net/src/server.rs:946` | `elnath_net::ZoneServer::publish` | `crates/elnath_net/src/server/tests/board_cache.rs` (2) |
@@ -8710,7 +8766,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::RegionEntry::encoded` | private | `crates/elnath_sim/src/atlas.rs:91` | `elnath_sim::Atlas::encoded_regions` | - |
 | `elnath_sim::ActorSave::by_ref` | private | `crates/elnath_sim/src/atlas.rs:133` | - | `crates/elnath_client/src/sound.rs` (1) |
 | `elnath_sim::is_zero` | private | `crates/elnath_sim/src/atlas.rs:142` | serde attribute at `crates/elnath_sim/src/atlas.rs:167`, serde attribute at `crates/elnath_sim/src/routine.rs:69`, serde attribute at `crates/elnath_sim/src/session.rs:147`, serde attribute at `crates/elnath_sim/src/session.rs:151` | - |
-| `elnath_sim::Atlas::new` | pub | `crates/elnath_sim/src/atlas.rs:217` | `elnath_net::open_atlas`, `elnath_sim::SessionJournal::new_atlas` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (2), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/live.rs` (12), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/wilds.rs` (2), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/client.rs` (1), `crates/elnath_net/src/lib.rs` (1), `crates/elnath_net/src/server.rs` (18), `crates/elnath_net/src/server/tests/board_cache.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (2), `crates/elnath_sim/src/atlas.rs` (7), `crates/elnath_sim/src/atlas/tests/dormant.rs` (3), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/tests/atlas.rs` (12), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/atlas_profile.rs` (3), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (3), `crates/elnath_sim/tests/market.rs` (3), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (2), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (3) |
+| `elnath_sim::Atlas::new` | pub | `crates/elnath_sim/src/atlas.rs:217` | `elnath_net::open_atlas`, `elnath_sim::SessionJournal::new_atlas` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (2), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live.rs` (12), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (3), `crates/elnath_client/src/live/panels/wilds.rs` (2), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (1), `crates/elnath_net/src/client.rs` (1), `crates/elnath_net/src/lib.rs` (1), `crates/elnath_net/src/server.rs` (18), `crates/elnath_net/src/server/tests/board_cache.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (2), `crates/elnath_sim/src/atlas.rs` (7), `crates/elnath_sim/src/atlas/tests/dormant.rs` (3), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/tests/atlas.rs` (12), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/atlas_profile.rs` (3), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (3), `crates/elnath_sim/tests/market.rs` (3), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (2), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (3) |
 | `elnath_sim::Atlas::empty` | private | `crates/elnath_sim/src/atlas.rs:232` | `elnath_sim::Atlas::new`, `elnath_sim::Atlas::restore` | - |
 | `elnath_sim::Atlas::bridge` | pub | `crates/elnath_sim/src/atlas.rs:257` | `elnath_net::ZoneServer::publish` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_net/tests/bridge_state.rs` (2), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/net_perf.rs` (2), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (1), `crates/elnath_net/tests/udp.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (3) |
 | `elnath_sim::Atlas::expedition_pack` | pub | `crates/elnath_sim/src/atlas.rs:261` | `elnath_net::Seat::update_owner` | `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/tests/common/udp.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (1) |
@@ -8738,7 +8794,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Atlas::prefetch_plan_for` | pub | `crates/elnath_sim/src/atlas.rs:433` | `elnath_net::ZoneServer::prefetch`, `elnath_sim::Atlas::prefetch_plan` | `crates/elnath_sim/tests/atlas.rs` (1) |
 | `elnath_sim::Atlas::approached` | private | `crates/elnath_sim/src/atlas.rs:450` | `elnath_sim::Atlas::missing`, `elnath_sim::Atlas::prefetch_candidates` | - |
 | `elnath_sim::Atlas::missing` | private | `crates/elnath_sim/src/atlas.rs:487` | `elnath_sim::Atlas::prefetch_plan_for`, `elnath_sim::Atlas::stage_ready_for` | - |
-| `elnath_sim::Atlas::id` | private | `crates/elnath_sim/src/atlas.rs:497` | `elnath_client::Cloth::install`, `elnath_client::DrawnTile::place`, `elnath_client::Library::handle`, `elnath_client::Library::ready`, `elnath_client::Model::spawn`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::Voices::play`, `elnath_client::adopt_avatars`, `elnath_client::adopt_late`, `elnath_client::adopt_props`, `elnath_client::bind`, `elnath_client::draw`, `elnath_client::dress`, `elnath_client::insert_shader`, `elnath_client::install_binding`, `elnath_client::normalize_skins`, `elnath_client::plant`, `elnath_client::register`, `elnath_client::scene`, `elnath_client::setup`, `elnath_client::spawn`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_net::Cells::spawn`, `elnath_net::connect`, `elnath_net::join_local`, `elnath_net::receive`, `elnath_net::server`, `elnath_sim::Atlas::generate`, `elnath_sim::Atlas::prefetch_candidates`, `elnath_sim::Atlas::prefetch_plan_for` | `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/avatar.rs` (7), `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/cone.rs` (2), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/exposure.rs` (2), `crates/elnath_client/src/expression.rs` (4), `crates/elnath_client/src/fitting.rs` (3), `crates/elnath_client/src/framing.rs` (2), `crates/elnath_client/src/gait_continuity.rs` (3), `crates/elnath_client/src/hand_pose.rs` (6), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/horizon.rs` (2), `crates/elnath_client/src/input.rs` (4), `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_client/src/live.rs` (11), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/locomotion.rs` (5), `crates/elnath_client/src/mesh_lod.rs` (10), `crates/elnath_client/src/motion_qa/tests.rs` (2), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/secondary.rs` (6), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/bind.rs` (3), `crates/elnath_client/src/secondary/cloth.rs` (1), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/render.rs` (6), `crates/elnath_client/src/secondary/soft_tissue.rs` (10), `crates/elnath_client/src/secondary/spring.rs` (6), `crates/elnath_client/src/silk.rs` (14), `crates/elnath_client/src/sway.rs` (2), `crates/elnath_client/src/water.rs` (1), `crates/elnath_net/src/client.rs` (2), `crates/elnath_net/src/server.rs` (12), `crates/elnath_net/src/server/tests/board_cache.rs` (1), `crates/elnath_sim/tests/atlas.rs` (2) |
+| `elnath_sim::Atlas::id` | private | `crates/elnath_sim/src/atlas.rs:497` | `elnath_client::Cloth::install`, `elnath_client::DrawnTile::place`, `elnath_client::Library::handle`, `elnath_client::Library::ready`, `elnath_client::Model::spawn`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::Voices::play`, `elnath_client::adopt_avatars`, `elnath_client::adopt_late`, `elnath_client::adopt_props`, `elnath_client::bind`, `elnath_client::draw`, `elnath_client::dress`, `elnath_client::insert_shader`, `elnath_client::install_binding`, `elnath_client::normalize_skins`, `elnath_client::plant`, `elnath_client::register`, `elnath_client::scene`, `elnath_client::setup`, `elnath_client::spawn`, `elnath_client::stream`, `elnath_client::sync_avatars`, `elnath_net::Cells::spawn`, `elnath_net::connect`, `elnath_net::join_local`, `elnath_net::receive`, `elnath_net::server`, `elnath_sim::Atlas::generate`, `elnath_sim::Atlas::prefetch_candidates`, `elnath_sim::Atlas::prefetch_plan_for` | `crates/elnath_client/src/atmosphere.rs` (4), `crates/elnath_client/src/avatar.rs` (7), `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/cone.rs` (2), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (2), `crates/elnath_client/src/exposure.rs` (2), `crates/elnath_client/src/expression.rs` (4), `crates/elnath_client/src/fitting.rs` (3), `crates/elnath_client/src/framing.rs` (2), `crates/elnath_client/src/gait_continuity.rs` (3), `crates/elnath_client/src/hand_pose.rs` (6), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/horizon.rs` (2), `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/input.rs` (4), `crates/elnath_client/src/introspect.rs` (1), `crates/elnath_client/src/live.rs` (11), `crates/elnath_client/src/live/panels/civics.rs` (1), `crates/elnath_client/src/locomotion.rs` (6), `crates/elnath_client/src/mesh_lod.rs` (10), `crates/elnath_client/src/motion_qa/session_tests.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (2), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/secondary.rs` (6), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/bind.rs` (3), `crates/elnath_client/src/secondary/cloth.rs` (1), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/render.rs` (6), `crates/elnath_client/src/secondary/soft_tissue.rs` (10), `crates/elnath_client/src/secondary/spring.rs` (6), `crates/elnath_client/src/silk.rs` (14), `crates/elnath_client/src/sway.rs` (2), `crates/elnath_client/src/water.rs` (1), `crates/elnath_net/src/client.rs` (2), `crates/elnath_net/src/server.rs` (12), `crates/elnath_net/src/server/tests/board_cache.rs` (1), `crates/elnath_sim/tests/atlas.rs` (2) |
 | `elnath_sim::Atlas::is_staged` | private | `crates/elnath_sim/src/atlas.rs:505` | `elnath_sim::Atlas::prefetch_plan_for`, `elnath_sim::Atlas::wants` | - |
 | `elnath_sim::Atlas::needs` | private | `crates/elnath_sim/src/atlas.rs:510` | `elnath_sim::Atlas::missing`, `elnath_sim::Atlas::wants` | - |
 | `elnath_sim::Atlas::wants` | private | `crates/elnath_sim/src/atlas.rs:515` | `elnath_sim::Atlas::prefetch_candidates`, `elnath_sim::Atlas::stage` | - |
@@ -8756,8 +8812,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Atlas::step` | pub | `crates/elnath_sim/src/atlas.rs:729` | - | - |
 | `elnath_sim::Atlas::step_with_replies` | pub | `crates/elnath_sim/src/atlas.rs:734` | `elnath_sim::Atlas::step` | `crates/elnath_net/tests/race_model_check.rs` (2), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (3) |
 | `elnath_sim::Atlas::step_with_refund_policy` | pub | `crates/elnath_sim/src/atlas.rs:744` | `elnath_sim::Atlas::step_with_replies` | - |
-| `elnath_sim::Atlas::cross` | private | `crates/elnath_sim/src/atlas.rs:840` | `elnath_client::Arm::wave`, `elnath_client::Brush::face`, `elnath_client::Cage::solve`, `elnath_client::Cloth::order_layers`, `elnath_client::Cloth::separate`, `elnath_client::Cloth::split`, `elnath_client::Cloth::woven`, `elnath_client::Region::valid`, `elnath_client::Response::sample`, `elnath_client::Scalp::at_yaw`, `elnath_client::Shape::constrain`, `elnath_client::Shape::measure`, `elnath_client::Shape::normal`, `elnath_client::Shape::project_sweep`, `elnath_client::Shear::cut`, `elnath_client::Site::new`, `elnath_client::Sway::turn`, `elnath_client::arc`, `elnath_client::arm`, `elnath_client::axes`, `elnath_client::basis`, `elnath_client::cage_volume`, `elnath_client::cone`, `elnath_client::course`, `elnath_client::cover`, `elnath_client::dihedral`, `elnath_client::extrude`, `elnath_client::fit_hems`, `elnath_client::frame_rotation`, `elnath_client::grain`, `elnath_client::layer_gap`, `elnath_client::nearest_pose`, `elnath_client::plane`, `elnath_client::present`, `elnath_client::rein`, `elnath_client::resolve_overlap`, `elnath_client::separation`, `elnath_client::smooth_normals`, `elnath_client::solve_with_root_turn`, `elnath_client::swing_clear`, `elnath_client::tangent`, `elnath_client::tree`, `elnath_client::tuft`, `elnath_client::volume`, `elnath_client::weave`, `elnath_sim::Atlas::step_with_refund_policy`, `elnath_sim::Glide::rests`, `elnath_sim::split` | `crates/elnath_client/src/facade.rs` (2), `crates/elnath_client/src/ik.rs` (1), `crates/elnath_client/src/impostor.rs` (2), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (3), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (3), `crates/elnath_client/src/silk.rs` (4) |
-| `elnath_sim::Atlas::trim` | private | `crates/elnath_sim/src/atlas.rs:883` | `elnath_client::DecisionTape::from_jsonl`, `elnath_client::authored_fallback`, `elnath_client::git`, `elnath_client::read_bounded_http_response`, `elnath_client::read_chunked_body`, `elnath_client::verify_npc_turn_payload`, `elnath_net::SeatToken::from_hex`, `elnath_net::parse_seat_key`, `elnath_sim::Atlas::step_with_refund_policy`, `elnath_sim::Atlas::unload_dormant`, `elnath_sim::main` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/npc_llm.rs` (1), `crates/elnath_client/src/silk.rs` (5), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/session.rs` (1) |
+| `elnath_sim::Atlas::cross` | private | `crates/elnath_sim/src/atlas.rs:840` | `elnath_client::Arm::wave`, `elnath_client::Brush::face`, `elnath_client::Cage::solve`, `elnath_client::Cloth::order_layers`, `elnath_client::Cloth::separate`, `elnath_client::Cloth::split`, `elnath_client::Cloth::woven`, `elnath_client::Region::valid`, `elnath_client::Response::sample`, `elnath_client::Scalp::at_yaw`, `elnath_client::Shape::constrain`, `elnath_client::Shape::measure`, `elnath_client::Shape::normal`, `elnath_client::Shape::project_sweep`, `elnath_client::Shear::cut`, `elnath_client::Site::new`, `elnath_client::Sway::turn`, `elnath_client::arc`, `elnath_client::arm`, `elnath_client::axes`, `elnath_client::basis`, `elnath_client::cage_volume`, `elnath_client::cone`, `elnath_client::course`, `elnath_client::cover`, `elnath_client::dihedral`, `elnath_client::extrude`, `elnath_client::fit_hems`, `elnath_client::frame_rotation`, `elnath_client::grain`, `elnath_client::layer_gap`, `elnath_client::nearest_pose`, `elnath_client::plane`, `elnath_client::present`, `elnath_client::rein`, `elnath_client::resolve_overlap`, `elnath_client::separation`, `elnath_client::smooth_normals`, `elnath_client::solve_with_root_turn`, `elnath_client::swing_clear`, `elnath_client::tangent`, `elnath_client::tree`, `elnath_client::tuft`, `elnath_client::volume`, `elnath_client::weave`, `elnath_sim::Atlas::step_with_refund_policy`, `elnath_sim::Glide::rests`, `elnath_sim::split` | `crates/elnath_client/src/facade.rs` (2), `crates/elnath_client/src/ik.rs` (1), `crates/elnath_client/src/impostor.rs` (2), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/room.rs` (2), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary/cloth.rs` (3), `crates/elnath_client/src/secondary/contact.rs` (1), `crates/elnath_client/src/secondary/spring.rs` (3), `crates/elnath_client/src/silk.rs` (4) |
+| `elnath_sim::Atlas::trim` | private | `crates/elnath_sim/src/atlas.rs:883` | `elnath_client::DecisionTape::from_jsonl`, `elnath_client::authored_fallback`, `elnath_client::git`, `elnath_client::read_bounded_http_response`, `elnath_client::read_chunked_body`, `elnath_client::verify_npc_turn_payload`, `elnath_net::SeatToken::from_hex`, `elnath_net::parse_seat_key`, `elnath_sim::Atlas::step_with_refund_policy`, `elnath_sim::Atlas::unload_dormant`, `elnath_sim::main` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/npc_llm.rs` (1), `crates/elnath_client/src/silk.rs` (6), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/session.rs` (1) |
 | `elnath_sim::Atlas::unload_dormant` | pub | `crates/elnath_sim/src/atlas.rs:910` | - | `crates/elnath_client/src/live.rs` (1), `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/atlas/tests/dormant.rs` (2), `crates/elnath_sim/tests/atlas.rs` (8), `crates/elnath_sim/tests/atlas_profile.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (1), `crates/elnath_sim/tests/hitbox.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1) |
 | `elnath_sim::Atlas::snapshot` | private | `crates/elnath_sim/src/atlas.rs:916` | `elnath_sim::Atlas::digest_with_stats`, `elnath_sim::Atlas::full_snapshot`, `elnath_sim::Atlas::save` | - |
 | `elnath_sim::Atlas::encoded_regions` | private | `crates/elnath_sim/src/atlas.rs:937` | `elnath_sim::Atlas::digest_with_stats`, `elnath_sim::Atlas::region_deltas_json`, `elnath_sim::Atlas::save` | - |
@@ -8808,7 +8864,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::OmiyageGiftTracker::record_gift` | pub | `crates/elnath_sim/src/chronicle.rs:721` | `elnath_sim::on_gift_delivered` | `crates/elnath_sim/src/chronicle.rs` (1) |
 | `elnath_sim::OmiyageGiftTracker::is_valid` | pub | `crates/elnath_sim/src/chronicle.rs:772` | - | - |
 | `elnath_sim::roll` | private | `crates/elnath_sim/src/clock.rs:52` | `elnath_sim::WorldClock::at_second` | `crates/elnath_client/src/practice_tests.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/terrain.rs` (1) |
-| `elnath_sim::WorldClock::at` | pub | `crates/elnath_sim/src/clock.rs:64` | `elnath_client::Snapshot::clock`, `elnath_sim::Atlas::clock`, `elnath_sim::Atlas::restore`, `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::build`, `elnath_sim::Simulation::fast_forward_with_refund_policy`, `elnath_sim::Simulation::rebuild`, `elnath_sim::Simulation::step_with_refund_policy`, `elnath_sim::bioindicator_cue_at` | `crates/elnath_client/src/atmosphere.rs` (2), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/horizon.rs` (2), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/paint.rs` (1), `crates/elnath_client/src/scenery.rs` (4), `crates/elnath_client/src/silk.rs` (2), `crates/elnath_client/src/sound.rs` (5), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_client/src/water.rs` (1), `crates/elnath_sim/src/clock.rs` (2), `crates/elnath_sim/src/simulation/step.rs` (2), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
+| `elnath_sim::WorldClock::at` | pub | `crates/elnath_sim/src/clock.rs:64` | `elnath_client::Snapshot::clock`, `elnath_sim::Atlas::clock`, `elnath_sim::Atlas::restore`, `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::build`, `elnath_sim::Simulation::fast_forward_with_refund_policy`, `elnath_sim::Simulation::rebuild`, `elnath_sim::Simulation::step_with_refund_policy`, `elnath_sim::bioindicator_cue_at` | `crates/elnath_client/src/atmosphere.rs` (2), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/horizon.rs` (3), `crates/elnath_client/src/hud.rs` (3), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/paint.rs` (1), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (4), `crates/elnath_client/src/silk.rs` (2), `crates/elnath_client/src/sound.rs` (5), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_client/src/water.rs` (1), `crates/elnath_sim/src/clock.rs` (2), `crates/elnath_sim/src/simulation/step.rs` (2), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/tests/atlas.rs` (1), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
 | `elnath_sim::WorldClock::at_second` | pub | `crates/elnath_sim/src/clock.rs:69` | `elnath_sim::Valley::clock`, `elnath_sim::WorldClock::at` | `crates/elnath_client/src/hud.rs` (2), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_sim/src/clock.rs` (1), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (2) |
 | `elnath_sim::ActiveAttackContacts::empty` | pub | `crates/elnath_sim/src/combat.rs:147` | `elnath_sim::ActiveAttackContacts::canonicalize_from_snapshot`, `elnath_sim::Fighter::clear_strike`, `elnath_sim::Fighter::default`, `elnath_sim::Fighter::valid`, `elnath_sim::TrainingSpirit::awake`, `elnath_sim::TrainingSpirit::valid`, `elnath_sim::resolve` | `crates/elnath_sim/src/combat.rs` (3) |
 | `elnath_sim::ActiveAttackContacts::for_attack` | pub | `crates/elnath_sim/src/combat.rs:157` | `elnath_sim::ActiveAttackContacts::canonicalize_from_snapshot`, `elnath_sim::resolve` | - |
@@ -9087,7 +9143,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::cast_shapes_nonlinear` | private | `crates/elnath_sim/src/glide.rs:188` | - | - |
 | `elnath_sim::WithinReach::cast_shapes` | private | `crates/elnath_sim/src/glide.rs:212` | - | - |
 | `elnath_sim::Terrain::cast_shapes` | private | `crates/elnath_sim/src/glide.rs:231` | - | - |
-| `elnath_sim::reach` | pub(crate) | `crates/elnath_sim/src/glide.rs:276` | `elnath_sim::Terrain::glide`, `elnath_sim::Terrain::sweep` | `crates/elnath_client/src/framing.rs` (3), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/wilds.rs` (1) |
+| `elnath_sim::reach` | pub(crate) | `crates/elnath_sim/src/glide.rs:276` | `elnath_client::strip_px`, `elnath_sim::Terrain::glide`, `elnath_sim::Terrain::sweep` | `crates/elnath_client/src/framing.rs` (3), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/wilds.rs` (1) |
 | `elnath_sim::same` | pub(crate) | `crates/elnath_sim/src/glide.rs:281` | `elnath_sim::Glide::move_shape` | `crates/elnath_net/src/persistence/tx_store.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/terrain.rs` (1) |
 | `elnath_sim::split` | private | `crates/elnath_sim/src/glide.rs:292` | `elnath_sim::Glide::slide` | - |
 | `elnath_sim::Glide::offset` | private | `crates/elnath_sim/src/glide.rs:310` | `elnath_sim::Glide::glide` | - |
@@ -9279,7 +9335,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::ware` | private | `crates/elnath_sim/src/market.rs:32` | `elnath_sim::Market::open_slots`, `elnath_sim::WorkshopRound::stock` | - |
 | `elnath_sim::ListingId::of` | pub | `crates/elnath_sim/src/market.rs:48` | `elnath_sim::Event::valid`, `elnath_sim::Market::open_slots`, `elnath_sim::Market::position`, `elnath_sim::Market::valid`, `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::authentic`, `elnath_sim::Simulation::deposit_market_item`, `elnath_sim::Simulation::off_market`, `elnath_sim::Simulation::valid_memories` | `crates/elnath_net/tests/market.rs` (1), `crates/elnath_net/tests/race_model_check.rs` (4), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/atlas.rs` (3), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (3), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (3), `crates/elnath_sim/tests/atlas.rs` (2), `crates/elnath_sim/tests/crafting.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/mastery_craft.rs` (1) |
 | `elnath_sim::unique_ownership` | pub(crate) | `crates/elnath_sim/src/market.rs:62` | `elnath_sim::Atlas::restore`, `elnath_sim::Simulation::adopt` | - |
-| `elnath_sim::LowestOutputs::collect` | private | `crates/elnath_sim/src/market.rs:92` | `elnath_client::Cloth::install`, `elnath_client::Cloth::uvs`, `elnath_client::CostReport::new`, `elnath_client::Inventory::validate`, `elnath_client::Joints::failures`, `elnath_client::Meshes::pose`, `elnath_client::Metrics::record`, `elnath_client::NodePage::read`, `elnath_client::NpcDialogueContext::bounded_for_prompt`, `elnath_client::Opening::outline`, `elnath_client::Pattern::new`, `elnath_client::PlazaSvfGi::from_roofs`, `elnath_client::Ring::read`, `elnath_client::Run::record_time`, `elnath_client::Scalp::new`, `elnath_client::Scalp::seen_from`, `elnath_client::Shape::corners`, `elnath_client::Shape::new`, `elnath_client::Site::bind`, `elnath_client::Site::new`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints`, `elnath_client::Skin::update`, `elnath_client::SoftTissue::report`, `elnath_client::Speech::from_sources`, `elnath_client::Suite::planned_pngs`, `elnath_client::SvfGiMap::bake_from_buildings`, `elnath_client::SvfGiMap::bake_from_roofs`, `elnath_client::Sweep::check`, `elnath_client::Sweep::failures`, `elnath_client::Sweep::verdict`, `elnath_client::Turntable::model`, `elnath_client::Voice::read`, `elnath_client::advance`, `elnath_client::append_curb_runs`, `elnath_client::authored`, `elnath_client::bake`, `elnath_client::batch`, `elnath_client::bind`, `elnath_client::build_spotlighted_prompt`, `elnath_client::build_tiers`, `elnath_client::cache_order`, `elnath_client::carriers`, `elnath_client::compact`, `elnath_client::components`, `elnath_client::corners`, `elnath_client::distant_mesh`, `elnath_client::door`, `elnath_client::dress`, `elnath_client::fan`, `elnath_client::fields`, `elnath_client::first_equal`, `elnath_client::fit_hems`, `elnath_client::follow`, `elnath_client::fraction`, `elnath_client::halve`, `elnath_client::highlight`, `elnath_client::install_binding`, `elnath_client::iron_scroll`, `elnath_client::judge`, `elnath_client::lamp_sites`, `elnath_client::lamp_spots`, `elnath_client::lamps`, `elnath_client::masonry_albedo`, `elnath_client::masonry_normal`, `elnath_client::masonry_orm`, `elnath_client::match_sky`, `elnath_client::measure_scalp`, `elnath_client::neighbours`, `elnath_client::normalize`, `elnath_client::order_near`, `elnath_client::pack_wall_blockers`, `elnath_client::painted`, `elnath_client::planned_pngs`, `elnath_client::prepare`, `elnath_client::prism`, `elnath_client::puff`, `elnath_client::record`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::regional`, `elnath_client::register_from`, `elnath_client::regression`, `elnath_client::rendered`, `elnath_client::rings`, `elnath_client::roof`, `elnath_client::same_width`, `elnath_client::scene`, `elnath_client::shares`, `elnath_client::slab`, `elnath_client::soak`, `elnath_client::sparkle`, `elnath_client::spawn`, `elnath_client::stage_neighbours`, `elnath_client::stage`, `elnath_client::strip`, `elnath_client::synth_feedback`, `elnath_client::terrain_mesh`, `elnath_client::verify_npc_turn_payload`, `elnath_client::walk`, `elnath_client::watch_inputs`, `elnath_client::weld`, `elnath_client::wrap_paragraph_jlreq`, `elnath_net::BodyV1::upgrade`, `elnath_net::Frames::subrange`, `elnath_net::SeatFile::commit_with`, `elnath_net::ZoneServer::seat_numbers`, `elnath_net::ZoneServer::visible_to`, `elnath_net::ZoneView::digest`, `elnath_net::ZoneView::read`, `elnath_net::commit_delivery`, `elnath_net::links`, `elnath_net::main`, `elnath_net::migrate`, `elnath_net::server`, `elnath_net::sorted`, `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::Atlas::approached`, `elnath_sim::Atlas::full_snapshot`, `elnath_sim::Atlas::prefetch_candidates`, `elnath_sim::Atlas::prefetch_plan_for`, `elnath_sim::Atlas::restore`, `elnath_sim::Atlas::snapshot`, `elnath_sim::Atlas::trim`, `elnath_sim::Fragments::new`, `elnath_sim::NpcReplay::from_json`, `elnath_sim::OrderBook::serialize`, `elnath_sim::PlaytestPlan::builtin`, `elnath_sim::RegionDelta::into_owned`, `elnath_sim::Simulation::build`, `elnath_sim::Simulation::delta`, `elnath_sim::Simulation::plot_sites`, `elnath_sim::Simulation::query_actors_in_arc`, `elnath_sim::Simulation::rebuild`, `elnath_sim::WorkshopRound::has_turn`, `elnath_sim::derive_hydrology_cache`, `elnath_sim::materials`, `elnath_sim::population` | `crates/elnath_client/src/atmosphere.rs` (10), `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/customizer.rs` (2), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (11), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (4), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/hand_pose.rs` (3), `crates/elnath_client/src/help_tests.rs` (3), `crates/elnath_client/src/holdout.rs` (4), `crates/elnath_client/src/horizon.rs` (6), `crates/elnath_client/src/hud.rs` (5), `crates/elnath_client/src/introspect.rs` (5), `crates/elnath_client/src/live.rs` (8), `crates/elnath_client/src/live/panels/civics.rs` (3), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (2), `crates/elnath_client/src/locomotion.rs` (1), `crates/elnath_client/src/look.rs` (1), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (13), `crates/elnath_client/src/motion_qa/tests.rs` (8), `crates/elnath_client/src/music.rs` (1), `crates/elnath_client/src/music_bus.rs` (1), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/practice_tests.rs` (3), `crates/elnath_client/src/render_qa.rs` (2), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/secondary.rs` (4), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/bind.rs` (7), `crates/elnath_client/src/secondary/cloth.rs` (13), `crates/elnath_client/src/secondary/contact.rs` (2), `crates/elnath_client/src/secondary/corrective.rs` (4), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/secondary/soft_tissue.rs` (12), `crates/elnath_client/src/secondary/spring.rs` (1), `crates/elnath_client/src/silk.rs` (13), `crates/elnath_client/src/sound.rs` (8), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/street.rs` (5), `crates/elnath_client/src/svf_gi.rs` (2), `crates/elnath_client/src/sway.rs` (1), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_client/src/viseme.rs` (1), `crates/elnath_client/src/voice.rs` (1), `crates/elnath_client/src/water.rs` (1), `crates/elnath_net/src/bin/elnath_server.rs` (1), `crates/elnath_net/src/movement/pchip_tests.rs` (1), `crates/elnath_net/src/persistence/commit_worker.rs` (3), `crates/elnath_net/src/persistence/migrate.rs` (2), `crates/elnath_net/src/persistence/repair_commits.rs` (2), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/src/server.rs` (7), `crates/elnath_net/src/server/tests/board_cache.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/cli_help.rs` (1), `crates/elnath_net/tests/common/explorer.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3), `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/convergence.rs` (3), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/net_perf.rs` (4), `crates/elnath_net/tests/race_model_check.rs` (6), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/seat_revocation.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (4), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (2), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1), `crates/elnath_sim/src/arc.rs` (1), `crates/elnath_sim/src/chronicle.rs` (3), `crates/elnath_sim/src/clock.rs` (1), `crates/elnath_sim/src/combat.rs` (1), `crates/elnath_sim/src/content_ir.rs` (1), `crates/elnath_sim/src/hitbox.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (1), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/npc_memory.rs` (3), `crates/elnath_sim/src/obstacle.rs` (1), `crates/elnath_sim/src/route.rs` (4), `crates/elnath_sim/src/routine.rs` (2), `crates/elnath_sim/src/shore.rs` (2), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/src/simulation/step.rs` (2), `crates/elnath_sim/src/simulation/tests.rs` (3), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (3), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (8), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (2), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (9), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (3), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (3), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (2), `crates/elnath_sim/tests/session.rs` (3), `crates/elnath_sim/tests/sim_perf.rs` (6), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/wilds.rs` (2), `crates/elnath_sim/tests/worldgen_invariants.rs` (4), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
+| `elnath_sim::LowestOutputs::collect` | private | `crates/elnath_sim/src/market.rs:92` | `elnath_client::Cloth::install`, `elnath_client::Cloth::uvs`, `elnath_client::CostReport::new`, `elnath_client::Inventory::validate`, `elnath_client::Joints::failures`, `elnath_client::Meshes::pose`, `elnath_client::Metrics::record`, `elnath_client::NodePage::read`, `elnath_client::NpcDialogueContext::bounded_for_prompt`, `elnath_client::Opening::outline`, `elnath_client::Pattern::new`, `elnath_client::PlazaSvfGi::from_roofs`, `elnath_client::Ring::read`, `elnath_client::Run::record_time`, `elnath_client::Scalp::new`, `elnath_client::Scalp::seen_from`, `elnath_client::Shape::corners`, `elnath_client::Shape::new`, `elnath_client::Site::bind`, `elnath_client::Site::new`, `elnath_client::Skeleton::gait_cycle`, `elnath_client::Skeleton::joints`, `elnath_client::Skin::update`, `elnath_client::SoftTissue::report`, `elnath_client::Speech::from_sources`, `elnath_client::Suite::planned_pngs`, `elnath_client::SvfGiMap::bake_from_buildings`, `elnath_client::SvfGiMap::bake_from_roofs`, `elnath_client::Sweep::check`, `elnath_client::Sweep::failures`, `elnath_client::Sweep::verdict`, `elnath_client::Turntable::model`, `elnath_client::Voice::read`, `elnath_client::advance`, `elnath_client::append_curb_runs`, `elnath_client::authored`, `elnath_client::bake`, `elnath_client::batch`, `elnath_client::bind`, `elnath_client::build_spotlighted_prompt`, `elnath_client::build_tiers`, `elnath_client::cache_order`, `elnath_client::carriers`, `elnath_client::compact`, `elnath_client::components`, `elnath_client::corners`, `elnath_client::distant_mesh`, `elnath_client::door`, `elnath_client::dress`, `elnath_client::fan`, `elnath_client::fields`, `elnath_client::first_equal`, `elnath_client::fit_hems`, `elnath_client::follow`, `elnath_client::fraction`, `elnath_client::halve`, `elnath_client::highlight`, `elnath_client::install_binding`, `elnath_client::iron_scroll`, `elnath_client::judge`, `elnath_client::lamp_sites`, `elnath_client::lamp_spots`, `elnath_client::lamps`, `elnath_client::masonry_albedo`, `elnath_client::masonry_normal`, `elnath_client::masonry_orm`, `elnath_client::match_sky`, `elnath_client::measure_scalp`, `elnath_client::neighbours`, `elnath_client::normalize`, `elnath_client::order_near`, `elnath_client::pack_wall_blockers`, `elnath_client::painted`, `elnath_client::planned_pngs`, `elnath_client::prepare`, `elnath_client::prism`, `elnath_client::puff`, `elnath_client::record`, `elnath_client::redact`, `elnath_client::refresh`, `elnath_client::regional`, `elnath_client::register_from`, `elnath_client::regression`, `elnath_client::rendered`, `elnath_client::rings`, `elnath_client::roof`, `elnath_client::same_width`, `elnath_client::scene`, `elnath_client::shares`, `elnath_client::slab`, `elnath_client::soak`, `elnath_client::sparkle`, `elnath_client::spawn`, `elnath_client::stage_neighbours`, `elnath_client::stage`, `elnath_client::strip`, `elnath_client::synth_feedback`, `elnath_client::terrain_mesh`, `elnath_client::verify_npc_turn_payload`, `elnath_client::walk`, `elnath_client::watch_inputs`, `elnath_client::weld`, `elnath_client::wrap_paragraph_jlreq`, `elnath_net::BodyV1::upgrade`, `elnath_net::Frames::subrange`, `elnath_net::SeatFile::commit_with`, `elnath_net::ZoneServer::seat_numbers`, `elnath_net::ZoneServer::visible_to`, `elnath_net::ZoneView::digest`, `elnath_net::ZoneView::read`, `elnath_net::commit_delivery`, `elnath_net::links`, `elnath_net::main`, `elnath_net::migrate`, `elnath_net::server`, `elnath_net::sorted`, `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::Atlas::approached`, `elnath_sim::Atlas::full_snapshot`, `elnath_sim::Atlas::prefetch_candidates`, `elnath_sim::Atlas::prefetch_plan_for`, `elnath_sim::Atlas::restore`, `elnath_sim::Atlas::snapshot`, `elnath_sim::Atlas::trim`, `elnath_sim::Fragments::new`, `elnath_sim::NpcReplay::from_json`, `elnath_sim::OrderBook::serialize`, `elnath_sim::PlaytestPlan::builtin`, `elnath_sim::RegionDelta::into_owned`, `elnath_sim::Simulation::build`, `elnath_sim::Simulation::delta`, `elnath_sim::Simulation::plot_sites`, `elnath_sim::Simulation::query_actors_in_arc`, `elnath_sim::Simulation::rebuild`, `elnath_sim::WorkshopRound::has_turn`, `elnath_sim::derive_hydrology_cache`, `elnath_sim::materials`, `elnath_sim::population` | `crates/elnath_client/src/atmosphere.rs` (11), `crates/elnath_client/src/avatar.rs` (2), `crates/elnath_client/src/carried_props_tests.rs` (2), `crates/elnath_client/src/customizer.rs` (2), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (11), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/gait_continuity.rs` (4), `crates/elnath_client/src/garden.rs` (3), `crates/elnath_client/src/hand_pose.rs` (3), `crates/elnath_client/src/help_tests.rs` (3), `crates/elnath_client/src/holdout.rs` (4), `crates/elnath_client/src/horizon.rs` (7), `crates/elnath_client/src/hud.rs` (6), `crates/elnath_client/src/introspect.rs` (5), `crates/elnath_client/src/live.rs` (8), `crates/elnath_client/src/live/panels/civics.rs` (3), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/live/panels/wilds.rs` (2), `crates/elnath_client/src/locomotion.rs` (2), `crates/elnath_client/src/look.rs` (2), `crates/elnath_client/src/main.rs` (1), `crates/elnath_client/src/masonry.rs` (3), `crates/elnath_client/src/mesh_lod.rs` (13), `crates/elnath_client/src/motion_qa/session_tests.rs` (3), `crates/elnath_client/src/motion_qa/tests.rs` (8), `crates/elnath_client/src/music.rs` (1), `crates/elnath_client/src/music_bus.rs` (1), `crates/elnath_client/src/photo_export.rs` (1), `crates/elnath_client/src/practice_tests.rs` (3), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (2), `crates/elnath_client/src/secondary.rs` (4), `crates/elnath_client/src/secondary/bench.rs` (1), `crates/elnath_client/src/secondary/bind.rs` (7), `crates/elnath_client/src/secondary/cloth.rs` (13), `crates/elnath_client/src/secondary/contact.rs` (2), `crates/elnath_client/src/secondary/corrective.rs` (4), `crates/elnath_client/src/secondary/render.rs` (3), `crates/elnath_client/src/secondary/soft_tissue.rs` (12), `crates/elnath_client/src/secondary/spring.rs` (1), `crates/elnath_client/src/silk.rs` (15), `crates/elnath_client/src/sound.rs` (8), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/street.rs` (5), `crates/elnath_client/src/svf_gi.rs` (2), `crates/elnath_client/src/sway.rs` (1), `crates/elnath_client/src/vfx.rs` (1), `crates/elnath_client/src/viseme.rs` (1), `crates/elnath_client/src/voice.rs` (1), `crates/elnath_client/src/water.rs` (1), `crates/elnath_net/src/bin/elnath_server.rs` (1), `crates/elnath_net/src/movement/pchip_tests.rs` (1), `crates/elnath_net/src/persistence/commit_worker.rs` (3), `crates/elnath_net/src/persistence/migrate.rs` (2), `crates/elnath_net/src/persistence/repair_commits.rs` (2), `crates/elnath_net/src/persistence/tx_store/tests/encoding.rs` (1), `crates/elnath_net/src/server.rs` (7), `crates/elnath_net/src/server/tests/board_cache.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/cli_help.rs` (1), `crates/elnath_net/tests/common/explorer.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3), `crates/elnath_net/tests/common/mod.rs` (1), `crates/elnath_net/tests/convergence.rs` (3), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/net_perf.rs` (4), `crates/elnath_net/tests/race_model_check.rs` (6), `crates/elnath_net/tests/revocation_restart.rs` (1), `crates/elnath_net/tests/seat_revocation.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (4), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (2), `crates/elnath_net/tests/zone_prefetch_shutdown.rs` (1), `crates/elnath_sim/src/arc.rs` (1), `crates/elnath_sim/src/chronicle.rs` (3), `crates/elnath_sim/src/clock.rs` (1), `crates/elnath_sim/src/combat.rs` (1), `crates/elnath_sim/src/content_ir.rs` (1), `crates/elnath_sim/src/hitbox.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (1), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/npc_memory.rs` (3), `crates/elnath_sim/src/obstacle.rs` (1), `crates/elnath_sim/src/route.rs` (4), `crates/elnath_sim/src/routine.rs` (2), `crates/elnath_sim/src/shore.rs` (2), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/src/simulation/step.rs` (2), `crates/elnath_sim/src/simulation/tests.rs` (3), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (3), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (8), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (2), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (9), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (3), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (3), `crates/elnath_sim/tests/npc_replay.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (2), `crates/elnath_sim/tests/session.rs` (3), `crates/elnath_sim/tests/sim_perf.rs` (6), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/wilds.rs` (2), `crates/elnath_sim/tests/worldgen_invariants.rs` (4), `crates/elnath_sim/tests/worldgen_sim.rs` (1) |
 | `elnath_sim::LowestOutputs::stocked` | private | `crates/elnath_sim/src/market.rs:109` | `elnath_sim::WorkshopRound::stock` | - |
 | `elnath_sim::Market::workshop_round` | pub | `crates/elnath_sim/src/market.rs:135` | `elnath_sim::Simulation::fast_forward_with_refund_policy`, `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/market.rs` (3) |
 | `elnath_sim::Market::is_empty` | pub | `crates/elnath_sim/src/market.rs:143` | serde attribute at `crates/elnath_sim/src/simulation.rs:524`, serde attribute at `crates/elnath_sim/src/simulation/persist.rs:124` | - |
@@ -9695,7 +9751,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Sanctuary::flooded_road` | pub(crate) | `crates/elnath_sim/src/simulation/sanctuary.rs:140` | `elnath_sim::Simulation::flooded_road_footprint` | - |
 | `elnath_sim::Simulation::in_sanctuary` | pub | `crates/elnath_sim/src/simulation/sanctuary.rs:150` | `elnath_client::fight`, `elnath_sim::Simulation::owner_mastery`, `elnath_sim::Simulation::training_clearing`, `elnath_sim::check_technique`, `elnath_sim::check` | `crates/elnath_client/src/live/panels/forge.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/melee.rs` (5), `crates/elnath_sim/tests/techniques.rs` (1), `crates/elnath_sim/tests/wilds.rs` (8) |
 | `elnath_sim::Simulation::flooded_road_footprint` | pub | `crates/elnath_sim/src/simulation/sanctuary.rs:156` | - | `crates/elnath_sim/tests/living_seam.rs` (1) |
-| `elnath_sim::Simulation::new` | pub | `crates/elnath_sim/src/simulation/state.rs:5` | `elnath_sim::SessionJournal::new_region`, `elnath_sim::Simulation::restore`, `elnath_sim::main` | `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/dialogue.rs` (2), `crates/elnath_sim/src/inhabitation.rs` (2), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/civics.rs` (4), `crates/elnath_sim/src/simulation/step.rs` (4), `crates/elnath_sim/src/simulation/tests.rs` (21), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (5), `crates/elnath_sim/src/simulation/wilds.rs` (1), `crates/elnath_sim/tests/civics.rs` (10), `crates/elnath_sim/tests/crafting.rs` (13), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (5), `crates/elnath_sim/tests/mastery_craft.rs` (10), `crates/elnath_sim/tests/melee.rs` (12), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (5), `crates/elnath_sim/tests/plots.rs` (6), `crates/elnath_sim/tests/progression.rs` (3), `crates/elnath_sim/tests/region_sim.rs` (18), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (4), `crates/elnath_sim/tests/techniques.rs` (3), `crates/elnath_sim/tests/wilds.rs` (11), `crates/elnath_sim/tests/worldgen_invariants.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (2) |
+| `elnath_sim::Simulation::new` | pub | `crates/elnath_sim/src/simulation/state.rs:5` | `elnath_sim::SessionJournal::new_region`, `elnath_sim::Simulation::restore`, `elnath_sim::main` | `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_net/src/movement.rs` (2), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/dialogue.rs` (2), `crates/elnath_sim/src/inhabitation.rs` (2), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/civics.rs` (4), `crates/elnath_sim/src/simulation/step.rs` (4), `crates/elnath_sim/src/simulation/tests.rs` (21), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1), `crates/elnath_sim/src/simulation/tests/spawn_cache.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (5), `crates/elnath_sim/src/simulation/wilds.rs` (1), `crates/elnath_sim/tests/civics.rs` (10), `crates/elnath_sim/tests/crafting.rs` (13), `crates/elnath_sim/tests/hitbox.rs` (4), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (5), `crates/elnath_sim/tests/mastery_craft.rs` (10), `crates/elnath_sim/tests/melee.rs` (12), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (5), `crates/elnath_sim/tests/plots.rs` (6), `crates/elnath_sim/tests/progression.rs` (3), `crates/elnath_sim/tests/region_sim.rs` (18), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (4), `crates/elnath_sim/tests/techniques.rs` (3), `crates/elnath_sim/tests/wilds.rs` (11), `crates/elnath_sim/tests/worldgen_invariants.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (2) |
 | `elnath_sim::Simulation::from_verified` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:13` | `elnath_sim::Atlas::load`, `elnath_sim::PlaytestPlan::execute`, `elnath_sim::Simulation::rebuild` | - |
 | `elnath_sim::Simulation::build` | private | `crates/elnath_sim/src/simulation/state.rs:20` | `elnath_sim::Simulation::from_verified`, `elnath_sim::Simulation::new` | - |
 | `elnath_sim::Simulation::tick` | pub | `crates/elnath_sim/src/simulation/state.rs:144` | `elnath_sim::Simulation::next_tick` | - |
@@ -9703,7 +9759,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Simulation::clock` | pub | `crates/elnath_sim/src/simulation/state.rs:154` | `elnath_sim::Simulation::region_board_into`, `elnath_sim::Simulation::reply`, `elnath_sim::Simulation::shared_news` | - |
 | `elnath_sim::Simulation::plaza` | pub | `crates/elnath_sim/src/simulation/state.rs:158` | `elnath_client::lay`, `elnath_sim::EntityPage::collect_page` | `crates/elnath_client/src/tea.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (1) |
 | `elnath_sim::Simulation::actor_body` | pub | `crates/elnath_sim/src/simulation/state.rs:162` | `elnath_net::Seat::update_owner`, `elnath_sim::AgentObservation::from_simulation` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/live.rs` (1), `crates/elnath_net/src/client.rs` (1), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (1) |
-| `elnath_sim::Simulation::actor` | pub | `crates/elnath_sim/src/simulation/state.rs:165` | `elnath_client::RegionJournal::nearest`, `elnath_client::Simulation::read`, `elnath_client::advance`, `elnath_client::capture`, `elnath_client::fight`, `elnath_client::nearby_recipe`, `elnath_client::refresh`, `elnath_client::setup`, `elnath_client::snapshot_slots`, `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::Atlas::whereabouts`, `elnath_sim::EntityPage::collect_page`, `elnath_sim::ReceiptLog::record`, `elnath_sim::Simulation::target_position`, `elnath_sim::check` | `crates/elnath_client/src/gait_continuity.rs` (1), `crates/elnath_client/src/live.rs` (8), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (2), `crates/elnath_client/src/live/panels/forge.rs` (2), `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/practice_tests.rs` (2), `crates/elnath_client/src/sound.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/common/gift.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/login_service.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/seat_recovery.rs` (1), `crates/elnath_net/tests/seat_revocation.rs` (2), `crates/elnath_net/tests/seeded_replay.rs` (2), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/udp.rs` (1), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (4), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (6), `crates/elnath_sim/tests/living.rs` (2), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/melee.rs` (7), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (6), `crates/elnath_sim/tests/seed_sweep.rs` (3), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/techniques.rs` (4), `crates/elnath_sim/tests/wilds.rs` (8), `crates/elnath_sim/tests/worldgen_invariants.rs` (5) |
+| `elnath_sim::Simulation::actor` | pub | `crates/elnath_sim/src/simulation/state.rs:165` | `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::Atlas::whereabouts`, `elnath_sim::EntityPage::collect_page`, `elnath_sim::ReceiptLog::record`, `elnath_sim::Simulation::target_position`, `elnath_sim::check` | `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/common/gift.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/login_service.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/seat_recovery.rs` (1), `crates/elnath_net/tests/seat_revocation.rs` (2), `crates/elnath_net/tests/seeded_replay.rs` (2), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_net/tests/udp.rs` (1), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (2), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/crafting.rs` (4), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (2), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (6), `crates/elnath_sim/tests/living.rs` (2), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/melee.rs` (7), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/region_sim.rs` (6), `crates/elnath_sim/tests/seed_sweep.rs` (3), `crates/elnath_sim/tests/support/village.rs` (1), `crates/elnath_sim/tests/techniques.rs` (4), `crates/elnath_sim/tests/wilds.rs` (8), `crates/elnath_sim/tests/worldgen_invariants.rs` (5) |
 | `elnath_sim::Simulation::actor_count` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:168` | `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::EntityPage::collect_page` | - |
 | `elnath_sim::Simulation::region_hash` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:171` | `elnath_sim::EntityPage::read_verified`, `elnath_sim::EntityPage::read` | - |
 | `elnath_sim::Simulation::residents` | pub | `crates/elnath_sim/src/simulation/state.rs:174` | `elnath_client::RegionJournal::nearest`, `elnath_client::advance`, `elnath_client::refresh`, `elnath_client::stream`, `elnath_net::RegionalListing::refresh`, `elnath_net::Seat::update_owner`, `elnath_net::ZoneServer::publish`, `elnath_net::ZoneServer::visible_to`, `elnath_sim::AgentObservation::from_simulation`, `elnath_sim::EntityPage::collect_page`, `elnath_sim::NpcReplay::from_json`, `elnath_sim::Simulation::reply`, `elnath_sim::Simulation::shared_news` | `crates/elnath_client/src/hud.rs` (2), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_net/src/server.rs` (6), `crates/elnath_net/src/server/tests/board_cache.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/common/gift.rs` (2), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/private_news.rs` (2), `crates/elnath_net/tests/race_model_check.rs` (4), `crates/elnath_net/tests/reconnect_gift.rs` (2), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/two_actor_replay.rs` (1), `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/dialogue.rs` (3), `crates/elnath_sim/src/inhabitation.rs` (2), `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/src/simulation/step.rs` (2), `crates/elnath_sim/src/simulation/tests.rs` (4), `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (2), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (7), `crates/elnath_sim/tests/atlas.rs` (2), `crates/elnath_sim/tests/atlas_codec.rs` (2), `crates/elnath_sim/tests/atlas_profile.rs` (1), `crates/elnath_sim/tests/civics.rs` (5), `crates/elnath_sim/tests/crafting.rs` (7), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (4), `crates/elnath_sim/tests/economy_stress.rs` (2), `crates/elnath_sim/tests/hitbox.rs` (2), `crates/elnath_sim/tests/inspection.rs` (1), `crates/elnath_sim/tests/living.rs` (7), `crates/elnath_sim/tests/market.rs` (1), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (3), `crates/elnath_sim/tests/region_sim.rs` (6), `crates/elnath_sim/tests/seed_sweep.rs` (2), `crates/elnath_sim/tests/sim_perf.rs` (3), `crates/elnath_sim/tests/worldgen_invariants.rs` (3), `crates/elnath_sim/tests/worldgen_sim.rs` (2), `crates/elnath_sim/tests/xr_bridge.rs` (1) |
@@ -9733,7 +9789,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Simulation::plot` | pub | `crates/elnath_sim/src/simulation/state.rs:291` | - | `crates/elnath_client/src/street.rs` (1), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1) |
 | `elnath_sim::Simulation::whereabouts` | pub | `crates/elnath_sim/src/simulation/state.rs:294` | - | - |
 | `elnath_sim::Simulation::width_mm` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:309` | `elnath_sim::Atlas::cross`, `elnath_sim::Atlas::world_position` | - |
-| `elnath_sim::Simulation::entry` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:315` | `elnath_client::DrawnTile::place`, `elnath_client::Field::new`, `elnath_client::Horizon::admit`, `elnath_client::Layers::new`, `elnath_client::Library::meet`, `elnath_client::Library::ready`, `elnath_client::Palette::join`, `elnath_client::Run::time`, `elnath_client::Shape::measure`, `elnath_client::Snapshot::read`, `elnath_client::advance`, `elnath_client::decode`, `elnath_client::dress`, `elnath_client::first_equal`, `elnath_net::Cells::enter`, `elnath_net::Cells::recycle`, `elnath_net::History::append`, `elnath_net::Statements::get`, `elnath_net::ZoneServer::publish`, `elnath_net::raise`, `elnath_sim::Atlas::approached`, `elnath_sim::NpcReplay::from_json`, `elnath_sim::OrderBook::cancel_order`, `elnath_sim::OrderBook::check_invariants`, `elnath_sim::OrderBook::deposit_coins`, `elnath_sim::OrderBook::deposit_item`, `elnath_sim::OrderBook::place_buy_order_into`, `elnath_sim::OrderBook::place_sell_order_into`, `elnath_sim::OrderBook::rebuild_indices`, `elnath_sim::PlaytestPlan::run_playtest`, `elnath_sim::ResidentMemoryBank::preallocate_for_residents`, `elnath_sim::ResidentMemoryBank::propagate_pairs`, `elnath_sim::ResidentMemoryBank::record_firsthand`, `elnath_sim::Routine::chat`, `elnath_sim::Simulation::arrival`, `elnath_sim::on_gift_delivered` | `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (6), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (6), `crates/elnath_client/src/mesh_lod.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/tests/common/explorer.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3), `crates/elnath_net/tests/race_model_check.rs` (2), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (4), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
+| `elnath_sim::Simulation::entry` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:315` | `elnath_client::DrawnTile::place`, `elnath_client::Field::new`, `elnath_client::Horizon::admit`, `elnath_client::Layers::new`, `elnath_client::Library::meet`, `elnath_client::Library::ready`, `elnath_client::Palette::join`, `elnath_client::Run::time`, `elnath_client::Shape::measure`, `elnath_client::Snapshot::read`, `elnath_client::advance`, `elnath_client::decode`, `elnath_client::dress`, `elnath_client::first_equal`, `elnath_client::workshops`, `elnath_net::Cells::enter`, `elnath_net::Cells::recycle`, `elnath_net::History::append`, `elnath_net::Statements::get`, `elnath_net::ZoneServer::publish`, `elnath_net::raise`, `elnath_sim::Atlas::approached`, `elnath_sim::NpcReplay::from_json`, `elnath_sim::OrderBook::cancel_order`, `elnath_sim::OrderBook::check_invariants`, `elnath_sim::OrderBook::deposit_coins`, `elnath_sim::OrderBook::deposit_item`, `elnath_sim::OrderBook::place_buy_order_into`, `elnath_sim::OrderBook::place_sell_order_into`, `elnath_sim::OrderBook::rebuild_indices`, `elnath_sim::PlaytestPlan::run_playtest`, `elnath_sim::ResidentMemoryBank::preallocate_for_residents`, `elnath_sim::ResidentMemoryBank::propagate_pairs`, `elnath_sim::ResidentMemoryBank::record_firsthand`, `elnath_sim::Routine::chat`, `elnath_sim::Simulation::arrival`, `elnath_sim::on_gift_delivered` | `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/facade.rs` (6), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (6), `crates/elnath_client/src/mesh_lod.rs` (1), `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/tests/common/explorer.rs` (1), `crates/elnath_net/tests/common/fake_pg.rs` (3), `crates/elnath_net/tests/race_model_check.rs` (2), `crates/elnath_sim/tests/deterministic_race_invariants.rs` (4), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::Simulation::arrival` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:328` | `elnath_sim::Atlas::cross` | - |
 | `elnath_sim::Simulation::admit` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:342` | `elnath_sim::Atlas::cross`, `elnath_sim::Atlas::restore` | `crates/elnath_sim/src/simulation/tests/economy_invariants.rs` (1) |
 | `elnath_sim::Simulation::end_encounter` | pub(crate) | `crates/elnath_sim/src/simulation/state.rs:361` | - | - |
@@ -9902,7 +9958,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::compute_watermill_scores` | private | `crates/elnath_worldgen/src/hydrology.rs:923` | `elnath_worldgen::HydrologyBake::bake_with_config`, `elnath_worldgen::HydrologyBake::try_from` | - |
 | `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:46` | `elnath_client::Skeleton::sole_positions`, `elnath_worldgen::generate_region`, `elnath_worldgen::place` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_sim/tests/melee.rs` (1) |
 | `elnath_worldgen::Ground::new` | private | `crates/elnath_worldgen/src/lib.rs:65` | `elnath_worldgen::generate_distant_lod`, `elnath_worldgen::generate_region` | `crates/elnath_worldgen/src/settlement.rs` (1) |
-| `elnath_worldgen::generate` | pub | `crates/elnath_worldgen/src/lib.rs:95` | `elnath_client::advance`, `elnath_client::stream`, `elnath_net::Offline::open`, `elnath_net::main`, `elnath_worldgen::Prefetcher::new`, `elnath_worldgen::generate_reachable`, `elnath_worldgen::main`, `elnath_worldgen::work` | `crates/elnath_client/src/ajian_gestures.rs` (1), `crates/elnath_client/src/atmosphere.rs` (5), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (5), `crates/elnath_client/src/gait_continuity.rs` (2), `crates/elnath_client/src/garden.rs` (4), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (4), `crates/elnath_client/src/live.rs` (20), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (6), `crates/elnath_client/src/live/panels/wilds.rs` (3), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/masonry.rs` (5), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/sound.rs` (2), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/svf_gi.rs` (4), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (2), `crates/elnath_client/tests/qa_suite.rs` (1), `crates/elnath_net/src/client.rs` (1), `crates/elnath_net/src/lib.rs` (1), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/src/server.rs` (7), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (2), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/route.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (1), `crates/elnath_sim/src/simulation/wilds.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (14), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/inspection.rs` (3), `crates/elnath_sim/tests/living_seam.rs` (4), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/plots.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (3), `crates/elnath_sim/tests/session.rs` (6), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/wilds.rs` (4), `crates/elnath_sim/tests/worldgen_invariants.rs` (2), `crates/elnath_sim/tests/worldgen_sim.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (3), `crates/elnath_worldgen/src/constraints.rs` (3), `crates/elnath_worldgen/src/hydrology.rs` (1), `crates/elnath_worldgen/src/nav.rs` (1), `crates/elnath_worldgen/src/prefetch.rs` (2), `crates/elnath_worldgen/src/settlement.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (11), `crates/elnath_worldgen/tests/lod.rs` (3), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/prefetch.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (3), `crates/elnath_worldgen/tests/regions.rs` (6), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
+| `elnath_worldgen::generate` | pub | `crates/elnath_worldgen/src/lib.rs:95` | `elnath_client::advance`, `elnath_client::stream`, `elnath_net::Offline::open`, `elnath_net::main`, `elnath_worldgen::Prefetcher::new`, `elnath_worldgen::generate_reachable`, `elnath_worldgen::main`, `elnath_worldgen::work` | `crates/elnath_client/src/ajian_gestures.rs` (1), `crates/elnath_client/src/atmosphere.rs` (5), `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/exposure.rs` (1), `crates/elnath_client/src/facade.rs` (1), `crates/elnath_client/src/fitting.rs` (1), `crates/elnath_client/src/framing.rs` (5), `crates/elnath_client/src/gait_continuity.rs` (2), `crates/elnath_client/src/garden.rs` (4), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/holdout.rs` (1), `crates/elnath_client/src/horizon.rs` (1), `crates/elnath_client/src/hud.rs` (8), `crates/elnath_client/src/live.rs` (20), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/combat.rs` (1), `crates/elnath_client/src/live/panels/craft.rs` (1), `crates/elnath_client/src/live/panels/focus.rs` (3), `crates/elnath_client/src/live/panels/forge.rs` (6), `crates/elnath_client/src/live/panels/wilds.rs` (3), `crates/elnath_client/src/live/profile.rs` (1), `crates/elnath_client/src/masonry.rs` (5), `crates/elnath_client/src/motion_qa/tests.rs` (1), `crates/elnath_client/src/npc_llm.rs` (1), `crates/elnath_client/src/practice.rs` (1), `crates/elnath_client/src/qa.rs` (1), `crates/elnath_client/src/render_qa.rs` (3), `crates/elnath_client/src/room.rs` (1), `crates/elnath_client/src/scenery.rs` (1), `crates/elnath_client/src/secondary.rs` (1), `crates/elnath_client/src/sound.rs` (2), `crates/elnath_client/src/stamina.rs` (1), `crates/elnath_client/src/stamina_tests.rs` (1), `crates/elnath_client/src/svf_gi.rs` (4), `crates/elnath_client/src/tea.rs` (1), `crates/elnath_client/tests/motion_qa.rs` (2), `crates/elnath_net/src/client.rs` (1), `crates/elnath_net/src/lib.rs` (1), `crates/elnath_net/src/movement.rs` (1), `crates/elnath_net/src/server.rs` (7), `crates/elnath_net/tests/inspect_cli.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1), `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/glide.rs` (1), `crates/elnath_sim/src/inhabitation.rs` (2), `crates/elnath_sim/src/inspect.rs` (2), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/route.rs` (1), `crates/elnath_sim/src/simulation.rs` (1), `crates/elnath_sim/src/simulation/tests.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (1), `crates/elnath_sim/src/simulation/wilds.rs` (1), `crates/elnath_sim/src/terrain.rs` (1), `crates/elnath_sim/tests/atlas.rs` (14), `crates/elnath_sim/tests/atlas_codec.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (2), `crates/elnath_sim/tests/inspection.rs` (3), `crates/elnath_sim/tests/living_seam.rs` (4), `crates/elnath_sim/tests/market.rs` (2), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/nav_routes.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1), `crates/elnath_sim/tests/npc_replay.rs` (2), `crates/elnath_sim/tests/plots.rs` (3), `crates/elnath_sim/tests/seed_sweep.rs` (3), `crates/elnath_sim/tests/session.rs` (6), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/wilds.rs` (4), `crates/elnath_sim/tests/worldgen_invariants.rs` (2), `crates/elnath_sim/tests/worldgen_sim.rs` (1), `crates/elnath_sim/tests/xr_bridge.rs` (3), `crates/elnath_worldgen/src/constraints.rs` (3), `crates/elnath_worldgen/src/hydrology.rs` (1), `crates/elnath_worldgen/src/nav.rs` (1), `crates/elnath_worldgen/src/prefetch.rs` (2), `crates/elnath_worldgen/src/settlement.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (11), `crates/elnath_worldgen/tests/lod.rs` (3), `crates/elnath_worldgen/tests/nav.rs` (1), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/prefetch.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (3), `crates/elnath_worldgen/tests/regions.rs` (6), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
 | `elnath_worldgen::generate_reachable` | pub | `crates/elnath_worldgen/src/lib.rs:104` | - | `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (1), `crates/elnath_worldgen/tests/profile.rs` (1) |
 | `elnath_worldgen::generate_constrained` | pub | `crates/elnath_worldgen/src/lib.rs:114` | - | `crates/elnath_worldgen/src/settlement.rs` (1), `crates/elnath_worldgen/tests/biome_constraints.rs` (2) |
 | `elnath_worldgen::RegionGenerator::new` | pub | `crates/elnath_worldgen/src/lib.rs:126` | `elnath_worldgen::RegionGenerator::default`, `elnath_worldgen::generate_constrained`, `elnath_worldgen::generate` | `crates/elnath_worldgen/tests/prefetch.rs` (1) |
@@ -9925,7 +9981,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::classify` | private | `crates/elnath_worldgen/src/nav.rs:164` | `elnath_worldgen::NavBake::bake_checked`, `elnath_worldgen::NavBake::matches_region` | - |
 | `elnath_worldgen::expand_terrain` | private | `crates/elnath_worldgen/src/nav.rs:196` | `elnath_worldgen::classify` | - |
 | `elnath_worldgen::mark_slopes` | pub(super) | `crates/elnath_worldgen/src/nav.rs:225` | `elnath_worldgen::Site::reaches_border`, `elnath_worldgen::classify` | - |
-| `elnath_worldgen::covered` | private | `crates/elnath_worldgen/src/nav.rs:263` | `elnath_sim::stride_mm`, `elnath_worldgen::classify` | - |
+| `elnath_worldgen::covered` | private | `crates/elnath_worldgen/src/nav.rs:263` | `elnath_sim::stride_mm`, `elnath_worldgen::classify` | `crates/elnath_client/src/room.rs` (1) |
 | `elnath_worldgen::NavBake::bake` | pub | `crates/elnath_worldgen/src/nav.rs:286` | `elnath_sim::Simulation::new`, `elnath_worldgen::main`, `elnath_worldgen::repair_resources` | `crates/elnath_sim/src/route.rs` (4), `crates/elnath_sim/tests/seed_sweep.rs` (1), `crates/elnath_sim/tests/sim_perf.rs` (1), `crates/elnath_sim/tests/worldgen_invariants.rs` (1), `crates/elnath_worldgen/src/constraints.rs` (5), `crates/elnath_worldgen/src/nav.rs` (1), `crates/elnath_worldgen/src/settlement.rs` (2), `crates/elnath_worldgen/tests/biome_constraints.rs` (6), `crates/elnath_worldgen/tests/nav.rs` (9), `crates/elnath_worldgen/tests/nav_bake.rs` (4), `crates/elnath_worldgen/tests/profile.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (1) |
 | `elnath_worldgen::NavBake::bake_verified` | pub | `crates/elnath_worldgen/src/nav.rs:291` | `elnath_sim::Simulation::from_verified`, `elnath_worldgen::constrain` | `crates/elnath_worldgen/tests/biome_constraints.rs` (2), `crates/elnath_worldgen/tests/profile.rs` (1) |
 | `elnath_worldgen::NavBake::bake_with_clearance` | pub | `crates/elnath_worldgen/src/nav.rs:298` | `elnath_worldgen::NavBake::bake_with_terrain_clearance`, `elnath_worldgen::NavBake::bake`, `elnath_worldgen::solve_landmark_constraints` | `crates/elnath_worldgen/tests/biome_constraints.rs` (1), `crates/elnath_worldgen/tests/nav.rs` (3), `crates/elnath_worldgen/tests/nav_bake.rs` (1), `crates/elnath_worldgen/tests/zero_drift.rs` (2) |
@@ -10697,13 +10753,13 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 |---|---|---|---|---|---|
 | `elnath_client::ActiveGlyphFamily` | Resource | `crates/elnath_client/src/glyphs.rs:290` | `elnath_client::register` | `elnath_client::sync_panel` | `elnath_client::read_pad` |
 | `elnath_client::ArrowMask` | Resource | `crates/elnath_client/src/live/panels/civics.rs:445` | `elnath_client::register` | `elnath_client::restore_arrows` | `elnath_client::handle_input` |
-| `elnath_client::AssetCost` | Resource | `crates/elnath_client/src/render_qa.rs:922` | - | - | - |
+| `elnath_client::AssetCost` | Resource | `crates/elnath_client/src/render_qa.rs:949` | - | - | - |
 | `elnath_client::Aster` | Component | `crates/elnath_client/src/silk.rs:199` | - | - | - |
 | `elnath_client::AudioLabel` | Component | `crates/elnath_client/src/sound.rs:1252` | - | - | - |
 | `elnath_client::AwaitingLodMesh` | Component | `crates/elnath_client/src/mesh_lod.rs:1072` | - | - | - |
 | `elnath_client::Bank` | Resource | `crates/elnath_client/src/sound.rs:1012` | - | `elnath_client::playback` | - |
 | `elnath_client::Bed` | Component | `crates/elnath_client/src/sound.rs:1021` | - | - | - |
-| `elnath_client::Blocker` | Component | `crates/elnath_client/src/render_qa.rs:1030` | - | - | - |
+| `elnath_client::Blocker` | Component | `crates/elnath_client/src/render_qa.rs:1057` | - | - | - |
 | `elnath_client::Board` | Component | `crates/elnath_client/src/practice.rs:584` | - | - | - |
 | `elnath_client::Borrowed` | Resource | `crates/elnath_client/src/secondary.rs:393` | `elnath_client::register` | - | `elnath_client::load`, `elnath_client::restore` |
 | `elnath_client::Bout` | Resource | `crates/elnath_client/src/practice.rs:76` | `elnath_client::stage` | `elnath_client::lay`, `elnath_client::present`, `elnath_client::refresh`, `elnath_client::stage` | `elnath_client::fight`, `elnath_client::sample` |
@@ -10717,9 +10773,9 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::CivicsLine` | Component | `crates/elnath_client/src/live/panels/civics.rs:379` | - | - | - |
 | `elnath_client::CivicsPanel` | Resource | `crates/elnath_client/src/live/panels/civics.rs:73` | `elnath_client::register` | - | `elnath_client::handle_input`, `elnath_client::sync_panel` |
 | `elnath_client::CivicsPanelRoot` | Component | `crates/elnath_client/src/live/panels/civics.rs:376` | - | - | - |
-| `elnath_client::ClipPose` | Resource | `crates/elnath_client/src/locomotion.rs:1905` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::register` | - | `elnath_client::pose`, `elnath_client::restore_clip` |
-| `elnath_client::ConeAttached` | Component | `crates/elnath_client/src/atmosphere.rs:373` | - | - | - |
-| `elnath_client::Controls` | Resource | `crates/elnath_client/src/live.rs:354` | `elnath_client::RegionPlugin::build` | `elnath_client::on_step_click`, `elnath_client::on_step_press`, `elnath_client::refresh`, `elnath_client::track_presses` | `elnath_client::advance`, `elnath_client::receive`, `elnath_client::refresh`, `elnath_client::resolve`, `elnath_client::sample`, `elnath_client::send` |
+| `elnath_client::ClipPose` | Resource | `crates/elnath_client/src/locomotion.rs:1937` | `elnath_client::Skeleton::gait_cycle`, `elnath_client::register` | - | `elnath_client::pose`, `elnath_client::restore_clip` |
+| `elnath_client::ConeAttached` | Component | `crates/elnath_client/src/atmosphere.rs:402` | - | - | - |
+| `elnath_client::Controls` | Resource | `crates/elnath_client/src/live.rs:355` | `elnath_client::RegionPlugin::build` | `elnath_client::on_step_click`, `elnath_client::on_step_press`, `elnath_client::refresh`, `elnath_client::track_presses` | `elnath_client::advance`, `elnath_client::receive`, `elnath_client::refresh`, `elnath_client::resolve`, `elnath_client::sample`, `elnath_client::send` |
 | `elnath_client::CraftPanel` | Component | `crates/elnath_client/src/live/panels/craft.rs:79` | - | - | - |
 | `elnath_client::CustomAvatar` | Component | `crates/elnath_client/src/silk.rs:203` | - | - | - |
 | `elnath_client::DampedSway` | Component | `crates/elnath_client/src/sway.rs:338` | - | - | - |
@@ -10729,19 +10785,19 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::EffectPlayer` | Component | `crates/elnath_client/src/sound.rs:1035` | - | - | - |
 | `elnath_client::Effects` | Resource | `crates/elnath_client/src/detail.rs:44` | `elnath_client::controls` | `elnath_client::glow`, `elnath_client::outfit` | `elnath_client::choose` |
 | `elnath_client::EncounterAudio` | Resource | `crates/elnath_client/src/sound.rs:110` | - | `elnath_client::combat_edges`, `elnath_client::conduct` | - |
-| `elnath_client::EnvironmentWind` | Resource | `crates/elnath_client/src/atmosphere.rs:117` | `elnath_client::blow` | `elnath_client::animate`, `elnath_client::load`, `elnath_client::solve`, `elnath_client::swing` | - |
+| `elnath_client::EnvironmentWind` | Resource | `crates/elnath_client/src/atmosphere.rs:146` | `elnath_client::blow` | `elnath_client::animate`, `elnath_client::load`, `elnath_client::solve`, `elnath_client::swing` | - |
 | `elnath_client::EventLog` | Resource | `crates/elnath_client/src/introspect.rs:198` | `elnath_client::register_live`, `elnath_client::register` | `elnath_client::stamp` | - |
-| `elnath_client::ExposureRig` | Resource | `crates/elnath_client/src/exposure.rs:234` | `elnath_client::register` | - | `elnath_client::adapt` |
-| `elnath_client::Feedback` | Resource | `crates/elnath_client/src/hud.rs:35` | - | `elnath_client::refresh` | - |
-| `elnath_client::Field` | Component | `crates/elnath_client/src/hud.rs:78` | - | - | - |
+| `elnath_client::ExposureRig` | Resource | `crates/elnath_client/src/exposure.rs:256` | `elnath_client::register` | - | `elnath_client::adapt` |
+| `elnath_client::Feedback` | Resource | `crates/elnath_client/src/hud.rs:40` | - | `elnath_client::refresh` | - |
+| `elnath_client::Field` | Component | `crates/elnath_client/src/hud.rs:87` | - | - | - |
 | `elnath_client::Figure` | Component | `crates/elnath_client/src/practice.rs:543` | - | - | - |
 | `elnath_client::Fill` | Component | `crates/elnath_client/src/live/panels/craft.rs:82` | - | - | - |
 | `elnath_client::Fill` | Component | `crates/elnath_client/src/live/panels/wilds.rs:37` | - | - | - |
 | `elnath_client::Fill` | Component | `crates/elnath_client/src/stamina.rs:19` | - | - | - |
-| `elnath_client::Fit` | Component | `crates/elnath_client/src/hud.rs:208` | - | - | - |
+| `elnath_client::Fit` | Component | `crates/elnath_client/src/hud.rs:217` | - | - | - |
 | `elnath_client::Fitted` | Component | `crates/elnath_client/src/fitting.rs:23` | - | - | - |
 | `elnath_client::FocusPanel` | Resource | `crates/elnath_client/src/live/panels/focus.rs:36` | `elnath_client::register` | `elnath_client::refresh` | `elnath_client::input` |
-| `elnath_client::Footprint` | Component | `crates/elnath_client/src/locomotion.rs:1660` | - | - | - |
+| `elnath_client::Footprint` | Component | `crates/elnath_client/src/locomotion.rs:1692` | - | - | - |
 | `elnath_client::ForgePanel` | Resource | `crates/elnath_client/src/live/panels/forge.rs:44` | `elnath_client::register` | `elnath_client::refresh` | `elnath_client::input` |
 | `elnath_client::Framing` | Resource | `crates/elnath_client/src/framing.rs:501` | - | - | `elnath_client::choose`, `elnath_client::click` |
 | `elnath_client::FramingButton` | Component | `crates/elnath_client/src/framing.rs:1304` | - | - | - |
@@ -10755,8 +10811,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Input` | Resource | `crates/elnath_client/src/practice.rs:51` | `elnath_client::register` | - | `elnath_client::fight`, `elnath_client::sample` |
 | `elnath_client::InputOwner` | Resource | `crates/elnath_client/src/live/input_owner.rs:27` | `elnath_client::register` | `elnath_client::drink`, `elnath_client::handle_input`, `elnath_client::input`, `elnath_client::on_step_click`, `elnath_client::on_step_press`, `elnath_client::online_input` | `elnath_client::resolve` |
 | `elnath_client::Inventory` | Component | `crates/elnath_client/src/secondary/bind.rs:14` | - | - | - |
-| `elnath_client::Kinsoku` | Component | `crates/elnath_client/src/hud.rs:277` | - | - | - |
-| `elnath_client::Lantern` | Component | `crates/elnath_client/src/atmosphere.rs:369` | - | - | - |
+| `elnath_client::Kinsoku` | Component | `crates/elnath_client/src/hud.rs:286` | - | - | - |
+| `elnath_client::Lantern` | Component | `crates/elnath_client/src/atmosphere.rs:398` | - | - | - |
 | `elnath_client::Library` | Resource | `crates/elnath_client/src/mesh_lod.rs:897` | `elnath_client::MeshLodPlugin::build` | - | `elnath_client::adopt_avatars`, `elnath_client::adopt_late`, `elnath_client::adopt_props`, `elnath_client::forget`, `elnath_client::switch`, `elnath_client::work` |
 | `elnath_client::Line` | Component | `crates/elnath_client/src/live/panels/combat.rs:38` | - | - | - |
 | `elnath_client::Line` | Component | `crates/elnath_client/src/live/panels/craft.rs:85` | - | - | - |
@@ -10772,7 +10828,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Metrics` | Resource | `crates/elnath_client/src/secondary/render.rs:136` | `elnath_client::register` | - | `elnath_client::animate`, `elnath_client::readback` |
 | `elnath_client::Mix` | Resource | `crates/elnath_client/src/sound.rs:1229` | `elnath_client::controls`, `elnath_client::register` | `elnath_client::blend`, `elnath_client::playback` | `elnath_client::toggle` |
 | `elnath_client::Mode` | Resource | `crates/elnath_client/src/secondary.rs:44` | - | - | - |
-| `elnath_client::Motion` | Component | `crates/elnath_client/src/live.rs:604` | - | - | - |
+| `elnath_client::Motion` | Component | `crates/elnath_client/src/live.rs:605` | - | - | - |
 | `elnath_client::Music` | Component | `crates/elnath_client/src/sound.rs:1025` | - | - | - |
 | `elnath_client::MusicBusControls` | Resource | `crates/elnath_client/src/music_bus.rs:592` | - | `elnath_client::conduct` | - |
 | `elnath_client::OnboardingScaffold` | Resource | `crates/elnath_client/src/scaffold.rs:81` | `elnath_client::RegionPlugin::build` | - | `elnath_client::advance`, `elnath_client::observe`, `elnath_client::receive` |
@@ -10780,12 +10836,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Owned` | Component | `crates/elnath_client/src/secondary/spring.rs:97` | - | - | - |
 | `elnath_client::PadState` | Resource | `crates/elnath_client/src/input.rs:583` | `elnath_client::register` | `elnath_client::handle_input`, `elnath_client::lift_pad`, `elnath_client::resolve` | `elnath_client::read_pad` |
 | `elnath_client::Padding` | Component | `crates/elnath_client/src/secondary/render.rs:85` | - | - | - |
-| `elnath_client::Palette` | Resource | `crates/elnath_client/src/atmosphere.rs:642` | `elnath_client::prepare` | `elnath_client::animate`, `elnath_client::attach_missing_cones`, `elnath_client::fade_flecks`, `elnath_client::illuminate`, `elnath_client::refresh` | - |
+| `elnath_client::Palette` | Resource | `crates/elnath_client/src/atmosphere.rs:671` | `elnath_client::prepare` | `elnath_client::animate`, `elnath_client::attach_missing_cones`, `elnath_client::fade_flecks`, `elnath_client::illuminate`, `elnath_client::refresh` | - |
 | `elnath_client::Palette` | Resource | `crates/elnath_client/src/horizon.rs:190` | `elnath_client::prepare` | `elnath_client::animate`, `elnath_client::attach_missing_cones`, `elnath_client::fade_flecks`, `elnath_client::illuminate`, `elnath_client::refresh` | - |
 | `elnath_client::Panel` | Component | `crates/elnath_client/src/customizer.rs:282` | - | - | - |
 | `elnath_client::Panel` | Component | `crates/elnath_client/src/live/panels/combat.rs:34` | - | - | - |
 | `elnath_client::Panel` | Component | `crates/elnath_client/src/live/panels/wilds.rs:35` | - | - | - |
-| `elnath_client::Particle` | Component | `crates/elnath_client/src/atmosphere.rs:363` | - | - | - |
+| `elnath_client::Particle` | Component | `crates/elnath_client/src/atmosphere.rs:392` | - | - | - |
 | `elnath_client::Paving` | Resource | `crates/elnath_client/src/scenery.rs:37` | - | `elnath_client::draw`, `elnath_client::playback`, `elnath_client::record` | - |
 | `elnath_client::PendingVoice` | Resource | `crates/elnath_client/src/voice.rs:137` | `elnath_client::register` | `elnath_client::play` | - |
 | `elnath_client::Performance` | Component | `crates/elnath_client/src/expression.rs:277` | - | - | - |
@@ -10800,32 +10856,32 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::PlotsPanelState` | Resource | `crates/elnath_client/src/live/panels/plots.rs:33` | `elnath_client::register` | `elnath_client::sync_panel` | `elnath_client::handle_input` |
 | `elnath_client::Portrait` | Component | `crates/elnath_client/src/silk.rs:1143` | - | - | - |
 | `elnath_client::Presentation` | Resource | `crates/elnath_client/src/online.rs:482` | - | `elnath_client::sync_avatars` | `elnath_client::present`, `elnath_client::send` |
-| `elnath_client::PreviousRegion` | Resource | `crates/elnath_client/src/main.rs:681` | `elnath_client::stream` | - | - |
-| `elnath_client::QueuedIntent` | Resource | `crates/elnath_client/src/live.rs:351` | `elnath_client::RegionPlugin::build` | - | `elnath_client::handle_input`, `elnath_client::input`, `elnath_client::on_step_click`, `elnath_client::online_input`, `elnath_client::resolve` |
-| `elnath_client::RegionJournal` | Resource | `crates/elnath_client/src/live.rs:91` | `elnath_client::main` | `elnath_client::animate`, `elnath_client::dodges`, `elnath_client::drive`, `elnath_client::emit`, `elnath_client::fight`, `elnath_client::lay`, `elnath_client::refresh`, `elnath_client::setup`, `elnath_client::stage_shot`, `elnath_client::stage`, `elnath_client::stamp`, `elnath_client::stream`, `elnath_client::sync_wildlife_meshes` | `elnath_client::advance`, `elnath_client::stage_neighbours` |
+| `elnath_client::PreviousRegion` | Resource | `crates/elnath_client/src/main.rs:700` | `elnath_client::stream` | - | - |
+| `elnath_client::QueuedIntent` | Resource | `crates/elnath_client/src/live.rs:352` | `elnath_client::RegionPlugin::build` | - | `elnath_client::handle_input`, `elnath_client::input`, `elnath_client::on_step_click`, `elnath_client::online_input`, `elnath_client::resolve` |
+| `elnath_client::RegionJournal` | Resource | `crates/elnath_client/src/live.rs:92` | `elnath_client::main` | `elnath_client::animate`, `elnath_client::dodges`, `elnath_client::drive`, `elnath_client::emit`, `elnath_client::fight`, `elnath_client::lay`, `elnath_client::refresh`, `elnath_client::setup`, `elnath_client::stage_shot`, `elnath_client::stage`, `elnath_client::stamp`, `elnath_client::stream`, `elnath_client::sync_wildlife_meshes` | `elnath_client::advance`, `elnath_client::stage_neighbours` |
 | `elnath_client::RegionVisual` | Component | `crates/elnath_client/src/main.rs:594` | - | - | - |
 | `elnath_client::RenderStyleMode` | Resource | `crates/elnath_client/src/silk.rs:74` | `elnath_client::controls` | `elnath_client::dress`, `elnath_client::match_sky`, `elnath_client::restyle` | `elnath_client::cycle` |
 | `elnath_client::Request` | Resource | `crates/elnath_client/src/introspect.rs:995` | `elnath_client::register` | - | - |
 | `elnath_client::Resident` | Component | `crates/elnath_client/src/main.rs:584` | - | - | - |
 | `elnath_client::Response` | Component | `crates/elnath_client/src/secondary.rs:79` | - | - | - |
 | `elnath_client::RestSpring` | Component | `crates/elnath_client/src/fitting.rs:25` | - | - | - |
-| `elnath_client::RimLight` | Resource | `crates/elnath_client/src/scenery.rs:916` | - | - | `elnath_client::lighting` |
+| `elnath_client::RimLight` | Resource | `crates/elnath_client/src/scenery.rs:929` | - | - | `elnath_client::lighting` |
 | `elnath_client::Row` | Component | `crates/elnath_client/src/customizer.rs:284` | - | - | - |
 | `elnath_client::Row` | Component | `crates/elnath_client/src/practice.rs:586` | - | - | - |
-| `elnath_client::Run` | Resource | `crates/elnath_client/src/motion_qa.rs:79` | - | `elnath_client::blink` | `elnath_client::drive`, `elnath_client::orbit`, `elnath_client::record` |
-| `elnath_client::Run` | Resource | `crates/elnath_client/src/render_qa.rs:321` | - | `elnath_client::blink` | `elnath_client::drive`, `elnath_client::orbit`, `elnath_client::record` |
+| `elnath_client::Run` | Resource | `crates/elnath_client/src/motion_qa.rs:83` | - | `elnath_client::blink` | `elnath_client::drive`, `elnath_client::orbit`, `elnath_client::record` |
+| `elnath_client::Run` | Resource | `crates/elnath_client/src/render_qa.rs:346` | - | `elnath_client::blink` | `elnath_client::drive`, `elnath_client::orbit`, `elnath_client::record` |
 | `elnath_client::SakugaPool` | Resource | `crates/elnath_client/src/vfx.rs:325` | `elnath_client::register` | - | `elnath_client::draw`, `elnath_client::emit`, `elnath_client::step` |
 | `elnath_client::Score` | Resource | `crates/elnath_client/src/sound.rs:1028` | `elnath_client::score` | `elnath_client::prepare` | - |
 | `elnath_client::Selection` | Resource | `crates/elnath_client/src/live/panels/craft.rs:176` | `elnath_client::spawn` | `elnath_client::on_step_press`, `elnath_client::track_presses` | `elnath_client::on_step_click`, `elnath_client::refresh` |
 | `elnath_client::Session` | Resource | `crates/elnath_client/src/live/panels/civics.rs:301` | `elnath_client::register` | - | - |
 | `elnath_client::Shade` | Resource | `crates/elnath_client/src/scenery.rs:741` | - | `elnath_client::animate`, `elnath_client::emit`, `elnath_client::fade_flecks`, `elnath_client::glow`, `elnath_client::lighting`, `elnath_client::match_sky`, `elnath_client::playback`, `elnath_client::soak` | `elnath_client::ease` |
 | `elnath_client::Sheet` | Component | `crates/elnath_client/src/vfx.rs:655` | - | - | - |
-| `elnath_client::ShelterGrid` | Resource | `crates/elnath_client/src/atmosphere.rs:469` | `elnath_client::spawn` | `elnath_client::animate` | - |
+| `elnath_client::ShelterGrid` | Resource | `crates/elnath_client/src/atmosphere.rs:498` | `elnath_client::spawn` | `elnath_client::animate` | - |
 | `elnath_client::Shield` | Component | `crates/elnath_client/src/practice.rs:545` | - | - | - |
 | `elnath_client::Shipped` | Component | `crates/elnath_client/src/avatar.rs:165` | - | - | - |
 | `elnath_client::ShippedId` | Component | `crates/elnath_client/src/avatar.rs:18` | - | - | - |
 | `elnath_client::ShortCord3` | Component | `crates/elnath_client/src/sway.rs:374` | - | - | - |
-| `elnath_client::Skeleton` | Component | `crates/elnath_client/src/locomotion.rs:1412` | - | - | - |
+| `elnath_client::Skeleton` | Component | `crates/elnath_client/src/locomotion.rs:1439` | - | - | - |
 | `elnath_client::Skin` | Component | `crates/elnath_client/src/secondary/render.rs:69` | - | - | - |
 | `elnath_client::Sky` | Resource | `crates/elnath_client/src/atmosphere.rs:23` | `elnath_client::read_sky` | `elnath_client::adapt`, `elnath_client::blend`, `elnath_client::blow`, `elnath_client::conduct`, `elnath_client::ease`, `elnath_client::illuminate`, `elnath_client::playback`, `elnath_client::record` | - |
 | `elnath_client::Slot` | Component | `crates/elnath_client/src/trails.rs:418` | - | - | - |
@@ -10854,7 +10910,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::WeightChecks` | Resource | `crates/elnath_client/src/avatar.rs:322` | - | - | `elnath_client::normalize_skins` |
 | `elnath_client::WildlifeActor` | Component | `crates/elnath_client/src/live/panels/wilds.rs:47` | - | - | - |
 | `elnath_client::WildlifeBodyPart` | Component | `crates/elnath_client/src/live/panels/wilds.rs:53` | - | - | - |
-| `elnath_client::WindPreset` | Resource | `crates/elnath_client/src/atmosphere.rs:205` | `elnath_client::register` | `elnath_client::blow` | `elnath_client::cycle_wind` |
+| `elnath_client::WindPreset` | Resource | `crates/elnath_client/src/atmosphere.rs:234` | `elnath_client::register` | `elnath_client::blow` | `elnath_client::cycle_wind` |
 | `elnath_net::Faults` | Resource | `crates/elnath_net/tests/convergence.rs:27` | - | - | - |
 | `elnath_net::GracefulShutdownSignal` | Resource | `crates/elnath_net/src/server.rs:1821` | - | `elnath_net::poll_graceful_shutdown` | - |
 | `elnath_net::Opened` | Resource | `crates/elnath_net/tests/udp.rs:205` | - | - | - |
@@ -10887,6 +10943,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Brush` | `crates/elnath_client/src/garden.rs:12` | `positions: Vec<[f32; 3]>`, `normals: Vec<[f32; 3]>`, `colors: Vec<[f32; 4]>` | `base`, `face`, `sprig`, `surface`, `tier`, `triangle` | - |
 | `elnath_client::CachedTile` | `crates/elnath_client/src/horizon.rs:68` | `bundle: VerifiedBundle`, `lod: DistantRegionLod`, `sites: Vec<garden::TreeSite>`, `full: Option<Surface>`, `coarse: Option<Surface>` | `surface` | `elnath_client::Horizon.tiles` |
 | `elnath_client::Cage` | `crates/elnath_client/src/secondary/region.rs:89` | `spec: Region`, `entity: Entity`, `u: [Vec3; 8]`, `v: [Vec3; 8]`, `sag: Vec3`, `error: f32`, `invalid: bool` | `indent`, `reset`, `solve` | `elnath_client::Binding.cages`, `elnath_client::Skin.cages` |
+| `elnath_client::Caption` | `crates/elnath_client/src/hud.rs:1194` | `scope: Option<(u64, bool)>`, `measured: Option<(u64, usize)>`, `size: Vec2`, `anchor: Option<Rect>`, `faces: Vec<Rect>`, `protected: Vec<Rect>` | `measure`, `solve` | `elnath_client::HudCache.caption` |
 | `elnath_client::Cell` | `crates/elnath_client/src/secondary/ccd.rs:99` | `corners: [Bounds; 8]`, `start: f64`, `end: f64` | `split` | `elnath_client::Field.cells` |
 | `elnath_client::Cell` | `crates/elnath_client/src/secondary/soft_tissue.rs:666` | `low: Vec3`, `high: Vec3`, `peak: f32`, `points: Vec<(Vec3, f32)>` | `split` | `elnath_client::Field.cells` |
 | `elnath_client::Chain` | `crates/elnath_client/src/secondary/spring.rs:177` | `hem: Option<Hem>`, `root: SpringRoot`, `center: Option<usize>`, `colliders: Vec<usize>`, `shapes: Vec<Shape>`, `old_shapes: Vec<Shape>`, `presented: Vec<Shape>`, `space: GlobalTransform`, `limits: Option<Limits>`, `torso_contact: bool` | `sample` | `elnath_client::Owned.chains` |
@@ -10894,12 +10951,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Clock` | `crates/elnath_client/src/secondary/clock.rs:11` | `time: Option<f64>`, `packet: Option<u64>`, `debt_s: f64`, `half_step: bool`, `source: Vec<Transform>`, `anchors: Vec<Anchor>` | `advance_into`, `advance_with`, `hold_at` | `elnath_client::Owned.clock`, `elnath_client::Skin.clock`, `elnath_client::Solver.clock` |
 | `elnath_client::Cloth` | `crates/elnath_client/src/introspect.rs:814` | `secondary: Option<secondary::Mode>`, `skins: usize`, `healthy_skins: usize`, `garments: Vec<serde_json::Value>` | `clear_face`, `fit_solver`, `layer_gap_mm`, `measure`, `order_layers`, `pair_layers`, `prepare_display`, `project_faces`, `relax_weave`, `reseed`, `reset`, `separate`, `separate_pair`, `set_camera_distance`, `solve_bends`, `step`, `wake`, `watch` | `elnath_client::Presentation.cloth`, `elnath_client::Skin.garment` |
 | `elnath_client::Cloth` | `crates/elnath_client/src/secondary/cloth.rs:388` | `nodes: Vec<Node>`, `display: Vec<Vec3>`, `links: Vec<Link>`, `shears: Vec<Shear>`, `bends: Vec<Bend>`, `bend_evals: usize`, `faces: Vec<Face>`, `sheets: [Range<usize>; LAYERS.len()]`, `bounds: Vec<Bounds>`, `pairs: Vec<(u16, u16)>`, `boxes: Vec<(Bounds, Face)>`, `lanes: Vec<[Vec4; 5]>`, `before: Vec<Vec3>`, `moves: u32`, `moved: Vec<u32>`, `cleared: Vec<u32>`, `ordered: u32`, `weaves: [Weave; LAYERS.len()]`, `clearance_m: [f32; LAYERS.len()]`, `still: Vec<Anchor>`, `still_shifts: Shifts`, `shifts: Shifts`, `still_wind: Vec3`, `quiet: u32`, `calm: u32`, `far: bool`, `far_fitted: bool`, `far_measured: bool`, `display_settled: bool`, `asleep_measured: bool`, `display_gen: u64`, `presented: Mutex<Option<Presented>>`, `reseeds: u64`, `mesh_uploads: AtomicU64`, `normal_rebuilds: AtomicU64`, `old: Option<Body>`, `seats: [Transform; LAYERS.len()]`, `stats: Stats`, `gap_mm: Option<f32>`, `wind: Vec3`, `panels: Vec<(Handle<Mesh>, Range<usize>)>`, `entity: Option<Entity>` | `clear_face`, `fit_solver`, `layer_gap_mm`, `measure`, `order_layers`, `pair_layers`, `prepare_display`, `project_faces`, `relax_weave`, `reseed`, `reset`, `separate`, `separate_pair`, `set_camera_distance`, `solve_bends`, `step`, `wake`, `watch` | `elnath_client::Presentation.cloth`, `elnath_client::Skin.garment` |
-| `elnath_client::CombatPose` | `crates/elnath_client/src/locomotion.rs:939` | `weights: [f32; 4]`, `rates: [f32; 4]`, `recovery_ticks: u8`, `guard_yaw: Option<f32>`, `guard_error: Option<f32>` | `advance`, `guard_turn` | `elnath_client::Gait.combat` |
+| `elnath_client::CombatPose` | `crates/elnath_client/src/locomotion.rs:958` | `weights: [f32; 4]`, `rates: [f32; 4]`, `recovery_ticks: u8`, `guard_yaw: Option<f32>`, `guard_error: Option<f32>` | `advance`, `guard_turn` | `elnath_client::Gait.combat` |
 | `elnath_client::Completed` | `crates/elnath_client/src/mesh_lod.rs:813` | - | `publish` | - |
 | `elnath_client::Connection` | `crates/elnath_client/src/online.rs:107` | `client: App`, `sent: RegionIntent`, `sent_tick: u64`, `seq: u32`, `spending: Spending` | `drop` | - |
 | `elnath_client::Context` | `crates/elnath_client/src/live/panels/civics.rs:316` | `data: PanelData<'w>`, `session: ResMut<'w, Session>`, `controls: ResMut<'w, Controls>`, `queued: ResMut<'w, QueuedIntent>` | `refresh` | - |
-| `elnath_client::Controls` | `crates/elnath_client/src/live.rs:354` | `queued: Option<RegionIntent>`, `last: Option<RegionIntent>`, `direction: Vec2`, `jump: bool`, `interact: bool`, `gift: bool`, `gift_seen: Option<GiftView>`, `gift_shown: Option<GiftView>`, `view_lost: bool`, `use_item: bool`, `dodge: bool`, `selection: usize`, `work: Option<KeyCode>` | `choose`, `drop_gift`, `end_work`, `intent`, `review_gift`, `set_view_usable`, `show_gift` | `elnath_client::Context.controls` |
-| `elnath_client::Conversation` | `crates/elnath_client/src/dialogue.rs:255` | `feedback: ResMut<'w, Feedback>`, `speech: Res<'w, Speech>`, `replies: MessageWriter<'w, Reply>` | `present_reply`, `rejection` | - |
+| `elnath_client::Controls` | `crates/elnath_client/src/live.rs:355` | `queued: Option<RegionIntent>`, `last: Option<RegionIntent>`, `direction: Vec2`, `jump: bool`, `interact: bool`, `gift: bool`, `gift_seen: Option<GiftView>`, `gift_shown: Option<GiftView>`, `view_lost: bool`, `use_item: bool`, `dodge: bool`, `selection: usize`, `work: Option<KeyCode>` | `choose`, `drop_gift`, `end_work`, `intent`, `review_gift`, `set_view_usable`, `show_gift` | `elnath_client::Context.controls` |
+| `elnath_client::Conversation` | `crates/elnath_client/src/dialogue.rs:255` | `feedback: ResMut<'w, Feedback>`, `speech: Res<'w, Speech>`, `valley: Res<'w, crate::Valley>`, `replies: MessageWriter<'w, Reply>` | `present_reply`, `rejection` | - |
 | `elnath_client::CriticallyDampedSpring` | `crates/elnath_client/src/sway.rs:205` | `value: f32`, `velocity: f32` | `step` | - |
 | `elnath_client::CriticallyDampedSpring3` | `crates/elnath_client/src/sway.rs:264` | `value: Vec3`, `velocity: Vec3` | `step` | `elnath_client::DampedSway.spring` |
 | `elnath_client::CrossHotbarLite` | `crates/elnath_client/src/input.rs:361` | `slots: [HotbarAction; HotbarSlot::COUNT]`, `lt: TriggerLatch`, `rt: TriggerLatch`, `active_bank: Option<HotbarBank>` | `bind`, `reset_triggers`, `update_triggers` | `elnath_client::HotbarResource.0` |
@@ -10907,25 +10964,25 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Director` | `crates/elnath_client/src/framing.rs:682` | `time: Res<'w, Time>`, `studio: Res<'w, Studio>`, `framing: ResMut<'w, Framing>`, `capture: Option<Res<'w, Capture>>`, `rigs: Query<'w, 's, RigParts, (With<PlayerRig>, Without<Chase>)>`, `bones: Query<'w, 's, &'static RestGlobalTransform>`, `lens: Query<'w, 's, &'static mut Projection, With<Chase>>`, `photo: Option<ResMut<'w, PhotoCameraRig>>`, `photographing: Local<'s, bool>`, `chase_spring: Local<'s, BoomSpring>`, `original_near: Local<'s, Option<f32>>` | `fit_near_plane`, `frame`, `gameplay_reach`, `photograph`, `set_fov` | - |
 | `elnath_client::DrawnTile` | `crates/elnath_client/src/horizon.rs:56` | `offset: IVec2`, `water: Option<Entity>`, `cards: Option<Entity>`, `trees: BTreeMap<usize, [Entity; 2]>` | `place` | - |
 | `elnath_client::Easel` | `crates/elnath_client/src/impostor.rs:170` | `side: usize`, `depth: Vec<f32>`, `texels: Vec<Texel>` | `paint` | - |
-| `elnath_client::ExposureRig` | `crates/elnath_client/src/exposure.rs:234` | `current_ev100: f32`, `target_ev100: f32`, `shelter_factor: f32`, `reduce_motion: bool` | `advance`, `set_reduce_motion`, `snap` | - |
+| `elnath_client::ExposureRig` | `crates/elnath_client/src/exposure.rs:256` | `current_ev100: f32`, `target_ev100: f32`, `shelter_factor: f32`, `adapted_shelter: f32`, `reduce_motion: bool` | `advance`, `set_reduce_motion`, `snap` | - |
 | `elnath_client::Fade` | `crates/elnath_client/src/sound.rs:960` | `beds: Vec4`, `level: f32` | `advance` | - |
-| `elnath_client::Feedback` | `crates/elnath_client/src/hud.rs:35` | `message: String`, `until_tick: u64`, `generation: u64` | `product`, `show`, `speech` | `elnath_client::Conversation.feedback` |
+| `elnath_client::Feedback` | `crates/elnath_client/src/hud.rs:40` | `message: String`, `until_tick: u64`, `generation: u64`, `speaker: Option<(RegionId, usize)>` | `product`, `show`, `speech` | `elnath_client::Conversation.feedback` |
 | `elnath_client::Feedback` | `crates/elnath_client/src/sound.rs:64` | - | `product`, `show`, `speech` | `elnath_client::Conversation.feedback` |
-| `elnath_client::FootPinState` | `crates/elnath_client/src/locomotion.rs:683` | `feet: [FootPin; 2]`, `last_actor_pos: Vec3`, `last_phase: f32`, `last_speed: f32`, `last_dash: f32`, `initialized: bool`, `has_gait_sample: bool`, `actor_moved: bool`, `stationary_gait_steps: u8`, `ik_weights: [f32; 2]` | `detect_treadmill`, `reset`, `resolve_foot`, `step_actor` | `elnath_client::Skeleton.pins` |
+| `elnath_client::FootPinState` | `crates/elnath_client/src/locomotion.rs:687` | `feet: [FootPin; 2]`, `last_actor_pos: Vec3`, `last_phase: f32`, `last_speed: f32`, `last_dash: f32`, `initialized: bool`, `has_gait_sample: bool`, `actor_moved: bool`, `stationary_gait_steps: u8`, `heading: Quat`, `turning: bool`, `ik_weights: [f32; 2]` | `detect_treadmill`, `face`, `reset`, `resolve_foot`, `step_actor` | `elnath_client::Skeleton.pins` |
 | `elnath_client::Framing` | `crates/elnath_client/src/framing.rs:501` | `view: View`, `orbit: f32`, `zoom: f32`, `heading: f32`, `spin: f32`, `open: bool`, `recut: bool`, `from: Shot`, `from_fov_rad: f32`, `turn: f32`, `progress: f32`, `shown: Option<Shot>`, `shown_fov_rad: Option<f32>`, `boom_spring: BoomSpring`, `telephoto: bool`, `from_strength: f32`, `strength: f32`, `telephoto_spring: BoomSpring` | `advance`, `choose`, `face`, `nudge`, `toggle_telephoto` | `elnath_client::Director.framing`, `elnath_client::View.framing` |
 | `elnath_client::Framing` | `crates/elnath_client/src/motion_qa/angles.rs:36` | `ndc_min: Option<[f32; 2]>`, `ndc_max: Option<[f32; 2]>`, `camera_yaw_deg: f32`, `passed: bool` | `advance`, `choose`, `face`, `nudge`, `toggle_telephoto` | `elnath_client::Director.framing`, `elnath_client::View.framing` |
-| `elnath_client::Front` | `crates/elnath_client/src/atmosphere.rs:279` | `from: Shade`, `now: Shade`, `to: Weather`, `passed: Duration` | `advance` | - |
+| `elnath_client::Front` | `crates/elnath_client/src/atmosphere.rs:308` | `from: Shade`, `now: Shade`, `to: Weather`, `passed: Duration` | `advance` | - |
 | `elnath_client::GainRamper` | `crates/elnath_client/src/music_bus.rs:684` | `current: f32`, `start: f32`, `target: f32`, `curve: RampCurve`, `step_index: u32`, `total_steps: u32` | `retarget`, `step` | `elnath_client::MusicBusSource.master_ramper`, `elnath_client::MusicBusSource.stem_rampers` |
-| `elnath_client::Gait` | `crates/elnath_client/src/locomotion.rs:1042` | `phase: f32`, `speed: f32`, `speed_rate: f32`, `poise: f32`, `poise_rate: f32`, `pace: f32`, `pace_rate: f32`, `bank: f32`, `lean: f32`, `air: f32`, `air_rate: f32`, `tuck: f32`, `tuck_rate: f32`, `flying: bool`, `plant: f32`, `plant_rate: f32`, `stride_rate: f32`, `coast: f32`, `coast_rate: f32`, `impact: f32`, `crouch: f32`, `crouch_rate: f32`, `work_s: f32`, `gather: f32`, `craft: f32`, `social_s: f32`, `offer: bool`, `dodging: bool`, `dashing: bool`, `dash: f32`, `dash_rate: f32`, `blow: crate::practice::Blow`, `combat: CombatPose`, `tea: bool`, `pivot: PivotTurn`, `gestures: gesture_track::Gestures`, `hands: hand_pose::Layer` | `advance`, `combat_tick` | `elnath_client::Response.gait` |
+| `elnath_client::Gait` | `crates/elnath_client/src/locomotion.rs:1061` | `phase: f32`, `speed: f32`, `speed_rate: f32`, `poise: f32`, `poise_rate: f32`, `pace: f32`, `pace_rate: f32`, `bank: f32`, `bank_rate: f32`, `bank_goal: f32`, `lean: f32`, `air: f32`, `air_rate: f32`, `tuck: f32`, `tuck_rate: f32`, `flying: bool`, `plant: f32`, `plant_rate: f32`, `stride_rate: f32`, `coast: f32`, `coast_rate: f32`, `impact: f32`, `crouch: f32`, `crouch_rate: f32`, `work_s: f32`, `gather: f32`, `craft: f32`, `social_s: f32`, `offer: bool`, `dodging: bool`, `dashing: bool`, `dash: f32`, `dash_rate: f32`, `blow: crate::practice::Blow`, `combat: CombatPose`, `tea: bool`, `pivot: PivotTurn`, `gestures: gesture_track::Gestures`, `hands: hand_pose::Layer` | `advance`, `combat_tick` | `elnath_client::Response.gait` |
 | `elnath_client::GesturePose` | `crates/elnath_client/src/ajian_gestures.rs:246` | `root_m: Vec3`, `drop_m: f32`, `turns: [Quat; BONES]`, `weight: f32` | `set` | `elnath_client::Overlay.pose` |
 | `elnath_client::GestureState` | `crates/elnath_client/src/ajian_gestures.rs:132` | `kind: GestureKind`, `phase: f32`, `duration_s: f32`, `side: usize`, `amount: f32`, `yaw_deg: f32`, `pitch_deg: f32`, `legs: Legs` | `advance` | `elnath_client::Act.state` |
 | `elnath_client::Gestures` | `crates/elnath_client/src/gesture_track.rs:91` | `act: Option<Act>`, `asked: Option<Take>` | `advance`, `ask` | `elnath_client::Gait.gestures` |
 | `elnath_client::GrassMask` | `crates/elnath_client/src/garden.rs:400` | `side: usize`, `blocked: Vec<bool>`, `tests: usize` | `stamp` | - |
 | `elnath_client::Hem` | `crates/elnath_client/src/secondary/spring.rs:163` | `outward: Vec3`, `layer: u8`, `shapes: Garment`, `aim: [Vec3; 2]`, `scale: f32`, `covers: Vec<[usize; 2]>`, `under: Vec<[Vec3; 2]>` | `pose` | `elnath_client::Chain.hem` |
 | `elnath_client::Horizon` | `crates/elnath_client/src/horizon.rs:110` | `prefetch: Mutex<Prefetcher>`, `tiles: BTreeMap<RegionId, CachedTile>`, `enabled: bool`, `summaries: usize`, `settled: bool`, `last_centre: Option<RegionId>`, `misses: std::sync::atomic::AtomicUsize` | `admit`, `remember` | `elnath_client::AvatarStatus.horizon`, `elnath_client::Stage.horizon` |
-| `elnath_client::Inertializer` | `crates/elnath_client/src/locomotion.rs:327` | `blend: QuinticBlend` | `advance`, `reset`, `trigger` | - |
+| `elnath_client::Inertializer` | `crates/elnath_client/src/locomotion.rs:330` | `blend: QuinticBlend` | `advance`, `reset`, `trigger` | - |
 | `elnath_client::Inventory` | `crates/elnath_client/src/secondary/bind.rs:14` | `chains: usize`, `colliders: usize`, `collider_groups: usize`, `stock_roots: usize`, `owned_roots: usize`, `diagnostics: Diagnostics`, `paths: Vec<Vec<usize>>`, `groups: Vec<Vec<u64>>`, `memberships: Vec<Vec<usize>>`, `shapes: Vec<Collider>`, `centers: Vec<Option<usize>>`, `joints: Vec<Vec<Entity>>` | `release`, `transfer`, `validate` | `elnath_client::InputState.pack` |
-| `elnath_client::Kinsoku` | `crates/elnath_client/src/hud.rs:277` | `size: f32`, `width: f32`, `margin: Option<f32>`, `cols: Option<usize>` | `lay` | - |
+| `elnath_client::Kinsoku` | `crates/elnath_client/src/hud.rs:286` | `size: f32`, `width: f32`, `margin: Option<f32>`, `cols: Option<usize>` | `lay` | - |
 | `elnath_client::Kit` | `crates/elnath_client/src/facade.rs:362` | `0: pub Vec<Part>` | `add`, `band`, `block`, `shape`, `solid` | - |
 | `elnath_client::Layer` | `crates/elnath_client/src/fitting.rs:225` | - | `advance`, `carry` | `elnath_client::Gait.hands`, `elnath_client::Node.layer` |
 | `elnath_client::Layer` | `crates/elnath_client/src/hand_pose.rs:358` | `carry: Option<Carry>`, `interrupted: bool`, `support: f32`, `sprint: bool`, `tracks: [Track; 2]` | `advance`, `carry` | `elnath_client::Gait.hands`, `elnath_client::Node.layer` |
@@ -10952,13 +11009,13 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Pair` | `crates/elnath_client/src/secondary/spring.rs:190` | `chain: usize`, `bind: Quat`, `path: Vec<usize>`, `history: Option<History>`, `chest_side: Option<f32>`, `saved: Option<Quat>`, `previous: Quat`, `current: Quat`, `length_m: f32`, `normals: Vec<Vec3>`, `fit: Vec<(usize, f32)>`, `cover_m: Option<f32>`, `lean: f32` | `integrate`, `reset` | `elnath_client::Layers.pairs`, `elnath_client::Node.pair`, `elnath_client::Split.pairs` |
 | `elnath_client::Paving` | `crates/elnath_client/src/scenery.rs:37` | `slabs: Vec<PavingSlab>`, `pool: Vec<(Circle, Vec3)>` | `add_curbs`, `crowned_slab`, `slab` | `elnath_client::AvatarStatus.paving`, `elnath_client::Stage.paving` |
 | `elnath_client::Performance` | `crates/elnath_client/src/expression.rs:277` | `seed: u32`, `blink_key: String`, `vowel_keys: [String; viseme::NAMES.len()]`, `preview_keys: [String; PREVIEWS.len()]`, `blink_s: f64`, `speech_s: f32`, `duration_s: f32`, `line: String`, `happy: bool`, `mood: f32`, `mouth: viseme::Weights`, `preview: Option<usize>`, `previews: [f32; PREVIEWS.len()]`, `calm: f32`, `eye: Option<Vec3>`, `gaze: Option<Vec3>`, `prev_gaze_dir: Option<Vec3>`, `saccade_cooldown_s: f32`, `gaze_lid: f32`, `view: [f32; VIEW_NAMES.len()]` | `advance`, `blink`, `check_saccade_blink`, `correct_view`, `cycle`, `next_blink_delay_s`, `next_unit`, `say` | - |
-| `elnath_client::PhotoCameraRig` | `crates/elnath_client/src/framing.rs:976` | `active: bool`, `focal_mm: f32`, `roll_deg: f32`, `guide: CompositionGuide`, `look_at_lens: bool`, `reduce_motion: bool`, `yaw: f32`, `pitch: f32`, `reach_m: f32`, `vertical_offset_m: f32`, `lateral_offset_m: f32`, `boom_spring: BoomSpring` | `clamp`, `cycle_guide`, `nudge`, `place`, `reset`, `set_focal_mm`, `set_roll_deg` | `elnath_client::Desk.photo`, `elnath_client::Director.photo` |
-| `elnath_client::PivotTurn` | `crates/elnath_client/src/locomotion.rs:551` | `yaw_blend: QuinticBlend`, `steering_offset: f32`, `samples: [PivotSample; PIVOT_HISTORY_CAP]`, `head: usize`, `turn_sign: f32` | `reset`, `update` | `elnath_client::Gait.pivot` |
+| `elnath_client::PhotoCameraRig` | `crates/elnath_client/src/framing.rs:976` | `active: bool`, `focal_mm: f32`, `roll_deg: f32`, `guide: CompositionGuide`, `look_at_lens: bool`, `reduce_motion: bool`, `yaw: f32`, `pitch: f32`, `reach_m: f32`, `vertical_offset_m: f32`, `lateral_offset_m: f32`, `boom_spring: BoomSpring` | `clamp`, `cycle_guide`, `nudge`, `place`, `reset`, `set_focal_mm`, `set_roll_deg` | `elnath_client::Desk.photo`, `elnath_client::Director.photo`, `elnath_client::Stage.photo` |
+| `elnath_client::PivotTurn` | `crates/elnath_client/src/locomotion.rs:554` | `yaw_blend: QuinticBlend`, `steering_offset: f32`, `samples: [PivotSample; PIVOT_HISTORY_CAP]`, `head: usize`, `turn_sign: f32` | `reset`, `update` | `elnath_client::Gait.pivot` |
 | `elnath_client::Planes` | `crates/elnath_client/src/mesh_lod.rs:379` | `a: DMat3`, `b: DVec3`, `c: f64` | `add` | `elnath_client::Shape.planes` |
 | `elnath_client::PlotsPanelState` | `crates/elnath_client/src/live/panels/plots.rs:33` | `open: bool`, `selected_slot: u8`, `selected_cultivar: usize` | `cycle_cultivar`, `select_slot` | - |
 | `elnath_client::Pose` | `crates/elnath_client/src/hand_pose.rs:21` | `wrist: f32`, `digits: [[f32; 4]; DIGITS]` | `nudge` | `elnath_client::Track.pose` |
-| `elnath_client::QuatInertializer` | `crates/elnath_client/src/locomotion.rs:437` | `axis: Vec3`, `angle: QuinticBlend` | `advance` | - |
-| `elnath_client::QuinticBlend` | `crates/elnath_client/src/locomotion.rs:151` | `c0: f32`, `c1: f32`, `c2: f32`, `duration_s: f32`, `elapsed_s: f32` | `advance`, `reset` | `elnath_client::FootPin.release_weight`, `elnath_client::FootPin.release`, `elnath_client::Inertializer.blend`, `elnath_client::PivotTurn.yaw_blend`, `elnath_client::QuatInertializer.angle`, `elnath_client::Vec3Inertializer.axes` |
+| `elnath_client::QuatInertializer` | `crates/elnath_client/src/locomotion.rs:440` | `axis: Vec3`, `angle: QuinticBlend` | `advance` | - |
+| `elnath_client::QuinticBlend` | `crates/elnath_client/src/locomotion.rs:154` | `c0: f32`, `c1: f32`, `c2: f32`, `duration_s: f32`, `elapsed_s: f32` | `advance`, `reset` | `elnath_client::FootPin.release_weight`, `elnath_client::FootPin.release`, `elnath_client::Inertializer.blend`, `elnath_client::PivotTurn.yaw_blend`, `elnath_client::QuatInertializer.angle`, `elnath_client::Vec3Inertializer.axes` |
 | `elnath_client::Reader` | `crates/elnath_client/src/introspect.rs:1100` | `stream: TcpStream`, `accepted: Instant`, `phase: Instant`, `received: usize`, `snapshot: Option<Snapshot>`, `page_index: usize`, `response: Vec<u8>`, `sent: usize` | `poll` | - |
 | `elnath_client::ReadoutCache` | `crates/elnath_client/src/practice.rs:613` | `speech_tick: Option<Tick>`, `dummy_parts: Option<(String, String)>`, `hit_parts: Option<(String, String)>`, `guarded_parts: Option<(String, String)>`, `down: String`, `guard: String`, `open: String`, `missed: String`, `evaded: String`, `keys_guard: String`, `keys_open: String`, `last_key: Option<Option<ReadoutKey>>` | `reload` | - |
 | `elnath_client::RefreshCache` | `crates/elnath_client/src/live/panels/combat.rs:184` | `speech_tick: Option<Tick>`, `title: String`, `hp_parts: PairTemplate`, `poise_parts: PairTemplate`, `cd_ready: String`, `cd_ticks_parts: SingleTemplate`, `spirit_idle: String`, `spirit_hp_parts: PairTemplate`, `spirit_telegraph_parts: PairTemplate`, `spirit_recover_parts: PairTemplate`, `last_key: Option<Option<CombatKey>>` | `forget`, `reload`, `reload`, `reload`, `tonight`, `undisturbed` | - |
@@ -10967,10 +11024,10 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::RefreshCache` | `crates/elnath_client/src/live/panels/forge.rs:332` | `speech_tick: Option<Tick>`, `last_open: bool`, `last_state: Option<PanelSnapshot>` | `forget`, `reload`, `reload`, `reload`, `tonight`, `undisturbed` | - |
 | `elnath_client::RefreshCache` | `crates/elnath_client/src/live/panels/wilds.rs:169` | `speech_tick: Option<Tick>`, `title: String`, `biomes: [String; 4]`, `tiers: [String; 4]`, `count_parts: Option<(String, String, String)>`, `ecology_parts: Option<(String, String, String, String)>`, `forecast_parts: [Option<(String, String, String)>; 2]`, `late: String`, `blocked: String`, `scratch: String`, `last_key: Option<WildsKey>`, `forecast: Option<(ForecastKey, [RegionEcology; 2])>`, `undisturbed: Option<(BiomeKind, RegionEcology)>` | `forget`, `reload`, `reload`, `reload`, `tonight`, `undisturbed` | - |
 | `elnath_client::RefreshCache` | `crates/elnath_client/src/stamina.rs:77` | `speech_tick: Option<Tick>`, `amount_parts: Option<(String, String)>`, `hint_low: String`, `hint_ready: String`, `last_current: Option<u16>`, `last_low: Option<bool>` | `forget`, `reload`, `reload`, `reload`, `tonight`, `undisturbed` | - |
-| `elnath_client::RegionJournal` | `crates/elnath_client/src/live.rs:91` | `atlas: Atlas`, `changes: Vec<(u64, RegionIntent)>` | `stage`, `submit` | `elnath_client::PanelData.journal`, `elnath_client::Scene.journal`, `elnath_client::Stage.journal` |
+| `elnath_client::RegionJournal` | `crates/elnath_client/src/live.rs:92` | `atlas: Atlas`, `changes: Vec<(u64, RegionIntent)>` | `stage`, `submit` | `elnath_client::PanelData.journal`, `elnath_client::Scene.journal`, `elnath_client::Stage.journal` |
 | `elnath_client::Response` | `crates/elnath_client/src/secondary.rs:79` | `gait: crate::locomotion::Gait`, `last_packet: Option<(u64, Vec3, elnath_sim::combat::CombatActionState)>`, `forward: Option<Vec3>`, `velocity: Vec3`, `offset: Vec3`, `rate: Vec3` | `sample` | - |
-| `elnath_client::Run` | `crates/elnath_client/src/motion_qa.rs:79` | `mode: Mode`, `path: PathBuf`, `avatar_sha256: String`, `expected: Option<[usize; 3]>`, `dir: PathBuf`, `samples: Vec<Sample>`, `shots: std::collections::BTreeMap<u64, String>`, `readback_failed: bool`, `poses: Vec<Vec<continuity::Joint>>`, `sweep: angles::Sweep`, `model: Option<Model>`, `staged: Option<usize>` | `analyze`, `finish`, `next`, `record`, `record_time`, `reshoot`, `time` | `elnath_client::Captures.motion`, `elnath_client::Captures.render` |
-| `elnath_client::Run` | `crates/elnath_client/src/render_qa.rs:321` | `avatar_sha256: String`, `part: Option<Part>`, `dir: PathBuf`, `steps: Vec<Step>`, `index: usize`, `began: Instant`, `frame: u32`, `waiting: bool`, `image: Option<Result<RgbImage, String>>`, `held: Vec<RgbImage>`, `reshoots: usize`, `blink: Option<f32>`, `walk: Vec<Vec3>`, `seen: Option<Instant>`, `samples: BTreeMap<String, Vec<f64>>`, `p95: Vec<f64>`, `drawn: BTreeMap<String, Vec<f64>>`, `cpu: BTreeMap<&'static str, Vec<f64>>`, `drove: Option<Instant>`, `timing: Vec<Value>`, `site: Option<Site>`, `sight: Option<Sight>`, `stills: Vec<Still>`, `look: Value`, `scenes: Vec<Value>`, `holes: Vec<Value>`, `soft: Vec<Value>`, `bound: bool`, `poses: Vec<RgbImage>`, `shade: Vec<Value>`, `bodies: Vec<f64>`, `failures: Vec<String>` | `analyze`, `finish`, `next`, `record`, `record_time`, `reshoot`, `time` | `elnath_client::Captures.motion`, `elnath_client::Captures.render` |
+| `elnath_client::Run` | `crates/elnath_client/src/motion_qa.rs:83` | `mode: Mode`, `path: PathBuf`, `avatar_sha256: String`, `expected: Option<[usize; 3]>`, `dir: PathBuf`, `samples: Vec<Sample>`, `shots: std::collections::BTreeMap<u64, String>`, `readback_failed: bool`, `poses: Vec<Vec<continuity::Joint>>`, `headings: Vec<Vec<continuity::Joint>>`, `sweep: angles::Sweep`, `model: Option<Model>`, `staged: Option<usize>` | `analyze`, `finish`, `next`, `record`, `record_time`, `reshoot`, `time` | `elnath_client::Captures.motion`, `elnath_client::Captures.render` |
+| `elnath_client::Run` | `crates/elnath_client/src/render_qa.rs:346` | `avatar_sha256: String`, `part: Option<Part>`, `dir: PathBuf`, `steps: Vec<Step>`, `index: usize`, `began: Instant`, `frame: u32`, `waiting: bool`, `image: Option<Result<RgbImage, String>>`, `held: Vec<RgbImage>`, `reshoots: usize`, `blink: Option<f32>`, `walk: Vec<Vec3>`, `seen: Option<Instant>`, `samples: BTreeMap<String, Vec<f64>>`, `p95: Vec<f64>`, `drawn: BTreeMap<String, Vec<f64>>`, `cpu: BTreeMap<&'static str, Vec<f64>>`, `drove: Option<Instant>`, `timing: Vec<Value>`, `site: Option<Site>`, `sight: Option<Sight>`, `stills: Vec<Still>`, `look: Value`, `scenes: Vec<Value>`, `holes: Vec<Value>`, `soft: Vec<Value>`, `bound: bool`, `poses: Vec<RgbImage>`, `shade: Vec<Value>`, `bodies: Vec<f64>`, `failures: Vec<String>` | `analyze`, `finish`, `next`, `record`, `record_time`, `reshoot`, `time` | `elnath_client::Captures.motion`, `elnath_client::Captures.render` |
 | `elnath_client::SakugaPool` | `crates/elnath_client/src/vfx.rs:325` | `slots: Vec<SakugaSlot>`, `draw_scratch: Vec<SakugaQuad>`, `active_count: usize`, `next_spawn_seq: u64`, `freeze_ticks: u16`, `rng: VfxRng`, `slot_visits: usize` | `answer`, `build_draw_batches`, `burst`, `clear`, `dust`, `ring`, `spawn`, `spawn_burst`, `step`, `trigger_hit_stop` | - |
 | `elnath_client::Selection` | `crates/elnath_client/src/live/panels/craft.rs:176` | `recipe: Option<RecipeId>`, `session: PanelSession`, `elapsed: u32`, `choice: Option<usize>` | `cycle` | - |
 | `elnath_client::Shape` | `crates/elnath_client/src/mesh_lod.rs:420` | `point: Vec<u32>`, `at: Vec<DVec3>`, `skin: Vec<[(u16, f32); 4]>`, `morph: Vec<Vec3>`, `faces: Vec<[u32; 3]>`, `live: usize`, `around: Vec<Vec<u32>>`, `planes: Vec<Planes>`, `edits: Vec<u32>` | `measure`, `slide` | `elnath_client::Body.shapes`, `elnath_client::Chain.old_shapes`, `elnath_client::Chain.presented`, `elnath_client::Chain.shapes`, `elnath_client::Limits.torso`, `elnath_client::Stats.controlled`, `elnath_client::Surface.previous` |
@@ -10980,7 +11037,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Shot` | `crates/elnath_client/src/framing.rs:157` | `yaw: f32`, `reach: f32`, `eye: f32`, `look: f32`, `side: f32` | `judge_by` | `elnath_client::Framing.from`, `elnath_client::Framing.shown`, `elnath_client::Report.shots`, `elnath_client::Split.shots`, `elnath_client::Suite.shots` |
 | `elnath_client::Shot` | `crates/elnath_client/src/holdout.rs:282` | `yaw_deg: i32`, `path: String`, `area_px: u32`, `width_px: u32`, `median_width_px: u32`, `height_px: u32`, `second_island_px: u32`, `crown_px: u32`, `crown_patch_px: u32`, `scalp: Option<Coverage>`, `errors: Vec<&'static str>` | `judge_by` | `elnath_client::Framing.from`, `elnath_client::Framing.shown`, `elnath_client::Report.shots`, `elnath_client::Split.shots`, `elnath_client::Suite.shots` |
 | `elnath_client::Shot` | `crates/elnath_client/src/qa.rs:52` | `path: String`, `view: &'static str`, `time: TimeOfDay`, `weather: Weather`, `metrics: Metrics` | `judge_by` | `elnath_client::Framing.from`, `elnath_client::Framing.shown`, `elnath_client::Report.shots`, `elnath_client::Split.shots`, `elnath_client::Suite.shots` |
-| `elnath_client::Skeleton` | `crates/elnath_client/src/locomotion.rs:1412` | `hips: Joint`, `spine: Joint`, `chest: Option<Joint>`, `neck: Option<Joint>`, `head: Joint`, `sides: [Side; 2]`, `hands: hand_pose::Hands`, `pins: FootPinState` | `joints_mut` | - |
+| `elnath_client::Skeleton` | `crates/elnath_client/src/locomotion.rs:1439` | `hips: Joint`, `spine: Joint`, `chest: Option<Joint>`, `neck: Option<Joint>`, `head: Joint`, `sides: [Side; 2]`, `hands: hand_pose::Hands`, `pins: FootPinState` | `joints_mut` | - |
 | `elnath_client::Skin` | `crates/elnath_client/src/secondary/render.rs:69` | `healthy: bool`, `parts: Vec<Entity>`, `cages: Vec<Cage>`, `clock: clock::Clock`, `offsets: Handle<ShaderBuffer>`, `frozen: Option<Vec<Transform>>`, `probes: Vec<Vec<(Vec4, f32)>>`, `sites: Vec<contact::Site>`, `rig: Option<corrective::Rig>`, `surface: contact::Surface`, `garment: Option<cloth::Cloth>`, `flex: [Vec3; 9]` | `update` | - |
 | `elnath_client::Sleep` | `crates/elnath_client/src/secondary/soft_tissue.rs:1062` | `poses: [Transform; FRAMES]`, `open: bool`, `quiet_s: f32`, `asleep: bool` | `wake`, `wake` | `elnath_client::Owned.sleep`, `elnath_client::SoftTissue.sleep` |
 | `elnath_client::Sleep` | `crates/elnath_client/src/secondary/spring.rs:68` | `source: Vec<Transform>`, `anchors: Vec<Transform>`, `rotations: Vec<Quat>`, `wind: Option<Vec3>`, `open: bool`, `quiet_s: f32`, `asleep: bool`, `far: bool`, `held: bool`, `settled_output: Vec<Settled>` | `wake`, `wake` | `elnath_client::Owned.sleep`, `elnath_client::SoftTissue.sleep` |
@@ -10988,7 +11045,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Snapshot` | `crates/elnath_client/src/online.rs:28` | `region: RegionId`, `tick: u64`, `bridge: elnath_sim::BridgeState`, `me: PositionMm`, `owner: OwnerState`, `poses: BTreeMap<Who, PositionMm>` | `advance` | `elnath_client::PanelData.online`, `elnath_client::Reader.snapshot` |
 | `elnath_client::SoftTissue` | `crates/elnath_client/src/secondary/soft_tissue.rs:1078` | `solver: Solver`, `parts: Vec<Part>`, `frames: [Frame; FRAMES]`, `vertices: [usize; REGIONS]`, `weight: [f32; REGIONS]`, `shown: Offsets`, `spring_peak_m: [f32; REGIONS]`, `peak_m: [f32; REGIONS]`, `uploads: u64`, `gpu: Option<Shared>`, `offset_uploads: u64`, `held: Option<Held>`, `layers: Option<Layers>`, `costs: Option<Vec<Cost>>`, `sleep: Sleep`, `far: bool`, `sleeping_far: bool`, `scratch_fractions: Vec<f32>` | `take_costs` | `elnath_client::Props.soft`, `elnath_client::Scene.soft` |
 | `elnath_client::Solver` | `crates/elnath_client/src/secondary/soft_tissue.rs:489` | `clock: Clock`, `nodes: [Node; REGIONS]`, `odd: bool`, `between: Option<Drive>`, `quiet: u8`, `rejected: u32` | `advance_slice` | `elnath_client::SoftTissue.solver` |
-| `elnath_client::Spending` | `crates/elnath_client/src/live.rs:690` | `spends: Vec<Spend>`, `crafts: Vec<Spend>` | `confirm`, `settle`, `settle_crafts`, `submitted` | `elnath_client::Connection.spending` |
+| `elnath_client::Spending` | `crates/elnath_client/src/live.rs:691` | `spends: Vec<Spend>`, `crafts: Vec<Spend>` | `confirm`, `settle`, `settle_crafts`, `submitted` | `elnath_client::Connection.spending` |
 | `elnath_client::StepPress` | `crates/elnath_client/src/live/panels/craft.rs:207` | `0: Option<Press>` | `take` | - |
 | `elnath_client::StickActivityHysteresis` | `crates/elnath_client/src/input.rs:152` | `threshold: f32`, `required_frames: u8`, `consecutive_frames: u8` | `reset`, `update` | `elnath_client::ActiveGlyphFamily.left_stick`, `elnath_client::ActiveGlyphFamily.right_stick` |
 | `elnath_client::Studio` | `crates/elnath_client/src/customizer.rs:76` | `profile: CharacterProfile`, `original: CharacterProfile`, `open: bool`, `row: usize`, `preset: u8`, `palette: u8` | `adjust`, `cycle_iris_motif`, `cycle_wagara_weave`, `reset_cosmetics`, `set_face`, `set_iris`, `set_weave`, `step_iris_hue` | `elnath_client::Director.studio`, `elnath_client::Props.studio` |
@@ -11004,7 +11061,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::TriggerLatch` | `crates/elnath_client/src/input.rs:222` | `held: bool` | `update` | `elnath_client::CrossHotbarLite.lt`, `elnath_client::CrossHotbarLite.rt` |
 | `elnath_client::TruePeakDetector4x` | `crates/elnath_client/src/music_bus.rs:389` | `history: [f32; 2 * TRUE_PEAK_TAPS_PER_PHASE]`, `write_pos: usize`, `fir_windows: usize` | `push_and_peak`, `push_sanitized` | `elnath_client::TruePeakLimiter.detector` |
 | `elnath_client::TruePeakLimiter` | `crates/elnath_client/src/music_bus.rs:468` | `detector: TruePeakDetector4x`, `quiet_run: usize`, `delay_ring: [f32; TRUE_PEAK_LOOKAHEAD_SAMPLES]`, `delay_pos: usize`, `g_req_ring: [f32; TRUE_PEAK_MIN_GAIN_WINDOW_SAMPLES]`, `g_req_pos: usize`, `g_min_ring: [f32; TRUE_PEAK_SMOOTH_WINDOW_SAMPLES]`, `g_min_pos: usize`, `g_env: f32` | `process_sample` | `elnath_client::MusicBusSource.limiters` |
-| `elnath_client::Vec3Inertializer` | `crates/elnath_client/src/locomotion.rs:372` | `axes: [QuinticBlend; 3]` | `advance` | - |
+| `elnath_client::Vec3Inertializer` | `crates/elnath_client/src/locomotion.rs:375` | `axes: [QuinticBlend; 3]` | `advance` | - |
 | `elnath_client::Vertex` | `crates/elnath_client/src/motion_qa/scalp.rs:42` | `rest: Vec3`, `position: Vec3`, `normal: Vec3`, `on_head: bool` | `share` | `elnath_client::Pair.slip`, `elnath_client::Part.vertices`, `elnath_client::Part.vertices` |
 | `elnath_client::Vertex` | `crates/elnath_client/src/secondary/soft_tissue.rs:571` | `index: usize`, `rest: Vec3`, `weights: [f32; REGIONS]` | `share` | `elnath_client::Pair.slip`, `elnath_client::Part.vertices`, `elnath_client::Part.vertices` |
 | `elnath_client::VfxRng` | `crates/elnath_client/src/vfx.rs:105` | `state: u64` | `next_f32`, `next_u32`, `range_f32`, `unit_dir_3d` | `elnath_client::SakugaPool.rng` |
@@ -11132,16 +11189,16 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `assets/locales/en-US.ftl` | `crates/elnath_sim/src/content_ir.rs:148` | compile time |
 | embedded content | `assets/locales/ja-JP.ftl` | `crates/elnath_client/src/dialogue.rs:30` | compile time |
 | embedded content | `assets/locales/ja-JP.ftl` | `crates/elnath_sim/src/content_ir.rs:149` | compile time |
-| embedded content | `assets/textures/clock.png` | `crates/elnath_client/src/hud.rs:471` | compile time |
-| embedded content | `assets/textures/controls.png` | `crates/elnath_client/src/hud.rs:560` | compile time |
+| embedded content | `assets/textures/clock.png` | `crates/elnath_client/src/hud.rs:480` | compile time |
+| embedded content | `assets/textures/controls.png` | `crates/elnath_client/src/hud.rs:569` | compile time |
 | embedded content | `assets/textures/leaves.png` | `crates/elnath_client/src/impostor.rs:253` | compile time |
 | embedded content | `assets/textures/leaves.png` | `crates/elnath_client/src/paint.rs:264` | compile time |
 | embedded content | `assets/textures/leaves.png` | `crates/elnath_client/src/paint.rs:410` | compile time |
 | embedded content | `assets/textures/meadow.png` | `crates/elnath_client/src/paint.rs:268` | compile time |
 | embedded content | `assets/textures/plaster.png` | `crates/elnath_client/src/paint.rs:272` | compile time |
-| embedded content | `assets/textures/region.png` | `crates/elnath_client/src/hud.rs:458` | compile time |
-| embedded content | `assets/textures/resident.png` | `crates/elnath_client/src/hud.rs:128` | compile time |
-| embedded content | `assets/textures/shift.png` | `crates/elnath_client/src/silk.rs:3744` | compile time |
+| embedded content | `assets/textures/region.png` | `crates/elnath_client/src/hud.rs:467` | compile time |
+| embedded content | `assets/textures/resident.png` | `crates/elnath_client/src/hud.rs:137` | compile time |
+| embedded content | `assets/textures/shift.png` | `crates/elnath_client/src/silk.rs:4058` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/impostor.rs:263` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:256` | compile time |
 | embedded content | `assets/textures/timber.png` | `crates/elnath_client/src/paint.rs:495` | compile time |
@@ -11179,7 +11236,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/masonry.rs:2804` | compile time |
 | embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/masonry.rs:290` | compile time |
 | embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/paint.rs:235` | compile time |
-| embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/silk.rs:4797` | compile time |
+| embedded content | `crates/elnath_client/src/gleam.wgsl` | `crates/elnath_client/src/silk.rs:5111` | compile time |
 | embedded content | `crates/elnath_client/src/impostor.wesl` | `crates/elnath_client/src/impostor.rs:416` | compile time |
 | embedded content | `crates/elnath_client/src/impostor.wesl` | `crates/elnath_client/src/impostor.rs:858` | compile time |
 | embedded content | `crates/elnath_client/src/lantern.wgsl` | `crates/elnath_client/src/paint.rs:233` | compile time |
@@ -11195,8 +11252,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/masonry.rs:288` | compile time |
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/masonry.rs:3117` | compile time |
 | embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/paint.rs:554` | compile time |
-| embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/silk.rs:4798` | compile time |
-| embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/atmosphere.rs:1210` | compile time |
+| embedded content | `crates/elnath_client/src/masonry.wesl` | `crates/elnath_client/src/silk.rs:5112` | compile time |
+| embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/atmosphere.rs:1256` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/impostor.rs:418` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/masonry.rs:292` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/paint.rs:237` | compile time |
@@ -11204,8 +11261,10 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/water.rs:118` | compile time |
 | embedded content | `crates/elnath_client/src/mist.wgsl` | `crates/elnath_client/src/water.rs:1641` | compile time |
 | embedded content | `crates/elnath_client/src/room.wesl` | `crates/elnath_client/src/room.rs:38` | compile time |
+| embedded content | `crates/elnath_client/src/room.wesl` | `crates/elnath_client/src/room.rs:552` | compile time |
 | embedded content | `crates/elnath_client/src/room.wesl` | `crates/elnath_client/src/water.rs:1615` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/scenery.rs:1088` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/atmosphere.rs:1474` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/scenery.rs:1101` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/secondary/soft_tissue.rs:3025` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1206` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1299` | compile time |
@@ -11214,51 +11273,54 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1384` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1390` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1449` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1508` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1540` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1592` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1612` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2082` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2170` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2218` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2355` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2387` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2516` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2828` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2866` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2988` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3068` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3178` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3401` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3463` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3555` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1512` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1544` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1596` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:1616` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2086` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2174` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2222` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2359` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2391` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2520` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2833` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2871` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:2993` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3073` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3183` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3440` | compile time |
 | embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:35` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3762` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3783` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3815` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3872` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3920` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4075` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4257` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4431` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4533` | compile time |
-| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4579` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3651` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3715` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3777` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:3869` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4076` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4097` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4129` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4186` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4234` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4389` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4571` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4745` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4847` | compile time |
+| embedded content | `crates/elnath_client/src/silk.wesl` | `crates/elnath_client/src/silk.rs:4893` | compile time |
 | embedded content | `crates/elnath_client/src/water.wesl` | `crates/elnath_client/src/water.rs:118` | compile time |
 | embedded content | `crates/elnath_client/src/water.wesl` | `crates/elnath_client/src/water.rs:1363` | compile time |
 | embedded content | `crates/elnath_client/src/water.wesl` | `crates/elnath_client/src/water.rs:1614` | compile time |
 | embedded content | `crates/elnath_client/src/water.wesl` | `crates/elnath_client/src/water.rs:1810` | compile time |
-| embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/atmosphere.rs:1210` | compile time |
+| embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/atmosphere.rs:1256` | compile time |
+| embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/horizon.rs:1067` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/impostor.rs:420` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/masonry.rs:294` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/paint.rs:239` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/water.rs:1250` | compile time |
 | embedded content | `crates/elnath_client/src/world.wgsl` | `crates/elnath_client/src/water.rs:1613` | compile time |
 | embedded content | `crates/elnath_core/src/content_v1.json` | `crates/elnath_core/src/content.rs:525` | compile time |
-| embedded content | `crates/elnath_core/src/stamina.rs` | `crates/elnath_client/src/dialogue.rs:922` | compile time |
+| embedded content | `crates/elnath_core/src/stamina.rs` | `crates/elnath_client/src/dialogue.rs:925` | compile time |
 | embedded content | `crates/elnath_net/sql/0001_transactional_persistence.sql` | `crates/elnath_net/src/persistence/migrate.rs:18` | compile time |
-| embedded content | `crates/elnath_sim/src/atlas.rs` | `crates/elnath_client/src/dialogue.rs:919` | compile time |
-| embedded content | `crates/elnath_sim/src/simulation/check.rs` | `crates/elnath_client/src/dialogue.rs:920` | compile time |
-| embedded content | `crates/elnath_sim/src/simulation/state.rs` | `crates/elnath_client/src/dialogue.rs:921` | compile time |
+| embedded content | `crates/elnath_sim/src/atlas.rs` | `crates/elnath_client/src/dialogue.rs:922` | compile time |
+| embedded content | `crates/elnath_sim/src/simulation/check.rs` | `crates/elnath_client/src/dialogue.rs:923` | compile time |
+| embedded content | `crates/elnath_sim/src/simulation/state.rs` | `crates/elnath_client/src/dialogue.rs:924` | compile time |
 | file lock | `elnath_sim::Journal::open` | `crates/elnath_sim/src/journal.rs:55` | run time |
 | file open | `elnath_client::DecisionTape::read_jsonl_file` | `crates/elnath_client/src/npc_llm.rs:2014` | run time |
 | file open | `elnath_client::bounded` | `crates/elnath_client/src/secondary/bind.rs:516` | run time |
@@ -11266,7 +11328,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | file open | `elnath_client::read_profile_file` | `crates/elnath_client/src/customizer.rs:36` | run time |
 | file open | `elnath_client::register` | `crates/elnath_client/src/voice.rs:116` | run time |
 | file open | `elnath_client::register` | `crates/elnath_client/src/voice.rs:119` | run time |
-| file open | `elnath_client::sha256` | `crates/elnath_client/src/motion_qa.rs:164` | run time |
+| file open | `elnath_client::sha256` | `crates/elnath_client/src/motion_qa.rs:172` | run time |
 | file open | `elnath_net::FileTransactionalStore::read_locked` | `crates/elnath_net/src/persistence/tx_store.rs:525` | run time |
 | file open | `elnath_net::GenerationMark::read` | `crates/elnath_net/src/persistence/generation_mark.rs:60` | run time |
 | file open | `elnath_net::is_uncommitted` | `crates/elnath_net/src/persistence/tx_store.rs:45` | run time |
@@ -11278,7 +11340,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | file open | `elnath_sim::Journal::open` | `crates/elnath_sim/src/journal.rs:46` | run time |
 | file open | `elnath_sim::SessionJournal::load_verified` | `crates/elnath_sim/src/session.rs:416` | run time |
 | fsync | `elnath_client::Report::write` | `crates/elnath_client/src/introspect.rs:989` | run time |
-| fsync | `elnath_client::write_report` | `crates/elnath_client/src/motion_qa.rs:349` | run time |
+| fsync | `elnath_client::write_report` | `crates/elnath_client/src/motion_qa.rs:359` | run time |
 | fsync | `elnath_net::replace_with` | `crates/elnath_net/src/persistence.rs:179` | run time |
 | fsync | `elnath_net::replace` | `crates/elnath_net/src/persistence.rs:156` | run time |
 | fsync | `elnath_sim::Journal::open` | `crates/elnath_sim/src/journal.rs:66` | run time |
@@ -11295,14 +11357,14 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 |---|---|---|---|---|
 | `elnath_client` | `crates/elnath_client/src/ajian_gait.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/ajian_gestures.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/atmosphere.rs` | unit | 30 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/atmosphere.rs` | unit | 36 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/avatar.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/carried_props_tests.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/cone.rs` | unit | 16 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/customizer.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/detail.rs` | unit | 4 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/dialogue.rs` | unit | 14 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/exposure.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/exposure.rs` | unit | 15 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/expression.rs` | unit | 28 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/facade.rs` | unit | 17 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/fitting.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
@@ -11315,14 +11377,14 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/heap.rs` | unit | 1 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/help_tests.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/holdout.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/horizon.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/hud.rs` | unit | 19 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/horizon.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/hud.rs` | unit | 28 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/ik.rs` | unit | 21 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/impostor.rs` | unit | 7 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/input.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/introspect.rs` | unit | 15 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/lipsync_cues.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/live.rs` | unit | 73 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/live.rs` | unit | 74 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/input_owner.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels.rs` | unit | 1 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels/civics.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
@@ -11333,11 +11395,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/live/panels/plots.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels/wilds.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/profile.rs` | unit | 1 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/locomotion.rs` | unit | 25 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/look.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/locomotion.rs` | unit | 28 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/look.rs` | unit | 9 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/main.rs` | unit | 7 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/masonry.rs` | unit | 29 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/mesh_lod.rs` | unit | 25 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/motion_qa/session_tests.rs` | unit | 4 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/motion_qa/tests.rs` | unit | 22 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/mp3.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/music.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
@@ -11348,8 +11411,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/practice.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/practice_tests.rs` | unit | 16 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/qa.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/render_qa.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/room.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/render_qa.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/room.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/scaffold.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/scenery.rs` | unit | 17 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
@@ -11366,12 +11429,12 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/secondary/soft_tissue.rs` | unit | 32 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary/spring.rs` | unit | 21 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/secondary/threadfit.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/silk.rs` | unit | 64 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/silk.rs` | unit | 70 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/smoke.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/sound.rs` | unit | 29 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/stamina.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/stamina_tests.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/street.rs` | unit | 9 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/street.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/svf_gi.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/sway.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/tea.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
@@ -11541,7 +11604,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 6 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 2245.
+Total test functions: 2292.
 
 Crates with no test functions: none.
 
@@ -11566,36 +11629,42 @@ Crates with no test functions: none.
 | `sampling_never_allocates` | `crates/elnath_client/src/ajian_gestures.rs:999` | - | `GestureState::new`, `sample_gesture` |
 | `sampling_leaves_the_session_digest_alone` | `crates/elnath_client/src/ajian_gestures.rs:1018` | - | `GestureState::new`, `SessionJournal::new_region`, `generate`, `run`, `sample_gesture` |
 | `profile_sampling` | `crates/elnath_client/src/ajian_gestures.rs:1048` | - | `GestureState::new` |
-| `far_air_constants_match_the_world_shader` | `crates/elnath_client/src/atmosphere.rs:1209` | - | `Air::at` |
-| `far_colors_stay_in_range_and_end_in_the_mist` | `crates/elnath_client/src/atmosphere.rs:1231` | - | `Air::at`, `ShortCord3::is_finite`, `WorldInstanceId::truncate`, `palette`, `step` |
-| `distant_land_is_darkest_at_night` | `crates/elnath_client/src/atmosphere.rs:1270` | - | `Air::at` |
-| `the_grade_removes_the_glow_the_fog_tint_leaves_at_night` | `crates/elnath_client/src/atmosphere.rs:1293` | - | `Air::at` |
-| `worse_weather_thickens_the_haze_and_cools_the_light` | `crates/elnath_client/src/atmosphere.rs:1305` | - | `Air::at`, `WorldInstanceId::truncate` |
-| `nothing_changes_inside_the_characters_own_fog` | `crates/elnath_client/src/atmosphere.rs:1324` | - | `Air::at` |
-| `every_style_grades_far_land_its_own_way` | `crates/elnath_client/src/atmosphere.rs:1344` | - | `Air::at`, `WorldInstanceId::truncate` |
-| `wind_stays_bounded_and_rises_with_the_weather` | `crates/elnath_client/src/atmosphere.rs:1363` | - | `EnvironmentWind::default`, `EnvironmentWind::sample`, `ShortCord3::is_finite`, `WindLevel::of` |
-| `wind_eases_between_weathers_and_f7_cycles_back_to_the_weather` | `crates/elnath_client/src/atmosphere.rs:1415` | - | `EnvironmentWind::sample`, `PadState::press` |
-| `weather_light_moves_one_way_between_every_pair_and_lands_exactly` | `crates/elnath_client/src/atmosphere.rs:1466` | - | `Front::settled`, `HarvestPressure::is_zero`, `Shade::from`, `ShortCord3::is_finite` |
-| `weather_that_turns_again_continues_from_the_light_on_screen` | `crates/elnath_client/src/atmosphere.rs:1519` | - | `Front::settled` |
-| `settled_light_goes_quiet_and_the_hour_applies_at_once` | `crates/elnath_client/src/atmosphere.rs:1547` | - | `Shape::world` |
-| `every_capture_mode_shows_its_weather_at_once` | `crates/elnath_client/src/atmosphere.rs:1578` | - | `Palette::join`, `Run::new`, `Shape::world`, `Suite::new` |
-| `hanging_lanterns_clear_their_posts_walls_and_heads` | `crates/elnath_client/src/atmosphere.rs:1600` | - | `lamp_parts`, `sign` |
-| `rain_motes_and_wet_paving_move_one_way_between_every_pair_and_land_exactly` | `crates/elnath_client/src/atmosphere.rs:1759` | - | `HarvestPressure::is_zero`, `ShortCord3::is_finite`, `swap` |
-| `settled_rain_and_paving_stop_uploading` | `crates/elnath_client/src/atmosphere.rs:1815` | - | `Shape::world` |
-| `flecks_keep_their_speed_when_the_wind_changes_late_in_a_session` | `crates/elnath_client/src/atmosphere.rs:1846` | - | - |
-| `captures_pose_every_fleck_from_the_clock_alone` | `crates/elnath_client/src/atmosphere.rs:1882` | - | `LowestOutputs::collect`, `ReceiptLog::query` |
-| `crossing_reuses_flecks_and_restores_only_the_matching_grass_and_svf` | `crates/elnath_client/src/atmosphere.rs:1913` | - | `Atlas::id`, `Atlas::new`, `Horizon::default`, `Horizon::tile`, `LowestOutputs::collect`, `PositionMm::metres`, `ReceiptLog::query`, `RegionJournal::new`, `RoofFootprint::from_building`, `ShelterGrid::candidates`, `generate`, `stream` |
-| `weather_reuses_pool_and_fades_lights` | `crates/elnath_client/src/atmosphere.rs:1993` | - | `ReceiptLog::query`, `Shade::from`, `WorldClock::at`, `fade` |
-| `roof_footprints_occlude_rain_under_cottage_and_forge_roofs` | `crates/elnath_client/src/atmosphere.rs:2036` | - | `LowestOutputs::collect`, `PositionMm::metres`, `RoofFootprint::occludes`, `Shade::from`, `Valley::new`, `generate`, `spawn` |
-| `shelter_grid_matches_linear_scan_across_100k_samples_and_cuts_roof_tests` | `crates/elnath_client/src/atmosphere.rs:2142` | - | `LowestOutputs::collect`, `RoofFootprint::occludes`, `ShelterGrid::bake`, `ShelterGrid::candidates`, `VfxRng::new`, `VfxRng::next_f32`, `VfxRng::range_f32` |
-| `shelter_grid_animate_zero_alloc_and_exact_visibility_parity_in_24_house_storm` | `crates/elnath_client/src/atmosphere.rs:2196` | - | `LowestOutputs::collect`, `PgStore::run`, `RoofFootprint::occludes`, `Shade::from` |
-| `shelter_grid_handles_empty_overlapping_and_wide_span_fixtures` | `crates/elnath_client/src/atmosphere.rs:2231` | - | `LowestOutputs::collect`, `RoofFootprint::occludes`, `ShelterGrid::bake`, `ShelterGrid::candidates` |
-| `shared_room_tracks_capped_paper_without_steady_state_writes` | `crates/elnath_client/src/atmosphere.rs:2278` | - | `RegionJournal::as_ref`, `Shape::world`, `Suite::new`, `window` |
-| `gaslamps_emit_warm_amber_pools_with_stronger_night_contrast` | `crates/elnath_client/src/atmosphere.rs:2311` | - | `ReceiptLog::query`, `Shape::world`, `Suite::new`, `run` |
-| `settled_hours_light_late_street_lanterns_and_park_hidden_cones` | `crates/elnath_client/src/atmosphere.rs:2369` | - | `Atlas::id`, `Shade::from`, `Shape::world`, `cone`, `cone_intensity_from_lumens`, `lantern` |
-| `the_glow_fits_the_lamp_and_weather_drives_its_shaft` | `crates/elnath_client/src/atmosphere.rs:2447` | - | `LowestOutputs::collect`, `Shade::from`, `aperture_weight`, `lamp_parts`, `lantern` |
-| `gaslamps_spawn_analytic_cones_and_scale_with_lamp_intensity_and_rain` | `crates/elnath_client/src/atmosphere.rs:2498` | - | `Atlas::id`, `Cells::despawn`, `LowestOutputs::collect`, `PgStore::run`, `PositionMm::metres`, `ReceiptLog::query`, `Shade::from`, `Shape::world`, `Suite::new`, `Valley::new`, `WorldInstanceId::truncate`, `cone_intensity_from_lumens`, `generate`, `lamp_sites`, `lantern`, `spawn` |
-| `plaza_svf_gi_resource_bakes_64kib_and_modulates_eave_shelter` | `crates/elnath_client/src/atmosphere.rs:2755` | - | `Atlas::id`, `PlazaSvfGi::building_count`, `PlazaSvfGi::byte_len`, `PlazaSvfGi::eave_height_m`, `PositionMm::metres`, `ReceiptLog::query`, `Shape::world`, `Valley::new`, `generate`, `lantern`, `spawn` |
+| `far_air_constants_match_the_world_shader` | `crates/elnath_client/src/atmosphere.rs:1255` | - | `Air::at` |
+| `far_colors_stay_in_range_and_end_in_the_mist` | `crates/elnath_client/src/atmosphere.rs:1298` | - | `Air::at`, `ShortCord3::is_finite`, `WorldInstanceId::truncate`, `palette`, `step` |
+| `distant_land_is_darkest_at_night` | `crates/elnath_client/src/atmosphere.rs:1337` | - | `Air::at` |
+| `the_grade_removes_the_glow_the_fog_tint_leaves_at_night` | `crates/elnath_client/src/atmosphere.rs:1360` | - | `Air::at` |
+| `worse_weather_thickens_the_haze_and_cools_the_light` | `crates/elnath_client/src/atmosphere.rs:1376` | - | `Air::at`, `WorldInstanceId::truncate` |
+| `nothing_changes_inside_the_characters_own_fog` | `crates/elnath_client/src/atmosphere.rs:1395` | - | `Air::at` |
+| `unlit_neutral_shade_is_blue_slate_after_sunset` | `crates/elnath_client/src/atmosphere.rs:1425` | - | `Air::at` |
+| `lamp_pools_stay_warm_over_blue_shade` | `crates/elnath_client/src/atmosphere.rs:1452` | - | `Air::at`, `hour_light`, `palette` |
+| `midday_near_field_matches_the_ungraded_control` | `crates/elnath_client/src/atmosphere.rs:1478` | - | `Air::at`, `LowestOutputs::collect` |
+| `haze_thickens_without_a_step_or_a_kink` | `crates/elnath_client/src/atmosphere.rs:1497` | - | `Air::at` |
+| `mid_grey_at_clear_dusk_does_not_leave_the_haze_again` | `crates/elnath_client/src/atmosphere.rs:1535` | - | `Air::at`, `palette` |
+| `contrast_against_the_haze_falls_with_distance` | `crates/elnath_client/src/atmosphere.rs:1548` | - | `Air::at`, `palette` |
+| `every_style_grades_far_land_its_own_way` | `crates/elnath_client/src/atmosphere.rs:1588` | - | `Air::at`, `WorldInstanceId::truncate` |
+| `wind_stays_bounded_and_rises_with_the_weather` | `crates/elnath_client/src/atmosphere.rs:1607` | - | `EnvironmentWind::default`, `EnvironmentWind::sample`, `ShortCord3::is_finite`, `WindLevel::of` |
+| `wind_eases_between_weathers_and_f7_cycles_back_to_the_weather` | `crates/elnath_client/src/atmosphere.rs:1659` | - | `EnvironmentWind::sample`, `PadState::press` |
+| `weather_light_moves_one_way_between_every_pair_and_lands_exactly` | `crates/elnath_client/src/atmosphere.rs:1710` | - | `Front::settled`, `HarvestPressure::is_zero`, `Shade::from`, `ShortCord3::is_finite` |
+| `weather_that_turns_again_continues_from_the_light_on_screen` | `crates/elnath_client/src/atmosphere.rs:1763` | - | `Front::settled` |
+| `settled_light_goes_quiet_and_the_hour_applies_at_once` | `crates/elnath_client/src/atmosphere.rs:1791` | - | `Shape::world` |
+| `every_capture_mode_shows_its_weather_at_once` | `crates/elnath_client/src/atmosphere.rs:1822` | - | `Palette::join`, `Run::new`, `Shape::world`, `Suite::new` |
+| `hanging_lanterns_clear_their_posts_walls_and_heads` | `crates/elnath_client/src/atmosphere.rs:1844` | - | `lamp_parts`, `sign` |
+| `rain_motes_and_wet_paving_move_one_way_between_every_pair_and_land_exactly` | `crates/elnath_client/src/atmosphere.rs:2003` | - | `HarvestPressure::is_zero`, `ShortCord3::is_finite`, `swap` |
+| `settled_rain_and_paving_stop_uploading` | `crates/elnath_client/src/atmosphere.rs:2059` | - | `Shape::world` |
+| `flecks_keep_their_speed_when_the_wind_changes_late_in_a_session` | `crates/elnath_client/src/atmosphere.rs:2090` | - | - |
+| `captures_pose_every_fleck_from_the_clock_alone` | `crates/elnath_client/src/atmosphere.rs:2126` | - | `LowestOutputs::collect`, `ReceiptLog::query` |
+| `crossing_reuses_flecks_and_restores_only_the_matching_grass_and_svf` | `crates/elnath_client/src/atmosphere.rs:2157` | - | `Atlas::id`, `Atlas::new`, `Horizon::default`, `Horizon::tile`, `LowestOutputs::collect`, `PositionMm::metres`, `ReceiptLog::query`, `RegionJournal::new`, `RoofFootprint::from_building`, `ShelterGrid::candidates`, `generate`, `stream` |
+| `weather_reuses_pool_and_fades_lights` | `crates/elnath_client/src/atmosphere.rs:2237` | - | `ReceiptLog::query`, `Shade::from`, `WorldClock::at`, `fade` |
+| `roof_footprints_occlude_rain_under_cottage_and_forge_roofs` | `crates/elnath_client/src/atmosphere.rs:2280` | - | `LowestOutputs::collect`, `PositionMm::metres`, `RoofFootprint::occludes`, `Shade::from`, `Valley::new`, `generate`, `spawn` |
+| `shelter_grid_matches_linear_scan_across_100k_samples_and_cuts_roof_tests` | `crates/elnath_client/src/atmosphere.rs:2386` | - | `LowestOutputs::collect`, `RoofFootprint::occludes`, `ShelterGrid::bake`, `ShelterGrid::candidates`, `VfxRng::new`, `VfxRng::next_f32`, `VfxRng::range_f32` |
+| `shelter_grid_animate_zero_alloc_and_exact_visibility_parity_in_24_house_storm` | `crates/elnath_client/src/atmosphere.rs:2440` | - | `LowestOutputs::collect`, `PgStore::run`, `RoofFootprint::occludes`, `Shade::from` |
+| `shelter_grid_handles_empty_overlapping_and_wide_span_fixtures` | `crates/elnath_client/src/atmosphere.rs:2475` | - | `LowestOutputs::collect`, `RoofFootprint::occludes`, `ShelterGrid::bake`, `ShelterGrid::candidates` |
+| `shared_room_tracks_capped_paper_without_steady_state_writes` | `crates/elnath_client/src/atmosphere.rs:2522` | - | `RegionJournal::as_ref`, `Shape::world`, `Suite::new`, `window` |
+| `gaslamps_emit_warm_amber_pools_with_stronger_night_contrast` | `crates/elnath_client/src/atmosphere.rs:2555` | - | `ReceiptLog::query`, `Shape::world`, `Suite::new`, `run` |
+| `settled_hours_light_late_street_lanterns_and_park_hidden_cones` | `crates/elnath_client/src/atmosphere.rs:2613` | - | `Atlas::id`, `Shade::from`, `Shape::world`, `cone`, `cone_intensity_from_lumens`, `lantern` |
+| `the_glow_fits_the_lamp_and_weather_drives_its_shaft` | `crates/elnath_client/src/atmosphere.rs:2691` | - | `LowestOutputs::collect`, `Shade::from`, `aperture_weight`, `lamp_parts`, `lantern` |
+| `gaslamps_spawn_analytic_cones_and_scale_with_lamp_intensity_and_rain` | `crates/elnath_client/src/atmosphere.rs:2742` | - | `Atlas::id`, `Cells::despawn`, `LowestOutputs::collect`, `PgStore::run`, `PositionMm::metres`, `ReceiptLog::query`, `Shade::from`, `Shape::world`, `Suite::new`, `Valley::new`, `WorldInstanceId::truncate`, `cone_intensity_from_lumens`, `generate`, `lamp_sites`, `lantern`, `spawn` |
+| `plaza_svf_gi_resource_bakes_64kib_and_modulates_eave_shelter` | `crates/elnath_client/src/atmosphere.rs:2999` | - | `Atlas::id`, `PlazaSvfGi::building_count`, `PlazaSvfGi::byte_len`, `PlazaSvfGi::eave_height_m`, `PositionMm::metres`, `ReceiptLog::query`, `Shape::world`, `Valley::new`, `generate`, `lantern`, `spawn` |
 | `shared_rigs_check_each_primitive_once_and_repair_later_corruption` | `crates/elnath_client/src/avatar.rs:389` | - | `Atlas::id`, `Rows::attribute`, `Shape::world` |
 | `skinned_avatar_normalizes_once_without_dirtying_a_shared_mesh` | `crates/elnath_client/src/avatar.rs:457` | - | `Atlas::id`, `Rows::attribute`, `Shape::world` |
 | `rounding_in_the_sum_does_not_edit_a_mesh_every_frame` | `crates/elnath_client/src/avatar.rs:499` | - | `Atlas::id`, `LowestOutputs::collect`, `Passes::before`, `Rows::attribute`, `Shape::world` |
@@ -11649,31 +11718,35 @@ Crates with no test functions: none.
 | `a_new_level_never_leaves_culling_without_the_depth_pass` | `crates/elnath_client/src/detail.rs:254` | - | `Atlas::id`, `Bone::entity`, `Shape::world`, `controls` |
 | `a_glow_is_densest_at_the_flame_and_gone_at_its_box` | `crates/elnath_client/src/detail.rs:274` | - | `RegionJournal::as_ref`, `cell`, `puff` |
 | `no_glow_reaches_through_a_house` | `crates/elnath_client/src/detail.rs:295` | - | `LowestOutputs::collect`, `PositionMm::metres`, `Valley::new`, `dress`, `lamp_sites`, `lights` |
-| `bundles_match_and_every_message_renders` | `crates/elnath_client/src/dialogue.rs:645` | - | `Atlas::trim`, `LowestOutputs::collect`, `Speech::literal`, `Speech::new`, `load` |
-| `every_key_formats_in_every_locale` | `crates/elnath_client/src/dialogue.rs:689` | - | `Speech::default`, `Speech::new`, `duration` |
-| `missing_or_damaged_dialogue_degrades_without_a_panic` | `crates/elnath_client/src/dialogue.rs:755` | - | `Speech::literal`, `Speech::new`, `duration`, `load`, `syllable` |
-| `a_gap_in_one_locale_reads_in_english` | `crates/elnath_client/src/dialogue.rs:798` | - | `Speech::from_sources`, `Speech::literal`, `Speech::new` |
-| `translations_take_the_same_variables` | `crates/elnath_client/src/dialogue.rs:831` | - | `Atlas::trim`, `Simulation::entry` |
-| `panel_locales_load_and_reject_duplicate_keys` | `crates/elnath_client/src/dialogue.rs:857` | - | `Palette::join`, `Speech::is_japanese`, `Speech::new`, `load` |
-| `border_and_dodge_refusals_match_the_simulation_and_are_translated` | `crates/elnath_client/src/dialogue.rs:917` | - | `Speech::default`, `Speech::literal`, `Speech::new` |
-| `locale_flag_normalizes_and_falls_back_to_english` | `crates/elnath_client/src/dialogue.rs:944` | - | `Speech::new` |
-| `wrap_jlreq_enforces_gyoto_kinsoku_for_every_prohibited_start_char` | `crates/elnath_client/src/dialogue.rs:961` | - | `is_line_start_prohibited`, `wrap_jlreq` |
-| `wrap_jlreq_enforces_gyomatsu_kinsoku_for_every_prohibited_end_char` | `crates/elnath_client/src/dialogue.rs:987` | - | `is_line_end_prohibited`, `wrap_jlreq` |
-| `wrap_jlreq_handles_consecutive_kinsoku_and_mixed_ascii` | `crates/elnath_client/src/dialogue.rs:1005` | - | `wrap_jlreq` |
-| `wrap_jlreq_preserves_ascii_word_wrapping_and_edge_cases` | `crates/elnath_client/src/dialogue.rs:1029` | - | `wrap_jlreq` |
-| `wrap_jlreq_applies_kinsoku_to_ascii_punctuation_and_forced_cuts` | `crates/elnath_client/src/dialogue.rs:1059` | - | `wrap_jlreq` |
-| `wrap_jlreq_keeps_decomposed_kana_dakuten_and_handakuten_zero_width_and_attached` | `crates/elnath_client/src/dialogue.rs:1088` | - | `display_cols`, `wrap_jlreq` |
-| `exposure_system_updates_camera_ev100_within_bounds_and_leaves_replay_unchanged` | `crates/elnath_client/src/exposure.rs:418` | - | `Atlas::id`, `Atlas::new`, `PgStore::run`, `RegionJournal::new`, `Shape::world`, `generate`, `target_ev100` |
-| `exposure_rig_is_copy_and_fits_within_32_bytes` | `crates/elnath_client/src/exposure.rs:509` | - | `ExposureRig::new` |
-| `ev100_rails_hold_exact_documented_literals` | `crates/elnath_client/src/exposure.rs:525` | - | `ExposureRig::new`, `ExposureRig::snap`, `target_ev100` |
-| `target_ev100_hard_clamps_across_every_time_weather_and_shelter` | `crates/elnath_client/src/exposure.rs:551` | - | `ShortCord3::is_finite`, `target_ev100` |
-| `bright_adaptation_converges_faster_than_dark_adaptation` | `crates/elnath_client/src/exposure.rs:583` | - | `ExposureRig::new`, `ExposureRig::snap` |
-| `reduce_motion_snaps_in_one_tick` | `crates/elnath_client/src/exposure.rs:613` | - | `ExposureRig::new`, `ExposureRig::set_reduce_motion` |
-| `purkinje_tint_shifts_cool_and_preserves_face_contrast` | `crates/elnath_client/src/exposure.rs:633` | - | `ShortCord3::is_finite`, `purkinje_tint` |
-| `purkinje_tint_keeps_low_contrast_face_pair_above_floor` | `crates/elnath_client/src/exposure.rs:667` | - | `purkinje_tint` |
-| `paper_emissive_soft_cap_bounds_cleanly_at_3_2_and_preserves_chroma` | `crates/elnath_client/src/exposure.rs:699` | - | `ShortCord3::is_finite`, `paper_emissive_rgba`, `paper_emissive_soft_cap` |
-| `advance_is_resilient_to_nan_inf_non_positive_and_extreme_dt` | `crates/elnath_client/src/exposure.rs:737` | - | `ExposureRig::new`, `ShortCord3::is_finite` |
-| `exposure_hot_path_allocates_zero_heap` | `crates/elnath_client/src/exposure.rs:765` | - | `ExposureRig::new`, `ExposureRig::purkinje_tint_now`, `paper_emissive_soft_cap` |
+| `bundles_match_and_every_message_renders` | `crates/elnath_client/src/dialogue.rs:648` | - | `Atlas::trim`, `LowestOutputs::collect`, `Speech::literal`, `Speech::new`, `load` |
+| `every_key_formats_in_every_locale` | `crates/elnath_client/src/dialogue.rs:692` | - | `Speech::default`, `Speech::new`, `duration` |
+| `missing_or_damaged_dialogue_degrades_without_a_panic` | `crates/elnath_client/src/dialogue.rs:758` | - | `Speech::literal`, `Speech::new`, `duration`, `load`, `syllable` |
+| `a_gap_in_one_locale_reads_in_english` | `crates/elnath_client/src/dialogue.rs:801` | - | `Speech::from_sources`, `Speech::literal`, `Speech::new` |
+| `translations_take_the_same_variables` | `crates/elnath_client/src/dialogue.rs:834` | - | `Atlas::trim`, `Simulation::entry` |
+| `panel_locales_load_and_reject_duplicate_keys` | `crates/elnath_client/src/dialogue.rs:860` | - | `Palette::join`, `Speech::is_japanese`, `Speech::new`, `load` |
+| `border_and_dodge_refusals_match_the_simulation_and_are_translated` | `crates/elnath_client/src/dialogue.rs:920` | - | `Speech::default`, `Speech::literal`, `Speech::new` |
+| `locale_flag_normalizes_and_falls_back_to_english` | `crates/elnath_client/src/dialogue.rs:947` | - | `Speech::new` |
+| `wrap_jlreq_enforces_gyoto_kinsoku_for_every_prohibited_start_char` | `crates/elnath_client/src/dialogue.rs:964` | - | `is_line_start_prohibited`, `wrap_jlreq` |
+| `wrap_jlreq_enforces_gyomatsu_kinsoku_for_every_prohibited_end_char` | `crates/elnath_client/src/dialogue.rs:990` | - | `is_line_end_prohibited`, `wrap_jlreq` |
+| `wrap_jlreq_handles_consecutive_kinsoku_and_mixed_ascii` | `crates/elnath_client/src/dialogue.rs:1008` | - | `wrap_jlreq` |
+| `wrap_jlreq_preserves_ascii_word_wrapping_and_edge_cases` | `crates/elnath_client/src/dialogue.rs:1032` | - | `wrap_jlreq` |
+| `wrap_jlreq_applies_kinsoku_to_ascii_punctuation_and_forced_cuts` | `crates/elnath_client/src/dialogue.rs:1062` | - | `wrap_jlreq` |
+| `wrap_jlreq_keeps_decomposed_kana_dakuten_and_handakuten_zero_width_and_attached` | `crates/elnath_client/src/dialogue.rs:1091` | - | `display_cols`, `wrap_jlreq` |
+| `exposure_system_updates_camera_ev100_within_bounds_and_leaves_replay_unchanged` | `crates/elnath_client/src/exposure.rs:443` | - | `Atlas::id`, `Atlas::new`, `PgStore::run`, `RegionJournal::new`, `Shape::world`, `generate`, `target_ev100` |
+| `exposure_rig_is_copy_and_fits_within_32_bytes` | `crates/elnath_client/src/exposure.rs:534` | - | `ExposureRig::new` |
+| `ev100_rails_hold_exact_documented_literals` | `crates/elnath_client/src/exposure.rs:550` | - | `ExposureRig::new`, `ExposureRig::snap`, `target_ev100` |
+| `target_ev100_hard_clamps_across_every_time_weather_and_shelter` | `crates/elnath_client/src/exposure.rs:576` | - | `ShortCord3::is_finite`, `target_ev100` |
+| `bright_adaptation_converges_faster_than_dark_adaptation` | `crates/elnath_client/src/exposure.rs:608` | - | `ExposureRig::new`, `ExposureRig::snap` |
+| `reduce_motion_snaps_in_one_tick` | `crates/elnath_client/src/exposure.rs:638` | - | `ExposureRig::new`, `ExposureRig::set_reduce_motion` |
+| `purkinje_tint_shifts_cool_and_preserves_face_contrast` | `crates/elnath_client/src/exposure.rs:658` | - | `ShortCord3::is_finite`, `purkinje_tint` |
+| `purkinje_tint_keeps_low_contrast_face_pair_above_floor` | `crates/elnath_client/src/exposure.rs:692` | - | `purkinje_tint` |
+| `paper_emissive_soft_cap_bounds_cleanly_at_3_2_and_preserves_chroma` | `crates/elnath_client/src/exposure.rs:724` | - | `ShortCord3::is_finite`, `paper_emissive_rgba`, `paper_emissive_soft_cap` |
+| `advance_is_resilient_to_nan_inf_non_positive_and_extreme_dt` | `crates/elnath_client/src/exposure.rs:762` | - | `ExposureRig::new`, `ShortCord3::is_finite` |
+| `eaves_to_plaza_to_studio_never_oscillates` | `crates/elnath_client/src/exposure.rs:792` | - | `ExposureRig::new`, `ExposureRig::purkinje_tint_now`, `ExposureRig::snap`, `purkinje_tint`, `target_ev100` |
+| `stepping_along_an_eave_does_not_flicker` | `crates/elnath_client/src/exposure.rs:831` | - | `ExposureRig::new`, `ExposureRig::purkinje_tint_now`, `ExposureRig::snap` |
+| `opening_the_studio_writes_neither_exposure_nor_ambient` | `crates/elnath_client/src/exposure.rs:846` | - | `Bone::entity`, `Shape::world` |
+| `the_cool_shift_keeps_lamps_and_skin_warm` | `crates/elnath_client/src/exposure.rs:873` | - | `purkinje_tint`, `target_ev100` |
+| `exposure_hot_path_allocates_zero_heap` | `crates/elnath_client/src/exposure.rs:890` | - | `ExposureRig::new`, `ExposureRig::purkinje_tint_now`, `paper_emissive_soft_cap` |
 | `cued_vowels_ignore_frame_history_and_release` | `crates/elnath_client/src/expression.rs:668` | - | `Performance::seeded`, `ResidentMemoryRing::contains_key` |
 | `a_long_reply_keeps_its_final_vowel_and_then_releases` | `crates/elnath_client/src/expression.rs:700` | - | `Performance::say`, `Performance::seeded` |
 | `custom_blink_and_voice_release_authored_tracks` | `crates/elnath_client/src/expression.rs:717` | - | `Performance::seeded` |
@@ -11789,7 +11862,7 @@ Crates with no test functions: none.
 | `high_refresh_render_frames_preserve_pins_and_advance_release_with_dt` | `crates/elnath_client/src/gait_continuity.rs:1560` | - | `ActivityLock::is_locked`, `Shape::world` |
 | `stance_to_swing_liftoff_keeps_posed_ankle_continuous` | `crates/elnath_client/src/gait_continuity.rs:1654` | - | `ActivityLock::is_locked`, `Shape::world` |
 | `release_expiry_fades_foot_ik_and_the_posed_ankle_to_nothing` | `crates/elnath_client/src/gait_continuity.rs:1732` | - | `ActivityLock::is_locked`, `Shape::world` |
-| `a_live_use_skill_drives_the_player_arm_through_solo_sampling` | `crates/elnath_client/src/gait_continuity.rs:1827` | - | `Atlas::id`, `Atlas::new`, `Passes::before`, `RegionJournal::new`, `Shape::world`, `Simulation::actor`, `Simulation::training_clearing`, `generate` |
+| `a_live_use_skill_drives_the_player_arm_through_solo_sampling` | `crates/elnath_client/src/gait_continuity.rs:1827` | - | `Atlas::id`, `Atlas::new`, `Passes::before`, `RegionJournal::new`, `Shape::world`, `Simulation::training_clearing`, `generate` |
 | `replicated_guard_only_advances_on_new_owner_ticks` | `crates/elnath_client/src/gait_continuity.rs:1947` | - | `Atlas::id`, `Passes::before`, `Shape::world` |
 | `replicated_guard_changes_phase_only_on_arrival_after_six_or_twelve_ticks` | `crates/elnath_client/src/gait_continuity.rs:1978` | - | `Passes::before` |
 | `walking_backward_keeps_the_guard_facing_forward_in_world_space` | `crates/elnath_client/src/gait_continuity.rs:2017` | - | `Gait::combat_tick` |
@@ -11862,31 +11935,41 @@ Crates with no test functions: none.
 | `horizon_trees_equal_planted_trees` | `crates/elnath_client/src/horizon.rs:803` | - | `CachedTile::new`, `LowestOutputs::collect`, `Rows::attribute`, `Valley::new`, `draw`, `plant`, `tree` |
 | `neighbours_come_nearest_first_and_stop_at_the_coordinate_edge` | `crates/elnath_client/src/horizon.rs:908` | - | `neighbours` |
 | `rings_and_cards_follow_the_sky_and_style_without_new_assets` | `crates/elnath_client/src/horizon.rs:974` | - | `Air::at`, `Atlas::id`, `LowestOutputs::collect`, `Shade::from`, `Shape::world`, `WorldClock::at` |
-| `horizon_stays_within_budget` | `crates/elnath_client/src/horizon.rs:1059` | - | `LowestOutputs::collect`, `ReceiptLog::query`, `Valley::new` |
-| `refresh_returns_early_when_settled_and_re_runs_on_crossing` | `crates/elnath_client/src/horizon.rs:1090` | - | `Shape::world`, `Valley::new` |
-| `neighbour_impostor_cards_use_explicit_aabb_for_frustum_culling` | `crates/elnath_client/src/horizon.rs:1130` | - | - |
-| `same_frame_double_crossing_preserves_the_entire_ring` | `crates/elnath_client/src/horizon.rs:1184` | - | `Valley::new` |
-| `settled_cardinal_crossing_retains_overlap_and_only_summarizes_new_tiles` | `crates/elnath_client/src/horizon.rs:1261` | - | `Horizon::tile`, `LowestOutputs::collect`, `ReceiptLog::query`, `ResidentMemoryRing::contains_key`, `Shape::world`, `Valley::new` |
-| `match_sky_skips_steady_state_frames_and_catches_new_materials` | `crates/elnath_client/src/horizon.rs:1325` | - | `Air::at`, `Shade::from`, `Shape::world`, `WorldClock::at` |
-| `market_labels_keep_one_slot_marker_and_name_the_buyer` | `crates/elnath_client/src/hud.rs:1579` | - | `Item::crafted`, `Routine::default`, `Speech::default`, `WorldClock::at_second`, `maker_label`, `memories` |
-| `material_counts_name_tea_only_once_some_is_held` | `crates/elnath_client/src/hud.rs:1605` | - | `Speech::new`, `materials_label` |
-| `both_huds_format_all_events_skills_standing_and_progress` | `crates/elnath_client/src/hud.rs:1626` | - | `Feedback::product`, `Routine::default`, `Simulation::entry`, `Speech::new`, `WorldClock::at`, `clock_label`, `describe`, `event_label`, `progress`, `skill_label`, `standing` |
-| `badge_tracks_shortage_gathering_and_quiet` | `crates/elnath_client/src/hud.rs:1738` | - | `Speech::default`, `event_label` |
-| `only_latest_shared_news_names_both_teller_and_witness` | `crates/elnath_client/src/hud.rs:1751` | - | `Routine::default`, `Simulation::entry`, `Simulation::new`, `Simulation::residents`, `Speech::default`, `generate`, `memories` |
-| `space_ends_on_the_first_allowed_day` | `crates/elnath_client/src/hud.rs:1799` | - | `Routine::default`, `Simulation::entry`, `Speech::default`, `standing` |
-| `standing_and_bond_key_reflect_lazy_trust_decay` | `crates/elnath_client/src/hud.rs:1815` | - | `Routine::default`, `Simulation::entry`, `Speech::default`, `bond_key`, `standing` |
-| `clock_uses_region_weather_and_wraps_at_midnight` | `crates/elnath_client/src/hud.rs:1847` | - | `Speech::default`, `WorldClock::at_second`, `clock_label` |
-| `the_open_help_card_stays_clear_of_a_crowded_hud` | `crates/elnath_client/src/hud.rs:2173` | - | `Bounds::width`, `LowestOutputs::collect`, `Paving::height`, `Speech::new`, `spawn` |
-| `longest_labels_stay_clear_of_their_neighbours` | `crates/elnath_client/src/hud.rs:2235` | - | `Bounds::width`, `Palette::join`, `Paving::height`, `Speech::new` |
-| `a_real_pointer_clicks_every_view_button_in_the_customizer` | `crates/elnath_client/src/hud.rs:2263` | - | `Shape::world`, `Speech::new`, `click` |
-| `rows_shrink_by_character_and_keep_a_floor` | `crates/elnath_client/src/hud.rs:2356` | - | `Fit::font_size` |
-| `multibyte_and_unbroken_toasts_wrap_inside_the_badge` | `crates/elnath_client/src/hud.rs:2371` | - | `Bounds::width`, `Feedback::show`, `Speech::new` |
-| `ja_toast_never_starts_a_line_with_closing_punctuation` | `crates/elnath_client/src/hud.rs:2462` | - | `Feedback::show`, `LowestOutputs::collect` |
-| `english_toast_text_is_unchanged` | `crates/elnath_client/src/hud.rs:2520` | - | `Feedback::show`, `Speech::new` |
-| `wrapped_memories_fit_their_panel_at_every_ui_scale` | `crates/elnath_client/src/hud.rs:2552` | - | `Kinsoku::lay`, `Routine::default`, `Shape::world`, `Simulation::entry`, `Simulation::residents`, `Speech::new`, `memories`, `png_width` |
-| `steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites` | `crates/elnath_client/src/hud.rs:2647` | - | `Atlas::new`, `Feedback::show`, `LowestOutputs::collect`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `Valley::new`, `generate` |
-| `clock_row_fits_every_time_and_weather_in_all_locales_without_truncation` | `crates/elnath_client/src/hud.rs:2797` | - | `Bounds::width`, `Fit::ems`, `Speech::new`, `WorldClock::at`, `clock_label` |
-| `hud_palette_and_minimum_font_size_meet_wcag_aa` | `crates/elnath_client/src/hud.rs:2874` | - | `Fit::font_size` |
+| `the_drawn_world_ends_in_the_haze_at_the_foot_of_the_skyline` | `crates/elnath_client/src/horizon.rs:1059` | - | `Air::at`, `LowestOutputs::collect`, `WorldClock::at`, `hour`, `hour_light`, `luminance`, `palette`, `slate` |
+| `horizon_stays_within_budget` | `crates/elnath_client/src/horizon.rs:1140` | - | `LowestOutputs::collect`, `ReceiptLog::query`, `Valley::new` |
+| `refresh_returns_early_when_settled_and_re_runs_on_crossing` | `crates/elnath_client/src/horizon.rs:1171` | - | `Shape::world`, `Valley::new` |
+| `neighbour_impostor_cards_use_explicit_aabb_for_frustum_culling` | `crates/elnath_client/src/horizon.rs:1211` | - | - |
+| `same_frame_double_crossing_preserves_the_entire_ring` | `crates/elnath_client/src/horizon.rs:1265` | - | `Valley::new` |
+| `settled_cardinal_crossing_retains_overlap_and_only_summarizes_new_tiles` | `crates/elnath_client/src/horizon.rs:1342` | - | `Horizon::tile`, `LowestOutputs::collect`, `ReceiptLog::query`, `ResidentMemoryRing::contains_key`, `Shape::world`, `Valley::new` |
+| `match_sky_skips_steady_state_frames_and_catches_new_materials` | `crates/elnath_client/src/horizon.rs:1406` | - | `Air::at`, `Shade::from`, `Shape::world`, `WorldClock::at` |
+| `market_labels_keep_one_slot_marker_and_name_the_buyer` | `crates/elnath_client/src/hud.rs:1949` | - | `Item::crafted`, `Routine::default`, `Speech::default`, `WorldClock::at_second`, `maker_label`, `memories` |
+| `material_counts_name_tea_only_once_some_is_held` | `crates/elnath_client/src/hud.rs:1975` | - | `Speech::new`, `materials_label` |
+| `both_huds_format_all_events_skills_standing_and_progress` | `crates/elnath_client/src/hud.rs:1996` | - | `Feedback::product`, `Routine::default`, `Simulation::entry`, `Speech::new`, `WorldClock::at`, `clock_label`, `describe`, `event_label`, `progress`, `skill_label`, `standing` |
+| `badge_tracks_shortage_gathering_and_quiet` | `crates/elnath_client/src/hud.rs:2108` | - | `Speech::default`, `event_label` |
+| `only_latest_shared_news_names_both_teller_and_witness` | `crates/elnath_client/src/hud.rs:2121` | - | `Routine::default`, `Simulation::entry`, `Simulation::new`, `Simulation::residents`, `Speech::default`, `generate`, `memories` |
+| `space_ends_on_the_first_allowed_day` | `crates/elnath_client/src/hud.rs:2169` | - | `Routine::default`, `Simulation::entry`, `Speech::default`, `standing` |
+| `standing_and_bond_key_reflect_lazy_trust_decay` | `crates/elnath_client/src/hud.rs:2185` | - | `Routine::default`, `Simulation::entry`, `Speech::default`, `bond_key`, `standing` |
+| `clock_uses_region_weather_and_wraps_at_midnight` | `crates/elnath_client/src/hud.rs:2217` | - | `Speech::default`, `WorldClock::at_second`, `clock_label` |
+| `the_open_help_card_stays_clear_of_a_crowded_hud` | `crates/elnath_client/src/hud.rs:2543` | - | `Bounds::width`, `LowestOutputs::collect`, `Paving::height`, `Speech::new`, `spawn` |
+| `longest_labels_stay_clear_of_their_neighbours` | `crates/elnath_client/src/hud.rs:2605` | - | `Bounds::width`, `Palette::join`, `Paving::height`, `Speech::new` |
+| `a_real_pointer_clicks_every_view_button_in_the_customizer` | `crates/elnath_client/src/hud.rs:2633` | - | `Shape::world`, `Speech::new`, `click` |
+| `rows_shrink_by_character_and_keep_a_floor` | `crates/elnath_client/src/hud.rs:2726` | - | `Fit::font_size` |
+| `multibyte_and_unbroken_toasts_wrap_inside_the_badge` | `crates/elnath_client/src/hud.rs:2741` | - | `Bounds::width`, `Feedback::show`, `Speech::new` |
+| `ja_toast_never_starts_a_line_with_closing_punctuation` | `crates/elnath_client/src/hud.rs:2832` | - | `Feedback::show`, `LowestOutputs::collect` |
+| `english_toast_text_is_unchanged` | `crates/elnath_client/src/hud.rs:2890` | - | `Feedback::show`, `Speech::new` |
+| `wrapped_memories_fit_their_panel_at_every_ui_scale` | `crates/elnath_client/src/hud.rs:2922` | - | `Kinsoku::lay`, `Routine::default`, `Shape::world`, `Simulation::entry`, `Simulation::residents`, `Speech::new`, `memories`, `png_width` |
+| `shared_workshop_matrix_counts_lots_and_never_claims_presence` | `crates/elnath_client/src/hud.rs:3017` | - | `Speech::new`, `generate`, `shared_workshop`, `workshops` |
+| `workshops_keep_regions_apart_and_skip_unknown_lots` | `crates/elnath_client/src/hud.rs:3100` | - | `Studio::values`, `workshops` |
+| `caption_sides_hysteresis_and_ties` | `crates/elnath_client/src/hud.rs:3118` | - | `place`, `place_caption` |
+| `a_building_between_camera_and_speaker_is_occlusion` | `crates/elnath_client/src/hud.rs:3155` | - | `PositionMm::metres`, `generate`, `walled` |
+| `caption_anchor_matrix_stays_on_the_speaker_and_off_protected_areas` | `crates/elnath_client/src/hud.rs:3170` | - | `Atlas::id`, `Atlas::new`, `Feedback::speech`, `LowestOutputs::collect`, `Passes::before`, `PhotoCameraRig::default`, `RegionJournal::new`, `Shape::world`, `Speech::new`, `Valley::new`, `face_rect`, `generate`, `overlaps`, `rect_gap` |
+| `caption_picks_the_speaker_in_either_spawn_order` | `crates/elnath_client/src/hud.rs:3424` | - | - |
+| `caption_returns_to_the_toast_without_its_speaker` | `crates/elnath_client/src/hud.rs:3449` | - | `Cells::despawn` |
+| `a_region_crossing_drops_the_anchor_for_good` | `crates/elnath_client/src/hud.rs:3461` | - | - |
+| `a_reply_names_its_speaker_until_another_message_replaces_it` | `crates/elnath_client/src/hud.rs:3503` | - | `Feedback::show`, `Feedback::speech` |
+| `steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites` | `crates/elnath_client/src/hud.rs:3512` | - | `Atlas::new`, `Feedback::show`, `Feedback::speech`, `LowestOutputs::collect`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `Valley::new`, `generate` |
+| `clock_row_fits_every_time_and_weather_in_all_locales_without_truncation` | `crates/elnath_client/src/hud.rs:3703` | - | `Bounds::width`, `Fit::ems`, `Speech::new`, `WorldClock::at`, `clock_label` |
+| `hud_palette_and_minimum_font_size_meet_wcag_aa` | `crates/elnath_client/src/hud.rs:3780` | - | `Fit::font_size` |
 | `legs_and_arms_reach_every_target_in_range` | `crates/elnath_client/src/ik.rs:474` | - | `solve_two_bone_ik` |
 | `the_hinge_axis_turns_with_the_bone` | `crates/elnath_client/src/ik.rs:506` | - | `Atlas::cross`, `solve_two_bone_ik` |
 | `soft_extension_is_monotonic_smooth_and_never_reaches_full_length` | `crates/elnath_client/src/ik.rs:523` | - | `solve_two_bone_ik` |
@@ -11948,79 +12031,80 @@ Crates with no test functions: none.
 | `command_line_output_plays_without_jumps` | `crates/elnath_client/src/lipsync_cues.rs:192` | - | `CueTrack::read`, `SvfGiMap::as_bytes`, `pose` |
 | `all_shapes_stay_in_vowel_budget` | `crates/elnath_client/src/lipsync_cues.rs:234` | - | - |
 | `invalid_or_excessive_tracks_fail_closed` | `crates/elnath_client/src/lipsync_cues.rs:252` | - | `CueTrack::read`, `Palette::join`, `SvfGiMap::as_bytes` |
-| `connected_shift_sends_nothing_and_shows_no_bar` | `crates/elnath_client/src/live.rs:1300` | - | `Atlas::new`, `Shape::world`, `generate` |
-| `connected_craft_shows_one_receipt_though_the_pack_shrinks` | `crates/elnath_client/src/live.rs:1315` | - | `ReceiptLog::query`, `Shape::world`, `play` |
-| `connected_gift_keeps_its_thanks_and_first_greeting_precedes_help` | `crates/elnath_client/src/live.rs:1370` | - | `ReceiptLog::query`, `Shape::world`, `Simulation::reply`, `Simulation::residents`, `newest_craft` |
-| `receipts_follow_new_work_through_coalesced_updates` | `crates/elnath_client/src/live.rs:1440` | - | `Item::raw`, `finished` |
-| `connected_pause_keeps_the_link_until_heartbeats_stop` | `crates/elnath_client/src/live.rs:1488` | - | `Atlas::new`, `Shape::world`, `Simulation::actor`, `ZoneServer::connected`, `ZoneServer::pause`, `generate` |
-| `connected_input_moves_the_avatar_before_the_server_steps` | `crates/elnath_client/src/live.rs:1549` | - | `Atlas::new`, `Motion::feet`, `Shape::world`, `Simulation::actor`, `generate` |
-| `connected_help_and_news_share_the_hud_and_addressed_face_once` | `crates/elnath_client/src/live.rs:1624` | - | `Shape::world`, `Speech::new`, `play`, `present_help`, `refresh`, `register`, `stream` |
-| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:1737` | - | `Atlas::id`, `Motion::feet`, `Response::wind`, `Shape::world`, `position`, `refresh`, `register`, `stream` |
-| `solo_border_replaces_the_scene_snaps_motion_and_replays` | `crates/elnath_client/src/live.rs:1847` | - | `Atlas::new`, `LowestOutputs::collect`, `ReceiptLog::query`, `RegionJournal::new`, `Shape::world`, `Simulation::actor`, `Simulation::residents`, `generate` |
-| `meadow_and_hdr_follow_the_playable_scene` | `crates/elnath_client/src/live.rs:1941` | - | `ReceiptLog::query` |
-| `hand_presets_restore_the_clip_and_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:1989` | - | `Atlas::id`, `Shape::world`, `register` |
-| `gestures_follow_the_game_and_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2112` | - | `Shape::world`, `register` |
-| `locomotion_and_secondary_motion_leave_jump_and_walk_digest_unchanged` | `crates/elnath_client/src/live.rs:2163` | - | `Response::wind`, `Shape::world`, `register` |
-| `a_coordinated_run_leaves_the_digest_unchanged` | `crates/elnath_client/src/live.rs:2204` | - | `Shape::world`, `ShortCord3::is_finite`, `register` |
-| `hem_contact_leaves_jump_and_walk_digest_unchanged` | `crates/elnath_client/src/live.rs:2249` | - | `Atlas::id`, `Shape::world`, `register` |
-| `mute_and_stride_cues_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2297` | - | `Shape::world`, `register` |
-| `authored_mouth_cues_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2338` | - | `CueTrack::read`, `Shape::world`, `SvfGiMap::as_bytes` |
-| `dressed_aster_keeps_the_same_journal_across_presentation_clocks` | `crates/elnath_client/src/live.rs:2388` | - | `Atlas::id`, `Shape::world`, `Timing::phase_rad`, `walk` |
-| `wind_and_expression_previews_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2445` | - | `Atlas::id`, `Performance::seeded`, `ResidentMemoryRing::contains_key`, `Shape::world`, `ShortCord3::is_finite` |
-| `tea_break_poses_clinks_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:2587` | - | `Shape::world`, `ShortCord3::is_finite` |
-| `every_action_ends_the_tea_break_on_its_own_frame` | `crates/elnath_client/src/live.rs:2636` | - | `Bout::blow`, `ResidentMemoryRing::contains_key`, `Shape::world`, `Simulation::actor` |
-| `the_open_customizer_blocks_the_tea_break` | `crates/elnath_client/src/live.rs:2709` | - | `Shape::world` |
-| `the_tea_table_stands_behind_the_opening_camera` | `crates/elnath_client/src/live.rs:2746` | - | `Shape::world` |
-| `the_tea_table_and_the_practice_dummy_stand_two_metres_apart` | `crates/elnath_client/src/live.rs:2780` | - | `PositionMm::metres`, `Shape::world` |
-| `connected_and_scripted_sessions_have_no_tea` | `crates/elnath_client/src/live.rs:2789` | - | `Atlas::new`, `Palette::join`, `RegionJournal::new`, `Run::new`, `Shape::world`, `Suite::new`, `generate`, `register` |
-| `foliage_and_lanterns_follow_f7_without_touching_replay` | `crates/elnath_client/src/live.rs:2823` | - | `Hold::limit_rad`, `Shape::world` |
-| `each_dodge_is_heard_once_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:2903` | - | `Atlas::new`, `RegionJournal::new`, `generate` |
-| `arbitrated_faces_and_bounded_gaze_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2947` | - | `Atlas::id`, `Performance::say`, `Performance::seeded`, `ResidentMemoryRing::contains_key`, `Shape::world`, `Studio::values` |
-| `fixed_ticks_buffer_jump_interpolate_every_root_and_replay` | `crates/elnath_client/src/live.rs:3007` | - | `LowestOutputs::collect`, `Motion::new`, `PositionMm::metres`, `Shape::world`, `Simulation::actor`, `Simulation::residents` |
-| `rapid_edits_during_speech_turns_and_landings_keep_the_rig_finite` | `crates/elnath_client/src/live.rs:3081` | - | `Atlas::id`, `Cells::despawn`, `Motion::feet`, `PadState::press`, `Performance::say`, `Performance::seeded`, `ReceiptLog::query`, `Response::wind`, `Shape::world`, `ShortCord3::is_finite`, `Simulation::actor`, `Studio::values`, `register` |
-| `customization_does_not_change_journal_or_replay` | `crates/elnath_client/src/live.rs:3178` | - | `CharacterProfile::default`, `Shape::world` |
-| `customizer_speaks_the_chosen_locale` | `crates/elnath_client/src/live.rs:3206` | - | `LowestOutputs::collect`, `play` |
-| `silk_style_cycling_does_not_change_journal_or_replay` | `crates/elnath_client/src/live.rs:3239` | - | `Shape::world` |
-| `far_sky_and_style_changes_do_not_reach_the_journal_or_replay` | `crates/elnath_client/src/live.rs:3275` | - | `Air::at`, `Atlas::new`, `Horizon::with_workers`, `Passes::before`, `RegionJournal::new`, `Shade::from`, `Shape::world`, `ease`, `generate`, `install`, `read_sky` |
-| `a_weather_change_eases_the_light_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:3363` | - | - |
-| `the_first_rain_eases_streaks_motes_and_paving_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:3369` | - | - |
-| `work_cancels_on_release_and_rejections_keep_time_and_replay` | `crates/elnath_client/src/live.rs:3498` | - | - |
-| `cottage_recipe_keys_use_a_tonic_and_replay` | `crates/elnath_client/src/live.rs:3531` | - | `ReceiptLog::query` |
-| `village_keys_gather_craft_gift_newest_and_replay` | `crates/elnath_client/src/live.rs:3576` | - | `Atlas::restore`, `LowestOutputs::collect`, `Palette::join`, `ReceiptLog::query`, `Shape::world`, `Simulation::actor`, `Simulation::residents`, `enable_saves`, `generate`, `load_atlas`, `register` |
-| `a_warm_horizon_spares_crossings_every_generation_and_changes_no_byte` | `crates/elnath_client/src/live.rs:3762` | - | `Atlas::new`, `Atlas::unload_dormant`, `Horizon::with_workers`, `ReceiptLog::query`, `RegionJournal::new`, `Shape::world`, `Simulation::actor`, `generate`, `install`, `settle`, `walk` |
-| `same_walk_at_60_and_144_frames_per_second` | `crates/elnath_client/src/live.rs:3868` | - | `Shape::world`, `walk` |
-| `stream_furnishes_the_streets_within_the_entity_budget` | `crates/elnath_client/src/live.rs:3885` | - | `Atlas::id`, `LowestOutputs::collect`, `PositionMm::metres`, `ReceiptLog::query`, `dress`, `generate`, `lamp_sites`, `lights` |
-| `storm_clearing_shows_the_live_shortage` | `crates/elnath_client/src/live.rs:3945` | - | `Atlas::new`, `RegionJournal::new`, `Simulation::local_event`, `generate` |
-| `space_request_is_visible_until_help_is_accepted` | `crates/elnath_client/src/live.rs:3965` | - | - |
-| `localized_speech_changes_hud_and_visemes_but_not_replay` | `crates/elnath_client/src/live.rs:3993` | - | `Shape::world`, `Simulation::reply`, `play` |
-| `plaza_visitor_is_greeted_then_helped_once_per_press` | `crates/elnath_client/src/live.rs:4041` | - | `Shape::world`, `Simulation::residents`, `register` |
-| `gamepad_and_keyboard_submit_identical_intents` | `crates/elnath_client/src/live.rs:4174` | - | `HotbarSlot::new`, `InputOwner::civics`, `InputOwner::gameplay`, `Shape::world`, `newest_craft` |
-| `a_controller_never_leaves_a_key_stuck` | `crates/elnath_client/src/live.rs:4307` | - | `Cells::despawn`, `PadState::press`, `Shape::world` |
-| `stick_drift_inside_deadzone_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:4344` | - | `PadState::stick`, `Shape::world` |
-| `glyphs_follow_last_active_device` | `crates/elnath_client/src/live.rs:4376` | - | `OnboardingScaffold::glyph_family`, `PadState::press`, `Shape::world` |
-| `scaffold_advances_only_on_accepted_actions` | `crates/elnath_client/src/live.rs:4430` | - | `OnboardingScaffold::new`, `Shape::world`, `play` |
-| `connected_gift_credit_follows_its_own_submission` | `crates/elnath_client/src/live.rs:4499` | - | `OnboardingScaffold::record_action`, `Shape::world`, `newest_dose` |
-| `a_delayed_gift_refusal_never_earns_credit` | `crates/elnath_client/src/live.rs:4579` | - | `OnboardingScaffold::record_action`, `RegionJournal::as_ref`, `Shape::world`, `newest_dose` |
-| `a_gift_waits_for_its_own_answer` | `crates/elnath_client/src/live.rs:4670` | - | `Item::raw` |
-| `no_order_of_late_answers_credits_a_refused_gift` | `crates/elnath_client/src/live.rs:4728` | - | `Item::raw` |
-| `scaffold_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:4810` | - | `OnboardingScaffold::dismiss` |
-| `queued_intent_reaches_solo_and_online_once` | `crates/elnath_client/src/live.rs:4832` | - | `Atlas::new`, `Shape::world`, `generate`, `settle` |
-| `farmer_choice_grid` | `crates/elnath_client/src/live.rs:4966` | - | `Commission::daily`, `recipe_choice`, `still_needed` |
-| `gift_uses_last_stamped_slot` | `crates/elnath_client/src/live.rs:5055` | - | `Commission::daily`, `newest_craft` |
-| `gift_edge_checks_displayed_item` | `crates/elnath_client/src/live.rs:5087` | - | `Controls::intent`, `Item::crafted`, `Item::raw`, `Valley::new`, `generate`, `newest_craft` |
-| `a_stale_press_is_spent_and_the_next_one_gives_in_solo_play` | `crates/elnath_client/src/live.rs:5244` | - | `Shape::world` |
-| `owner_gap_does_not_spend` | `crates/elnath_client/src/live.rs:5277` | - | `Controls::view_usable`, `Shape::world`, `play` |
-| `a_missing_or_contradictory_order_is_unknown_not_filled` | `crates/elnath_client/src/live.rs:5354` | - | `GiftView::agrees`, `WorldInstanceId::from_bytes`, `WorldInstanceId::truncate` |
-| `order_and_gift_rows_change_without_allocating_or_rewriting` | `crates/elnath_client/src/live.rs:5401` | - | `Commission::daily`, `Controls::set_view_usable`, `Item::crafted`, `PgStore::run`, `Speech::new`, `refresh`, `run`, `spawn` |
-| `only_a_pack_from_after_the_answer_frees_g` | `crates/elnath_client/src/live.rs:5504` | - | `Item::crafted`, `Spending::confirm`, `newest_gift` |
-| `another_seat_or_world_forgets_open_spends` | `crates/elnath_client/src/live.rs:5546` | - | `WorldInstanceId::from_bytes` |
-| `a_craft_replaced_before_it_ran_does_not_hold_g` | `crates/elnath_client/src/live.rs:5565` | - | `Shape::world` |
-| `a_craft_is_pending_until_its_pack_arrives` | `crates/elnath_client/src/live.rs:5594` | - | `Item::crafted`, `Item::raw`, `pending` |
-| `a_press_never_outlives_a_change_or_an_open_spend` | `crates/elnath_client/src/live.rs:5672` | - | `Controls::intent`, `Item::crafted`, `Valley::new`, `generate` |
-| `a_press_never_outlives_leaving_reach` | `crates/elnath_client/src/live.rs:5720` | - | `Controls::intent`, `Controls::review_gift`, `Item::crafted`, `Valley::new`, `generate` |
-| `a_solo_dodge_tick_spends_a_stale_press` | `crates/elnath_client/src/live.rs:5754` | - | `Shape::world` |
-| `a_connected_craft_blocks_g_until_the_server_settles_it` | `crates/elnath_client/src/live.rs:5781` | - | `Shape::world`, `play` |
-| `a_connected_press_is_spent_when_the_order_changes_under_it` | `crates/elnath_client/src/live.rs:5844` | - | `Shape::world` |
+| `connected_shift_sends_nothing_and_shows_no_bar` | `crates/elnath_client/src/live.rs:1301` | - | `Atlas::new`, `Shape::world`, `generate` |
+| `connected_craft_shows_one_receipt_though_the_pack_shrinks` | `crates/elnath_client/src/live.rs:1316` | - | `ReceiptLog::query`, `Shape::world`, `play` |
+| `connected_gift_keeps_its_thanks_and_first_greeting_precedes_help` | `crates/elnath_client/src/live.rs:1371` | - | `ReceiptLog::query`, `Shape::world`, `Simulation::reply`, `Simulation::residents`, `newest_craft` |
+| `receipts_follow_new_work_through_coalesced_updates` | `crates/elnath_client/src/live.rs:1441` | - | `Item::raw`, `finished` |
+| `connected_pause_keeps_the_link_until_heartbeats_stop` | `crates/elnath_client/src/live.rs:1489` | - | `Atlas::new`, `Shape::world`, `ZoneServer::connected`, `ZoneServer::pause`, `generate` |
+| `connected_input_moves_the_avatar_before_the_server_steps` | `crates/elnath_client/src/live.rs:1550` | - | `Atlas::new`, `Motion::feet`, `Shape::world`, `generate` |
+| `connected_help_and_news_share_the_hud_and_addressed_face_once` | `crates/elnath_client/src/live.rs:1625` | - | `Shape::world`, `Speech::new`, `play`, `present_help`, `refresh`, `register`, `stream` |
+| `network_scene_tracks_the_assigned_slot_and_removes_departed_peers` | `crates/elnath_client/src/live.rs:1738` | - | `Atlas::id`, `Motion::feet`, `Response::wind`, `Shape::world`, `position`, `refresh`, `register`, `stream` |
+| `solo_border_replaces_the_scene_snaps_motion_and_replays` | `crates/elnath_client/src/live.rs:1848` | - | `Atlas::new`, `LowestOutputs::collect`, `ReceiptLog::query`, `RegionJournal::new`, `Shape::world`, `Simulation::residents`, `generate` |
+| `meadow_and_hdr_follow_the_playable_scene` | `crates/elnath_client/src/live.rs:1942` | - | `ReceiptLog::query` |
+| `smaa_follows_f9_detail_and_ignores_the_render_style` | `crates/elnath_client/src/live.rs:1982` | - | `Shape::world` |
+| `hand_presets_restore_the_clip_and_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2029` | - | `Atlas::id`, `Shape::world`, `register` |
+| `gestures_follow_the_game_and_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2152` | - | `Shape::world`, `register` |
+| `locomotion_and_secondary_motion_leave_jump_and_walk_digest_unchanged` | `crates/elnath_client/src/live.rs:2203` | - | `Response::wind`, `Shape::world`, `register` |
+| `a_coordinated_run_leaves_the_digest_unchanged` | `crates/elnath_client/src/live.rs:2244` | - | `Shape::world`, `ShortCord3::is_finite`, `register` |
+| `hem_contact_leaves_jump_and_walk_digest_unchanged` | `crates/elnath_client/src/live.rs:2289` | - | `Atlas::id`, `Shape::world`, `register` |
+| `mute_and_stride_cues_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2337` | - | `Shape::world`, `register` |
+| `authored_mouth_cues_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2378` | - | `CueTrack::read`, `Shape::world`, `SvfGiMap::as_bytes` |
+| `dressed_aster_keeps_the_same_journal_across_presentation_clocks` | `crates/elnath_client/src/live.rs:2428` | - | `Atlas::id`, `Shape::world`, `Timing::phase_rad`, `walk` |
+| `wind_and_expression_previews_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2485` | - | `Atlas::id`, `Performance::seeded`, `ResidentMemoryRing::contains_key`, `Shape::world`, `ShortCord3::is_finite` |
+| `tea_break_poses_clinks_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:2627` | - | `Shape::world`, `ShortCord3::is_finite` |
+| `every_action_ends_the_tea_break_on_its_own_frame` | `crates/elnath_client/src/live.rs:2676` | - | `Bout::blow`, `ResidentMemoryRing::contains_key`, `Shape::world` |
+| `the_open_customizer_blocks_the_tea_break` | `crates/elnath_client/src/live.rs:2749` | - | `Shape::world` |
+| `the_tea_table_stands_behind_the_opening_camera` | `crates/elnath_client/src/live.rs:2786` | - | `Shape::world` |
+| `the_tea_table_and_the_practice_dummy_stand_two_metres_apart` | `crates/elnath_client/src/live.rs:2820` | - | `PositionMm::metres`, `Shape::world` |
+| `connected_and_scripted_sessions_have_no_tea` | `crates/elnath_client/src/live.rs:2829` | - | `Atlas::new`, `Palette::join`, `RegionJournal::new`, `Run::new`, `Shape::world`, `Suite::new`, `generate`, `register` |
+| `foliage_and_lanterns_follow_f7_without_touching_replay` | `crates/elnath_client/src/live.rs:2863` | - | `Hold::limit_rad`, `Shape::world` |
+| `each_dodge_is_heard_once_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:2943` | - | `Atlas::new`, `RegionJournal::new`, `generate` |
+| `arbitrated_faces_and_bounded_gaze_leave_replay_unchanged` | `crates/elnath_client/src/live.rs:2987` | - | `Atlas::id`, `Performance::say`, `Performance::seeded`, `ResidentMemoryRing::contains_key`, `Shape::world`, `Studio::values` |
+| `fixed_ticks_buffer_jump_interpolate_every_root_and_replay` | `crates/elnath_client/src/live.rs:3047` | - | `LowestOutputs::collect`, `Motion::new`, `PositionMm::metres`, `Shape::world`, `Simulation::residents` |
+| `rapid_edits_during_speech_turns_and_landings_keep_the_rig_finite` | `crates/elnath_client/src/live.rs:3121` | - | `Atlas::id`, `Cells::despawn`, `Motion::feet`, `PadState::press`, `Performance::say`, `Performance::seeded`, `ReceiptLog::query`, `Response::wind`, `Shape::world`, `ShortCord3::is_finite`, `Studio::values`, `register` |
+| `customization_does_not_change_journal_or_replay` | `crates/elnath_client/src/live.rs:3218` | - | `CharacterProfile::default`, `Shape::world` |
+| `customizer_speaks_the_chosen_locale` | `crates/elnath_client/src/live.rs:3246` | - | `LowestOutputs::collect`, `play` |
+| `silk_style_cycling_does_not_change_journal_or_replay` | `crates/elnath_client/src/live.rs:3279` | - | `Shape::world` |
+| `far_sky_and_style_changes_do_not_reach_the_journal_or_replay` | `crates/elnath_client/src/live.rs:3315` | - | `Air::at`, `Atlas::new`, `Horizon::with_workers`, `Passes::before`, `RegionJournal::new`, `Shade::from`, `Shape::world`, `ease`, `generate`, `install`, `read_sky` |
+| `a_weather_change_eases_the_light_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:3403` | - | - |
+| `the_first_rain_eases_streaks_motes_and_paving_and_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:3409` | - | - |
+| `work_cancels_on_release_and_rejections_keep_time_and_replay` | `crates/elnath_client/src/live.rs:3538` | - | - |
+| `cottage_recipe_keys_use_a_tonic_and_replay` | `crates/elnath_client/src/live.rs:3571` | - | `ReceiptLog::query` |
+| `village_keys_gather_craft_gift_newest_and_replay` | `crates/elnath_client/src/live.rs:3616` | - | `Atlas::restore`, `LowestOutputs::collect`, `Palette::join`, `ReceiptLog::query`, `Shape::world`, `Simulation::residents`, `enable_saves`, `generate`, `load_atlas`, `register` |
+| `a_warm_horizon_spares_crossings_every_generation_and_changes_no_byte` | `crates/elnath_client/src/live.rs:3802` | - | `Atlas::new`, `Atlas::unload_dormant`, `Horizon::with_workers`, `ReceiptLog::query`, `RegionJournal::new`, `Shape::world`, `generate`, `install`, `settle`, `walk` |
+| `same_walk_at_60_and_144_frames_per_second` | `crates/elnath_client/src/live.rs:3908` | - | `Shape::world`, `walk` |
+| `stream_furnishes_the_streets_within_the_entity_budget` | `crates/elnath_client/src/live.rs:3925` | - | `Atlas::id`, `LowestOutputs::collect`, `PositionMm::metres`, `ReceiptLog::query`, `dress`, `generate`, `lamp_sites`, `lights` |
+| `storm_clearing_shows_the_live_shortage` | `crates/elnath_client/src/live.rs:3985` | - | `Atlas::new`, `RegionJournal::new`, `Simulation::local_event`, `generate` |
+| `space_request_is_visible_until_help_is_accepted` | `crates/elnath_client/src/live.rs:4005` | - | - |
+| `localized_speech_changes_hud_and_visemes_but_not_replay` | `crates/elnath_client/src/live.rs:4033` | - | `Shape::world`, `Simulation::reply`, `play` |
+| `plaza_visitor_is_greeted_then_helped_once_per_press` | `crates/elnath_client/src/live.rs:4081` | - | `Shape::world`, `Simulation::residents`, `register` |
+| `gamepad_and_keyboard_submit_identical_intents` | `crates/elnath_client/src/live.rs:4214` | - | `HotbarSlot::new`, `InputOwner::civics`, `InputOwner::gameplay`, `Shape::world`, `newest_craft` |
+| `a_controller_never_leaves_a_key_stuck` | `crates/elnath_client/src/live.rs:4347` | - | `Cells::despawn`, `PadState::press`, `Shape::world` |
+| `stick_drift_inside_deadzone_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:4384` | - | `PadState::stick`, `Shape::world` |
+| `glyphs_follow_last_active_device` | `crates/elnath_client/src/live.rs:4416` | - | `OnboardingScaffold::glyph_family`, `PadState::press`, `Shape::world` |
+| `scaffold_advances_only_on_accepted_actions` | `crates/elnath_client/src/live.rs:4470` | - | `OnboardingScaffold::new`, `Shape::world`, `play` |
+| `connected_gift_credit_follows_its_own_submission` | `crates/elnath_client/src/live.rs:4539` | - | `OnboardingScaffold::record_action`, `Shape::world`, `newest_dose` |
+| `a_delayed_gift_refusal_never_earns_credit` | `crates/elnath_client/src/live.rs:4619` | - | `OnboardingScaffold::record_action`, `RegionJournal::as_ref`, `Shape::world`, `newest_dose` |
+| `a_gift_waits_for_its_own_answer` | `crates/elnath_client/src/live.rs:4710` | - | `Item::raw` |
+| `no_order_of_late_answers_credits_a_refused_gift` | `crates/elnath_client/src/live.rs:4768` | - | `Item::raw` |
+| `scaffold_leaves_replay_unchanged` | `crates/elnath_client/src/live.rs:4850` | - | `OnboardingScaffold::dismiss` |
+| `queued_intent_reaches_solo_and_online_once` | `crates/elnath_client/src/live.rs:4872` | - | `Atlas::new`, `Shape::world`, `generate`, `settle` |
+| `farmer_choice_grid` | `crates/elnath_client/src/live.rs:5006` | - | `Commission::daily`, `recipe_choice`, `still_needed` |
+| `gift_uses_last_stamped_slot` | `crates/elnath_client/src/live.rs:5095` | - | `Commission::daily`, `newest_craft` |
+| `gift_edge_checks_displayed_item` | `crates/elnath_client/src/live.rs:5127` | - | `Controls::intent`, `Item::crafted`, `Item::raw`, `Valley::new`, `generate`, `newest_craft` |
+| `a_stale_press_is_spent_and_the_next_one_gives_in_solo_play` | `crates/elnath_client/src/live.rs:5284` | - | `Shape::world` |
+| `owner_gap_does_not_spend` | `crates/elnath_client/src/live.rs:5317` | - | `Controls::view_usable`, `Shape::world`, `play` |
+| `a_missing_or_contradictory_order_is_unknown_not_filled` | `crates/elnath_client/src/live.rs:5394` | - | `GiftView::agrees`, `WorldInstanceId::from_bytes`, `WorldInstanceId::truncate` |
+| `order_and_gift_rows_change_without_allocating_or_rewriting` | `crates/elnath_client/src/live.rs:5441` | - | `Commission::daily`, `Controls::set_view_usable`, `Item::crafted`, `PgStore::run`, `Speech::new`, `refresh`, `run`, `spawn` |
+| `only_a_pack_from_after_the_answer_frees_g` | `crates/elnath_client/src/live.rs:5544` | - | `Item::crafted`, `Spending::confirm`, `newest_gift` |
+| `another_seat_or_world_forgets_open_spends` | `crates/elnath_client/src/live.rs:5586` | - | `WorldInstanceId::from_bytes` |
+| `a_craft_replaced_before_it_ran_does_not_hold_g` | `crates/elnath_client/src/live.rs:5605` | - | `Shape::world` |
+| `a_craft_is_pending_until_its_pack_arrives` | `crates/elnath_client/src/live.rs:5634` | - | `Item::crafted`, `Item::raw`, `pending` |
+| `a_press_never_outlives_a_change_or_an_open_spend` | `crates/elnath_client/src/live.rs:5712` | - | `Controls::intent`, `Item::crafted`, `Valley::new`, `generate` |
+| `a_press_never_outlives_leaving_reach` | `crates/elnath_client/src/live.rs:5760` | - | `Controls::intent`, `Controls::review_gift`, `Item::crafted`, `Valley::new`, `generate` |
+| `a_solo_dodge_tick_spends_a_stale_press` | `crates/elnath_client/src/live.rs:5794` | - | `Shape::world` |
+| `a_connected_craft_blocks_g_until_the_server_settles_it` | `crates/elnath_client/src/live.rs:5821` | - | `Shape::world`, `play` |
+| `a_connected_press_is_spent_when_the_order_changes_under_it` | `crates/elnath_client/src/live.rs:5884` | - | `Shape::world` |
 | `photo_cancels_permanent_advancement_and_rejects_hidden_enter` | `crates/elnath_client/src/live/input_owner.rs:201` | - | `RegionJournal::new`, `Shape::world`, `Simulation::owner_mastery` |
 | `studio_and_panel_switches_disarm_focus_and_drop_buffered_submissions` | `crates/elnath_client/src/live/input_owner.rs:245` | - | `Shape::world`, `client` |
 | `photo_blocks_plot_and_notice_actions_until_after_exit` | `crates/elnath_client/src/live/input_owner.rs:269` | - | `InputOwner::gameplay`, `Shape::world` |
@@ -12050,7 +12134,7 @@ Crates with no test functions: none.
 | `craft_choices_queue_only_matching_steps_and_reset_across_sessions` | `crates/elnath_client/src/live/panels/craft.rs:1034` | - | `MasteryView::from`, `Shape::world`, `register`, `submit` |
 | `craft_choices_execute_the_advertised_solver_phase` | `crates/elnath_client/src/live/panels/craft.rs:1143` | - | `CraftSession::apply_step`, `MasteryView::from`, `MasteryView::is_sweet_window`, `MasteryView::phase_allows`, `RulesRegistry::builtin`, `Shape::world`, `register` |
 | `craft_score_and_quality_match_the_finished_item` | `crates/elnath_client/src/live/panels/craft.rs:1272` | - | `CraftSession::apply_step`, `CraftSession::previews`, `RulesRegistry::builtin`, `register` |
-| `online_craft_uses_replicated_previews_station_and_single_gameplay_clicks` | `crates/elnath_client/src/live/panels/craft.rs:1319` | - | `MasteryView::progress_percent`, `MasteryView::window_key`, `Shape::world`, `Simulation::actor`, `Simulation::owner_mastery`, `Simulation::region_board`, `quality`, `quantized_skill_level`, `register` |
+| `online_craft_uses_replicated_previews_station_and_single_gameplay_clicks` | `crates/elnath_client/src/live/panels/craft.rs:1319` | - | `MasteryView::progress_percent`, `MasteryView::window_key`, `Shape::world`, `Simulation::owner_mastery`, `Simulation::region_board`, `quality`, `quantized_skill_level`, `register` |
 | `a_held_start_press_submits_only_the_recipe_it_began_with` | `crates/elnath_client/src/live/panels/craft.rs:1442` | - | `Inertializer::trigger`, `register` |
 | `craft_panel_reads_view_previews_and_submits_craft_actions_via_queued_intent` | `crates/elnath_client/src/live/panels/craft.rs:1503` | - | `Inertializer::trigger`, `MasteryView::progress_percent`, `MasteryView::window_key`, `Shape::world`, `Simulation::owner_mastery`, `Speech::new`, `register` |
 | `steady_state_and_updating_craft_refresh_allocate_zero_heap` | `crates/elnath_client/src/live/panels/craft.rs:1733` | - | `Meter::default`, `PgStore::run`, `Simulation::owner_mastery`, `Speech::new` |
@@ -12070,7 +12154,7 @@ Crates with no test functions: none.
 | `forge_panel_renders_ja_jp_and_skips_staged_qa` | `crates/elnath_client/src/live/panels/forge.rs:830` | - | `Atlas::new`, `ReceiptLog::query`, `Shape::world`, `Suite::new`, `generate`, `register` |
 | `every_forge_name_is_translated` | `crates/elnath_client/src/live/panels/forge.rs:848` | - | `Catalyst::discipline_requirement`, `Speech::new`, `catalyst_key`, `delivery_key`, `discipline_key`, `follow_key`, `footwork_key`, `trigger_key` |
 | `steady_state_forge_refresh_allocates_zero_heap` | `crates/elnath_client/src/live/panels/forge.rs:869` | - | `Atlas::new`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `generate` |
-| `plots_reach_matches_simulation_at_and_just_beyond_the_circle` | `crates/elnath_client/src/live/panels/plots.rs:503` | - | `Simulation::actor`, `Simulation::new`, `Simulation::plot_site_position`, `WorldBundle::new`, `range_hint` |
+| `plots_reach_matches_simulation_at_and_just_beyond_the_circle` | `crates/elnath_client/src/live/panels/plots.rs:503` | - | `Simulation::new`, `Simulation::plot_site_position`, `WorldBundle::new`, `range_hint` |
 | `plots_cloth_preview_matches_immediate_harvest_across_shade_histories` | `crates/elnath_client/src/live/panels/plots.rs:577` | - | `TeaPlot::from_parts`, `TeaPlot::harvest`, `TeaPlot::new`, `TeaPlot::set_shade`, `harvest_purities` |
 | `plots_warmed_solo_refresh_and_shade_preview_allocate_nothing` | `crates/elnath_client/src/live/panels/plots.rs:615` | - | `PgStore::run`, `Simulation::plot_site_position`, `Simulation::plot_sites`, `TeaPlot::new`, `TeaPlot::set_shade`, `client`, `harvest_purities` |
 | `online_plots_refresh_sparse_slots_and_toggle_replicated_shade_once` | `crates/elnath_client/src/live/panels/plots.rs:671` | - | `Item::raw_with_purity`, `Palette::join`, `Shape::world`, `TeaPlot::fertility_bp`, `TeaPlot::moisture_bp`, `TeaPlot::mulch_chagusaba`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::set_shade`, `TeaPlot::water`, `harvest_purities`, `register` |
@@ -12091,43 +12175,50 @@ Crates with no test functions: none.
 | `online_play_hides_the_panel_and_leaves_no_stale_cue` | `crates/elnath_client/src/live/panels/wilds.rs:1192` | - | `PgStore::run`, `RegionJournal::new`, `Simulation::wilds_biome` |
 | `widest_rows_fit_inside_the_panel_without_touching` | `crates/elnath_client/src/live/panels/wilds.rs:1225` | - | `Bounds::union`, `LowestOutputs::collect`, `RegionJournal::new`, `Speech::new` |
 | `profile_frames` | `crates/elnath_client/src/live/profile.rs:73` | - | `Atlas::new`, `PgStore::run`, `client`, `connect`, `generate` |
-| `contact_blob_has_a_darker_core_inside_the_same_feather` | `crates/elnath_client/src/locomotion.rs:2901` | - | `contact_tone` |
-| `footprint_mesh_has_16_tris_and_valid_attributes` | `crates/elnath_client/src/locomotion.rs:2910` | - | `Atlas::cross`, `ContactShadow::from_world`, `LowestOutputs::collect`, `Rows::attribute`, `ShortCord3::is_finite` |
-| `fitted_soles_and_shadows_meet_the_paving` | `crates/elnath_client/src/locomotion.rs:2984` | - | `Atlas::id`, `Paving::slab`, `Shape::world`, `pose` |
-| `partial_release_preserves_the_ankle_target_when_the_bend_plane_turns` | `crates/elnath_client/src/locomotion.rs:3033` | - | `leg_turns` |
-| `partial_release_caps_both_turns_relative_to_the_animated_leg` | `crates/elnath_client/src/locomotion.rs:3055` | - | `leg_turns`, `solve_feet_ground_ik` |
-| `stair_walk_keeps_one_tread_per_stance_through_heel_off` | `crates/elnath_client/src/locomotion.rs:3090` | - | `Atlas::id`, `Gait::stride_m`, `Paving::height`, `Paving::slab`, `Shape::world` |
-| `stride_phase_survives_speed_changes_and_wraps` | `crates/elnath_client/src/locomotion.rs:3173` | - | - |
-| `planted_feet_track_travel_and_switch_sides_half_a_cycle_apart` | `crates/elnath_client/src/locomotion.rs:3199` | - | `Gait::foot_path` |
-| `speed_blends_monotonically_and_turns_decay` | `crates/elnath_client/src/locomotion.rs:3220` | - | - |
-| `descending_drop_airborne_threshold_is_inclusive_at_80mm` | `crates/elnath_client/src/locomotion.rs:3241` | - | `Gait::footfall` |
-| `takeoff_apex_landing_and_recovery_are_bounded` | `crates/elnath_client/src/locomotion.rs:3269` | - | - |
-| `a_grip_follows_the_wrist_and_the_view_follows_the_head` | `crates/elnath_client/src/locomotion.rs:3306` | - | `Atlas::id`, `Skeleton::grips`, `Skeleton::without_hands`, `pitch`, `turn` |
-| `stance_reaches_both_heights_and_matches_pitch` | `crates/elnath_client/src/locomotion.rs:3350` | - | `pitch` |
-| `rotated_rest_axes_and_extreme_inputs_stay_normalized` | `crates/elnath_client/src/locomotion.rs:3376` | - | `Joint::rotated`, `pitch` |
-| `bollo_quintic_c0_c1_c2_continuity_and_exact_convergence` | `crates/elnath_client/src/locomotion.rs:3391` | - | `Inertializer::trigger`, `QuatInertializer::angle_rad`, `QuatInertializer::angular_accel_rad_s2`, `QuatInertializer::angular_speed_rad_s`, `QuatInertializer::new`, `QuinticBlend::new`, `ShortCord3::is_finite`, `Vec3Inertializer::new` |
-| `bollo_quintic_clamped_a0_has_zero_overshoot_and_zero_allocs` | `crates/elnath_client/src/locomotion.rs:3519` | - | `Inertializer::trigger`, `QuatInertializer::angle_rad`, `QuatInertializer::clamped`, `QuinticBlend::clamped`, `Vec3Inertializer::clamped` |
-| `pivot_world_yaw_tracks_quarter_and_half_turns_without_replaying_history` | `crates/elnath_client/src/locomotion.rs:3595` | - | `PivotTurn::yaw_offset_rad`, `wrap_pi` |
-| `steering_during_a_pivot_respects_the_world_yaw_speed_limit` | `crates/elnath_client/src/locomotion.rs:3632` | - | `PivotTurn::yaw_offset_rad`, `wrap_pi` |
-| `diagonal_keyboard_turns_ease_on_both_sides_of_45_degrees` | `crates/elnath_client/src/locomotion.rs:3654` | - | `PivotTurn::yaw_offset_rad` |
-| `planted_foot_cannot_reacquire_during_the_full_eighty_ms_release` | `crates/elnath_client/src/locomotion.rs:3670` | - | `FootPinState::resolve_foot`, `step` |
-| `pivot_180_detects_reversal_completes_within_120ms_and_handles_dt_spikes` | `crates/elnath_client/src/locomotion.rs:3710` | - | `PivotTurn::bank_rad`, `PivotTurn::crouch_drop_m`, `PivotTurn::yaw_offset_rad`, `ShortCord3::is_finite` |
-| `foot_pin_state_locks_releases_and_clamps_across_teleports_with_zero_allocs` | `crates/elnath_client/src/locomotion.rs:3801` | - | `FootPinState::resolve_foot`, `FootPinState::step_actor`, `ShortCord3::is_finite` |
-| `bollo_quintic_clamped_handles_tiny_offset_and_min_duration_saturation` | `crates/elnath_client/src/locomotion.rs:3912` | - | `QuinticBlend::clamped`, `ShortCord3::is_finite` |
-| `pivot_180_does_not_false_trigger_on_gradual_turns` | `crates/elnath_client/src/locomotion.rs:3981` | - | `PivotTurn::yaw_offset_rad` |
-| `teleport_resets_pivot_turn_and_yaw_window_permanently` | `crates/elnath_client/src/locomotion.rs:4009` | - | `Atlas::id`, `PivotTurn::yaw_offset_rad`, `Shape::world` |
-| `plan_pairs_every_comparison_and_hides_the_avatar_last` | `crates/elnath_client/src/look.rs:414` | - | `plan` |
-| `a_sight_finds_points_where_the_camera_draws_them` | `crates/elnath_client/src/look.rs:441` | - | `Sight::pixel` |
-| `highlight_follows_the_spot_the_lamp_adds` | `crates/elnath_client/src/look.rs:457` | - | `LowestOutputs::collect`, `Sight::pixel`, `highlight` |
-| `sparkle_counts_flashes_but_not_a_steady_slide` | `crates/elnath_client/src/look.rs:484` | - | `ramp`, `sparkle` |
-| `contrast_and_exposure_read_the_right_pixels` | `crates/elnath_client/src/look.rs:499` | - | `contrast`, `exposure`, `luminance` |
-| `avatar_paths_stay_literal_for_registry_and_local_files` | `crates/elnath_client/src/main.rs:837` | - | `cli_help` |
-| `connect_token_cli_accepts_only_a_standalone_loopback_token_file` | `crates/elnath_client/src/main.rs:855` | - | `LoginIssuer::issue_connect_token`, `LoginIssuer::new`, `Palette::join`, `SeatToken::to_hex`, `parse`, `unix_now`, `write` |
-| `qa_requires_one_solo_output` | `crates/elnath_client/src/main.rs:902` | - | `parse` |
-| `inspection_requires_a_capture_and_one_json_file` | `crates/elnath_client/src/main.rs:934` | - | `LowestOutputs::collect`, `Query::parse`, `parse` |
-| `photo_takes_one_png_and_no_capture` | `crates/elnath_client/src/main.rs:976` | - | `parse` |
-| `silk_render_style_flag_composes_and_rejects_bad_values` | `crates/elnath_client/src/main.rs:996` | - | `parse` |
-| `local_avatar_and_smoke_flags_compose` | `crates/elnath_client/src/main.rs:1022` | - | `SeatToken::to_hex`, `loopback_token`, `parse` |
+| `contact_blob_has_a_darker_core_inside_the_same_feather` | `crates/elnath_client/src/locomotion.rs:2960` | - | `contact_tone` |
+| `footprint_mesh_has_16_tris_and_valid_attributes` | `crates/elnath_client/src/locomotion.rs:2969` | - | `Atlas::cross`, `ContactShadow::from_world`, `LowestOutputs::collect`, `Rows::attribute`, `ShortCord3::is_finite` |
+| `fitted_soles_and_shadows_meet_the_paving` | `crates/elnath_client/src/locomotion.rs:3043` | - | `Atlas::id`, `Paving::slab`, `Shape::world`, `pose` |
+| `a_turning_body_steps_on_the_ground_it_faces` | `crates/elnath_client/src/locomotion.rs:3092` | - | `Atlas::id`, `QuinticBlend::clamped`, `Shape::world` |
+| `partial_release_preserves_the_ankle_target_when_the_bend_plane_turns` | `crates/elnath_client/src/locomotion.rs:3141` | - | `leg_turns` |
+| `partial_release_caps_both_turns_relative_to_the_animated_leg` | `crates/elnath_client/src/locomotion.rs:3163` | - | `leg_turns`, `solve_feet_ground_ik` |
+| `stair_walk_keeps_one_tread_per_stance_through_heel_off` | `crates/elnath_client/src/locomotion.rs:3198` | - | `Atlas::id`, `Gait::stride_m`, `Paving::height`, `Paving::slab`, `Shape::world` |
+| `stride_phase_survives_speed_changes_and_wraps` | `crates/elnath_client/src/locomotion.rs:3281` | - | - |
+| `planted_feet_track_travel_and_switch_sides_half_a_cycle_apart` | `crates/elnath_client/src/locomotion.rs:3307` | - | `Gait::foot_path` |
+| `speed_blends_monotonically_and_turns_decay` | `crates/elnath_client/src/locomotion.rs:3328` | - | - |
+| `a_reversal_banks_the_trunk_without_a_pop` | `crates/elnath_client/src/locomotion.rs:3349` | - | - |
+| `descending_drop_airborne_threshold_is_inclusive_at_80mm` | `crates/elnath_client/src/locomotion.rs:3370` | - | `Gait::footfall` |
+| `takeoff_apex_landing_and_recovery_are_bounded` | `crates/elnath_client/src/locomotion.rs:3398` | - | - |
+| `a_grip_follows_the_wrist_and_the_view_follows_the_head` | `crates/elnath_client/src/locomotion.rs:3435` | - | `Atlas::id`, `Skeleton::grips`, `Skeleton::without_hands`, `pitch`, `turn` |
+| `stance_reaches_both_heights_and_matches_pitch` | `crates/elnath_client/src/locomotion.rs:3479` | - | `pitch` |
+| `rotated_rest_axes_and_extreme_inputs_stay_normalized` | `crates/elnath_client/src/locomotion.rs:3505` | - | `Joint::rotated`, `pitch` |
+| `bollo_quintic_c0_c1_c2_continuity_and_exact_convergence` | `crates/elnath_client/src/locomotion.rs:3520` | - | `Inertializer::trigger`, `QuatInertializer::angle_rad`, `QuatInertializer::angular_accel_rad_s2`, `QuatInertializer::angular_speed_rad_s`, `QuatInertializer::new`, `QuinticBlend::new`, `ShortCord3::is_finite`, `Vec3Inertializer::new` |
+| `bollo_quintic_clamped_a0_has_zero_overshoot_and_zero_allocs` | `crates/elnath_client/src/locomotion.rs:3648` | - | `Inertializer::trigger`, `QuatInertializer::angle_rad`, `QuatInertializer::clamped`, `QuinticBlend::clamped`, `Vec3Inertializer::clamped` |
+| `pivot_world_yaw_tracks_quarter_and_half_turns_without_replaying_history` | `crates/elnath_client/src/locomotion.rs:3724` | - | `PivotTurn::yaw_offset_rad`, `wrap_pi` |
+| `steering_during_a_pivot_respects_the_world_yaw_speed_limit` | `crates/elnath_client/src/locomotion.rs:3761` | - | `PivotTurn::yaw_offset_rad`, `wrap_pi` |
+| `diagonal_keyboard_turns_ease_on_both_sides_of_45_degrees` | `crates/elnath_client/src/locomotion.rs:3783` | - | `PivotTurn::yaw_offset_rad` |
+| `a_turning_body_carries_its_feet_and_plants_them_after` | `crates/elnath_client/src/locomotion.rs:3799` | - | `FootPinState::resolve_foot`, `step` |
+| `planted_foot_cannot_reacquire_during_the_full_eighty_ms_release` | `crates/elnath_client/src/locomotion.rs:3840` | - | `FootPinState::resolve_foot`, `step` |
+| `pivot_180_detects_reversal_completes_within_120ms_and_handles_dt_spikes` | `crates/elnath_client/src/locomotion.rs:3880` | - | `PivotTurn::bank_rad`, `PivotTurn::crouch_drop_m`, `PivotTurn::yaw_offset_rad`, `ShortCord3::is_finite` |
+| `foot_pin_state_locks_releases_and_clamps_across_teleports_with_zero_allocs` | `crates/elnath_client/src/locomotion.rs:3971` | - | `FootPinState::resolve_foot`, `FootPinState::step_actor`, `ShortCord3::is_finite` |
+| `bollo_quintic_clamped_handles_tiny_offset_and_min_duration_saturation` | `crates/elnath_client/src/locomotion.rs:4082` | - | `QuinticBlend::clamped`, `ShortCord3::is_finite` |
+| `pivot_180_does_not_false_trigger_on_gradual_turns` | `crates/elnath_client/src/locomotion.rs:4151` | - | `PivotTurn::yaw_offset_rad` |
+| `teleport_resets_pivot_turn_and_yaw_window_permanently` | `crates/elnath_client/src/locomotion.rs:4179` | - | `Atlas::id`, `PivotTurn::yaw_offset_rad`, `Shape::world` |
+| `plan_pairs_every_comparison_and_hides_the_avatar_last` | `crates/elnath_client/src/look.rs:629` | - | `plan` |
+| `a_sight_finds_points_where_the_camera_draws_them` | `crates/elnath_client/src/look.rs:656` | - | `Sight::pixel` |
+| `highlight_follows_the_spot_the_lamp_adds` | `crates/elnath_client/src/look.rs:672` | - | `LowestOutputs::collect`, `Sight::pixel`, `highlight` |
+| `sparkle_counts_flashes_but_not_a_steady_slide` | `crates/elnath_client/src/look.rs:699` | - | `ramp`, `sparkle` |
+| `contrast_and_exposure_read_the_right_pixels` | `crates/elnath_client/src/look.rs:714` | - | `contrast`, `exposure`, `luminance` |
+| `a_badge_narrows_with_angle_and_distance_and_never_reads_mirrored` | `crates/elnath_client/src/look.rs:734` | - | `BadgeRead::geometrically_readable`, `BadgeRead::min_edge_px`, `ShortCord3::is_finite`, `badge_geometry`, `badge_view`, `read_badge` |
+| `a_flat_view_measures_the_badge_by_hand` | `crates/elnath_client/src/look.rs:778` | - | `BadgeRead::geometrically_readable`, `badge_pose`, `read_badge` |
+| `strips_match_the_nearest_of_many_points_on_the_projected_edges` | `crates/elnath_client/src/look.rs:800` | - | `LowestOutputs::collect`, `badge_corner`, `badge_view`, `line`, `read_badge`, `strip_px` |
+| `a_badge_out_of_sight_is_unscorable_and_says_why` | `crates/elnath_client/src/look.rs:855` | - | `badge_corner`, `badge_view`, `read_badge` |
+| `avatar_paths_stay_literal_for_registry_and_local_files` | `crates/elnath_client/src/main.rs:856` | - | `cli_help` |
+| `connect_token_cli_accepts_only_a_standalone_loopback_token_file` | `crates/elnath_client/src/main.rs:874` | - | `LoginIssuer::issue_connect_token`, `LoginIssuer::new`, `Palette::join`, `SeatToken::to_hex`, `parse`, `unix_now`, `write` |
+| `qa_requires_one_solo_output` | `crates/elnath_client/src/main.rs:921` | - | `parse` |
+| `inspection_requires_a_capture_and_one_json_file` | `crates/elnath_client/src/main.rs:953` | - | `LowestOutputs::collect`, `Query::parse`, `parse` |
+| `photo_takes_one_png_and_no_capture` | `crates/elnath_client/src/main.rs:995` | - | `parse` |
+| `silk_render_style_flag_composes_and_rejects_bad_values` | `crates/elnath_client/src/main.rs:1015` | - | `parse` |
+| `local_avatar_and_smoke_flags_compose` | `crates/elnath_client/src/main.rs:1041` | - | `SeatToken::to_hex`, `loopback_token`, `parse` |
 | `edges_do_not_read_the_next_surface_from_the_prepass` | `crates/elnath_client/src/masonry.rs:926` | - | `sample_own_normals` |
 | `cladding_tangents_match_the_generator` | `crates/elnath_client/src/masonry.rs:964` | - | - |
 | `cladding_is_in_metres_and_wood_grain_follows_the_length` | `crates/elnath_client/src/masonry.rs:971` | - | - |
@@ -12182,6 +12273,10 @@ Crates with no test functions: none.
 | `yura_survives_the_round_trip` | `crates/elnath_client/src/mesh_lod.rs:2359` | - | - |
 | `hidden_aster_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2606` | - | - |
 | `hidden_yura_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2612` | - | - |
+| `scripted_turns_stay_inside_the_session_limits_on_both_player_rigs` | `crates/elnath_client/src/motion_qa/session_tests.rs:157` | - | `LowestOutputs::collect`, `check` |
+| `a_rotated_hip_parent_shows_the_same_turn` | `crates/elnath_client/src/motion_qa/session_tests.rs:182` | - | `LowestOutputs::collect`, `check`, `split_heading` |
+| `a_malformed_raw_rotation_is_rejected_before_the_split` | `crates/elnath_client/src/motion_qa/session_tests.rs:214` | - | `check`, `split_heading` |
+| `heading_limit_admits_the_fastest_documented_pivot_and_little_more` | `crates/elnath_client/src/motion_qa/session_tests.rs:248` | - | - |
 | `tune_and_withheld_angles_frame_the_traveler_and_serialize` | `crates/elnath_client/src/motion_qa/tests.rs:109` | - | `LowestOutputs::collect` |
 | `framing_rejects_clipping_wrong_yaw_and_nonfinite_points` | `crates/elnath_client/src/motion_qa/tests.rs:149` | - | `View::new`, `camera` |
 | `a_holdout_only_regression_leaves_the_tune_verdict_alone` | `crates/elnath_client/src/motion_qa/tests.rs:172` | - | `Sweep::attach` |
@@ -12191,19 +12286,19 @@ Crates with no test functions: none.
 | `invalid_frames_fail_without_reporting_a_peak` | `crates/elnath_client/src/motion_qa/tests.rs:240` | - | `check` |
 | `shipped_idle_and_production_gaits_loop_without_a_pop` | `crates/elnath_client/src/motion_qa/tests.rs:302` | - | `check` |
 | `joint_verdict_ranks_failure_above_missing_clips` | `crates/elnath_client/src/motion_qa/tests.rs:332` | - | `check` |
-| `bundled_scalp_is_covered_until_hair_is_missing_or_shifted` | `crates/elnath_client/src/motion_qa/tests.rs:361` | - | - |
-| `yura_hair_locks_cover_her_scalp_until_they_are_removed` | `crates/elnath_client/src/motion_qa/tests.rs:384` | - | - |
-| `yura_occiput_skin_is_sampled_and_catches_rear_hair_loss` | `crates/elnath_client/src/motion_qa/tests.rs:394` | - | `Scalp::at_yaw`, `Scalp::new` |
-| `uncovered_ears_above_the_cut_are_not_a_bald_scalp` | `crates/elnath_client/src/motion_qa/tests.rs:485` | - | `Scalp::at_yaw`, `Scalp::new`, `measure` |
-| `covered_rear_skin_cannot_dilute_a_small_front_exposure` | `crates/elnath_client/src/motion_qa/tests.rs:512` | - | `Scalp::at_yaw`, `Scalp::new` |
-| `body_skin_without_face_or_below_cranium_does_not_corrupt_scalp` | `crates/elnath_client/src/motion_qa/tests.rs:544` | - | `Scalp::new`, `scalp_role`, `surface` |
-| `clothing_near_a_bald_head_does_not_count_as_cover` | `crates/elnath_client/src/motion_qa/tests.rs:574` | - | `scalp_role`, `surface` |
-| `bundled_gate_requires_three_measured_passes` | `crates/elnath_client/src/motion_qa/tests.rs:651` | - | `angles`, `check`, `regression`, `split` |
-| `bald_angles_fail_both_splits_in_the_report` | `crates/elnath_client/src/motion_qa/tests.rs:690` | - | - |
-| `an_unrecognizable_head_is_unmeasured_rather_than_bald` | `crates/elnath_client/src/motion_qa/tests.rs:703` | - | `Scalp::new` |
-| `a_one_sided_hole_fails_only_the_angles_that_see_it` | `crates/elnath_client/src/motion_qa/tests.rs:757` | - | - |
-| `qa_checks_leave_replay_and_the_existing_suites_alone` | `crates/elnath_client/src/motion_qa/tests.rs:771` | - | `LowestOutputs::collect`, `Simulation::new`, `Suite::new`, `Suite::planned_pngs`, `check`, `generate`, `play`, `png`, `yaw` |
-| `turntable_waits_for_the_final_tick_and_moves_only_the_camera` | `crates/elnath_client/src/motion_qa/tests.rs:819` | - | `Atlas::id`, `Shape::world`, `camera` |
+| `bundled_scalp_is_covered_until_hair_is_missing_or_shifted` | `crates/elnath_client/src/motion_qa/tests.rs:363` | - | - |
+| `yura_hair_locks_cover_her_scalp_until_they_are_removed` | `crates/elnath_client/src/motion_qa/tests.rs:386` | - | - |
+| `yura_occiput_skin_is_sampled_and_catches_rear_hair_loss` | `crates/elnath_client/src/motion_qa/tests.rs:396` | - | `Scalp::at_yaw`, `Scalp::new` |
+| `uncovered_ears_above_the_cut_are_not_a_bald_scalp` | `crates/elnath_client/src/motion_qa/tests.rs:487` | - | `Scalp::at_yaw`, `Scalp::new`, `measure` |
+| `covered_rear_skin_cannot_dilute_a_small_front_exposure` | `crates/elnath_client/src/motion_qa/tests.rs:514` | - | `Scalp::at_yaw`, `Scalp::new` |
+| `body_skin_without_face_or_below_cranium_does_not_corrupt_scalp` | `crates/elnath_client/src/motion_qa/tests.rs:546` | - | `Scalp::new`, `scalp_role`, `surface` |
+| `clothing_near_a_bald_head_does_not_count_as_cover` | `crates/elnath_client/src/motion_qa/tests.rs:576` | - | `scalp_role`, `surface` |
+| `bundled_gate_requires_three_measured_passes` | `crates/elnath_client/src/motion_qa/tests.rs:653` | - | `angles`, `check`, `regression`, `split` |
+| `bald_angles_fail_both_splits_in_the_report` | `crates/elnath_client/src/motion_qa/tests.rs:693` | - | - |
+| `an_unrecognizable_head_is_unmeasured_rather_than_bald` | `crates/elnath_client/src/motion_qa/tests.rs:706` | - | `Scalp::new` |
+| `a_one_sided_hole_fails_only_the_angles_that_see_it` | `crates/elnath_client/src/motion_qa/tests.rs:760` | - | - |
+| `qa_checks_leave_replay_and_the_existing_suites_alone` | `crates/elnath_client/src/motion_qa/tests.rs:774` | - | `LowestOutputs::collect`, `Simulation::new`, `Suite::new`, `Suite::planned_pngs`, `check`, `generate`, `play`, `png`, `yaw` |
+| `turntable_waits_for_the_final_tick_and_moves_only_the_camera` | `crates/elnath_client/src/motion_qa/tests.rs:822` | - | `Atlas::id`, `Shape::world`, `camera` |
 | `decodes_valid_48khz_mono_and_stereo_mp3_frames` | `crates/elnath_client/src/mp3.rs:687` | - | `Mp3Clip::decode`, `Mp3Clip::gapless`, `Mp3Clip::sample_rate_hz`, `ShortCord3::is_finite` |
 | `parses_xing_and_info_lame_gapless_tags_and_trims_delay_and_padding` | `crates/elnath_client/src/mp3.rs:707` | - | `Mp3Clip::decode`, `Mp3Clip::gapless`, `Mp3Clip::sample_rate_hz`, `parse_gapless_tag` |
 | `rejects_non_48khz_and_midstream_format_changes` | `crates/elnath_client/src/mp3.rs:751` | - | `Mp3Clip::decode` |
@@ -12269,7 +12364,7 @@ Crates with no test functions: none.
 | `sanitize_png_chunks_strips_all_pii_metadata_chunks` | `crates/elnath_client/src/photo_export.rs:554` | - | `append_chunk`, `encode_clean_png`, `sanitize_png_chunks` |
 | `steady_state_and_updating_practice_refresh_allocate_zero_heap` | `crates/elnath_client/src/practice.rs:896` | - | `Bout::new`, `Meter::default`, `PgStore::run`, `Speech::new` |
 | `input_owner_clears_unticked_strikes_and_blocks_guard_and_strike_edges` | `crates/elnath_client/src/practice.rs:1008` | - | `Shape::world`, `client`, `register` |
-| `outside_sanctuary_keys_queue_use_skill_while_sanctuary_keeps_dummy` | `crates/elnath_client/src/practice.rs:1037` | - | `Atlas::new`, `Bout::new`, `Motion::new`, `PgStore::run`, `RegionJournal::new`, `Simulation::actor`, `Simulation::in_sanctuary`, `Simulation::training_clearing`, `generate` |
+| `outside_sanctuary_keys_queue_use_skill_while_sanctuary_keeps_dummy` | `crates/elnath_client/src/practice.rs:1037` | - | `Atlas::new`, `Bout::new`, `Motion::new`, `PgStore::run`, `RegionJournal::new`, `Simulation::in_sanctuary`, `Simulation::training_clearing`, `generate` |
 | `each_strike_lands_once_on_its_first_active_tick_with_its_own_cue` | `crates/elnath_client/src/practice_tests.rs:60` | - | `PracticeDummy::health` |
 | `the_dummy_guards_its_front_only` | `crates/elnath_client/src/practice_tests.rs:82` | - | - |
 | `a_strike_out_of_range_turned_away_or_out_of_sight_misses_silently` | `crates/elnath_client/src/practice_tests.rs:95` | - | `Bout::lean`, `PracticeDummy::health`, `Speech::default` |
@@ -12277,7 +12372,7 @@ Crates with no test functions: none.
 | `one_press_queues_during_a_strike_and_work_drops_it` | `crates/elnath_client/src/practice_tests.rs:151` | - | `LowestOutputs::collect` |
 | `a_beaten_dummy_falls_ignores_strikes_and_stands_up_restored` | `crates/elnath_client/src/practice_tests.rs:167` | - | `Bout::lean`, `PracticeDummy::health`, `Speech::default` |
 | `the_readout_reports_the_last_strike_then_hides` | `crates/elnath_client/src/practice_tests.rs:190` | - | `Speech::default` |
-| `the_dummy_stands_clear_and_behind_every_capture_camera` | `crates/elnath_client/src/practice_tests.rs:262` | - | `LowestOutputs::collect`, `Motion::feet`, `PositionMm::metres`, `Shape::world`, `Simulation::actor`, `client` |
+| `the_dummy_stands_clear_and_behind_every_capture_camera` | `crates/elnath_client/src/practice_tests.rs:262` | - | `LowestOutputs::collect`, `Motion::feet`, `PositionMm::metres`, `Shape::world`, `client` |
 | `staged_qa_suites_run_without_a_dummy` | `crates/elnath_client/src/practice_tests.rs:304` | - | `Shape::world`, `Suite::new` |
 | `input_owner_drops_buffered_strike_but_finishes_current_recovery` | `crates/elnath_client/src/practice_tests.rs:312` | - | `client`, `register` |
 | `keys_strike_and_guard_in_the_live_client_and_leave_replay_unchanged` | `crates/elnath_client/src/practice_tests.rs:346` | - | `PracticeDummy::health`, `client` |
@@ -12288,41 +12383,49 @@ Crates with no test functions: none.
 | `the_live_machine_follows_the_region_dodge_the_walk_and_the_tea_break` | `crates/elnath_client/src/practice_tests.rs:582` | - | `Dodge::invulnerable_ticks`, `Dodge::remaining_ticks`, `client` |
 | `qa_opens_bundled_eyes_without_changing_speech_or_external_rigs` | `crates/elnath_client/src/qa.rs:243` | - | `Atlas::id`, `PgStore::run` |
 | `report_requires_complete_matrix_and_preserves_world_clock` | `crates/elnath_client/src/qa.rs:267` | - | `Simulation::new`, `Suite::new`, `generate` |
-| `telephoto_preserves_the_head_plane_and_clamps_before_a_wall` | `crates/elnath_client/src/render_qa.rs:1462` | - | `Valley::new`, `generate`, `place`, `telephoto` |
-| `telephoto_rejects_unsafe_inputs_and_allocates_nothing` | `crates/elnath_client/src/render_qa.rs:1530` | - | `Valley::new`, `generate`, `place`, `telephoto` |
-| `studio_telephoto_is_opt_in_and_eases_back_to_the_original_lens` | `crates/elnath_client/src/render_qa.rs:1559` | - | `client`, `settle` |
-| `plan_covers_every_fit_and_ends_each_comparison_with_a_control` | `crates/elnath_client/src/render_qa.rs:1635` | - | `CharacterProfile::default`, `LowestOutputs::collect`, `Part::parse`, `plan` |
-| `comparison_counts_lost_pixels_apart_from_changed_ones` | `crates/elnath_client/src/render_qa.rs:1702` | - | `compare` |
-| `unstable_first_comparison_restarts_at_the_first_step` | `crates/elnath_client/src/render_qa.rs:1724` | - | `Palette::join`, `Run::new` |
-| `looks_are_held_until_the_last_still_is_shot` | `crates/elnath_client/src/render_qa.rs:1755` | - | `Palette::join`, `Run::new` |
-| `scene_gate_fails_on_lost_surfaces_but_not_on_rounding` | `crates/elnath_client/src/render_qa.rs:1774` | - | `compare`, `gate`, `scene_failure` |
-| `soft_tissue_gate_fails_on_gaps_misplaced_vertices_and_a_body_at_rest` | `crates/elnath_client/src/render_qa.rs:1789` | - | `compare`, `gate`, `soft_failure` |
-| `face_fraction_tells_a_hard_line_from_a_fade_and_ignores_skin_bands` | `crates/elnath_client/src/render_qa.rs:1813` | - | `fraction`, `luminance` |
-| `percentiles_use_the_nearest_rank` | `crates/elnath_client/src/render_qa.rs:1833` | - | `LowestOutputs::collect`, `percentile` |
-| `shade_walk_runs_from_open_sun_to_a_back_wall` | `crates/elnath_client/src/render_qa.rs:1843` | - | `PositionMm::metres`, `Valley::new`, `generate`, `walk` |
+| `telephoto_preserves_the_head_plane_and_clamps_before_a_wall` | `crates/elnath_client/src/render_qa.rs:1491` | - | `Valley::new`, `generate`, `place`, `telephoto` |
+| `telephoto_rejects_unsafe_inputs_and_allocates_nothing` | `crates/elnath_client/src/render_qa.rs:1559` | - | `Valley::new`, `generate`, `place`, `telephoto` |
+| `studio_telephoto_is_opt_in_and_eases_back_to_the_original_lens` | `crates/elnath_client/src/render_qa.rs:1588` | - | `client`, `settle` |
+| `each_timing_case_sets_and_reports_its_own_smaa` | `crates/elnath_client/src/render_qa.rs:1660` | - | `LowestOutputs::collect`, `Palette::join`, `Run::new`, `Run::record_time`, `client`, `smaa_name`, `smaa_preset`, `smooth`, `write` |
+| `plan_covers_every_fit_and_ends_each_comparison_with_a_control` | `crates/elnath_client/src/render_qa.rs:1734` | - | `CharacterProfile::default`, `LowestOutputs::collect`, `Part::parse`, `plan` |
+| `comparison_counts_lost_pixels_apart_from_changed_ones` | `crates/elnath_client/src/render_qa.rs:1801` | - | `compare` |
+| `unstable_first_comparison_restarts_at_the_first_step` | `crates/elnath_client/src/render_qa.rs:1823` | - | `Palette::join`, `Run::new` |
+| `looks_are_held_until_the_last_still_is_shot` | `crates/elnath_client/src/render_qa.rs:1854` | - | `Palette::join`, `Run::new` |
+| `scene_gate_fails_on_lost_surfaces_but_not_on_rounding` | `crates/elnath_client/src/render_qa.rs:1873` | - | `compare`, `gate`, `scene_failure` |
+| `soft_tissue_gate_fails_on_gaps_misplaced_vertices_and_a_body_at_rest` | `crates/elnath_client/src/render_qa.rs:1888` | - | `compare`, `gate`, `soft_failure` |
+| `face_fraction_tells_a_hard_line_from_a_fade_and_ignores_skin_bands` | `crates/elnath_client/src/render_qa.rs:1912` | - | `fraction`, `luminance` |
+| `percentiles_use_the_nearest_rank` | `crates/elnath_client/src/render_qa.rs:1932` | - | `LowestOutputs::collect`, `percentile` |
+| `shade_walk_runs_from_open_sun_to_a_back_wall` | `crates/elnath_client/src/render_qa.rs:1942` | - | `PositionMm::metres`, `Valley::new`, `generate`, `walk` |
 | `room_exit_matches_24_double_precision_rays` | `crates/elnath_client/src/room.rs:117` | - | - |
 | `front_and_side_share_a_wall_and_mullions_do_not_reset_the_field` | `crates/elnath_client/src/room.rs:180` | - | `across`, `window` |
 | `valid_tags_and_fade_to_paper_before_the_lod_switch` | `crates/elnath_client/src/room.rs:217` | - | `footprint`, `window` |
+| `the_leaf_reads_the_right_way_round_from_the_street` | `crates/elnath_client/src/room.rs:324` | - | `Atlas::cross` |
+| `the_leaf_stays_on_the_pane_while_the_room_slides_behind_it` | `crates/elnath_client/src/room.rs:363` | - | - |
+| `no_leaf_or_a_full_fade_leaves_the_pane_unchanged` | `crates/elnath_client/src/room.rs:382` | - | - |
+| `the_leaf_stays_dark_metal_under_the_real_clear_night_palette` | `crates/elnath_client/src/room.rs:422` | - | `WorldClock::at`, `hour`, `palette`, `paper_emissive_rgba`, `window` |
+| `one_house_in_the_first_world_has_the_leaf` | `crates/elnath_client/src/room.rs:466` | - | `PositionMm::metres`, `Valley::new`, `generate` |
+| `the_leaf_position_lies_on_a_real_pane_of_every_house` | `crates/elnath_client/src/room.rs:505` | - | `Facade::build`, `LowestOutputs::collect`, `Rows::attribute`, `covered`, `turn` |
+| `the_shader_uses_the_tested_leaf` | `crates/elnath_client/src/room.rs:551` | - | - |
 | `single_prompt_progresses_linearly_through_all_tiers_to_complete` | `crates/elnath_client/src/scaffold.rs:221` | - | `OnboardingScaffold::active_prompt`, `OnboardingScaffold::new`, `OnboardingScaffold::record_action` |
 | `crafting_satisfies_gather_or_craft_and_out_of_order_skips_completed_tiers` | `crates/elnath_client/src/scaffold.rs:263` | - | `OnboardingScaffold::active_prompt`, `OnboardingScaffold::new`, `OnboardingScaffold::record_action` |
 | `prompts_adapt_glyphs_respect_suppression_and_format_in_both_locales` | `crates/elnath_client/src/scaffold.rs:283` | - | `OnboardingScaffold::active_prompt`, `OnboardingScaffold::active_prompt_for`, `OnboardingScaffold::dismiss`, `OnboardingScaffold::glyph_family`, `OnboardingScaffold::is_suppressed`, `OnboardingScaffold::new`, `OnboardingScaffold::record_action`, `OnboardingScaffold::set_glyph_family`, `OnboardingScaffold::set_suppressed`, `Speech::new` |
-| `only_near_facade_glass_gets_one_room_material_and_a_tag` | `crates/elnath_client/src/scenery.rs:961` | - | `PositionMm::metres`, `PropKind::entities`, `ReceiptLog::query`, `Valley::new`, `generate`, `spawn`, `window` |
-| `three_cascades_end_inside_the_haze` | `crates/elnath_client/src/scenery.rs:1043` | - | `cascades` |
-| `raised_cascade_holds_points_up_sun_of_its_old_end` | `crates/elnath_client/src/scenery.rs:1052` | - | `raise` |
-| `sunward_room_covers_the_head_samples` | `crates/elnath_client/src/scenery.rs:1087` | - | - |
-| `top_surface_includes_inset_border_overlap_and_pool` | `crates/elnath_client/src/scenery.rs:1099` | - | `Paving::height`, `Paving::slab` |
-| `pool_water_hides_most_of_its_floor` | `crates/elnath_client/src/scenery.rs:1115` | - | `WaterOptics::default`, `WaterOpticsBuilder::extinction_and_foam`, `pool`, `pool_water` |
-| `pool_has_a_dark_slate_floor_and_brass_only_at_the_rim` | `crates/elnath_client/src/scenery.rs:1147` | - | `Atlas::cross`, `LowestOutputs::collect` |
-| `paving_courses_cross_the_street_in_metres` | `crates/elnath_client/src/scenery.rs:1210` | - | `Rows::attribute`, `slab` |
-| `paving_tangents_match_the_generator` | `crates/elnath_client/src/scenery.rs:1228` | - | `rings`, `slab` |
-| `plaza_rings_fill_the_square_around_the_pool_and_close` | `crates/elnath_client/src/scenery.rs:1238` | - | `LowestOutputs::collect`, `rings` |
-| `rim_separates_sun_and_shadow_in_each_qa_preset` | `crates/elnath_client/src/scenery.rs:1278` | - | `RimLight::at`, `WorldClock::at` |
-| `every_phase_has_finite_distinct_rim_colors` | `crates/elnath_client/src/scenery.rs:1297` | - | `RimLight::at`, `ShortCord3::is_finite`, `WorldClock::at` |
-| `phase_and_weather_change_sky_and_sunlight` | `crates/elnath_client/src/scenery.rs:1323` | - | `ShortCord3::is_finite`, `WorldClock::at`, `palette` |
-| `crowned_paving_matches_road_crown_height_and_preserves_flat_slabs` | `crates/elnath_client/src/scenery.rs:1353` | - | `Paving::crowned_slab`, `Paving::height`, `Paving::slab` |
-| `curb_spans_register_in_paving_and_raise_feet_to_curb_top` | `crates/elnath_client/src/scenery.rs:1369` | - | `Paving::add_curbs`, `Paving::crowned_slab`, `Paving::height`, `Paving::slab` |
-| `plinth_grounding_and_lantern_brackets_are_watertight_grounded_and_clear_heads` | `crates/elnath_client/src/scenery.rs:1419` | - | `ShortCord3::is_finite`, `lantern_brackets_mesh`, `plinth_grounding_mesh`, `volume` |
-| `oklab_palette_preserves_chroma_and_hue_through_rain_and_storm` | `crates/elnath_client/src/scenery.rs:1467` | - | `Shade::from`, `ShortCord3::is_finite`, `WorldClock::at`, `linear_srgb_to_oklab`, `oklab_to_linear_srgb`, `palette` |
+| `only_near_facade_glass_gets_one_room_material_and_a_tag` | `crates/elnath_client/src/scenery.rs:974` | - | `PositionMm::metres`, `PropKind::entities`, `ReceiptLog::query`, `Valley::new`, `generate`, `spawn`, `window` |
+| `three_cascades_end_inside_the_haze` | `crates/elnath_client/src/scenery.rs:1056` | - | `cascades` |
+| `raised_cascade_holds_points_up_sun_of_its_old_end` | `crates/elnath_client/src/scenery.rs:1065` | - | `raise` |
+| `sunward_room_covers_the_head_samples` | `crates/elnath_client/src/scenery.rs:1100` | - | - |
+| `top_surface_includes_inset_border_overlap_and_pool` | `crates/elnath_client/src/scenery.rs:1112` | - | `Paving::height`, `Paving::slab` |
+| `pool_water_hides_most_of_its_floor` | `crates/elnath_client/src/scenery.rs:1128` | - | `WaterOptics::default`, `WaterOpticsBuilder::extinction_and_foam`, `pool`, `pool_water` |
+| `pool_has_a_dark_slate_floor_and_brass_only_at_the_rim` | `crates/elnath_client/src/scenery.rs:1160` | - | `Atlas::cross`, `LowestOutputs::collect` |
+| `paving_courses_cross_the_street_in_metres` | `crates/elnath_client/src/scenery.rs:1223` | - | `Rows::attribute`, `slab` |
+| `paving_tangents_match_the_generator` | `crates/elnath_client/src/scenery.rs:1241` | - | `rings`, `slab` |
+| `plaza_rings_fill_the_square_around_the_pool_and_close` | `crates/elnath_client/src/scenery.rs:1251` | - | `LowestOutputs::collect`, `rings` |
+| `rim_separates_sun_and_shadow_in_each_qa_preset` | `crates/elnath_client/src/scenery.rs:1291` | - | `RimLight::at`, `WorldClock::at` |
+| `every_phase_has_finite_distinct_rim_colors` | `crates/elnath_client/src/scenery.rs:1310` | - | `RimLight::at`, `ShortCord3::is_finite`, `WorldClock::at` |
+| `phase_and_weather_change_sky_and_sunlight` | `crates/elnath_client/src/scenery.rs:1336` | - | `ShortCord3::is_finite`, `WorldClock::at`, `palette` |
+| `crowned_paving_matches_road_crown_height_and_preserves_flat_slabs` | `crates/elnath_client/src/scenery.rs:1366` | - | `Paving::crowned_slab`, `Paving::height`, `Paving::slab` |
+| `curb_spans_register_in_paving_and_raise_feet_to_curb_top` | `crates/elnath_client/src/scenery.rs:1382` | - | `Paving::add_curbs`, `Paving::crowned_slab`, `Paving::height`, `Paving::slab` |
+| `plinth_grounding_and_lantern_brackets_are_watertight_grounded_and_clear_heads` | `crates/elnath_client/src/scenery.rs:1432` | - | `ShortCord3::is_finite`, `lantern_brackets_mesh`, `plinth_grounding_mesh`, `volume` |
+| `oklab_palette_preserves_chroma_and_hue_through_rain_and_storm` | `crates/elnath_client/src/scenery.rs:1480` | - | `Shade::from`, `ShortCord3::is_finite`, `WorldClock::at`, `linear_srgb_to_oklab`, `oklab_to_linear_srgb`, `palette` |
 | `takeoff_landing_turn_and_rest` | `crates/elnath_client/src/secondary.rs:614` | - | `Response::chest_scale`, `Response::wind` |
 | `violent_reversals_teleports_and_nonfinite_samples_are_bounded` | `crates/elnath_client/src/secondary.rs:635` | - | `Response::chest_scale`, `Response::wind` |
 | `spring_solver_sees_wind_then_recovers_authored_gravity` | `crates/elnath_client/src/secondary.rs:660` | - | `Atlas::id`, `Shape::world`, `register` |
@@ -12359,7 +12462,7 @@ Crates with no test functions: none.
 | `discontinuities_clear_derivatives_and_bound_work` | `crates/elnath_client/src/secondary/clock.rs:282` | - | - |
 | `a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving` | `crates/elnath_client/src/secondary/cloth.rs:1704` | - | `Cloth::fit`, `LowestOutputs::collect`, `Reach::new`, `envelope` |
 | `front_chest_and_rear_glute_morphs_preserve_opposite_clearance` | `crates/elnath_client/src/secondary/cloth.rs:1728` | - | `Cloth::pattern`, `Cloth::prepare_display`, `Cloth::reseed`, `envelope` |
-| `idle_breathing_allows_sleep_and_one_far_fit` | `crates/elnath_client/src/secondary/cloth.rs:1777` | - | `Cage::new`, `Cage::solve`, `Cloth::pattern`, `Cloth::prepare_display`, `Cloth::set_camera_distance`, `breathe`, `garment_shifts` |
+| `idle_breathing_allows_sleep_and_one_far_fit` | `crates/elnath_client/src/secondary/cloth.rs:1777` | - | `Cage::new`, `Cloth::pattern`, `Cloth::prepare_display`, `Cloth::set_camera_distance`, `breathe`, `garment_shifts` |
 | `material_steps_need_no_heap_even_on_first_contact` | `crates/elnath_client/src/secondary/cloth.rs:1832` | - | `Cloth::pattern` |
 | `material_frames_follow_the_cut_and_survive_refitting` | `crates/elnath_client/src/secondary/cloth.rs:1844` | - | `Atlas::cross`, `Cloth::pattern`, `Cloth::reseed`, `LowestOutputs::collect`, `Shear::axes`, `ShortCord3::is_finite` |
 | `normalized_shear_respects_scale_pins_and_collapsed_triangles` | `crates/elnath_client/src/secondary/cloth.rs:1880` | - | `Cloth::pattern`, `Shear::axes`, `Shear::cut`, `positions` |
@@ -12519,62 +12622,68 @@ Crates with no test functions: none.
 | `style_block_precedes_sun_shadow` | `crates/elnath_client/src/silk.rs:1351` | - | - |
 | `style_tuning_is_bounded_and_distinct_in_every_mode` | `crates/elnath_client/src/silk.rs:1410` | - | `ShortCord3::is_finite` |
 | `angel_ring_stays_on_the_crown_for_every_style_and_sun` | `crates/elnath_client/src/silk.rs:1448` | - | `LowestOutputs::collect`, `ShortCord3::is_finite` |
-| `skin_scatter_warms_only_the_terminator_without_washing_out` | `crates/elnath_client/src/silk.rs:1507` | - | - |
-| `rim_separates_surfaces_and_stays_finite_in_every_hour_and_weather` | `crates/elnath_client/src/silk.rs:1538` | - | `RimLight::at`, `ShortCord3::is_finite` |
-| `semi_pbr_excludes_eyes_lashes_and_details` | `crates/elnath_client/src/silk.rs:1591` | - | `LowestOutputs::collect` |
-| `silk_uniform_size_is_unchanged_by_style_and_wetness` | `crates/elnath_client/src/silk.rs:1610` | - | `Atlas::trim`, `LowestOutputs::collect`, `layout` |
-| `shipped_yura_binds_shared_maps_only_to_the_bundled_rig` | `crates/elnath_client/src/silk.rs:1719` | - | `Atlas::id`, `RegionJournal::as_ref`, `Shape::world`, `Studio::values` |
-| `a_name_with_both_sides_keeps_the_average_of_both_eyes` | `crates/elnath_client/src/silk.rs:1780` | - | `EyeSide::from_name` |
-| `a_combined_mesh_name_outranks_a_one_sided_primitive_name` | `crates/elnath_client/src/silk.rs:1795` | - | `Atlas::id`, `Shape::world` |
-| `shipped_yura_winks_without_shading_teeth_or_the_open_eye` | `crates/elnath_client/src/silk.rs:1837` | - | `Shape::world` |
-| `custom_irises_share_linear_hdmf_without_changing_paint_or_aster` | `crates/elnath_client/src/silk.rs:1879` | - | `Atlas::id`, `RegionJournal::as_ref`, `Shape::world` |
-| `linear_hdmf_reuses_data_images_and_skips_missing_maps` | `crates/elnath_client/src/silk.rs:1940` | - | `linear_hdmf` |
-| `custom_faces_forward_optional_sweep_and_material_width_to_silk` | `crates/elnath_client/src/silk.rs:1950` | - | `Atlas::id`, `Shape::world` |
-| `exported_materials_resolve_surface_outline_fabric_and_scalp` | `crates/elnath_client/src/silk.rs:1990` | - | `custom_surface`, `fabric`, `paint_name`, `scalp_role` |
-| `yura_tip_tint_and_maps_are_exclusive_to_the_bundled_identity` | `crates/elnath_client/src/silk.rs:2043` | - | `Atlas::id`, `Shape::world` |
-| `traveler_materials_keep_original_surface_outline_and_fabric` | `crates/elnath_client/src/silk.rs:2093` | - | `Palette::join`, `custom_surface`, `fabric`, `paint_name`, `surface` |
-| `custom_materials_match_aliases_and_blender_suffixes` | `crates/elnath_client/src/silk.rs:2138` | - | `custom_surface` |
-| `head_shares_one_soft_sun_shadow_and_keeps_a_floor` | `crates/elnath_client/src/silk.rs:2169` | - | `Atlas::trim`, `LowestOutputs::collect`, `custom_surface` |
-| `every_pass_shares_one_vertex_fit_and_the_prepass_drops_hulls` | `crates/elnath_client/src/silk.rs:2216` | - | `body` |
-| `every_yura_material_has_its_own_named_surface` | `crates/elnath_client/src/silk.rs:2288` | - | `LowestOutputs::collect`, `Palette::join`, `ShortCord3::is_finite`, `custom_surface`, `fabric` |
-| `hair_ring_leaves_long_strands_to_the_sheen` | `crates/elnath_client/src/silk.rs:2354` | - | `point` |
-| `hybrid_strand_mirrors_match_the_shader` | `crates/elnath_client/src/silk.rs:2515` | - | - |
-| `hybrid_strand_tangent_survives_singular_and_mirrored_uvs` | `crates/elnath_client/src/silk.rs:2568` | - | `ShortCord3::is_finite` |
-| `hybrid_strand_tangent_follows_the_strand_through_skewed_uvs` | `crates/elnath_client/src/silk.rs:2633` | - | `Atlas::cross` |
-| `hybrid_strand_crest_and_shoulder_follow_the_orbit_without_reversing` | `crates/elnath_client/src/silk.rs:2662` | - | `LowestOutputs::collect`, `reach` |
-| `hybrid_strands_add_no_more_highlight_than_the_ring_gave_up` | `crates/elnath_client/src/silk.rs:2726` | - | `LowestOutputs::collect`, `ShortCord3::is_finite` |
-| `charlie_sheen_rises_toward_grazing_and_stays_bounded` | `crates/elnath_client/src/silk.rs:2827` | - | `ShortCord3::is_finite`, `fabric` |
-| `pile_sheen_selects_only_whole_wool_and_velvet_tokens_in_semi_pbr` | `crates/elnath_client/src/silk.rs:2864` | - | `LowestOutputs::collect`, `custom_surface`, `fabric` |
-| `pile_sheen_is_finite_at_grazing_and_normal_incidence` | `crates/elnath_client/src/silk.rs:2960` | - | `ShortCord3::is_finite` |
-| `reciprocal_pile_sheen_is_passive_over_a_white_diffuse_base` | `crates/elnath_client/src/silk.rs:2984` | - | `fabric` |
-| `dual_lobe_sun_is_only_used_on_semi_pbr_faces_and_skin` | `crates/elnath_client/src/silk.rs:3067` | - | `fabric` |
-| `skin_sun_preserves_integrated_energy_over_32_angles` | `crates/elnath_client/src/silk.rs:3105` | - | `ShortCord3::is_finite` |
-| `leather_and_metal_highlights_never_reflect_more_light_than_arrives` | `crates/elnath_client/src/silk.rs:3177` | - | `fabric` |
-| `angel_ring_matches_512_midpoint_samples` | `crates/elnath_client/src/silk.rs:3278` | - | `point` |
-| `angel_ring_preserves_energy_and_converges_to_the_authored_crest` | `crates/elnath_client/src/silk.rs:3335` | - | - |
-| `angel_ring_reduces_variance_during_subpixel_motion` | `crates/elnath_client/src/silk.rs:3377` | - | - |
-| `specular_widening_is_finite_and_only_softens` | `crates/elnath_client/src/silk.rs:3400` | - | `ShortCord3::is_finite` |
-| `face_light_turns_smoothly_through_a_full_circle` | `crates/elnath_client/src/silk.rs:3462` | - | - |
-| `rain_soaks_hair_leather_and_metal_but_never_the_face` | `crates/elnath_client/src/silk.rs:3511` | - | `LowestOutputs::collect`, `Shade::from`, `Shape::world`, `WorldClock::at` |
-| `tights_opacity_is_bounded_and_rises_at_grazing_angles_and_with_denier` | `crates/elnath_client/src/silk.rs:3554` | - | - |
-| `fabric_names_pick_kind_outline_and_parameters` | `crates/elnath_client/src/silk.rs:3575` | - | `custom_surface`, `fabric`, `surface` |
-| `dressing_sets_fabric_only_on_opaque_fabric_parts` | `crates/elnath_client/src/silk.rs:3605` | - | `AnimePalette::default`, `Atlas::id`, `Shape::world`, `fabric`, `under` |
-| `custom_tights_take_a_warm_undertone_from_authored_skin_then_face` | `crates/elnath_client/src/silk.rs:3654` | - | `AnimePalette::default`, `Atlas::id`, `Shape::world`, `ShortCord3::is_finite`, `WorldInstanceId::truncate`, `custom_surface`, `under` |
-| `custom_hulls_require_enabled_positive_width` | `crates/elnath_client/src/silk.rs:3728` | - | `custom_outline`, `surface` |
-| `cheek_maps_favor_opposite_lights_and_split_under_the_fringe` | `crates/elnath_client/src/silk.rs:3743` | - | - |
-| `ssao_and_contact_shadow_bindings_are_guarded_and_fall_back_to_one` | `crates/elnath_client/src/silk.rs:3782` | - | `body` |
-| `character_occlusion_protects_faces_and_grounds_creases_across_styles` | `crates/elnath_client/src/silk.rs:3814` | - | `ShortCord3::is_finite` |
-| `sweep_and_portrait_samples_skip_when_unused` | `crates/elnath_client/src/silk.rs:3871` | - | `body` |
-| `head_sunlight_gates_multi_tap_pcf_by_distance_past_near_cascade` | `crates/elnath_client/src/silk.rs:3919` | - | - |
-| `crease_line_defaults_exclude_faces_hair_eyes_and_skin` | `crates/elnath_client/src/silk.rs:3962` | - | `Atlas::id`, `Shape::world`, `crease` |
-| `surface_crease_shader_is_uniform_guarded_bounded_and_distance_faded` | `crates/elnath_client/src/silk.rs:4074` | - | `ShortCord3::is_finite` |
-| `deduplicated_hull_normals_weld_seams_resist_skew_and_stay_unit_outward` | `crates/elnath_client/src/silk.rs:4146` | - | `Atlas::id`, `Shape::world`, `ShortCord3::is_finite`, `bake_hull_normals`, `deduplicated_hull_normals` |
-| `hull_push_width_stays_within_one_to_three_pixels_and_world_cap` | `crates/elnath_client/src/silk.rs:4256` | - | `ShortCord3::is_finite` |
-| `hull_normal_bake_handles_extracted_and_missing_attribute_meshes_without_panicking` | `crates/elnath_client/src/silk.rs:4325` | - | `Atlas::id`, `Shape::world`, `bake_hull_normals`, `needs_hull_normal_bake` |
-| `hull_push_direction_preserves_morphed_and_deformed_normals` | `crates/elnath_client/src/silk.rs:4430` | - | `Atlas::cross`, `ShortCord3::is_finite` |
-| `metal_semi_pbr_preserves_anisotropy_and_keeps_silk_192_bytes` | `crates/elnath_client/src/silk.rs:4527` | - | `ShortCord3::is_finite`, `fabric` |
-| `custom_face_map_ba_channels_and_custom_iris_blink_contract` | `crates/elnath_client/src/silk.rs:4573` | - | `Atlas::id`, `Shape::world` |
-| `gleam_clamp_preserves_amber_hue_under_high_intensity` | `crates/elnath_client/src/silk.rs:4796` | - | `ShortCord3::is_finite` |
+| `skin_scatter_warms_only_the_terminator_without_washing_out` | `crates/elnath_client/src/silk.rs:1511` | - | - |
+| `rim_separates_surfaces_and_stays_finite_in_every_hour_and_weather` | `crates/elnath_client/src/silk.rs:1542` | - | `RimLight::at`, `ShortCord3::is_finite` |
+| `semi_pbr_excludes_eyes_lashes_and_details` | `crates/elnath_client/src/silk.rs:1595` | - | `LowestOutputs::collect` |
+| `silk_uniform_size_is_unchanged_by_style_and_wetness` | `crates/elnath_client/src/silk.rs:1614` | - | `Atlas::trim`, `LowestOutputs::collect`, `layout` |
+| `shipped_yura_binds_shared_maps_only_to_the_bundled_rig` | `crates/elnath_client/src/silk.rs:1723` | - | `Atlas::id`, `RegionJournal::as_ref`, `Shape::world`, `Studio::values` |
+| `a_name_with_both_sides_keeps_the_average_of_both_eyes` | `crates/elnath_client/src/silk.rs:1784` | - | `EyeSide::from_name` |
+| `a_combined_mesh_name_outranks_a_one_sided_primitive_name` | `crates/elnath_client/src/silk.rs:1799` | - | `Atlas::id`, `Shape::world` |
+| `shipped_yura_winks_without_shading_teeth_or_the_open_eye` | `crates/elnath_client/src/silk.rs:1841` | - | `Shape::world` |
+| `custom_irises_share_linear_hdmf_without_changing_paint_or_aster` | `crates/elnath_client/src/silk.rs:1883` | - | `Atlas::id`, `RegionJournal::as_ref`, `Shape::world` |
+| `linear_hdmf_reuses_data_images_and_skips_missing_maps` | `crates/elnath_client/src/silk.rs:1944` | - | `linear_hdmf` |
+| `custom_faces_forward_optional_sweep_and_material_width_to_silk` | `crates/elnath_client/src/silk.rs:1954` | - | `Atlas::id`, `Shape::world` |
+| `exported_materials_resolve_surface_outline_fabric_and_scalp` | `crates/elnath_client/src/silk.rs:1994` | - | `custom_surface`, `fabric`, `paint_name`, `scalp_role` |
+| `yura_tip_tint_and_maps_are_exclusive_to_the_bundled_identity` | `crates/elnath_client/src/silk.rs:2047` | - | `Atlas::id`, `Shape::world` |
+| `traveler_materials_keep_original_surface_outline_and_fabric` | `crates/elnath_client/src/silk.rs:2097` | - | `Palette::join`, `custom_surface`, `fabric`, `paint_name`, `surface` |
+| `custom_materials_match_aliases_and_blender_suffixes` | `crates/elnath_client/src/silk.rs:2142` | - | `custom_surface` |
+| `head_shares_one_soft_sun_shadow_and_keeps_a_floor` | `crates/elnath_client/src/silk.rs:2173` | - | `Atlas::trim`, `LowestOutputs::collect`, `custom_surface` |
+| `every_pass_shares_one_vertex_fit_and_the_prepass_drops_hulls` | `crates/elnath_client/src/silk.rs:2220` | - | `body` |
+| `every_yura_material_has_its_own_named_surface` | `crates/elnath_client/src/silk.rs:2292` | - | `LowestOutputs::collect`, `Palette::join`, `ShortCord3::is_finite`, `custom_surface`, `fabric` |
+| `hair_ring_leaves_long_strands_to_the_sheen` | `crates/elnath_client/src/silk.rs:2358` | - | `point` |
+| `hybrid_strand_mirrors_match_the_shader` | `crates/elnath_client/src/silk.rs:2519` | - | - |
+| `hybrid_strand_tangent_survives_singular_and_mirrored_uvs` | `crates/elnath_client/src/silk.rs:2573` | - | `ShortCord3::is_finite` |
+| `hybrid_strand_tangent_follows_the_strand_through_skewed_uvs` | `crates/elnath_client/src/silk.rs:2638` | - | `Atlas::cross` |
+| `hybrid_strand_crest_and_shoulder_follow_the_orbit_without_reversing` | `crates/elnath_client/src/silk.rs:2667` | - | `LowestOutputs::collect`, `reach` |
+| `hybrid_strands_add_no_more_highlight_than_the_ring_gave_up` | `crates/elnath_client/src/silk.rs:2731` | - | `LowestOutputs::collect`, `ShortCord3::is_finite` |
+| `charlie_sheen_rises_toward_grazing_and_stays_bounded` | `crates/elnath_client/src/silk.rs:2832` | - | `ShortCord3::is_finite`, `fabric` |
+| `pile_sheen_selects_only_whole_wool_and_velvet_tokens_in_semi_pbr` | `crates/elnath_client/src/silk.rs:2869` | - | `LowestOutputs::collect`, `custom_surface`, `fabric` |
+| `pile_sheen_is_finite_at_grazing_and_normal_incidence` | `crates/elnath_client/src/silk.rs:2965` | - | `ShortCord3::is_finite` |
+| `reciprocal_pile_sheen_is_passive_over_a_white_diffuse_base` | `crates/elnath_client/src/silk.rs:2989` | - | `fabric` |
+| `dual_lobe_sun_is_only_used_on_semi_pbr_faces_and_skin` | `crates/elnath_client/src/silk.rs:3072` | - | `fabric` |
+| `skin_sun_preserves_integrated_energy_over_32_angles` | `crates/elnath_client/src/silk.rs:3110` | - | `ShortCord3::is_finite` |
+| `leather_and_metal_highlights_never_reflect_more_light_than_arrives` | `crates/elnath_client/src/silk.rs:3182` | - | `fabric` |
+| `angel_ring_matches_512_midpoint_samples` | `crates/elnath_client/src/silk.rs:3283` | - | `point` |
+| `angel_ring_preserves_energy_and_converges_to_the_authored_crest` | `crates/elnath_client/src/silk.rs:3340` | - | - |
+| `angel_ring_reduces_variance_during_subpixel_motion` | `crates/elnath_client/src/silk.rs:3382` | - | - |
+| `edge_filter_mirrors_match_the_shader_and_only_run_in_hybrid` | `crates/elnath_client/src/silk.rs:3439` | - | - |
+| `edge_filter_matches_numerical_averages_and_moves_no_light` | `crates/elnath_client/src/silk.rs:3485` | - | `ShortCord3::is_finite` |
+| `hybrid_rim_changes_less_as_a_thin_edge_crosses_a_pixel` | `crates/elnath_client/src/silk.rs:3517` | - | - |
+| `strand_lobes_widen_by_their_footprint_and_keep_their_light` | `crates/elnath_client/src/silk.rs:3552` | - | `ShortCord3::is_finite` |
+| `grazing_specular_stays_bounded_under_steep_normal_derivatives` | `crates/elnath_client/src/silk.rs:3604` | - | `ShortCord3::is_finite` |
+| `weave_diagonals_fade_before_they_alias_when_turned_or_skewed` | `crates/elnath_client/src/silk.rs:3650` | - | `Atlas::trim`, `LowestOutputs::collect`, `turn` |
+| `specular_widening_is_finite_and_only_softens` | `crates/elnath_client/src/silk.rs:3714` | - | `ShortCord3::is_finite` |
+| `face_light_turns_smoothly_through_a_full_circle` | `crates/elnath_client/src/silk.rs:3776` | - | - |
+| `rain_soaks_hair_leather_and_metal_but_never_the_face` | `crates/elnath_client/src/silk.rs:3825` | - | `LowestOutputs::collect`, `Shade::from`, `Shape::world`, `WorldClock::at` |
+| `tights_opacity_is_bounded_and_rises_at_grazing_angles_and_with_denier` | `crates/elnath_client/src/silk.rs:3868` | - | - |
+| `fabric_names_pick_kind_outline_and_parameters` | `crates/elnath_client/src/silk.rs:3889` | - | `custom_surface`, `fabric`, `surface` |
+| `dressing_sets_fabric_only_on_opaque_fabric_parts` | `crates/elnath_client/src/silk.rs:3919` | - | `AnimePalette::default`, `Atlas::id`, `Shape::world`, `fabric`, `under` |
+| `custom_tights_take_a_warm_undertone_from_authored_skin_then_face` | `crates/elnath_client/src/silk.rs:3968` | - | `AnimePalette::default`, `Atlas::id`, `Shape::world`, `ShortCord3::is_finite`, `WorldInstanceId::truncate`, `custom_surface`, `under` |
+| `custom_hulls_require_enabled_positive_width` | `crates/elnath_client/src/silk.rs:4042` | - | `custom_outline`, `surface` |
+| `cheek_maps_favor_opposite_lights_and_split_under_the_fringe` | `crates/elnath_client/src/silk.rs:4057` | - | - |
+| `ssao_and_contact_shadow_bindings_are_guarded_and_fall_back_to_one` | `crates/elnath_client/src/silk.rs:4096` | - | `body` |
+| `character_occlusion_protects_faces_and_grounds_creases_across_styles` | `crates/elnath_client/src/silk.rs:4128` | - | `ShortCord3::is_finite` |
+| `sweep_and_portrait_samples_skip_when_unused` | `crates/elnath_client/src/silk.rs:4185` | - | `body` |
+| `head_sunlight_gates_multi_tap_pcf_by_distance_past_near_cascade` | `crates/elnath_client/src/silk.rs:4233` | - | - |
+| `crease_line_defaults_exclude_faces_hair_eyes_and_skin` | `crates/elnath_client/src/silk.rs:4276` | - | `Atlas::id`, `Shape::world`, `crease` |
+| `surface_crease_shader_is_uniform_guarded_bounded_and_distance_faded` | `crates/elnath_client/src/silk.rs:4388` | - | `ShortCord3::is_finite` |
+| `deduplicated_hull_normals_weld_seams_resist_skew_and_stay_unit_outward` | `crates/elnath_client/src/silk.rs:4460` | - | `Atlas::id`, `Shape::world`, `ShortCord3::is_finite`, `bake_hull_normals`, `deduplicated_hull_normals` |
+| `hull_push_width_stays_within_one_to_three_pixels_and_world_cap` | `crates/elnath_client/src/silk.rs:4570` | - | `ShortCord3::is_finite` |
+| `hull_normal_bake_handles_extracted_and_missing_attribute_meshes_without_panicking` | `crates/elnath_client/src/silk.rs:4639` | - | `Atlas::id`, `Shape::world`, `bake_hull_normals`, `needs_hull_normal_bake` |
+| `hull_push_direction_preserves_morphed_and_deformed_normals` | `crates/elnath_client/src/silk.rs:4744` | - | `Atlas::cross`, `ShortCord3::is_finite` |
+| `metal_semi_pbr_preserves_anisotropy_and_keeps_silk_192_bytes` | `crates/elnath_client/src/silk.rs:4841` | - | `ShortCord3::is_finite`, `fabric` |
+| `custom_face_map_ba_channels_and_custom_iris_blink_contract` | `crates/elnath_client/src/silk.rs:4887` | - | `Atlas::id`, `Shape::world` |
+| `gleam_clamp_preserves_amber_hue_under_high_intensity` | `crates/elnath_client/src/silk.rs:5110` | - | `ShortCord3::is_finite` |
 | `interrupted_captures_and_late_collisions_preserve_existing_files` | `crates/elnath_client/src/smoke.rs:719` | - | `MemoryEvent::kind`, `Palette::join`, `Suite::new`, `check_output`, `write`, `write_png`, `write_report` |
 | `blank_frame_with_hud_fails` | `crates/elnath_client/src/smoke.rs:769` | - | `measure` |
 | `varied_pixels_have_measurable_luminance` | `crates/elnath_client/src/smoke.rs:779` | - | `measure` |
@@ -12602,7 +12711,7 @@ Crates with no test functions: none.
 | `mute_silences_music_and_effects` | `crates/elnath_client/src/sound.rs:2847` | - | `MaDirector::elapsed_samples`, `ReceiptLog::query`, `Shape::world` |
 | `capture_mode_opens_no_music_sink` | `crates/elnath_client/src/sound.rs:2902` | - | `ReceiptLog::query`, `WorldClock::at`, `controls`, `register` |
 | `music_context_follows_world_clock_and_weather` | `crates/elnath_client/src/sound.rs:2955` | - | `Atlas::new`, `Shape::world`, `generate`, `score` |
-| `music_leaves_replay_unchanged` | `crates/elnath_client/src/sound.rs:3009` | - | `MusicBusControls::all_targets`, `Shape::world`, `Simulation::actor` |
+| `music_leaves_replay_unchanged` | `crates/elnath_client/src/sound.rs:3009` | - | `MusicBusControls::all_targets`, `Shape::world` |
 | `a_flood_of_cues_keeps_music_beds_and_combat_within_the_voice_cap` | `crates/elnath_client/src/sound.rs:3057` | - | `Cells::despawn`, `LowestOutputs::collect`, `ReceiptLog::query`, `Shape::world`, `VoiceGovernor::active_count` |
 | `stems_are_repeatable_seamless_and_leave_headroom` | `crates/elnath_client/src/sound.rs:3109` | - | `ActorSave::by_ref`, `LowestOutputs::collect`, `MusicBusSource::controls`, `ShortCord3::is_finite`, `compose`, `step`, `synth_stem` |
 | `frame_times_add_up_to_exact_samples` | `crates/elnath_client/src/sound.rs:3145` | - | `whole_samples` |
@@ -12617,15 +12726,16 @@ Crates with no test functions: none.
 | `the_open_customizer_keeps_shift` | `crates/elnath_client/src/stamina_tests.rs:220` | - | `Shape::world`, `client` |
 | `the_bar_stays_on_its_plate_and_clear_of_the_others` | `crates/elnath_client/src/stamina_tests.rs:243` | - | `Atlas::new`, `Bounds::width`, `LowestOutputs::collect`, `RegionJournal::new`, `Speech::new`, `generate` |
 | `staged_qa_suites_run_without_the_bar` | `crates/elnath_client/src/stamina_tests.rs:298` | - | `ReceiptLog::query`, `Shape::world`, `Suite::new`, `client` |
-| `street_models_are_closed_and_hold_their_dimensions` | `crates/elnath_client/src/street.rs:821` | - | `PropKind::entities`, `volume` |
-| `banners_swing_downwind_and_stay_clear` | `crates/elnath_client/src/street.rs:857` | - | `Hold::limit_rad`, `Prop::sway`, `ShortCord3::is_finite` |
-| `a_full_swing_misses_the_side_walls` | `crates/elnath_client/src/street.rs:906` | - | `Facade::build`, `Hold::limit_rad`, `LowestOutputs::collect`, `two_storeys` |
-| `street_props_keep_routes_clear` | `crates/elnath_client/src/street.rs:943` | - | `Facade::build`, `LowestOutputs::collect`, `PositionMm::metres`, `PropKind::entities`, `Simulation::bench`, `Simulation::doorstep`, `Simulation::new`, `Simulation::plot`, `Simulation::residents`, `dress`, `lights`, `paved`, `reach` |
-| `facade_profiles_keep_the_street_entity_and_light_caps` | `crates/elnath_client/src/street.rs:1048` | - | `Facade::build`, `LowestOutputs::collect`, `PropKind::entities`, `dress`, `lights` |
-| `crowned_road_has_camber_analytic_normals_valid_tangents_and_flat_crossings` | `crates/elnath_client/src/street.rs:1084` | - | `ShortCord3::is_finite`, `crown_offset_m`, `crowned_road` |
-| `curb_runs_are_watertight_grounded_and_clear_intersections` | `crates/elnath_client/src/street.rs:1119` | - | `ShortCord3::is_finite`, `append_curb_runs`, `volume` |
-| `plaza_curb_corners_butt_cleanly_without_overlapping` | `crates/elnath_client/src/street.rs:1139` | - | `LowestOutputs::collect`, `append_curb_runs`, `volume` |
-| `props_have_grounded_plinths_and_finite_ironwork_vertices` | `crates/elnath_client/src/street.rs:1188` | - | `ShortCord3::is_finite` |
+| `street_models_are_closed_and_hold_their_dimensions` | `crates/elnath_client/src/street.rs:885` | - | `PropKind::entities`, `volume` |
+| `the_badge_relief_adds_no_entity_to_the_banner` | `crates/elnath_client/src/street.rs:921` | - | `medallion` |
+| `banners_swing_downwind_and_stay_clear` | `crates/elnath_client/src/street.rs:945` | - | `Hold::limit_rad`, `Prop::sway`, `ShortCord3::is_finite` |
+| `a_full_swing_misses_the_side_walls` | `crates/elnath_client/src/street.rs:994` | - | `Facade::build`, `Hold::limit_rad`, `LowestOutputs::collect`, `two_storeys` |
+| `street_props_keep_routes_clear` | `crates/elnath_client/src/street.rs:1031` | - | `Facade::build`, `LowestOutputs::collect`, `PositionMm::metres`, `PropKind::entities`, `Simulation::bench`, `Simulation::doorstep`, `Simulation::new`, `Simulation::plot`, `Simulation::residents`, `dress`, `lights`, `paved`, `reach` |
+| `facade_profiles_keep_the_street_entity_and_light_caps` | `crates/elnath_client/src/street.rs:1136` | - | `Facade::build`, `LowestOutputs::collect`, `PropKind::entities`, `dress`, `lights` |
+| `crowned_road_has_camber_analytic_normals_valid_tangents_and_flat_crossings` | `crates/elnath_client/src/street.rs:1172` | - | `ShortCord3::is_finite`, `crown_offset_m`, `crowned_road` |
+| `curb_runs_are_watertight_grounded_and_clear_intersections` | `crates/elnath_client/src/street.rs:1207` | - | `ShortCord3::is_finite`, `append_curb_runs`, `volume` |
+| `plaza_curb_corners_butt_cleanly_without_overlapping` | `crates/elnath_client/src/street.rs:1227` | - | `LowestOutputs::collect`, `append_curb_runs`, `volume` |
+| `props_have_grounded_plinths_and_finite_ironwork_vertices` | `crates/elnath_client/src/street.rs:1276` | - | `ShortCord3::is_finite` |
 | `svf_pruning_preserves_every_baked_byte_and_skips_distant_walls` | `crates/elnath_client/src/svf_gi.rs:803` | - | `BuildingBox::ray_entry_m`, `LowestOutputs::collect`, `SvfGiMap::as_bytes`, `SvfGiMap::bake`, `SvfGiMap::bake_with`, `generate`, `horizon_slopes` |
 | `svf_ray_bounds_keep_inclusive_endpoint_hits` | `crates/elnath_client/src/svf_gi.rs:844` | - | `BuildingBox::new`, `BuildingBox::ray_entry_m`, `azimuth_directions`, `horizon_slopes` |
 | `bake_exact_64_kib_footprint_and_determinism` | `crates/elnath_client/src/svf_gi.rs:856` | - | `Bounds::width`, `LowestOutputs::collect`, `Paving::height`, `RegionJournal::as_ref`, `SvfGiMap::as_bytes`, `SvfGiMap::bake_from_buildings`, `SvfGiMap::bake_from_roofs`, `SvfGiMap::to_image`, `generate` |
@@ -12728,9 +12838,9 @@ Crates with no test functions: none.
 | `wrong_inventory_rejects_a_valid_avatar_before_capture` | `crates/elnath_client/tests/motion_qa.rs:296` | `elnath_client` | - |
 | `importer_skips_a_missing_group_but_motion_qa_rejects_it` | `crates/elnath_client/tests/motion_qa.rs:337` | `elnath_client` | - |
 | `capsule_moves_the_presented_ribbon_without_changing_replay` | `crates/elnath_client/tests/motion_qa.rs:370` | `elnath_client` | - |
-| `hidden_holdout_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:73` | `elnath_client` | - |
-| `hidden_holdout_keeps_the_aster_colour_check` | `crates/elnath_client/tests/qa_suite.rs:79` | `elnath_client` | - |
-| `hidden_suite_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:110` | `elnath_client` | `Site::find` |
+| `hidden_holdout_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:71` | `elnath_client` | - |
+| `hidden_holdout_keeps_the_aster_colour_check` | `crates/elnath_client/tests/qa_suite.rs:77` | `elnath_client` | - |
+| `hidden_suite_matches_solo_replay` | `crates/elnath_client/tests/qa_suite.rs:108` | `elnath_client` | `Site::find` |
 | `hidden_prepass_leaves_no_holes` | `crates/elnath_client/tests/render_qa.rs:34` | `elnath_client` | - |
 | `hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face` | `crates/elnath_client/tests/render_qa.rs:54` | `elnath_client` | `ResidentMemoryIter::next_back` |
 | `hidden_timing_reads_the_gpu_clock` | `crates/elnath_client/tests/render_qa.rs:72` | `elnath_client` | - |

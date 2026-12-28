@@ -1,9 +1,11 @@
 //! The `look` part of `--render-qa`: stills of the lit world and what they must
-//! show. Every measure reads display pixels, after bloom and the AgX grade.
+//! show. Measures read display pixels, after bloom and the AgX grade, except for
+//! the geometric readability of the shop badge.
 use crate::{
     Valley,
     render_qa::{LIGHTS, SIZE, luminance},
     scenery::Paving,
+    street::{self, PropKind},
 };
 use bevy::prelude::*;
 use image::RgbImage;
@@ -112,20 +114,232 @@ pub(crate) struct Sight {
     pub fov: f32,
 }
 
+/// Nothing nearer than this is drawn.
+const NEAR_M: f32 = 0.1;
+
 impl Sight {
-    fn pixel(&self, point: Vec3) -> Option<(u32, u32)> {
+    /// Frame position in pixels, down from the top left, for a point past the
+    /// near plane. It may lie outside the frame.
+    fn project(&self, point: Vec3) -> Option<Vec2> {
         let local = self.eye.to_matrix().inverse().transform_point3(point);
         let depth = -local.z;
         let half = Vec2::new(SIZE.0 as f32, SIZE.1 as f32) / 2.;
         let scale = half.y / (self.fov / 2.).tan() / depth;
-        let at = half + Vec2::new(local.x, -local.y) * scale;
-        (depth > 0.1 && at.cmpge(Vec2::ZERO).all() && at.cmplt(half * 2.).all())
-            .then_some((at.x as u32, at.y as u32))
+        (depth > NEAR_M).then(|| half + Vec2::new(local.x, -local.y) * scale)
+    }
+
+    fn pixel(&self, point: Vec3) -> Option<(u32, u32)> {
+        let at = self.project(point)?;
+        framed(at).then_some((at.x as u32, at.y as u32))
     }
 
     fn read(&self, frame: &RgbImage, point: Vec3) -> Option<f64> {
         self.pixel(point).map(|at| luminance(&frame[at]))
     }
+}
+
+fn framed(at: Vec2) -> bool {
+    at.cmpge(Vec2::ZERO).all() && at.cmplt(Vec2::new(SIZE.0 as f32, SIZE.1 as f32)).all()
+}
+
+/// The narrowest gap that still separates two shapes on screen.
+const MIN_GAP_PX: f32 = 2.;
+
+/// Why a badge cannot be measured from a camera.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Unscorable {
+    Behind,
+    /// Part of it is nearer than the near plane.
+    Clipped,
+    OffFrame,
+    /// Neither face is turned to the camera.
+    EdgeOn,
+    Occluded,
+}
+
+/// The projected geometry of a shop badge, in pixels. It says nothing about
+/// light, grading or antialiasing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct BadgeRead {
+    /// Narrowest width of the rim along each of the four edges, across that edge.
+    edge_px: [f32; 4],
+    /// The narrowest strip of field in sight between the rim and the boss.
+    gap_px: f32,
+    /// The corners run the wrong way round.
+    mirrored: bool,
+}
+
+impl BadgeRead {
+    fn geometrically_readable(&self) -> bool {
+        !self.mirrored && self.gap_px >= MIN_GAP_PX
+    }
+
+    fn min_edge_px(&self) -> f32 {
+        self.edge_px.into_iter().fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// A box in world space that hides what is behind it.
+#[derive(Clone, Copy)]
+struct Blocker {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Blocker {
+    /// Whether the open segment between two points passes through the box.
+    fn hides(&self, eye: Vec3, point: Vec3) -> bool {
+        let ray = point - eye;
+        let [mut enter, mut leave] = [0_f32, 1_f32];
+        for i in 0..3 {
+            if ray[i].abs() < 1e-9 {
+                if eye[i] <= self.min[i] || eye[i] >= self.max[i] {
+                    return false;
+                }
+                continue;
+            }
+            let [a, b] = [self.min[i], self.max[i]].map(|plane| (plane - eye[i]) / ray[i]);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        enter < leave
+    }
+}
+
+/// Shortest distance on screen from a projected badge edge to the landmark on
+/// the far side of its strip, square to the edge unless that misses its ends.
+/// Zero once the landmark crosses the edge. `winding` has the sign of the
+/// outline's area.
+fn strip_px(edge: [Vec2; 2], landmark: [Vec2; 2], winding: f32) -> f32 {
+    let along = (edge[1] - edge[0]) * winding.signum();
+    if landmark.iter().any(|&p| along.perp_dot(p - edge[0]) <= 0.) {
+        return 0.;
+    }
+    let reach = |p: Vec2, [a, b]: [Vec2; 2]| {
+        let t = (p - a).dot(b - a) / a.distance_squared(b).max(f32::MIN_POSITIVE);
+        p.distance(a.lerp(b, t.clamp(0., 1.)))
+    };
+    // Two segments that do not cross are nearest at an end of one of them.
+    let ends = landmark.map(|p| reach(p, edge));
+    let starts = edge.map(|p| reach(p, landmark));
+    ends.into_iter().chain(starts).fold(f32::INFINITY, f32::min)
+}
+
+/// Measures the face of a badge that is turned to the camera. `badge` places
+/// its middle in the world, wind included. It is unscorable if a blocker hides
+/// its centre or any corner.
+fn read_badge(
+    sight: &Sight,
+    badge: &Transform,
+    blockers: &[Blocker],
+) -> Result<BadgeRead, Unscorable> {
+    use street::{
+        BADGE_BOSS_M, BADGE_CREST_IN_M, BADGE_EDGE_M, BADGE_FIELD_IN_M, BADGE_FIELD_OUT_M,
+        badge_corner,
+    };
+    let to_world = badge.to_matrix();
+    let eye = sight.eye.translation;
+    let out = to_world.inverse().transform_point3(eye).x;
+    let side = out.signum();
+    let corner = |ring, k| to_world.transform_point3(badge_corner(ring, side, k));
+    let corners = [0, 1, 2, 3].map(|k| corner(BADGE_EDGE_M, k));
+    let seen = corners.map(|p| sight.project(p));
+    if seen.iter().all(Option::is_none) {
+        return Err(Unscorable::Behind);
+    }
+    let [Some(a), Some(b), Some(c), Some(d)] = seen else {
+        return Err(Unscorable::Clipped);
+    };
+    let outline = [a, b, c, d];
+    if !outline.into_iter().all(framed) {
+        return Err(Unscorable::OffFrame);
+    }
+    if out.abs() <= BADGE_EDGE_M.y {
+        return Err(Unscorable::EdgeOn);
+    }
+    let marks = corners.into_iter().chain([badge.translation]);
+    if marks
+        .into_iter()
+        .any(|p| blockers.iter().any(|b| b.hides(eye, p)))
+    {
+        return Err(Unscorable::Occluded);
+    }
+
+    // Screen Y points down, which turns a counterclockwise outline negative.
+    let twice_area: f32 = (0..4)
+        .map(|k| outline[k].perp_dot(outline[(k + 1) % 4]))
+        .sum();
+    let mut edge_px = [0.; 4];
+    let mut gap_px = f32::INFINITY;
+    for (k, edge_px) in edge_px.iter_mut().enumerate() {
+        // Each ring runs from corner `k` to the next along this edge.
+        let edge = |ring| -> Result<[Vec2; 2], Unscorable> {
+            let end = |k| sight.project(corner(ring, k)).ok_or(Unscorable::Clipped);
+            Ok([end(k)?, end(k + 1)?])
+        };
+        *edge_px = strip_px(edge(BADGE_EDGE_M)?, edge(BADGE_FIELD_OUT_M)?, twice_area);
+        // At a slant the raised rim or boss hides part of the sunk field.
+        for rim in [BADGE_FIELD_OUT_M, BADGE_CREST_IN_M] {
+            for boss in [BADGE_FIELD_IN_M, BADGE_BOSS_M] {
+                gap_px = gap_px.min(strip_px(edge(rim)?, edge(boss)?, twice_area));
+            }
+        }
+    }
+    Ok(BadgeRead {
+        edge_px,
+        gap_px,
+        mirrored: twice_area > 0.,
+    })
+}
+
+/// Angles from the badge's face, turning away from the wall.
+const BADGE_ANGLES_DEG: [f32; 6] = [0., 30., 45., 60., 75., 80.];
+const BADGE_DISTANCES_M: [f32; 3] = [4., 8., 12.];
+/// Height of a walker's eyes, and the breeze across the cloth.
+const BADGE_EYE_M: f32 = 1.6;
+const BADGE_WIND_MPS: f32 = 6.;
+
+/// Swung badge and cameras on both `side`s of a sign on a wall that faces +Z.
+fn badge_view(side: f32, angle_deg: f32, distance_m: f32) -> (Sight, Transform) {
+    let sign = street::Prop {
+        kind: PropKind::Banner,
+        at: Vec3::ZERO,
+        yaw: 0.,
+    };
+    let sway = sign.sway().expect("banners sway");
+    let badge = sway.pose(Vec3::X * BADGE_WIND_MPS, 0.) * street::badge_pose();
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let foot = street::badge_pose().translation.with_y(BADGE_EYE_M);
+    let eye = foot + Vec3::new(side * cos, 0., sin) * distance_m;
+    let eye = Transform::from_translation(eye).looking_at(badge.translation, Vec3::Y);
+    (Sight { eye, fov: FOV }, badge)
+}
+
+/// Geometric readability of the shop badge, from its projected edges alone. It
+/// reads no pixels. Only a GPU capture shows the badge after the grade, and no
+/// control here compares the two.
+fn badge_geometry() -> Vec<Value> {
+    let mut rows = vec![];
+    for side in [1., -1.] {
+        for distance_m in BADGE_DISTANCES_M {
+            for angle_deg in BADGE_ANGLES_DEG {
+                let (sight, badge) = badge_view(side, angle_deg, distance_m);
+                let mut row = json!({
+                    "side": side, "distance_m": distance_m, "angle_deg": angle_deg,
+                });
+                match read_badge(&sight, &badge, &[]) {
+                    Ok(read) => {
+                        row["edge_px"] = json!(read.min_edge_px());
+                        row["gap_px"] = json!(read.gap_px);
+                        row["geometrically_readable"] = json!(read.geometrically_readable());
+                    }
+                    Err(why) => row["unscorable"] = json!(format!("{why:?}")),
+                }
+                rows.push(row);
+            }
+        }
+    }
+    rows
 }
 
 /// The lamp and the wall the stills look at.
@@ -386,11 +600,12 @@ pub(crate) fn judge(stills: &[Still], site: &Site) -> (Value, Vec<String>) {
         "wall_foot_beyond_open_pct": deeper,
         "wall_foot": profile.map(|(gap, drop)| json!({"gap_m": gap, "drop_pct": drop})),
         "portraits": portraits,
+        "shop_badge_geometric_readability": badge_geometry(),
         "limits": {
             "clipped_pct": MAX_CLIPPED_PCT, "near_black_pct": MAX_BLACK_PCT,
             "face_contrast": MIN_FACE_CONTRAST, "slide_m": MIN_SLIDE_M,
             "no_light": NO_LIGHT, "base_drop_pct": MIN_BASE_DROP_PCT,
-            "sparkle_pct": MAX_SPARKLE_PCT,
+            "sparkle_pct": MAX_SPARKLE_PCT, "badge_geometric_gap_px": MIN_GAP_PX,
         },
     });
     (report, failures)
@@ -513,5 +728,170 @@ mod tests {
         assert!((read.face - luminance(&image::Rgb([200; 3]))).abs() < 1e-9);
         assert!((read.background - luminance(&image::Rgb([40; 3]))).abs() < 1e-9);
         assert_eq!(exposure(&paint(255, 5)), [10., 30.]);
+    }
+
+    #[test]
+    fn a_badge_narrows_with_angle_and_distance_and_never_reads_mirrored() {
+        let mut observations = 0;
+        let mut unreadable = 0;
+        let mut table = [[[0.; 6]; 3]; 2];
+        for (s, side) in [1., -1.].into_iter().enumerate() {
+            for (d, distance) in BADGE_DISTANCES_M.into_iter().enumerate() {
+                let mut last: Option<BadgeRead> = None;
+                for (a, angle) in BADGE_ANGLES_DEG.into_iter().enumerate() {
+                    let (sight, badge) = badge_view(side, angle, distance);
+                    let read = read_badge(&sight, &badge, &[]).unwrap();
+                    let name = format!("side {side}, {distance} m, {angle} deg: {read:?}");
+                    assert!(!read.mirrored, "{name}");
+                    assert!(read.gap_px.is_finite() && read.min_edge_px() > 0., "{name}");
+                    assert_eq!(read.geometrically_readable(), read.gap_px >= 2., "{name}");
+                    if let Some(last) = last {
+                        assert!(read.gap_px < last.gap_px, "{name} after {last:?}");
+                        assert!(
+                            read.min_edge_px() < last.min_edge_px(),
+                            "{name} after {last:?}"
+                        );
+                    }
+                    println!("{name}");
+                    table[s][d][a] = read.gap_px;
+                    unreadable += usize::from(!read.geometrically_readable());
+                    observations += 1;
+                    last = Some(read);
+                }
+            }
+        }
+        assert_eq!(observations, 36);
+        for side in table {
+            // The eye is 1.65 m below the badge. Past 60 degrees a nearer eye
+            // looks up at a steeper slant, which can cost more than size gains.
+            for a in 0..4 {
+                assert!(side[0][a] > side[1][a] && side[1][a] > side[2][a]);
+            }
+            // Close and square on it reads. Far along the wall it does not.
+            assert!(side[0][0] >= MIN_GAP_PX && side[2][5] < MIN_GAP_PX);
+        }
+        println!("{unreadable} of {observations} below {MIN_GAP_PX} px");
+        assert_eq!(badge_geometry().len(), observations);
+    }
+
+    #[test]
+    fn a_flat_view_measures_the_badge_by_hand() {
+        // Square on, 5 m away, no wind. Nearer rings are drawn larger.
+        let badge = street::badge_pose();
+        let eye = badge.translation + Vec3::X * 5.;
+        let eye = Transform::from_translation(eye).looking_at(badge.translation, Vec3::Y);
+        let read = read_badge(&Sight { eye, fov: FOV }, &badge, &[]).unwrap();
+        let at = |ring: Vec2| ring.x * SIZE.1 as f32 / 2. / (FOV / 2.).tan() / (5. - ring.y);
+        // The camera sees the field between the foot of the rim and the boss.
+        let gap = at(street::BADGE_FIELD_OUT_M) - at(street::BADGE_FIELD_IN_M);
+        let edge = at(street::BADGE_EDGE_M) - at(street::BADGE_FIELD_OUT_M);
+        assert!((read.gap_px - gap).abs() < 0.01, "{} {gap}", read.gap_px);
+        for px in read.edge_px {
+            assert!((px - edge).abs() < 0.01, "{px} {edge}");
+        }
+        // The control: a sign put up in mirror writing.
+        let mut flipped = badge;
+        flipped.scale.z = -1.;
+        let read = read_badge(&Sight { eye, fov: FOV }, &flipped, &[]).unwrap();
+        assert!(read.mirrored && read.gap_px >= MIN_GAP_PX && !read.geometrically_readable());
+    }
+
+    #[test]
+    fn strips_match_the_nearest_of_many_points_on_the_projected_edges() {
+        const STEPS: usize = 600;
+        let mut observations = 0;
+        let mut most_px = 0_f32;
+        let mut most_taper_px = 0_f32;
+        for side in [1., -1.] {
+            for distance in BADGE_DISTANCES_M {
+                for angle in BADGE_ANGLES_DEG {
+                    let (sight, badge) = badge_view(side, angle, distance);
+                    let read = read_badge(&sight, &badge, &[]).unwrap();
+                    for (k, px) in read.edge_px.into_iter().enumerate() {
+                        // Project points along the solid edges, not their ends.
+                        let line = |ring| -> Vec<Vec2> {
+                            let [a, b] = [k, k + 1].map(|k| {
+                                badge.transform_point(street::badge_corner(ring, side, k))
+                            });
+                            (0..=STEPS)
+                                .map(|i| a.lerp(b, i as f32 / STEPS as f32))
+                                .map(|p| sight.project(p).unwrap())
+                                .collect()
+                        };
+                        let outer = line(street::BADGE_EDGE_M);
+                        let inner = line(street::BADGE_FIELD_OUT_M);
+                        let to_outer = |p: &Vec2| {
+                            outer
+                                .iter()
+                                .map(|q| p.distance(*q))
+                                .fold(f32::MAX, f32::min)
+                        };
+                        let least = inner.iter().map(to_outer).fold(f32::MAX, f32::min);
+                        most_px = most_px.max((px - least).abs());
+                        most_taper_px = most_taper_px.max(to_outer(&inner[STEPS / 2]) - least);
+                        observations += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(observations, 144);
+        assert!(most_px < 0.01, "{most_px}");
+        // Strips taper, so the middle of an edge overstates its narrowest part.
+        assert!(most_taper_px > 0.01, "{most_taper_px}");
+        println!("{observations} strips within {most_px} px, taper up to {most_taper_px} px");
+
+        // By hand: a landmark that closes on a level edge, then crosses it.
+        let edge = [Vec2::ZERO, Vec2::X * 10.];
+        let ends = |a, b| [Vec2::new(2., a), Vec2::new(8., b)];
+        assert_eq!(strip_px(edge, ends(5., 3.), 1.), 3.);
+        assert_eq!(strip_px(edge, ends(-5., -3.), -1.), 3.);
+        assert_eq!(strip_px(edge, ends(5., -1.), 1.), 0.);
+        // Square to the edge only past its end, so the end is nearest.
+        let past = [Vec2::new(13., 4.), Vec2::new(20., 4.)];
+        assert_eq!(strip_px(edge, past, 1.), 5.);
+    }
+
+    #[test]
+    fn a_badge_out_of_sight_is_unscorable_and_says_why() {
+        let (sight, badge) = badge_view(1., 30., 4.);
+        let read = |sight: &Sight, blockers: &[Blocker]| read_badge(sight, &badge, blockers);
+        assert!(read(&sight, &[]).is_ok());
+
+        let mut away = sight;
+        away.eye.rotate_y(std::f32::consts::PI);
+        assert_eq!(read(&away, &[]), Err(Unscorable::Behind));
+        let mut aside = sight;
+        aside.eye.rotate_y(1.2);
+        assert_eq!(read(&aside, &[]), Err(Unscorable::OffFrame));
+        // Looking along the badge with its middle on the near plane.
+        let mut close = sight;
+        close.eye = Transform::from_translation(
+            badge.translation + badge.rotation * Vec3::new(0.05, NEAR_M, 0.),
+        )
+        .looking_at(badge.translation + badge.rotation * Vec3::X * 0.05, Vec3::Y);
+        assert_eq!(read(&close, &[]), Err(Unscorable::Clipped));
+        let mut along = sight;
+        along.eye = Transform::from_translation(badge.translation + badge.rotation * Vec3::Y * 3.)
+            .looking_at(badge.translation, Vec3::Y);
+        assert_eq!(read(&along, &[]), Err(Unscorable::EdgeOn));
+
+        let cube = |at: Vec3, half: f32| Blocker {
+            min: at - half,
+            max: at + half,
+        };
+        let eye = sight.eye.translation;
+        let halfway = (eye + badge.translation) / 2.;
+        assert_eq!(
+            read(&sight, &[cube(halfway, 0.2)]),
+            Err(Unscorable::Occluded)
+        );
+        // One hidden corner is enough.
+        let corner = badge.transform_point(street::badge_corner(street::BADGE_EDGE_M, 1., 0));
+        let post = cube(eye.lerp(corner, 0.5), 0.005);
+        assert_eq!(read(&sight, &[post]), Err(Unscorable::Occluded));
+        let beyond = badge.translation + (badge.translation - eye) * 0.5;
+        for clear in [beyond, eye - (halfway - eye), halfway + Vec3::Y] {
+            assert!(read(&sight, &[cube(clear, 0.2)]).is_ok(), "{clear}");
+        }
     }
 }

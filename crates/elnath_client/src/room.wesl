@@ -51,8 +51,59 @@ fn interior(q: vec3<f32>) -> f32 {
         * (1.0 - 0.68 * c) * (1.0 - 0.72 * s) * (1.0 - 0.52 * b);
 }
 
-fn through_glass(paper: vec3<f32>, p: vec3<f32>, ray: vec3<f32>, normal: vec3<f32>,
-                 span: vec2<f32>, tag: u32) -> vec3<f32> {
+// A gilded leaf on one study pane: the right-hand ground-floor window of the house
+// that stands at LEAF_HOUSE_M, on the plaza of the first world. Metres, unless noted.
+const LEAF_HOUSE_M = vec3<f32>(72.0, 9.297, 52.0);
+const LEAF_HOUSE_TOLERANCE_M = 0.005;
+// The centre clears the middle glazing bar, the shelf and the curtains.
+const LEAF_WINDOW_SHARE = 0.62; // of the half width, see facade::window_x
+const LEAF_WINDOW_INSET_M = 1.045;
+const LEAF_OFFSET_M = 0.115;
+const LEAF_HEIGHT_M = 1.52;
+const LEAF_HALF_M = 0.065;
+// The softest edge up close, and its growth per metre of view distance.
+const LEAF_FEATHER_M = 0.0015;
+const LEAF_FEATHER_PER_M = 0.001;
+// Leaf metal by the light of the hour. Dimmer than the sky the pane reflects.
+const LEAF_GILT = vec3<f32>(0.44, 0.29, 0.11);
+const LEAF_FRONT_COS = 0.9;
+const LEAF_FIRST_FLOOR_M = 1.0;
+
+// Coverage of the leaf in its own space: x right and y up, in half heights.
+// The blade bends right, is fuller on that side and has a bare vein.
+fn leaf_shape(a: vec2<f32>, feather: f32) -> f32 {
+    if any(abs(a) > vec2<f32>(1.0 + feather)) {
+        return 0.0;
+    }
+    let x = a.x - 0.3 * a.y * a.y;
+    let taper = (1.0 - a.y) * (a.y + 0.7);
+    let half_width = select(0.42, 0.72, x > 0.0) * taper;
+    let blade = 1.0 - smoothstep(-feather, feather, abs(x) - half_width);
+    let vein = 1.0 - smoothstep(-feather, feather, max(abs(x) - 0.05, a.y - 0.5));
+    let stem = 1.0 - smoothstep(-feather, feather, max(abs(x) - 0.05, abs(a.y + 0.8) - 0.2));
+    return max(blade * (1.0 - vein), stem);
+}
+
+// The gilder works indoors, facing out, so the artwork is laid down reversed.
+fn leaf_mask(base: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, half_width_m: f32, floor_m: f32,
+             ray_m: f32) -> f32 {
+    if any(abs(base - LEAF_HOUSE_M) > vec3<f32>(LEAF_HOUSE_TOLERANCE_M)) {
+        return 0.0;
+    }
+    if normal.z < LEAF_FRONT_COS || floor_m > LEAF_FIRST_FLOOR_M {
+        return 0.0;
+    }
+    let indoors_right = normalize(cross(normal, vec3<f32>(0.0, 1.0, 0.0)));
+    let window_x = min(LEAF_WINDOW_SHARE * half_width_m, half_width_m - LEAF_WINDOW_INSET_M);
+    let across = dot(p, indoors_right) + window_x + LEAF_OFFSET_M;
+    let art = vec2<f32>(-across, p.y - LEAF_HEIGHT_M) / LEAF_HALF_M;
+    let feather_m = max(LEAF_FEATHER_M, LEAF_FEATHER_PER_M * ray_m);
+    return leaf_shape(art, feather_m / LEAF_HALF_M);
+}
+
+// `p` is relative to `base`, where the house stands in the world.
+fn through_glass(paper: vec3<f32>, base: vec3<f32>, p: vec3<f32>, ray: vec3<f32>,
+                 normal: vec3<f32>, span: vec2<f32>, tag: u32) -> vec3<f32> {
     let mm = vec2<u32>(tag & 0xffffu, tag >> 16u);
     let ray_m = length(ray);
     if any(mm == vec2<u32>(0u)) || span.y <= span.x || ray_m < 1e-6 {
@@ -73,7 +124,10 @@ fn through_glass(paper: vec3<f32>, p: vec3<f32>, ray: vec3<f32>, normal: vec3<f3
     let n = clamp(abs(dot(normal, d)), 0.0, 1.0);
     let f = room.fresnel_f0 + (1.0 - room.fresnel_f0) * pow(1.0 - n, 5.0);
     let sky = vec3<f32>(0.21, 0.34, 0.52) * (0.7 + 0.3 * reflect(d, normal).y) * hour();
-    return mix(paper * interior(q), sky, f);
+    // The leaf lies on the pane at p. The room behind it follows q.
+    let leaf = LEAF_GILT * hour();
+    let mask = leaf_mask(base, p, normal, half_m.x, span.x, ray_m);
+    return mix(mix(paper * interior(q), leaf, mask), sky, f);
 }
 
 @fragment
@@ -88,7 +142,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         let tag = get_tag(in.instance_index);
         if weight > 0.0 && tag != 0u && in.uv_b.y > in.uv_b.x {
             let p = in.world_position.xyz;
-            let glass = through_glass(paper.rgb, p - base, p - eye, surface.N, in.uv_b, tag);
+            let glass = through_glass(paper.rgb, base, p - base, p - eye, surface.N, in.uv_b, tag);
             lit = vec4<f32>(mix(paper.rgb, glass, weight), paper.a);
         }
     }

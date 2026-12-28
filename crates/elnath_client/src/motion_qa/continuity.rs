@@ -1,5 +1,6 @@
 //! Pop and loop-seam checks over local joint rotations. No renderer or clock.
 use bevy::math::Quat;
+use bevy_vrm1::prelude::{RestGlobalTransform, RestTransform, RestWorldTransform};
 use serde::Serialize;
 
 pub(crate) type Joint = (&'static str, Quat);
@@ -31,13 +32,69 @@ pub(crate) const RUN: Limit = Limit {
     body: 3.,
     legs: 16.,
 };
-/// Starts, stops and reversals are quicker than any steady cycle. The scripted
-/// session changes the body by 8.4 rad/s in one frame and a leg by 12.6. The
-/// CPU rig reaches 16.8 in the legs when it starts to run on a 25% grade.
+/// Starts, stops and reversals are quicker than any steady cycle. On the CPU
+/// the scripted session changes the body by 10.3 rad/s in one frame and a leg
+/// by 15.6. The CPU rig reaches 16.8 in the legs when it starts to run on a 25%
+/// grade. The hips are measured against [`HEADING`].
 pub(crate) const SESSION: Limit = Limit {
     body: 12.,
     legs: 20.,
 };
+
+/// The visible heading: the actor's yaw and what the pivot has yet to turn.
+/// Half a turn on the 115 ms quintic changes speed by up to 22.9 rad/s in a
+/// frame, and no profile inside the 120 ms budget stays under 14. An actor
+/// turn that the body does not ease changes it by 188.
+pub(crate) const HEADING: Limit = Limit {
+    body: 23.,
+    legs: 0.,
+};
+
+/// The bind rotation of a bone's parent in the model frame, from the same rest
+/// transforms that the rig binds to.
+pub(crate) fn rest_parent(
+    root: &RestWorldTransform,
+    local: &RestTransform,
+    global: &RestGlobalTransform,
+) -> Quat {
+    global.0.reparented_to(&root.0).rotation * local.0.rotation.inverse()
+}
+
+fn valid(q: Quat) -> bool {
+    q.is_finite() && q.is_normalized()
+}
+
+/// Splits the visible heading off the hips of a local pose and returns it.
+/// The actor snaps round in one tick and the hips undo that in the same tick,
+/// so alone the local hips show a pop that nobody sees. `offset` is in the
+/// model frame and `parent` is the rotation of the hips' parent in it.
+///
+/// Normalizing would hide a malformed rotation from [`check`], so one is an
+/// error here and leaves the pose as it was.
+pub(crate) fn split_heading(
+    actor: Quat,
+    offset: Quat,
+    parent: Quat,
+    pose: &mut [Joint],
+) -> Result<Joint, String> {
+    let (_, hips) = pose
+        .iter_mut()
+        .find(|(name, _)| *name == "hips")
+        .ok_or("missing hips")?;
+    for (name, q) in [
+        ("actor", actor),
+        ("heading offset", offset),
+        ("hip parent", parent),
+        ("hips", *hips),
+    ] {
+        if !valid(q) {
+            return Err(format!("invalid {name} rotation"));
+        }
+    }
+    let local = parent.inverse() * offset * parent;
+    *hips = (local.inverse() * *hips).normalize();
+    Ok(("heading", (actor * offset).normalize()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Peak {
@@ -83,10 +140,7 @@ pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit
     for (i, frame) in frames.iter().enumerate() {
         if frame.len() != joints || frame.iter().zip(&frames[0]).any(|(a, b)| a.0 != b.0) {
             out.errors.push(format!("joint set changed at frame {i}"));
-        } else if let Some((name, _)) = frame
-            .iter()
-            .find(|(_, q)| !q.is_finite() || !q.is_normalized())
-        {
+        } else if let Some((name, _)) = frame.iter().find(|(_, q)| !valid(*q)) {
             out.errors
                 .push(format!("invalid {name} rotation at frame {i}"));
         }

@@ -911,6 +911,19 @@ pub(crate) fn hour_light(fog: Vec3) -> Vec3 {
     Vec3::ONE.lerp(hour(fog), HOUR_SHARE)
 }
 
+/// How far shaded surfaces lean to blue slate in the Hybrid style, from 0 to 1.
+/// The dusk fog is red and would leave shade almost neutral. The night fog is
+/// already blue and needs less. Daylight keeps its painted shade.
+pub(crate) fn slate_shadow(time: TimeOfDay) -> f32 {
+    const DUSK_SHARE: f32 = 0.65;
+    const NIGHT_SHARE: f32 = 0.25;
+    match time {
+        TimeOfDay::Dusk => DUSK_SHARE,
+        TimeOfDay::Night => NIGHT_SHARE,
+        TimeOfDay::Dawn | TimeOfDay::Morning | TimeOfDay::Midday => 0.,
+    }
+}
+
 // Linear HDR colors for the shadow and sun sides of the skinned silhouette.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
 pub struct RimLight {

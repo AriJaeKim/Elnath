@@ -241,7 +241,7 @@ fn check_shipped(rig: Rig, mode: &str) {
         println!("{angle}");
     }
     assert_eq!(report["joint_continuity_pass"], true);
-    for (clip, frames) in [("session", 1200), ("idle_loop", 192)] {
+    for (clip, frames) in [("session", 1200), ("heading", 1200), ("idle_loop", 192)] {
         assert_eq!(report["joint_continuity"][clip]["frames"], frames);
     }
     println!("{}", report["joint_continuity"]);

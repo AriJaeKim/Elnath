@@ -140,6 +140,10 @@ const SHADE_DEEP: vec3<f32> = vec3<f32>(0.93, 0.985, 1.06);
 const SHADE_WARM: vec3<f32> = vec3<f32>(1.06, 0.975, 0.96);
 // Most squared GGX alpha that a curved pixel may add.
 const SPREAD_LIMIT: f32 = 0.18;
+// Widest pixel, in units of a cosine, that a Hybrid edge averages over.
+const FOOTPRINT_LIMIT: f32 = 1.0;
+// Variance of a box one unit wide.
+const BOX_VARIANCE: f32 = 0.083333333;
 // Perceptual roughnesses straddle the former 0.52 skin response.
 const SKIN_SHEEN_ROUGHNESS: f32 = 0.58;
 const SKIN_GLOSS_ROUGHNESS: f32 = 0.44;
@@ -151,6 +155,7 @@ const CREASE_STYLE_GAIN: vec3<f32> = vec3<f32>(0.65, 0.45, 1.00);
 // Fade crease lines past mid-range so distant figures stay clean.
 const CREASE_NEAR_M: f32 = 6.0;
 const CREASE_FAR_M: f32 = 14.0;
+// Contour half-blur limits, in N.V.
 const CREASE_AA_MIN: f32 = 0.015;
 const CREASE_AA_MAX: f32 = 0.14;
 const CREASE_FOLD_BAND: f32 = 0.24;
@@ -657,6 +662,25 @@ fn ring_coverage(edge0: f32, edge1: f32, offset: f32, footprint: f32) -> f32 {
     return saturate(area * (span / footprint));
 }
 
+// Width of the pixel in the coordinate `t` of a highlight or lit edge. Hybrid
+// averages over it. Zero leaves Endfield and ZZZ with their point samples.
+fn hybrid_footprint(t: f32) -> f32 {
+    return select(0.0, min(fwidth(t), FOOTPRINT_LIMIT), silk.style == HYBRID);
+}
+
+// Box average of smoothstep(edge0, edge1, x). It moves no light: a narrow edge
+// dims at its peak by what it spreads to the pixels beside it.
+fn box_ramp(edge0: f32, edge1: f32, x: f32, footprint: f32) -> f32 {
+    let span = edge1 - edge0;
+    // Same point limit as `ring_coverage`.
+    if footprint <= 0.005 * span {
+        return smoothstep(edge0, edge1, x);
+    }
+    let t = (x - edge0) / span;
+    let radius = 0.5 * footprint / span;
+    return saturate((ring_integral(t + radius) - ring_integral(t - radius)) / (2.0 * radius));
+}
+
 // Direction of a strand on the surface: dP/dv, the way a point moves root to tip
 // while u holds still. `du` and `dv` are the screen derivatives of u and v. Skewed
 // UVs need both, since the gradient of v alone leans away from the strand.
@@ -707,9 +731,9 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     let blur = RING_BLUR[style] * (1.0 - 0.3 * silk.wet);
     let width = RING_WIDTH[style];
     let core = ring_coverage(width - blur, width + blur, t, fwidth(t));
-    let halo = 1.0 - smoothstep(width, 0.20 + width, abs(t));
+    let halo = ring_coverage(width, 0.20 + width, t, hybrid_footprint(t));
     let through = ring_offset(n, up, h, uv + vec2<f32>(0.037, 0.0), SHEEN_TILT);
-    let inner = 1.0 - smoothstep(0.0, 0.36, abs(through));
+    let inner = ring_coverage(0.0, 0.36, through, hybrid_footprint(through));
     // The painted sheet dims the ring between locks and holds a fainter crest
     // where the moving ring slips off it. Imported hair without a sheet keeps
     // an unbroken ring and skips the sweep lookup.
@@ -745,9 +769,15 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     return ring + (1.0 + 0.25 * silk.wet) * crown * seen * lit * min(strands, given);
 }
 
-// Fade procedural detail out before its period reaches two pixels.
+// Fade procedural detail out before its period reaches two pixels. A weave is a
+// product of sines, so it also repeats along u + v and u - v. When skewed UVs run
+// together those turn faster than either axis: up to |du| + |dv| per pixel.
 fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
-    let footprint = max(fwidth(uv.x), fwidth(uv.y)) * cycles;
+    let across = abs(dpdx(uv));
+    let down = abs(dpdy(uv));
+    let threads = across + down;
+    let diagonal = max(across.x + across.y, down.x + down.y);
+    let footprint = max(max(threads.x, threads.y), diagonal) * cycles;
     return 1.0 - smoothstep(0.25, 0.5, footprint);
 }
 
@@ -773,13 +803,22 @@ fn calm(exponent: f32, spread: f32) -> vec2<f32> {
     return vec2<f32>(safe_exp * widen, sqrt(max(widen, 0.0)));
 }
 
+// Spread for a cosine lobe whose own coordinate `t` also moves within the pixel,
+// through strand noise or a skewed strand the normal does not show. `gain` is 2 for
+// (1 - t * t)^exponent and 1 for the square root of it. Take the larger, since most
+// of the change in `t` comes from the normal that `spread` already counts.
+fn lobe_spread(spread: f32, t: f32, gain: f32) -> f32 {
+    let footprint = hybrid_footprint(t);
+    return max(spread, min(gain * BOX_VARIANCE * footprint * footprint, SPREAD_LIMIT));
+}
+
 // Kajiya-Kay style band around a strand running up the surface. `tilt` leans
 // the strand toward the normal, which slides the band along it.
 fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<f32>, tilt: f32, spread: f32) -> f32 {
     let tangent = up - n * dot(n, up);
     let strand = tangent / max(length(tangent), 1e-5) + n * tilt;
     let th = dot(strand, halfway) / max(length(strand), 1e-5);
-    let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2), spread);
+    let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2), lobe_spread(spread, th, 1.0));
     let band = lobe.y * pow(max(sqrt(max(0.0, 1.0 - th * th)), 0.0), max(lobe.x, 1e-4));
     let schlick = 0.25 + 0.75 * pow(max(1.0 - saturate(dot(eye, halfway)), 0.0), 5.0);
     return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
@@ -802,9 +841,10 @@ fn strand_specular(n: vec3<f32>, up: vec3<f32>, h: vec3<f32>, uv: vec2<f32>, bas
     let grain = sin(uv.x * 50.265 + 0.8 * sin(uv.y * 13.0));
     let near = dot(safe_normalize(tangent + n * (0.12 + 0.05 * grain), n), h);
     let far = dot(safe_normalize(tangent + n * (0.05 * grain - 0.08), n), h);
-    let lobe = calm(70.0, spread);
+    let lobe = calm(70.0, lobe_spread(spread, near, 2.0));
+    let wide = calm(14.0, select(0.0, lobe_spread(spread, far, 2.0), silk.style == HYBRID));
     let surface = lobe.y * pow(max(1.0 - near * near, 0.0), max(lobe.x, 1e-4));
-    let inner = pow(max(1.0 - far * far, 0.0), 14.0);
+    let inner = wide.y * pow(max(1.0 - far * far, 0.0), max(wide.x, 1e-4));
     let mask = 0.35 + 0.65 * painted;
     return (0.55 * silk.highlight.rgb * surface + 0.16 * base * inner) * mask;
 }
@@ -1033,7 +1073,7 @@ fn lamp_specular(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, eye: vec3<f32
 fn surroundings(n: vec3<f32>, eye: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
     let mirror = reflect(-eye, n).y;
     let soft = 0.15 + 0.6 * roughness;
-    let sky = mix(0.08, 0.55, smoothstep(-soft, soft, mirror - 0.15));
+    let sky = mix(0.08, 0.55, box_ramp(-soft, soft, mirror - 0.15, hybrid_footprint(mirror)));
     let grazing = pow(max(1.0 - saturate(dot(n, eye)), 0.0), 5.0);
     return sky * (f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * grazing);
 }
@@ -1188,8 +1228,8 @@ fn surface_crease(n: vec3<f32>, eye: vec3<f32>, distance_m: f32, style: u32) -> 
     let fold_rate = length(fwidth(n));
     let fold = smoothstep(threshold, threshold + CREASE_FOLD_BAND, fold_rate);
     let contour_edge = clamp(0.65 * threshold, 0.08, 0.35);
-    let aa = clamp(0.75 * fwidth(nv), CREASE_AA_MIN, CREASE_AA_MAX);
-    let contour = (1.0 - smoothstep(contour_edge - aa, contour_edge + aa, nv))
+    let aa = select(clamp(0.75 * fwidth(nv), CREASE_AA_MIN, CREASE_AA_MAX), CREASE_AA_MIN, style == HYBRID);
+    let contour = (1.0 - box_ramp(contour_edge - aa, contour_edge + aa, nv, hybrid_footprint(nv)))
         * smoothstep(0.06, 0.22, fold_rate);
     let raw = max(fold, 0.85 * contour);
     let dist_fade = 1.0 - smoothstep(CREASE_NEAR_M, CREASE_FAR_M, distance_m);
@@ -1506,8 +1546,11 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
 
     let surface_rim = rim_response(silk.kind);
     let grazing = 1.0 - saturate(dot(n, eye));
-    let aa = min(0.16, 0.5 * fwidth(grazing));
-    let edge = smoothstep(surface_rim.y - aa, surface_rim.y + surface_rim.z * RIM_SPREAD[style] + aa, grazing);
+    // Hybrid averages the rim over the whole pixel, so a thin lock or hem cannot
+    // flash as it crosses one. The other styles blur its ends by a capped amount.
+    let aa = select(min(0.16, 0.5 * fwidth(grazing)), 0.0, style == HYBRID);
+    let edge = box_ramp(surface_rim.y - aa, surface_rim.y + surface_rim.z * RIM_SPREAD[style] + aa,
+        grazing, hybrid_footprint(grazing));
     let side = smoothstep(-0.32, 0.38, dot(n, sun));
     // Darken the shadow side before its rim so pale streets and noon sky
     // don't swallow the outline.
