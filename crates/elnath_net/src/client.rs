@@ -14,7 +14,7 @@ use lightyear::prelude::*;
 use lightyear::transport::channel::ChannelKind;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(PartialEq, Eq)]
 enum Server {
@@ -253,15 +253,18 @@ pub fn client() -> App {
     app
 }
 
-fn connect(
+/// `io` builds the transport for the server address inside the token.
+fn connect<B: Bundle>(
     client: &mut App,
     auth: Authentication,
-    io: impl Bundle,
+    io: impl FnOnce(SocketAddr) -> B,
     local: Option<Server>,
 ) -> Result<(), String> {
     let netcode = NetcodeClient::new(auth, NetcodeConfig::default())
         .map_err(|error| format!("Connect token refused: {error}"))?;
-    let server = local.unwrap_or_else(|| Server::Udp(netcode.inner.server_addr()));
+    let target = netcode.inner.server_addr();
+    let io = io(target);
+    let server = local.unwrap_or(Server::Udp(target));
     let world = client.world_mut();
     if let Some(old) = world.resource_mut::<Owner>().link.take() {
         world.despawn(old);
@@ -292,13 +295,26 @@ pub fn join_local(client: &mut App, server: &mut App, auth: Authentication) -> R
     world.trigger(LinkStart { entity: mirror });
     let local = crate::persistence::seat_numbers::local_zone_path(world)
         .map_or_else(|| Server::Local(world.id()), Server::Saved);
-    connect(client, auth, ours, Some(local))
+    connect(client, auth, |_| ours, Some(local))
+}
+
+/// The local address, on any free port, for a UDP socket that talks to `target`.
+/// A loopback target gets a loopback socket: Windows Defender Firewall prompts
+/// for every new executable that binds a wildcard address.
+fn local_bind_addr(target: SocketAddr) -> SocketAddr {
+    let ip: IpAddr = match (target.is_ipv4(), target.ip().is_loopback()) {
+        (true, true) => Ipv4Addr::LOCALHOST.into(),
+        (true, false) => Ipv4Addr::UNSPECIFIED.into(),
+        (false, true) => Ipv6Addr::LOCALHOST.into(),
+        (false, false) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    SocketAddr::new(ip, 0)
 }
 
 /// Connect over UDP to the server address inside the token.
 pub fn join_udp(client: &mut App, auth: Authentication) -> Result<(), String> {
-    let any = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
-    connect(client, auth, (UdpIo::default(), LocalAddr(any)), None)
+    let io = |target| (UdpIo::default(), LocalAddr(local_bind_addr(target)));
+    connect(client, auth, io, None)
 }
 
 /// Tell the server this client is going. A named seat stays reserved for its id,
@@ -423,6 +439,38 @@ mod tests {
         actor: PeerId::Netcode(1),
         slot: 0,
     };
+
+    #[test]
+    fn a_loopback_target_binds_a_loopback_socket() {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let target = server.local_addr().unwrap();
+        let token = crate::loopback_token(None, 1).unwrap();
+        let auth = crate::credentials(target, [7; 32], &token).unwrap();
+        let mut app = client();
+        app.finish();
+        app.cleanup();
+        join_udp(&mut app, auth).unwrap();
+        app.world_mut().flush();
+        let link = app.world().resource::<Owner>().link.unwrap();
+        // Lightyear binds exactly this address, then marks the link.
+        assert!(app.world().get::<Linked>(link).is_some());
+        let requested = app.world().get::<LocalAddr>(link).unwrap().0;
+        assert_eq!(requested, local_bind_addr(target));
+        let bound = std::net::UdpSocket::bind(requested).unwrap();
+        let bound = bound.local_addr().unwrap().ip();
+        assert!(bound.is_loopback() && !bound.is_unspecified());
+
+        // Compared only: binding a wildcard here would raise the prompt.
+        for (target, local) in [
+            ("127.0.0.2:5000", "127.0.0.1:0"),
+            ("[::1]:5000", "[::1]:0"),
+            ("192.0.2.1:5000", "0.0.0.0:0"),
+            ("[2001:db8::1]:5000", "[::]:0"),
+        ] {
+            let local: SocketAddr = local.parse().unwrap();
+            assert_eq!(local_bind_addr(target.parse().unwrap()), local, "{target}");
+        }
+    }
 
     #[test]
     fn submission_sequence_wraps_on_the_same_link() {
