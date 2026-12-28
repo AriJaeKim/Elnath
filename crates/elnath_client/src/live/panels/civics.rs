@@ -22,7 +22,7 @@ use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::{
     ItemKind, RegionId,
     chronicle::{BroadsheetIssue, BroadsheetTemplate, EditionKind, HeadlineEntry},
-    notice::{MAX_NOTICES_PER_REGION, NoticeCard, NoticeKind},
+    notice::{MAX_NOTICES_PER_REGION, NoticeAuthor, NoticeCard, NoticeKind},
 };
 use elnath_sim::{
     RegionIntent,
@@ -637,6 +637,8 @@ impl Labels {
             ("civics-pad-page", &["prev", "next", "ok"]),
             ("civics-range", &["first", "last", "total"]),
             ("civics-expiry", &["day"]),
+            ("civics-reward-each", &["unit", "total"]),
+            ("civics-reward-total", &["total"]),
             ("civics-broadsheet-issue", &["edition", "issue", "day"]),
             (
                 "civics-notice-line",
@@ -725,6 +727,17 @@ impl Labels {
     }
 }
 
+/// Exact posted coins per item on a player's multi-item commission.
+fn unit_price_coins(c: &NoticeCard) -> Option<u64> {
+    let quantity = u64::from(c.quantity);
+    (c.kind == NoticeKind::Commission
+        && matches!(c.author, NoticeAuthor::Player(_))
+        && quantity > 1
+        && c.price_coins > 0
+        && c.price_coins.is_multiple_of(quantity))
+    .then(|| c.price_coins / quantity)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DisplayState {
     panel: CivicsPanel,
@@ -787,6 +800,12 @@ impl DisplayState {
                     c.min_quality
                 )
                 .unwrap(),
+                1 if c.kind == NoticeKind::Commission => match unit_price_coins(&c) {
+                    Some(unit) => {
+                        format["civics-reward-each"].append(out, &[&unit, &c.price_coins])
+                    }
+                    None => format["civics-reward-total"].append(out, &[&c.price_coins]),
+                },
                 1 if !c.kind.forbids_price() => write!(out, "{}c", c.price_coins).unwrap(),
                 2 => format["civics-expiry"].append(out, &[&c.expiry_day]),
                 _ => {}
@@ -1587,6 +1606,106 @@ mod tests {
     }
 
     #[test]
+    fn weigh_price_names_the_exact_unit_and_total_in_both_locales_and_modes() {
+        use CivicsLine::*;
+        let base = populated_view().notices[0];
+        let priced = |quantity, price_coins| NoticeCard {
+            quantity,
+            price_coins,
+            ..base
+        };
+        let town = NoticeCard {
+            author: NoticeAuthor::TownDesk,
+            ..priced(3, 240)
+        };
+        let tea = NoticeCard {
+            kind: NoticeKind::TeaGathering,
+            ..priced(0, 0)
+        };
+        // Card, item row, en-US reward row, ja-JP reward row.
+        let inputs = [
+            (priced(1, 90), "x1 Q40+", "90c total", "Goukei 90c"),
+            (
+                priced(3, 240),
+                "x3 Q40+",
+                "80c each  /  240c total",
+                "1 ko 80c  /  Goukei 240c",
+            ),
+            (
+                priced(99, 999_999),
+                "x99 Q40+",
+                "10101c each  /  999999c total",
+                "1 ko 10101c  /  Goukei 999999c",
+            ),
+            (priced(3, 100), "x3 Q40+", "100c total", "Goukei 100c"),
+            (town, "x3 Q40+", "240c total", "Goukei 240c"),
+            (tea, "", "", ""),
+        ];
+        let mut cases = 0;
+        for locale in ["en-US", "ja-JP"] {
+            let speech = Speech::new(locale);
+            let labels = Labels::new(&speech);
+            for solo in [true, false] {
+                for (card, item, en, ja) in inputs {
+                    card.validate().unwrap();
+                    let mut board = board_with(0, solo);
+                    board.read_cards(&[card], card.region_id, 3);
+                    let mut panel = CivicsPanel {
+                        focus: Focus::Notices,
+                        ..default()
+                    };
+                    panel.reconcile(&board);
+                    assert_eq!(panel.apply(Edge::Confirm, &board), None);
+                    assert!(panel.detail);
+                    let state = DisplayState {
+                        panel,
+                        board,
+                        family: default(),
+                        load: 0,
+                    };
+                    let rows = [0, 1, 2].map(|i| {
+                        let mut out = String::with_capacity(ROW_BYTES);
+                        state.render(Headline(i), &labels, &mut out);
+                        assert!(out.is_ascii() && out.len() <= ROW_CHARS, "{out}");
+                        out
+                    });
+                    if item.is_empty() {
+                        assert_eq!(rows[0], "");
+                    } else {
+                        assert_eq!(rows[0], format!("{} {item}", speech.item(card.item)));
+                    }
+                    assert_eq!(rows[1], if speech.is_japanese() { ja } else { en });
+                    assert_eq!(rows[2], tr!(speech, "civics-expiry", day = card.expiry_day));
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 24);
+    }
+
+    #[test]
+    fn weigh_price_guards_unit_copy_against_invalid_and_other_cards() {
+        let card = NoticeCard {
+            quantity: 3,
+            price_coins: 240,
+            ..populated_view().notices[0]
+        };
+        assert_eq!(unit_price_coins(&card), Some(80));
+        for (quantity, price_coins) in [(0, 240), (0, 0), (1, 240), (3, 0), (3, 241)] {
+            let card = NoticeCard {
+                quantity,
+                price_coins,
+                ..card
+            };
+            assert_eq!(unit_price_coins(&card), None, "{card:?}");
+        }
+        for kind in NoticeKind::ALL {
+            let expected = (kind == NoticeKind::Commission).then_some(80);
+            assert_eq!(unit_price_coins(&NoticeCard { kind, ..card }), expected);
+        }
+    }
+
+    #[test]
     fn civics_selection_follows_identity_and_disarms_on_loss_or_corruption() {
         let mut p = CivicsPanel {
             focus: Focus::Notices,
@@ -1666,7 +1785,13 @@ mod tests {
                 let mut snapshot = crate::live::tests::network_snapshot();
                 let b = board_with(16, false);
                 snapshot.owner.board.civics = populated_view();
-                snapshot.owner.board.civics.notices = b.cards.into_iter().flatten().collect();
+                // Three units at 90c or 91c warm both reward rows in the details.
+                snapshot.owner.board.civics.notices = b
+                    .cards
+                    .into_iter()
+                    .flatten()
+                    .map(|c| NoticeCard { quantity: 3, ..c })
+                    .collect();
                 app.insert_resource(snapshot);
             } else {
                 let mut atlas = solo_atlas();
