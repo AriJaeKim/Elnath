@@ -465,6 +465,192 @@ mod tests {
         );
     }
 
+    // CPU copies of `wash`, `meadow_field` and `gold_cover` in the world shader.
+    fn wash(p: Vec2) -> f32 {
+        fn hash(x: f32, y: f32) -> f32 {
+            let [a, b, c] = [x * 0.1031, y * 0.1030, x * 0.0973].map(|v| v - v.floor());
+            let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+            let v = (a + b + 2. * d) * (c + d);
+            v - v.floor()
+        }
+        let (i, j) = (p.x.floor(), p.y.floor());
+        let ease = |f: f32| f * f * (3. - 2. * f);
+        let (u, v) = (ease(p.x - i), ease(p.y - j));
+        let mix = |a: f32, b: f32, t: f32| a * (1. - t) + b * t;
+        mix(
+            mix(hash(i, j), hash(i + 1., j), u),
+            mix(hash(i, j + 1.), hash(i + 1., j + 1.), u),
+            v,
+        )
+    }
+
+    fn fleck(p: Vec2) -> f32 {
+        f32::from(wash(p * 0.32) + 0.26 * wash(p * 5.) >= 0.83)
+    }
+
+    fn gold_cover(p: Vec2, dx: Vec2, dy: Vec2) -> f32 {
+        let a = (dx + dy) * 0.25;
+        let b = (dx - dy) * 0.25;
+        (fleck(p + a) + fleck(p - a) + fleck(p + b) + fleck(p - b)) * 0.25
+    }
+
+    /// Mean coverage on an 8x8 midpoint grid across the pixel.
+    fn gold_reference(p: Vec2, dx: Vec2, dy: Vec2) -> f32 {
+        let at = |i: u8| (f32::from(i) + 0.5) / 8. - 0.5;
+        let hits: f32 = (0..64)
+            .map(|i| fleck(p + dx * at(i % 8) + dy * at(i / 8)))
+            .sum();
+        hits / 64.
+    }
+
+    const STIPPLE_ORIGINS_M: [Vec2; 2] = [Vec2::new(11.013, 7.019), Vec2::new(18.013, 16.019)];
+    const STIPPLE_FOOTPRINTS_M: [f32; 4] = [0.02, 0.05, 0.1, 0.2];
+    const STIPPLE_PAN: [f32; 4] = [0., 0.25, 0.5, 0.75];
+    const STIPPLE_PIXELS: usize = 16 * 16 * 16;
+
+    /// Errors against the reference, as `[center, four-point]`.
+    #[derive(Default)]
+    struct Stipple {
+        pixels: usize,
+        transitions: usize,
+        /// Mean absolute coverage error before the pan.
+        spatial: [f64; 2],
+        /// Mean absolute change in signed error between pan steps.
+        pan: [f64; 2],
+        /// Mean signed coverage error over the whole pan.
+        drift: [f64; 2],
+    }
+
+    /// Pixels span `dx` by `dy` metres. The pan moves along `dx`.
+    fn stipple(origin: Vec2, dx: Vec2, dy: Vec2) -> Stipple {
+        let mut out = Stipple::default();
+        for patch in 0..16_u8 {
+            let corner = origin + Vec2::new(23. * f32::from(patch % 4), 29. * f32::from(patch / 4));
+            for cell in 0..=255_u8 {
+                let pixel = corner + dx * f32::from(cell % 16) + dy * f32::from(cell / 16);
+                let mut last = None;
+                for phase in STIPPLE_PAN {
+                    let p = pixel + dx * phase;
+                    let truth = gold_reference(p, dx, dy);
+                    let error = [fleck(p), gold_cover(p, dx, dy)].map(|c| f64::from(c - truth));
+                    for i in 0..2 {
+                        out.drift[i] += error[i];
+                    }
+                    if let Some(last) = last.replace(error) {
+                        out.transitions += 1;
+                        for i in 0..2 {
+                            out.pan[i] += (error[i] - last[i]).abs();
+                        }
+                    } else {
+                        out.pixels += 1;
+                        for i in 0..2 {
+                            out.spatial[i] += error[i].abs();
+                        }
+                    }
+                }
+            }
+        }
+        out.spatial = out.spatial.map(|e| e / out.pixels as f64);
+        out.pan = out.pan.map(|e| e / out.transitions as f64);
+        out.drift = out
+            .drift
+            .map(|e| e / (out.pixels * STIPPLE_PAN.len()) as f64);
+        out
+    }
+
+    /// Check both origin sets at every footprint, for pixels shaped by `shape`.
+    fn check_stipple(name: &str, shape: impl Fn(f32) -> [Vec2; 2]) {
+        let (mut groups, mut pixels, mut transitions) = (0, 0, 0);
+        for (set, origin) in STIPPLE_ORIGINS_M.into_iter().enumerate() {
+            for h in STIPPLE_FOOTPRINTS_M {
+                let [dx, dy] = shape(h);
+                let Stipple {
+                    pixels: seen,
+                    transitions: steps,
+                    spatial,
+                    pan,
+                    drift,
+                } = stipple(origin, dx, dy);
+                let cut = |e: [f64; 2]| 100. * (1. - e[1] / e[0]);
+                let label = format!("{name} set {} {:.0} cm", set + 1, h * 100.);
+                println!(
+                    "{label}: spatial {:.6} -> {:.6} (-{:.1}%), pan {:.6} -> {:.6} (-{:.1}%), \
+                     drift {:+.3} -> {:+.3} pp",
+                    spatial[0],
+                    spatial[1],
+                    cut(spatial),
+                    pan[0],
+                    pan[1],
+                    cut(pan),
+                    drift[0] * 100.,
+                    drift[1] * 100.,
+                );
+                assert_eq!(
+                    (seen, steps),
+                    (STIPPLE_PIXELS, 3 * STIPPLE_PIXELS),
+                    "{label}"
+                );
+                // A patch without flecks would pass every check below.
+                assert!(spatial[0] > 0. && pan[0] > 0., "{label}");
+                assert!(drift[1].abs() <= 0.005, "{label} against the reference");
+                assert!(
+                    (drift[1] - drift[0]).abs() <= 0.005,
+                    "{label} against center"
+                );
+                if h == 0.02 {
+                    assert!(spatial[1] <= spatial[0], "{label}");
+                }
+                if h >= 0.1 {
+                    assert!(cut(pan) >= 30., "{label}");
+                }
+                groups += 1;
+                pixels += seen;
+                transitions += steps;
+            }
+        }
+        assert_eq!((groups, pixels, transitions), (8, 32_768, 98_304));
+    }
+
+    #[test]
+    fn pasture_stipple_steadies_square_pixels() {
+        check_stipple("square", |h| [Vec2::new(h, 0.), Vec2::new(0., h)]);
+    }
+
+    #[test]
+    fn pasture_stipple_steadies_oblique_pixels() {
+        // A turned camera looking along the ground at 30 degrees, so each pixel
+        // is twice as long as it is wide.
+        check_stipple("oblique", |h| {
+            let across = Vec2::from_angle(0.6) * h;
+            [across, across.perp() * 2.]
+        });
+    }
+
+    #[test]
+    fn pasture_stipple_matches_the_shader() {
+        let world = include_str!("world.wgsl");
+        assert!(world.contains("var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));"));
+        assert!(world.contains("q += dot(q, q.yzx + 33.33);"));
+        assert!(world.contains("let t = f * f * (3.0 - 2.0 * f);"));
+
+        let forward = include_str!("forward.wesl");
+        for line in [
+            "return wash(p * 0.32) + 0.26 * wash(p * 5.0);",
+            "let a = 0.25 * (dx + dy);",
+            "let b = 0.25 * (dx - dy);",
+            "return dot(step(vec4<f32>(0.83), field), vec4<f32>(0.25));",
+            "pigment += vec3<f32>(0.06,0.05,0.0) * gold_cover(p.xz, ground_dx, ground_dy);",
+        ] {
+            assert_eq!(forward.matches(line).count(), 1, "{line}");
+        }
+        // Derivatives are undefined after non-uniform returns and discards.
+        let (_, body) = forward.split_once("fn fragment(").unwrap();
+        let (before, _) = body.split_once("if ").unwrap();
+        assert!(before.contains("let ground_dx = dpdx(p.xz);"));
+        assert!(before.contains("let ground_dy = dpdy(p.xz);"));
+        assert!(!before.contains("return") && !before.contains("discard"));
+    }
+
     fn png(side: u32, texel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let mut bytes = std::io::Cursor::new(vec![]);
         image::RgbImage::from_fn(side, side, |x, y| image::Rgb(texel(x, y)))
