@@ -2,6 +2,7 @@
 
 - Date: 2026-12-28 JST
 - Tested commit: `e5374321b3cd48212d67662f3ffad5d2c714b813`
+- Review fix commit: `900268e1574fc26dba973b5a7fd3b7bfbb27c444`, tested separately in [Review fixes](#review-fixes)
 - Base: `main` at `8c869b26546f09d03282b6ebc42b942045cfff8e`
 - Host: Windows 11, RTX 2080 Ti, driver 621.40, unoptimized dev and test profiles with debug info off
 
@@ -53,6 +54,36 @@ The build used `CARGO_BUILD_JOBS=1`, `CARGO_INCREMENTAL=0`, an empty `RUSTC_WRAP
 
 Output SHA-256: four-crate tests `de3a639974f016a827df0af63c5b1fa1e8cf7f4118b710d13b1de0f82fccb0c6`, client tests `4b786d76381b5a941c3c75732d6773ed9ac8a1692611123216be48a95c5cdb35`, `qa_suite` `809ed44449061a1c8d69f4dc54d59a9583223699222003f7720842084a2e0258`, `render_qa` `c32a13a56942288f9d60987321915df44f4cc4266af8ebf4bb56b34499be9377`, `motion_qa` `e4634aa7cbfe62d7b64fc2631b86ca42283beff215a7b675e81ac3b8d13b1f5f`.
 
+## Review fixes
+
+Commit `900268e1574fc26dba973b5a7fd3b7bfbb27c444` fixes three blind-review findings. The runs below are on that commit. The table above and the GPU sections stay as measured on `e5374321`.
+
+| Finding | Fix |
+|---|---|
+| P2: `Spending::expire` let G go 5 s after an answer, even if the pack had not arrived | The timer is gone. `Owner.settled` in `elnath_net` moves only on the ordered channel: a full owner state, a ledger delta or an ordered ack. G stays blocked until it reaches the spend. A new slot, a new world or a disconnect still clears open spends. |
+| P3: `docs/SYSTEMS.md` overstated what waits | It now says only G waits for the confirmed pack. |
+| P3: seven Vulkan failures were not tracked | `docs/BACKLOG.md` lists them under #156. |
+
+No wire format changed. This replaces the 5 s wait described in the [farmer order and gift slice report](2026-12-28-client-holistic-f27-farmer-gift-warning.md), which is left as written.
+
+| Command | Passed | Failed | Skipped |
+|---|---:|---:|---|
+| `cargo fmt --all -- --check` | pass (exit 0) | 0 | 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | pass (exit 0) | 0 | 0 |
+| `cargo test --locked -p elnath_client --bin elnath_client -- --test-threads=1` | 1,161 | 0 | 9 marked ignored |
+| `cargo test --locked -p elnath_net -- --test-threads=1` | 277 | 0 | 12 marked ignored |
+| `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/audit_provenance.py` | pass (exit 0), 60 assets and 898 crates | 0 | 0 |
+| `python -I -B tools/audit_privacy.py` | pass (exit 0), 0 findings | 0 | 0 |
+| `python -I -B tools/audit_locales.py` | pass (exit 0) | 0 | 0 |
+| `git diff --check 8c869b26546f09d03282b6ebc42b942045cfff8e..HEAD` | pass (exit 0) | 0 | 0 |
+
+Output SHA-256: client tests `7db5e38196290f5812a194314530c2640006236e6068b414051f7df63f4bdda3`, `elnath_net` tests `434154bfcad12f7583f27ccb031b3e26781288310837526441712aeabb3b98d3`.
+
+New tests: `only_ordered_messages_settle_a_submission`, `only_a_pack_from_after_the_answer_frees_g`, `another_seat_or_world_forgets_open_spends` and `a_craft_replaced_before_it_ran_does_not_hold_g`. `a_connected_craft_blocks_g_until_the_server_settles_it` now holds the ordered channel back for over 6 s and checks that G stays refused. Two tests of the removed timer were deleted: `an_answered_spend_does_not_hold_gifts_forever` and `a_late_answer_starts_its_own_wait`.
+
+This pass changed no shader and no rendering code. The GPU suites were not run again; `render_qa` 4 of 4 comes from `e5374321`. The `elnath_core`, `elnath_worldgen` and `elnath_sim` tests were not run again because those crates did not change. One CPU reading of the whole host was 100% and others were above 95% while building; five later 2 s samples were 17% to 33%.
+
 ## GPU failures
 
 The seven failing tests were run again on the base in a separate worktree. All seven fail there too, with equal values.
@@ -84,4 +115,4 @@ The GPU clock test read p95 from 33.1 to 50.0 ms at 1920×1080 over 15 cases. Th
 
 ## Limitations
 
-The digest checks in `qa_suite` and the continuity checks in `motion_qa` give no assurance for this rollup until the failures above are fixed. The shared backlog does not list them yet. No human playtest, motion review, release-build GPU timing or live PostgreSQL run was performed. The ford forecast is terminal only and the flora forecast is solo only. Wet paving mirrors flat wall colors, not windows, doors, roofs or lamps. Independent review of the combined head is outside this run.
+The digest checks in `qa_suite` and the continuity checks in `motion_qa` give no assurance for this rollup until the failures above are fixed. The shared backlog lists them under #156. No human playtest, motion review, release-build GPU timing or live PostgreSQL run was performed. The ford forecast is terminal only and the flora forecast is solo only. Wet paving mirrors flat wall colors, not windows, doors, roofs or lamps. Independent review of the combined head is outside this run.
