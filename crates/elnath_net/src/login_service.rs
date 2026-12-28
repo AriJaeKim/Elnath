@@ -376,6 +376,17 @@ struct PendingQueue {
     closed: bool,
 }
 
+/// Plain HTTP must not listen where other machines can reach it.
+fn require_loopback(listen: SocketAddr) -> io::Result<()> {
+    if listen.ip().is_loopback() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "plain HTTP login must listen on loopback",
+    ))
+}
+
 /// Answer one request per connection across a bounded worker pool until the
 /// process ends. Refuses to start on an address other machines can reach.
 pub fn serve_login(listener: &TcpListener, service: &mut LoginService) -> io::Result<()> {
@@ -393,12 +404,7 @@ pub(crate) fn serve_login_until(
     service: &mut LoginService,
     shutdown: &AtomicBool,
 ) -> io::Result<()> {
-    if !listener.local_addr()?.ip().is_loopback() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "plain HTTP login must listen on loopback",
-        ));
-    }
+    require_loopback(listener.local_addr()?)?;
     let queue = Mutex::new(PendingQueue {
         conns: VecDeque::with_capacity(MAX_PENDING_CONNS),
         closed: false,
@@ -878,6 +884,19 @@ mod tests {
             hi.admit(ip, u64::MAX).unwrap();
         }
         assert_eq!(hi.admit(ip, u64::MAX), Err(LoginError::RateLimited));
+    }
+
+    /// Checks addresses without binding them: a wildcard listener makes Windows
+    /// Defender Firewall prompt for each newly built test binary.
+    #[test]
+    fn a_listen_address_other_machines_can_reach_is_refused() {
+        for reachable in ["0.0.0.0:80", "[::]:80", "192.0.2.1:80", "[2001:db8::1]:80"] {
+            let error = require_loopback(reachable.parse().unwrap()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{reachable}");
+        }
+        for local in ["127.0.0.1:80", "[::1]:80"] {
+            require_loopback(local.parse().unwrap()).unwrap();
+        }
     }
 
     #[test]

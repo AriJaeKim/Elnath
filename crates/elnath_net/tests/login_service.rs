@@ -142,15 +142,6 @@ fn hostile_requests_get_a_fixed_error_and_the_service_keeps_answering() {
     login(service, 9, 0);
 }
 
-#[test]
-fn a_listener_other_machines_can_reach_is_refused() {
-    let listener = TcpListener::bind(("0.0.0.0", 0)).unwrap();
-    let zone = SocketAddrV4::new([127, 0, 0, 1].into(), 5000);
-    let mut service = LoginService::new(LoginIssuer::new(KEY, SEATS), CALLER, zone, 30).unwrap();
-    let error = serve_login(&listener, &mut service).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-}
-
 /// The real binary, with every key in a file.
 #[test]
 fn the_binary_serves_tokens_and_prints_no_credential() {
