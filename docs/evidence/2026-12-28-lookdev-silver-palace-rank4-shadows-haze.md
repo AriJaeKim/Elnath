@@ -19,7 +19,7 @@
 | `python -I -B tools/generate_architecture_map.py --check` | pass, exit 0 | 0 | 0 |
 | `git diff --check a7e646a05db14d494c5d527f3cd365b2b4588ff3..HEAD` | pass, exit 0 | 0 | 0 |
 | naga 30.0.2 parse and validation of `mist.wgsl` + `world.wgsl` with stub bindings, in a scratch crate outside the repository | pass, exit 0 | 0 | 0 |
-| Vulkan captures and `--test qa_suite`, `render_qa`, `motion_qa` | 0 | 0 | Skipped (remote host): deferred to the Wave 3 rollup on Ariels-PC with an RTX 2080 Ti |
+| Vulkan captures and `--test qa_suite`, `render_qa`, `motion_qa` | 0 | 0 | Skipped (remote host): deferred to the Wave 3 rollup on Windows 11 with an RTX 2080 Ti |
 
 The four test groups add up to 81 passed. They ran at the same time from one built binary, each with one test thread. The naga run read the same `mist.wgsl` and `world.wgsl` as the tested commit.
 

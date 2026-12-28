@@ -96,9 +96,23 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Show the ford forecast on the desktop and the flora forecast in connected play.
 - [ ] Mirror windows, doors, roofs and lamps in wet paving.
 - [ ] Measure 1080p GPU p50/p95 for the new street and hair shading. Review it in motion with a human player.
-- [ ] Diagnose and fix the 7 hidden Vulkan QA failures on the RTX 2080 Ti. They predate #156: base `8c869b26` fails the same tests with the same values ([evidence](evidence/2026-12-28-rollup-156-silver-palace-wave2-and-holistic-ux.md#gpu-failures)).
-  - `qa_suite`, 3 tests: the client's replay digest differs from the test's own replay. The test may replay `Simulation::new` while the client loads the living atlas. Not proven.
-  - `motion_qa`, 4 tests: the hips jump at frame 150 by 193.2 rad/s (limit 12). Cause unknown.
+- [x] Fix the 7 hidden Vulkan QA failures that predate #156 ([evidence](evidence/2026-12-28-fix-gpu-qa-suite-and-motion-hip-jump.md)).
+  - `qa_suite`, 3 tests: the test replayed one region while the client loads the living atlas. It now replays the atlas.
+  - `motion_qa`, 4 tests: the hip reading included a turn that `PivotTurn` cancels in the same tick. The heading is now checked on its own. Real leg and trunk pops behind it are fixed in `locomotion.rs`.
+
+### [Silver Palace shadows, haze and edges, GPU QA fixes and Pass 11 rollup](evidence/2026-12-28-rollup-157-silver-palace-wave3-gpu-qa-and-pass11.md)
+
+- [x] Clear the `qa_suite` and `motion_qa` failures and let feet and trunk follow a half turn without a pop ([evidence](evidence/2026-12-28-fix-gpu-qa-suite-and-motion-hip-jump.md)).
+- [x] Silver Palace Rank 4: tint dusk and night shade blue slate in Hybrid, and carry the haze from street to skyline on one curve ([evidence](evidence/2026-12-28-lookdev-silver-palace-rank4-shadows-haze.md)).
+- [x] Silver Palace Rank 1: filter hair and garment edges by pixel width in Hybrid. Use SMAA Ultra at Full detail and High at Low ([evidence](evidence/2026-12-28-lookdev-silver-palace-rank1-edge-stability.md)).
+- [x] Pass 11 C33: show which residents share a workshop ([evidence](evidence/2026-12-28-client-holistic-pass11-c33-e32.md)).
+- [x] Pass 11 E32: place a reply beside the speaker's face, with the fixed toast as fallback ([evidence](evidence/2026-12-28-client-holistic-pass11-c33-e32.md)).
+- [x] Pass 11 A31: put a gilded leaf on one study window in the first world ([evidence](evidence/2026-12-28-client-holistic-pass11-a31-n32-f32.md)).
+- [x] Pass 11 F32: report from geometry how readable the shop badge is at 36 views ([evidence](evidence/2026-12-28-client-holistic-pass11-a31-n32-f32.md)).
+- [ ] Pass 11 N32: give the badge an iron finish without a new entity. The two-entity banner was rejected because it displaced lamps and planters.
+- [ ] Measure highlight shimmer in motion, and SMAA Ultra and edge filter GPU cost in a release build.
+- [ ] Review the blue shade, haze, captions, leaf and badge with a human player.
+- [ ] Give players a way to turn on reduced motion. The caption reads `PhotoCameraRig::reduce_motion`, which only tests set.
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
