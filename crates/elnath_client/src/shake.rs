@@ -4,8 +4,10 @@
 //!
 //! `follow` and every other system that places the camera, or aims something at
 //! it, runs in `Update`. The shake comes after all of them, in `PostUpdate`, so
-//! they always work from the steady camera whatever order they run in. It comes
-//! before transform propagation, so the frame that is drawn is the turned one.
+//! whatever runs after `follow` works from the steady camera. Until `follow` runs,
+//! the camera still holds the last drawn turn, so a system that reads its transform
+//! must be ordered after `follow`. The shake comes before transform propagation, so
+//! the frame that is drawn is the turned one.
 use crate::{Chase, customizer::Studio, framing::PhotoCameraRig, smoke::Capture, sound::Cue};
 use bevy::prelude::*;
 use elnath_sim::camera_shake::CameraShake;
@@ -61,14 +63,17 @@ mod tests {
 
     const REST: Transform = Transform::from_xyz(1., 2., 3.);
 
+    /// Stands in for `follow`.
+    fn place(mut camera: Single<&mut Transform, With<Chase>>) {
+        **camera = REST;
+    }
+
     fn stage() -> App {
         let mut app = App::new();
         // `follow` places the camera from scratch every frame.
         app.add_plugins(TransformPlugin)
             .init_resource::<Time>()
-            .add_systems(Update, |mut camera: Single<&mut Transform, With<Chase>>| {
-                **camera = REST
-            });
+            .add_systems(Update, place);
         register(&mut app);
         app.world_mut().spawn((
             Chase {
@@ -119,12 +124,14 @@ mod tests {
         #[derive(Resource, Default)]
         struct Seen(Vec<Transform>);
         let mut app = stage();
-        // Nothing orders this against the shake or the camera's placement.
+        // Ordered as the real readers are: after the placement, and with nothing
+        // said about the shake.
         app.init_resource::<Seen>().add_systems(
             Update,
-            |camera: Single<&Transform, With<Chase>>, mut seen: ResMut<Seen>| {
+            (|camera: Single<&Transform, With<Chase>>, mut seen: ResMut<Seen>| {
                 seen.0.push(**camera);
-            },
+            })
+            .after(place),
         );
         frame(&mut app);
         app.world_mut().write_message(Cue::HeavyStrike);
@@ -133,6 +140,7 @@ mod tests {
             app.world_mut().resource_mut::<Seen>().0.clear();
             let camera = frame(&mut app);
             let world = app.world_mut();
+            assert_eq!(world.resource::<Seen>().0, [REST]);
             let drawn = *world
                 .query_filtered::<&GlobalTransform, With<Chase>>()
                 .single(world)

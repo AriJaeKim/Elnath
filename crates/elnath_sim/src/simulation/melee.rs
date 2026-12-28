@@ -316,6 +316,7 @@ pub(super) fn check(
             if crafter.inventory().is_full() {
                 return Err("Inventory full");
             }
+            fighter.check_hitstop()?;
             if fighter.cooldown_ticks > 0 {
                 return Err("Skill on cooldown");
             }

@@ -1630,7 +1630,7 @@ impl ZoneServer {
         }
         self.digest_dirty = false;
         if self.stamped != shown || refresh_digest {
-            // Protocol 13 uses this tick for input pacing. Only send a hash
+            // Protocol 14 uses this tick for input pacing. Only send a hash
             // when it describes that tick, including a same-tick checkpoint.
             let digest = self
                 .latest_digest()

@@ -1362,6 +1362,38 @@ fn a_held_fighter_starts_nothing_and_a_longer_hold_is_no_save() {
     assert_eq!(with("spirit_hitstop_ticks", 1).err(), invalid);
 }
 
+/// A hold can outlast the cooldown, so the cooldown alone must not free a forage.
+#[test]
+fn a_held_fighter_forages_only_after_the_hold() {
+    let bundle = clearing_bundle(37);
+    let mut sim = duelist(&bundle);
+    let forage = skill(PRIMITIVE_FORAGE_HARVEST);
+    sim.step(&[forage]).unwrap();
+    let fighter = sim.fighter(0).unwrap();
+    let from = format!("\"cooldown_ticks\":{}", fighter.cooldown_ticks);
+    let tail = format!(
+        "\"combat_recovery_ticks\":{}",
+        fighter.combat_recovery_ticks
+    );
+    let ready = forged(&bundle, &sim, &from, "\"cooldown_ticks\":0").unwrap();
+    assert_eq!(ready.check(0, forage), Ok(()));
+
+    let hold = format!("{tail},\"hitstop_ticks\":{LONGEST_HITSTOP_TICKS}");
+    let mut held = forged(&bundle, &ready, &tail, &hold).unwrap();
+    let carried = held.inventory(0).unwrap().clone();
+    for _ in 0..LONGEST_HITSTOP_TICKS {
+        assert_eq!(held.fighter(0).unwrap().cooldown_ticks, 0);
+        // The digest covers stamina and inventory.
+        let before = held.digest().unwrap();
+        assert_eq!(held.step(&[forage]), Err("Held by hitstop"));
+        assert_eq!(held.digest().unwrap(), before);
+        held.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(held.inventory(0).unwrap(), &carried);
+    held.step(&[forage]).unwrap();
+    assert_ne!(held.inventory(0).unwrap(), &carried);
+}
+
 /// The light cooldown runs out inside the strike it belongs to.
 #[test]
 fn a_strike_recovers_in_full_before_the_next_strike_or_guard() {

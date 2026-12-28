@@ -137,7 +137,7 @@ pub enum Who {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
-/// Current public state. Protocol 13 has one tick, also used for movement pacing.
+/// Current public state. Protocol 14 has one tick, also used for movement pacing.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneStamp {
     /// The same public board for every admitted seat, even outside pose AOI.

@@ -773,6 +773,8 @@ pub(crate) struct SoakState {
     region: Option<RegionId>,
     plaza: Vec4,
     blockers: WallBlockers,
+    /// Scratch space for [`refresh`].
+    stale: Vec<AssetId<Masonry>>,
 }
 
 /// Keeps every `Masonry` material synced with rain and wetness, noir shadow
@@ -826,7 +828,7 @@ pub(crate) fn soak(
     let plaza = last.plaza;
     let blockers = last.blockers;
     let mask = last.mask.clone().unwrap_or(OPEN_SKY);
-    refresh(&mut materials, |weathered| {
+    refresh(&mut materials, &mut last.stale, |weathered| {
         weathered.wet = weather.0;
         weathered.rain = weather.1;
         weathered.nocturne = weather.2;
@@ -843,18 +845,25 @@ pub(crate) fn soak(
 }
 
 /// Applies `change` to the materials it would alter and no others, so
-/// unchanged ones aren't uploaded again.
-pub(crate) fn refresh(materials: &mut ResMut<Assets<Masonry>>, change: impl Fn(&mut Weathered)) {
-    let stale: Vec<_> = materials
-        .iter()
-        .filter(|(_, material)| {
-            let mut next = material.extension.clone();
-            change(&mut next);
-            next != material.extension
-        })
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale {
+/// unchanged ones aren't uploaded again. `stale` is scratch space the caller
+/// keeps, so a weather transition doesn't allocate every frame.
+pub(crate) fn refresh(
+    materials: &mut ResMut<Assets<Masonry>>,
+    stale: &mut Vec<AssetId<Masonry>>,
+    change: impl Fn(&mut Weathered),
+) {
+    stale.clear();
+    stale.extend(
+        materials
+            .iter()
+            .filter(|(_, material)| {
+                let mut next = material.extension.clone();
+                change(&mut next);
+                next != material.extension
+            })
+            .map(|(id, _)| id),
+    );
+    for id in stale.drain(..) {
         if let Some(mut material) = materials.get_mut(id) {
             change(&mut material.extension);
         }
@@ -1480,6 +1489,89 @@ pub(crate) mod tests {
             .get(&second)
             .unwrap();
         assert_eq!((mat.extension.wet, mat.extension.nocturne), (0.7, 1.0));
+    }
+
+    #[test]
+    fn weather_transition_soak_and_match_sky_allocate_zero_heap() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Masonry>()
+            .init_asset::<crate::paint::Paint>()
+            .init_asset::<crate::impostor::Impostor>()
+            .init_resource::<Meter>()
+            .insert_resource(Shade::from(WorldClock {
+                weather: Weather::Rain,
+                ..WorldClock::at(42, 0)
+            }))
+            .edit_schedule(Update, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            })
+            .add_systems(
+                Update,
+                (meter_start, soak, crate::horizon::match_sky, meter_stop).chain(),
+            );
+        let stones: Vec<_> = {
+            let mut materials = app.world_mut().resource_mut::<Assets<Masonry>>();
+            [Stuff::Cobble, Stuff::Brick, Stuff::Stone]
+                .map(|stuff| materials.add(stuff.material()))
+                .into()
+        };
+        let timber = app
+            .world_mut()
+            .resource_mut::<Assets<crate::paint::Paint>>()
+            .add(crate::paint::Paint::TIMBER);
+        let cards = crate::impostor::Impostor::bake(&mut Assets::default());
+        let cards = app
+            .world_mut()
+            .resource_mut::<Assets<crate::impostor::Impostor>>()
+            .add(cards);
+
+        // Every frame changes the wetness, the rain and the haze. The first ones
+        // grow the scratch buffers and Bevy's asset event queues.
+        let mut last_air = None;
+        for i in 0..=64 {
+            let part = i as f32 / 64.;
+            if i == 4 {
+                app.world_mut().resource_mut::<Meter>().allocs = 0;
+            }
+            {
+                let mut shade = app.world_mut().resource_mut::<Shade>();
+                shade.wet = part;
+                shade.rain = part;
+                shade.cloud = part;
+            }
+            app.update();
+            let materials = app.world().resource::<Assets<Masonry>>();
+            let mut air = None;
+            for stone in &stones {
+                let weathered = &materials.get(stone).unwrap().extension;
+                assert_eq!((weathered.wet, weathered.rain), (part, part));
+                air = Some(weathered.air);
+            }
+            let paints = app.world().resource::<Assets<crate::paint::Paint>>();
+            assert_eq!(Some(paints.get(&timber).unwrap().air), air);
+            let impostors = app.world().resource::<Assets<crate::impostor::Impostor>>();
+            assert_eq!(Some(impostors.get(&cards).unwrap().air), air);
+            assert_ne!(air, last_air, "frame {i}");
+            last_air = air;
+        }
+        assert_eq!(
+            app.world().resource::<Meter>().allocs,
+            0,
+            "a weather transition must not allocate"
+        );
     }
 
     // Mirror world.wgsl's floor-based fract, including negative world coordinates.

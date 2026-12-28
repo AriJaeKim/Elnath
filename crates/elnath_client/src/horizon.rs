@@ -357,6 +357,15 @@ fn stage_neighbours(horizon: Res<Horizon>, journal: Option<ResMut<RegionJournal>
     }
 }
 
+/// Scratch space [`match_sky`] keeps between frames, so a weather transition
+/// doesn't allocate.
+#[derive(Default)]
+pub(crate) struct Stale {
+    paints: Vec<AssetId<Paint>>,
+    impostors: Vec<AssetId<Impostor>>,
+    masonry: Vec<AssetId<Masonry>>,
+}
+
 /// Gives every world material the current [`Air`]. The active region takes it
 /// too, so its far side and the rings meet without a seam. Only stale materials
 /// are touched, so the GPU gets uploads when the hour, weather or style changes
@@ -368,6 +377,7 @@ pub(crate) fn match_sky(
     mut impostors: ResMut<Assets<Impostor>>,
     masonry: Option<ResMut<Assets<Masonry>>>,
     mut last_air: Local<Option<Air>>,
+    mut stale: Local<Stale>,
 ) {
     let Some(shade) = shade else { return };
     let air = Air::at(*shade, style.as_deref().copied().unwrap_or_default());
@@ -380,24 +390,28 @@ pub(crate) fn match_sky(
     }
     *last_air = Some(air);
     if air_changed || paints_changed {
-        let stale: Vec<_> = paints
-            .iter()
-            .filter(|(_, paint)| paint.air != air)
-            .map(|(id, _)| id)
-            .collect();
-        for id in stale {
+        stale.paints.clear();
+        stale.paints.extend(
+            paints
+                .iter()
+                .filter(|(_, paint)| paint.air != air)
+                .map(|(id, _)| id),
+        );
+        for id in stale.paints.drain(..) {
             if let Some(mut paint) = paints.get_mut(id) {
                 paint.air = air;
             }
         }
     }
     if air_changed || impostors_changed {
-        let stale: Vec<_> = impostors
-            .iter()
-            .filter(|(_, cards)| cards.air != air)
-            .map(|(id, _)| id)
-            .collect();
-        for id in stale {
+        stale.impostors.clear();
+        stale.impostors.extend(
+            impostors
+                .iter()
+                .filter(|(_, cards)| cards.air != air)
+                .map(|(id, _)| id),
+        );
+        for id in stale.impostors.drain(..) {
             if let Some(mut cards) = impostors.get_mut(id) {
                 cards.air = air;
             }
@@ -406,7 +420,9 @@ pub(crate) fn match_sky(
     if let Some(mut masonry) = masonry
         && (air_changed || masonry_changed)
     {
-        crate::masonry::refresh(&mut masonry, |weathered| weathered.air = air);
+        crate::masonry::refresh(&mut masonry, &mut stale.masonry, |weathered| {
+            weathered.air = air
+        });
     }
 }
 
