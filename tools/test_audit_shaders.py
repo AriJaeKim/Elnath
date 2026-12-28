@@ -1,4 +1,4 @@
-﻿"""Unit and repository tests for tools/audit_shaders.py."""
+"""Unit and repository tests for tools/audit_shaders.py."""
 
 from __future__ import annotations
 
