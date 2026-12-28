@@ -9,7 +9,9 @@ All six hidden Vulkan captures exit 0 on the tested commit. **One of two extra t
 
 The rollup costs frame time. `full` gained 0.8 to 1.9 ms of median GPU time over the base, and moving cloth costs about 40% more CPU time. Every case stays under 16.6 ms.
 
-No code changed after the tested commit. The next commit is documentation only. This was a hidden GPU run. **No person played this build.**
+**Code changed after the tested commit.** Two follow-up commits with review fixes, `154c2a71` and the commit that adds this note, changed `silk.wesl`, `silk.rs`, `cloth.rs`, `clock.rs`, `spring.rs`, `soft_tissue.rs`, `detail.rs` and `render_qa.rs`. Those edits have no fresh GPU capture and no new cloth timing yet. Every head measurement below is from `ad6081c3`.
+
+This was a hidden GPU run. **No person played this build.**
 
 Slice evidence: [BL-0506](2026-12-27-hiz-occlusion-lod.md).
 
@@ -46,7 +48,9 @@ RAM peaked at 79% and CPU at 76% in samples taken about every 5 s during the six
 | `shading` | 10.71 / 13.05 | 11.26 / 13.49 | 11.89 / 14.20 |
 | `full` | 9.96 / 12.30 | 11.65 / 14.02 | 11.53 / 13.80 |
 | `culled` | 9.06 / 11.21 | 10.22 / 12.41 | 10.26 / 12.56 |
-| `live` (as played) | 10.88 / 13.25 | 11.95 / 14.30 | 12.05 / 14.32 |
+| `live` (`full` with occlusion culling) | 10.88 / 13.25 | 11.95 / 14.30 | 12.05 / 14.32 |
+
+At the tested commit, play culled as `live` does. Since `154c2a71`, play matches `full`: occlusion culling is off by default.
 
 These are GPU times. The CPU frame time beside them had a p95 between 19.6 and 32.1 ms, so this run does not show 60 frames per second.
 
@@ -146,7 +150,7 @@ SHA-256. The images, reports and logs stayed in the system temp folder, outside 
 ## Callers checked
 
 - `silk::dress` → `silk.wesl`: drawn on Yura in all three styles.
-- `detail::dress` → `OcclusionCulling`: `live` ran the late prepass and late mesh preprocessing passes.
+- `render_qa.rs` → `OcclusionCulling`: `live` ran the late prepass and late mesh preprocessing passes. Only Render QA adds the component now. `detail::dress` no longer does.
 - `scenery::spawn` → `facade::blocks` → `fade::crossfade`: houses, room glass and trees drew in the plaza and facade views.
 
 ## Limitations

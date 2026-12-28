@@ -93,6 +93,11 @@ impl Clock {
                 .is_some_and(|(t, p)| t < p || t.saturating_sub(p) > MAX_PACKET_GAP_TICKS)
     }
 
+    /// Seconds from the last sample to `now`.
+    pub fn elapsed_s(&self, now: f64) -> f64 {
+        self.time.map_or(0., |t| now - t)
+    }
+
     /// Seconds a hitch puts beyond the step budget if the clock advances to `now`.
     /// The first sample after it is a mean over this time as well as its own.
     pub fn dropped_s(&self, now: f64) -> f64 {
@@ -241,6 +246,14 @@ impl Clock {
     pub fn display(&self) -> f32 {
         (f32::from(self.half_step) + (self.debt_s / STEP_S) as f32) * 0.5
     }
+
+    /// Where an authored step falls within a frame of `elapsed_s`, from 0 at the
+    /// last sample to 1 now, when `left` more steps follow it. Call it after
+    /// `repay`: the fractions from `advance_into` leave dropped time out.
+    pub fn fraction(&self, left: f64, elapsed_s: f64) -> f32 {
+        let half_steps = f64::from(self.half_step) + 2. * left;
+        (1. - (self.debt_s + half_steps * STEP_S) / elapsed_s).clamp(0., 1.) as f32
+    }
 }
 
 #[cfg(test)]
@@ -295,6 +308,36 @@ mod tests {
                     assert!((shown - due).abs() < 1e-5, "{lead} {hitch}: {shown} {due}");
                     assert!((0. ..1.).contains(&c.display()), "{lead} {hitch}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn each_step_of_a_hitch_has_its_own_share_of_the_frame() {
+        // Frames in half steps, after a lead that leaves a half step over or not.
+        for (lead, halves, expected) in [
+            (0, 2, &[1.][..]),
+            (0, 6, &[1. / 3., 2. / 3., 1.]),
+            (0, 5, &[0.4, 0.8]),
+            (1, 6, &[1. / 6., 0.5, 5. / 6.]),
+            (1, 5, &[0.2, 0.6, 1.]),
+            (0, 10, &[0.2, 0.4, 0.6, 0.8, 1.]),
+        ] {
+            let mut c = Clock::default();
+            c.advance(0., None, pose(0.)).unwrap();
+            let lead_s = f64::from(lead) * STEP_S;
+            c.advance(lead_s, None, pose(0.)).unwrap();
+            let now = lead_s + f64::from(halves) * STEP_S;
+            let (elapsed_s, dropped_s) = (c.elapsed_s(now), c.dropped_s(now));
+            let own = c.advance(now, None, pose(0.)).unwrap().spring_fractions;
+            let steps = own.len() + c.repay(dropped_s);
+            let seen: Vec<_> = (0..steps)
+                .rev()
+                .map(|left| c.fraction(left as f64, elapsed_s))
+                .collect();
+            assert_eq!(seen.len(), expected.len(), "{lead} {halves}");
+            for (a, b) in seen.iter().zip(expected) {
+                assert!((a - b).abs() < 1e-5, "{lead} {halves}: {seen:?}");
             }
         }
     }

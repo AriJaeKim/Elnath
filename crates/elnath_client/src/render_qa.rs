@@ -276,6 +276,15 @@ fn smaa_name(preset: SmaaPreset) -> &'static str {
     }
 }
 
+/// Whether any step draws with occlusion culling. The rest run on any device.
+fn needs_culling(steps: &[Step]) -> bool {
+    steps.iter().any(|step| match *step {
+        Step::Time { cost, .. } => COSTS[cost].2 == Passes::Culled,
+        Step::Scene { passes, .. } => passes == Passes::Culled,
+        _ => false,
+    })
+}
+
 fn plan(part: Option<Part>) -> Vec<Step> {
     let mut steps = all_steps();
     steps.retain(|step| match step {
@@ -703,7 +712,7 @@ impl Run {
 
     /// Checks that need more than one step, then the report.
     fn finish(&mut self, adapter: &RenderAdapterInfo, culls: bool, tick: u64) -> Result<(), Error> {
-        if !culls {
+        if !culls && needs_culling(&self.steps) {
             self.failures
                 .push("this device cannot cull on the GPU".into());
         }
@@ -1754,6 +1763,23 @@ mod tests {
 
     fn frame(paint: impl Fn(u32, u32) -> u8) -> RgbImage {
         RgbImage::from_fn(200, 200, |x, y| image::Rgb([paint(x, y); 3]))
+    }
+
+    #[test]
+    fn only_plans_that_cull_need_a_device_that_can() {
+        for (part, needs) in [
+            (None, true),
+            (Some(Part::Timing), true),
+            (Some(Part::Fit), true),
+            (Some(Part::Look), false),
+            (Some(Part::Shade), false),
+        ] {
+            assert_eq!(needs_culling(&plan(part)), needs, "{part:?}");
+        }
+        for (cost, (name, ..)) in COSTS.iter().enumerate() {
+            let timed = needs_culling(&[Step::Time { light: 0, cost }]);
+            assert_eq!(timed, ["culled", "live"].contains(name), "{name}");
+        }
     }
 
     #[test]

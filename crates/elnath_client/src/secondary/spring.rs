@@ -1222,6 +1222,7 @@ impl Owned {
             return Some(());
         }
 
+        let elapsed_s = self.clock.elapsed_s(now);
         let dropped_s = self.clock.dropped_s(now);
         let batch = self.clock.advance_into(
             now,
@@ -1245,7 +1246,7 @@ impl Owned {
                 .max(a.angular_acceleration.length());
         }
         self.stats.substeps = batch.steps;
-        self.stats.spring_steps = self.scratch.fractions.len();
+        self.stats.spring_steps = 0;
         self.stats.reset = batch.reset;
         if batch.reset.is_some() {
             for node in &mut self.nodes {
@@ -1259,21 +1260,7 @@ impl Owned {
             self.evaluate_source(bones, None, true)?;
         } else {
             let owed = self.clock.repay(dropped_s);
-            let count = self.scratch.fractions.len();
-            for idx in 0..count {
-                let t = self.scratch.fractions[idx];
-                self.scratch.inputs.clear();
-                self.scratch.inputs.extend(
-                    self.previous
-                        .iter()
-                        .zip(&self.scratch.source)
-                        .map(|(&a, &b)| clock::interpolate(a, b, t)),
-                );
-                self.evaluate_inputs(bones)?;
-                if idx == 0 {
-                    self.catch_up(owed, bones)?;
-                }
-            }
+            self.catch_up(owed, elapsed_s, bones)?;
         }
         self.evaluate_source(bones, Some(self.clock.display()), false)?;
         // Commit only after every pair has a finite result.
@@ -1386,15 +1373,35 @@ impl Owned {
         )
     }
 
-    /// Take the authored steps a hitch dropped, one at a time on the current inputs.
+    /// Take the authored steps of this frame one at a time: the `owed` ones a hitch
+    /// dropped, then the clock's own. Each reads the inputs of its own moment.
     /// The span, cone and collider limits are not linear, so only whole constrained
     /// steps land where an uninterrupted run would.
-    fn catch_up(&mut self, owed: usize, bones: &Bones) -> Option<()> {
+    fn catch_up(&mut self, owed: usize, elapsed_s: f64, bones: &Bones) -> Option<()> {
+        let own = self.scratch.fractions.len();
+        let steps = owed.min(MAX_CATCH_UP) + own;
+        // Past the cap, fewer steps spread over the same motion.
+        let stride = (owed + own) as f64 / steps.max(1) as f64;
+        // Springs at rest stay there only while nothing moves them.
+        let parked = self.previous == self.scratch.source;
         // One still step may be the top of a swing. Two in a row are the end of it.
         let mut still = 0;
-        for _ in 0..owed.min(MAX_CATCH_UP) {
+        let mut left = steps;
+        while left > 0 {
+            left -= 1;
+            let t = self.clock.fraction(left as f64 * stride, elapsed_s);
+            self.scratch.inputs.clear();
+            self.scratch.inputs.extend(
+                self.previous
+                    .iter()
+                    .zip(&self.scratch.source)
+                    .map(|(&a, &b)| clock::interpolate(a, b, t)),
+            );
             self.evaluate_inputs(bones)?;
             self.stats.spring_steps += 1;
+            if !parked || left <= own {
+                continue;
+            }
             let settled = self.nodes.iter().filter_map(|n| n.pair.as_ref()).all(|p| {
                 p.history
                     .is_some_and(|h| h.tail.distance(h.prev) <= SETTLED_STEP_M)
@@ -1402,7 +1409,7 @@ impl Owned {
             });
             still = if settled { still + 1 } else { 0 };
             if still == 2 {
-                break;
+                left = own;
             }
         }
         Some(())
@@ -2296,6 +2303,59 @@ mod tests {
                 }
                 assert!(a.1.angle_between(b.1) < 1e-3, "{halves}");
                 assert!((a.2 - b.2).abs() < 1e-4, "{halves}: {} {}", a.2, b.2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hitch_with_a_moving_anchor_matches_steady_frames() {
+        const HALF_S: f64 = 1. / 120.;
+        let run = |lead: u32, halves: u32, hitch: bool| {
+            let (mut app, owner, [head, _, middle, _]) = rig();
+            app.add_plugins(TransformPlugin).configure_sets(
+                PostUpdate,
+                TransformSystems::Propagate.before(VrmSystemSets::PropagateAfterExpressions),
+            );
+            for e in [head, middle] {
+                app.world_mut()
+                    .get_mut::<SpringJointProps>(e)
+                    .unwrap()
+                    .gravity_power = 0.6;
+            }
+            for _ in 0..3 {
+                step(&mut app);
+            }
+            // The owner walks and turns at a constant rate from here on.
+            let mut at = 0;
+            let mut walk = |app: &mut App, halves: u32| {
+                at += halves;
+                let pose = Transform::from_xyz(0.02 * at as f32, 0., 0.01 * at as f32)
+                    .with_rotation(Quat::from_rotation_z(0.03 * at as f32));
+                *app.world_mut().get_mut::<Transform>(owner).unwrap() = pose;
+                wait(app, f64::from(halves) * HALF_S);
+            };
+            for _ in 0..lead {
+                walk(&mut app, 1);
+            }
+            let mut steps = 0;
+            let frames = if hitch { 1 } else { halves };
+            for _ in 0..frames {
+                walk(&mut app, halves / frames);
+                steps += app.world().get::<Owned>(owner).unwrap().stats.spring_steps;
+            }
+            let shown = app.world().get::<Transform>(head).unwrap().rotation;
+            (steps, tails(&app, owner), shown)
+        };
+        // 50 ms is six halves. An odd lead puts the steps between the frames.
+        for lead in [0, 1] {
+            for halves in [5, 6, 7, 9, 13] {
+                let (a, b) = (run(lead, halves, true), run(lead, halves, false));
+                assert_eq!(a.0, ((lead + halves) / 2) as usize, "{lead} {halves}");
+                assert_eq!(a.0, b.0, "{lead} {halves}");
+                for (a, b) in a.1.iter().flatten().zip(b.1.iter().flatten()) {
+                    assert!(a.distance(*b) < 1e-5, "{lead} {halves}: {a} {b}");
+                }
+                assert!(a.2.angle_between(b.2) < 1e-3, "{lead} {halves}");
             }
         }
     }

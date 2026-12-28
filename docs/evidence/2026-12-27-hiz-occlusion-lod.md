@@ -1,5 +1,7 @@
 # BL-0506: occlusion culling in play, dithered detail switches and 16 m house blocks
 
+> **Later change:** play no longer culls by default. `154c2a71` turned `OcclusionCulling` off in `detail::dress`, because it cost more than it saved. Render QA still uses it for the `culled` and `live` timings and the `fit` stills. The text below describes the tested commit. See the [Rollup 160 evidence](2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md).
+
 - Date: 2026-12-27 JST, rebased 2026-12-28 JST
 - Tested commit: bca4212596de2de71071ca1711ad5b3d6e1e1bf7
 - Base: `origin/main` at 1afa59330c9f2ec2c5abab0323685f0b4476adaf
