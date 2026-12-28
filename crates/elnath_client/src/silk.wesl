@@ -800,6 +800,14 @@ fn relief_variance(kind: u32) -> f32 {
     }
 }
 
+// Leather grain wanders. Every other weave runs straight along the UVs.
+fn grain_uv(uv: vec2<f32>) -> vec2<f32> {
+    if silk.kind == LEATHER {
+        return uv + 0.004 * sin(uv.yx * 71.0);
+    }
+    return uv;
+}
+
 // Detail too fine to draw still scatters light. Hand its slopes to the highlight
 // as it fades, so leather and metal soften with distance instead of sparkling.
 fn unresolved_relief(uv: vec2<f32>) -> f32 {
@@ -846,7 +854,9 @@ fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<
     let tangent = up - n * dot(n, up);
     let strand = tangent / max(length(tangent), 1e-5) + n * tilt;
     let th = dot(strand, halfway) / max(length(strand), 1e-5);
-    let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(silk.fabric.y, 0.2), lobe_spread(spread, th, 1.0));
+    // Water smooths the strands as it does the round highlight in `response`.
+    let rough = silk.fabric.y * (1.0 - 0.25 * silk.wet);
+    let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(rough, 0.2), lobe_spread(spread, th, 1.0));
     let band = lobe.y * pow(max(sqrt(max(0.0, 1.0 - th * th)), 0.0), max(lobe.x, 1e-4));
     let schlick = 0.25 + 0.75 * pow(max(1.0 - saturate(dot(eye, halfway)), 0.0), 5.0);
     return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
@@ -1334,7 +1344,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
     let gaze = local * eye;
     let halfway = safe_normalize(eye + sun, n);
-    let spread = min(normal_spread(n) + unresolved_relief(in.uv), SPREAD_LIMIT);
+    let spread = min(normal_spread(n) + unresolved_relief(grain_uv(in.uv)), SPREAD_LIMIT);
     var uv = in.uv;
     var iris_light = 0.0;
     var cornea = 0.0;
@@ -1441,7 +1451,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         base *= mix(vec3<f32>(0.57, 0.54, 0.82), vec3<f32>(1.08, 1.19, 1.46), smoothstep(0.18, 0.34, uv.y));
     } else if silk.kind == LEATHER {
         let sheen = smoothstep(0.84, 0.9, dot(n, halfway));
-        grain = weave(uv + 0.004 * sin(uv.yx * 71.0));
+        grain = weave(grain_uv(uv));
         base *= 1.0 + 0.05 * grain;
         accent = vec3<f32>(0.075, 0.06, 0.115) * sheen * (1.0 + 0.35 * grain);
     } else if silk.kind == TIGHTS {

@@ -166,11 +166,13 @@ fn outfit(
 }
 
 /// Bevy adds the depth and normal passes that an effect needs, but leaves them
-/// behind when it goes. Two-phase occlusion culling reads the depth pass, so it
-/// comes and goes with it: wgpu rejects a frame with culling alone. The normal
-/// pass must stay beside the depth pass, because Bevy draws depth alone without
-/// a fragment shader and a LOD crossfade would then hide what is behind it.
-/// Render QA sets its own passes on the next frame.
+/// behind when it goes. The normal pass must stay beside the depth pass, because
+/// Bevy draws depth alone without a fragment shader and a LOD crossfade would
+/// then hide what is behind it.
+///
+/// Play leaves two-phase occlusion culling off: in the plaza it costs more than
+/// it saves. Render QA adds it on the next frame for its own cases. It reads the
+/// depth pass, and wgpu rejects a frame with culling alone, so it goes here too.
 fn dress(camera: &mut EntityCommands, effects: Effects) {
     camera.remove::<(
         ScreenSpaceAmbientOcclusion,
@@ -198,7 +200,7 @@ fn dress(camera: &mut EntityCommands, effects: Effects) {
         });
     }
     if effects.occlusion || effects.contact {
-        camera.insert((DepthPrepass, NormalPrepass, OcclusionCulling));
+        camera.insert((DepthPrepass, NormalPrepass));
     }
 }
 
@@ -247,13 +249,15 @@ mod tests {
                 camera.contains::<VolumetricFog>(),
                 camera.contains::<DepthPrepass>(),
                 camera.contains::<NormalPrepass>(),
-                camera.contains::<OcclusionCulling>(),
+                // Off at both levels.
+                !camera.contains::<OcclusionCulling>(),
             ]
         };
-        assert_eq!(worn(false), [false; 6], "the command line level");
+        let low = [false, false, false, false, false, true];
+        assert_eq!(worn(false), low, "the command line level");
         assert_eq!(worn(true), [true; 6]);
         assert_eq!(worn(false), [true; 6], "nothing changes without the key");
-        assert_eq!(worn(true), [false; 6]);
+        assert_eq!(worn(true), low);
     }
 
     /// Bevy samples the depth texture for culling, but only makes it readable
@@ -271,14 +275,16 @@ mod tests {
         let camera = app.world_mut().spawn((Camera3d::default(), chase)).id();
         app.update();
         let mut worn = |effects: Effects| {
+            // As render QA leaves the camera after a culled case.
+            app.world_mut().entity_mut(camera).insert(OcclusionCulling);
             app.insert_resource(effects);
             app.update();
             let camera = app.world().entity(camera);
             assert!(!camera.contains::<NoIndirectDrawing>());
+            assert!(!camera.contains::<OcclusionCulling>(), "{effects:?}");
             [
                 camera.contains::<DepthPrepass>(),
                 camera.contains::<NormalPrepass>(),
-                camera.contains::<OcclusionCulling>(),
             ]
         };
         let only = |occlusion, contact, glow| Effects {
@@ -286,7 +292,7 @@ mod tests {
             contact,
             glow,
         };
-        for (effects, culled) in [
+        for (effects, prepass) in [
             (Effects::FULL, true),
             (Effects::NONE, false),
             (only(true, false, false), true),
@@ -295,7 +301,7 @@ mod tests {
             (only(false, false, true), false),
             (Effects::FULL, true),
         ] {
-            assert_eq!(worn(effects), [culled; 3], "{effects:?}");
+            assert_eq!(worn(effects), [prepass; 2], "{effects:?}");
         }
     }
 

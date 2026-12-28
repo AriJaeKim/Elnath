@@ -5585,7 +5585,10 @@ mod tests {
             "held = mix(lobe, max(lobe, crest), hold);",
             "let hold = highlight_hold(silk.kind);",
             "r = Response(0.26, 0.85, 0.0);",
-            "* (1.0 - 0.25 * silk.wet);",
+            "silk.fabric.y > 0.0) * (1.0 - 0.25 * silk.wet);",
+            // The brushed band narrows in the rain with the round highlight.
+            "let rough = silk.fabric.y * (1.0 - 0.25 * silk.wet);",
+            "calm(mix(8.0, 64.0, silk.fabric.z) / max(rough, 0.2), lobe_spread(spread, th, 1.0));",
         ] {
             assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
         }
@@ -5647,8 +5650,11 @@ mod tests {
         let shader = include_str!("silk.wesl");
         for snippet in [
             "return relief_variance(silk.kind) * (1.0 - detail_fade(uv, silk.fabric.w));",
-            "let spread = min(normal_spread(n) + unresolved_relief(in.uv), SPREAD_LIMIT);",
+            "let spread = min(normal_spread(n) + unresolved_relief(grain_uv(in.uv)), SPREAD_LIMIT);",
             "if silk.fabric.w <= 0.0 {",
+            // Leather draws its grain on the UVs its relief fades by.
+            "return uv + 0.004 * sin(uv.yx * 71.0);",
+            "grain = weave(grain_uv(uv));",
         ] {
             assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
         }

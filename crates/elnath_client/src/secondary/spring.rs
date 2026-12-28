@@ -19,8 +19,6 @@ const VRM_STEP_S: f32 = 1. / 60.;
 const PASSES: usize = 4;
 // Most authored steps one frame takes over after a hitch: four seconds.
 const MAX_CATCH_UP: usize = 240;
-// Rounding in the dropped time never loses a whole authored step.
-const STEP_SLACK: f32 = 1e-3;
 // A step shorter than this in both senses has reached equilibrium.
 const SETTLED_STEP_M: f32 = 5e-7;
 const SETTLED_TURN_RAD: f32 = 2e-6;
@@ -111,8 +109,6 @@ pub(crate) struct Owned {
     order: Vec<usize>,
     clock: Clock,
     previous: Vec<Transform>,
-    // Fraction of an authored step still owed after a hitch.
-    owed: f32,
     // World acceleration for the stylized limits. None keeps their default.
     wind: Option<Vec3>,
     scratch: Scratch,
@@ -1226,7 +1222,7 @@ impl Owned {
             return Some(());
         }
 
-        let dropped_s = self.clock.dropped_s(now) as f32;
+        let dropped_s = self.clock.dropped_s(now);
         let batch = self.clock.advance_into(
             now,
             packet,
@@ -1252,7 +1248,6 @@ impl Owned {
         self.stats.spring_steps = self.scratch.fractions.len();
         self.stats.reset = batch.reset;
         if batch.reset.is_some() {
-            self.owed = 0.;
             for node in &mut self.nodes {
                 if let Some(pair) = &mut node.pair {
                     pair.reset();
@@ -1263,6 +1258,7 @@ impl Owned {
             }
             self.evaluate_source(bones, None, true)?;
         } else {
+            let owed = self.clock.repay(dropped_s);
             let count = self.scratch.fractions.len();
             for idx in 0..count {
                 let t = self.scratch.fractions[idx];
@@ -1275,11 +1271,11 @@ impl Owned {
                 );
                 self.evaluate_inputs(bones)?;
                 if idx == 0 {
-                    self.catch_up(dropped_s, bones)?;
+                    self.catch_up(owed, bones)?;
                 }
             }
         }
-        self.evaluate_source(bones, Some(batch.display), false)?;
+        self.evaluate_source(bones, Some(self.clock.display()), false)?;
         // Commit only after every pair has a finite result.
         for ((node, local), input) in self
             .nodes
@@ -1393,13 +1389,10 @@ impl Owned {
     /// Take the authored steps a hitch dropped, one at a time on the current inputs.
     /// The span, cone and collider limits are not linear, so only whole constrained
     /// steps land where an uninterrupted run would.
-    fn catch_up(&mut self, dropped_s: f32, bones: &Bones) -> Option<()> {
-        self.owed += dropped_s / VRM_STEP_S;
-        let whole = (self.owed + STEP_SLACK).floor();
-        self.owed = (self.owed - whole).max(0.);
+    fn catch_up(&mut self, owed: usize, bones: &Bones) -> Option<()> {
         // One still step may be the top of a swing. Two in a row are the end of it.
         let mut still = 0;
-        for _ in 0..(whole as usize).min(MAX_CATCH_UP) {
+        for _ in 0..owed.min(MAX_CATCH_UP) {
             self.evaluate_inputs(bones)?;
             self.stats.spring_steps += 1;
             let settled = self.nodes.iter().filter_map(|n| n.pair.as_ref()).all(|p| {
@@ -2254,6 +2247,55 @@ mod tests {
                 if !moves {
                     assert!((a[1] - from[1]).length() < 1e-5, "{from:?} {a:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hitch_of_part_steps_shows_the_pose_of_steady_frames() {
+        const HALF_S: f64 = 1. / 120.;
+        let run = |halves: u32, hitch: bool| {
+            let (mut app, owner, [head, _, middle, _]) = rig();
+            for e in [head, middle] {
+                let mut props = app.world_mut().get_mut::<SpringJointProps>(e).unwrap();
+                props.gravity_dir = Vec3::X;
+                props.gravity_power = 0.6;
+            }
+            for _ in 0..3 {
+                step(&mut app);
+            }
+            let seen = |app: &App| {
+                let owned = app.world().get::<Owned>(owner).unwrap();
+                let shown = app.world().get::<Transform>(head).unwrap().rotation;
+                (tails(app, owner), shown, owned.clock.display())
+            };
+            let before = seen(&app).1;
+            if hitch {
+                wait(&mut app, f64::from(halves) * HALF_S);
+            } else {
+                for _ in 0..halves {
+                    wait(&mut app, HALF_S);
+                }
+            }
+            let after = seen(&app);
+            // The phase holds, so the frames after the hitch agree as well.
+            let later = [(); 3].map(|_| {
+                wait(&mut app, HALF_S);
+                seen(&app)
+            });
+            (before, after, later)
+        };
+        // 41.667 ms is five halves: two steps, and half of the next on show.
+        for halves in [5, 6, 7, 9, 13] {
+            let ((before, a, later_a), (_, b, later_b)) = (run(halves, true), run(halves, false));
+            assert!(before.angle_between(a.1) > 1e-3);
+            assert!((a.2 - f32::from(halves % 2 == 1) * 0.5).abs() < 1e-4);
+            for (a, b) in [(a, b)].into_iter().chain(later_a.into_iter().zip(later_b)) {
+                for (a, b) in a.0.iter().flatten().zip(b.0.iter().flatten()) {
+                    assert!(a.distance(*b) < 1e-4, "{halves}: {a} {b}");
+                }
+                assert!(a.1.angle_between(b.1) < 1e-3, "{halves}");
+                assert!((a.2 - b.2).abs() < 1e-4, "{halves}: {} {}", a.2, b.2);
             }
         }
     }

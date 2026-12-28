@@ -41,7 +41,6 @@ pub(super) struct Batch {
 pub(super) struct StepBatch {
     pub reset: Option<&'static str>,
     pub steps: usize,
-    pub display: f32,
 }
 
 // Remove shear before extracting a rotation. Keep fitted axis lengths separate.
@@ -105,6 +104,24 @@ impl Clock {
         }
     }
 
+    /// Take the time a hitch dropped into the phase of the authored steps, and
+    /// return how many whole ones it holds. The rest shows in `display` and
+    /// brings the next step forward. Call it after `advance_into` with the
+    /// `dropped_s` from before it.
+    pub fn repay(&mut self, dropped_s: f64) -> usize {
+        // Rounding this small, in authored steps, cannot withhold a step.
+        const SLACK: f64 = 1e-3;
+        if dropped_s <= 0. {
+            return 0;
+        }
+        let half_steps = f64::from(self.half_step) + (self.debt_s + dropped_s) / STEP_S;
+        let whole = (half_steps * 0.5 + SLACK).floor();
+        let rest = (half_steps - 2. * whole).max(0.);
+        self.half_step = rest + 2. * SLACK >= 1.;
+        self.debt_s = (rest - f64::from(self.half_step)).max(0.) * STEP_S;
+        whole as usize
+    }
+
     #[cfg(test)]
     pub fn advance(
         &mut self,
@@ -131,7 +148,7 @@ impl Clock {
             #[cfg(test)]
             spring_fractions,
             #[cfg(test)]
-            display: batch.display,
+            display: self.display(),
         })
     }
 
@@ -161,10 +178,7 @@ impl Clock {
         {
             Some("packet_gap")
         } else if dt == 0. {
-            return Some(StepBatch {
-                display: self.display(),
-                ..default()
-            });
+            return Some(default());
         } else if self
             .source
             .iter()
@@ -220,11 +234,11 @@ impl Clock {
         }
         self.source.clear();
         self.source.extend_from_slice(source);
-        batch.display = self.display();
         Some(batch)
     }
 
-    fn display(&self) -> f32 {
+    /// How far the time shown runs past the last authored step, as a share of one.
+    pub fn display(&self) -> f32 {
         (f32::from(self.half_step) + (self.debt_s / STEP_S) as f32) * 0.5
     }
 }
@@ -255,6 +269,34 @@ mod tests {
             0
         );
         assert_eq!(clock.anchors[0].pose.translation.x, 0.02);
+    }
+
+    #[test]
+    fn a_hitch_keeps_its_phase_whatever_came_before() {
+        for lead in 0..8 {
+            for hitch in 0..60 {
+                // Leads and hitches in quarters of an authored step.
+                let [lead_s, hitch_s] = [lead, hitch].map(|q| q as f64 * STEP_S * 0.5);
+                let mut c = Clock::default();
+                c.advance(0., None, pose(0.)).unwrap();
+                let mut steps = 0;
+                let mut now = 0.;
+                for dt in [lead_s, hitch_s, 0., 3.5 * STEP_S] {
+                    now += dt;
+                    let dropped_s = c.dropped_s(now);
+                    steps += c
+                        .advance(now, None, pose(0.))
+                        .unwrap()
+                        .spring_fractions
+                        .len();
+                    steps += c.repay(dropped_s);
+                    let shown = steps as f64 + f64::from(c.display());
+                    let due = now / (2. * STEP_S);
+                    assert!((shown - due).abs() < 1e-5, "{lead} {hitch}: {shown} {due}");
+                    assert!((0. ..1.).contains(&c.display()), "{lead} {hitch}");
+                }
+            }
+        }
     }
 
     #[test]

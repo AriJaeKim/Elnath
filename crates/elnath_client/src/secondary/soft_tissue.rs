@@ -580,7 +580,7 @@ impl Solver {
         });
         match batch {
             Some(batch) if batch.reset.is_none() => {
-                nodes.map(|n| n.previous.lerp(n.offset, batch.display))
+                nodes.map(|n| n.previous.lerp(n.offset, clock.display()))
             }
             // The first pose, a seek, a teleport or a broken pose starts from rest.
             _ => {

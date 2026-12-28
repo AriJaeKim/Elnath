@@ -509,6 +509,10 @@ pub(super) struct Cloth {
     before: Vec<Vec3>,
     // Where each node's target, or a pin itself, starts and ends this step.
     paths: Vec<(Vec3, Vec3)>,
+    // Where the solver left each node and its travel, before the last fit.
+    solved: Vec<(Vec3, Vec3, Vec3)>,
+    // How far body clearance has pushed each vertex in this fit.
+    pushed: Vec<Vec3>,
     // Nodes the last tether pass pulled back.
     held: Vec<bool>,
     // When each display node last moved and each face was last found clear of
@@ -798,6 +802,8 @@ impl Cloth {
         c.pairs.reserve_exact(pairs);
         c.before.reserve_exact(vertices);
         c.paths.reserve_exact(vertices);
+        c.solved.reserve_exact(vertices);
+        c.pushed.reserve_exact(vertices);
         c.held.reserve_exact(vertices);
         c.display.reserve_exact(vertices);
         c.moved.reserve_exact(vertices);
@@ -955,10 +961,16 @@ impl Cloth {
             hits = self.project_faces(body, reach, true, false);
         }
         self.stats.body_hits += hits;
-        for p in &mut self.display {
+        self.moves += 1;
+        for (i, p) in self.display.iter_mut().enumerate() {
             // Faces stop at three quarters of the margin. Finish corners
             // that a second capsule left a few hundredths short.
-            *p = Self::fit(body, reach, *p);
+            let fitted = Self::fit(body, reach, *p);
+            if fitted != *p {
+                self.pushed[i] += fitted - *p;
+                *p = fitted;
+                self.moved[i] = self.moves;
+            }
         }
         self.mend(body, reach);
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
@@ -966,23 +978,25 @@ impl Cloth {
         }
     }
 
-    // Contact can throw neighbouring nodes to opposite sides of a limb. Close
-    // such a tear and clear the body again. A thigh raised into the jacket
-    // leaves no room for both, so there the body shows through instead. A
-    // sound fit is left alone.
+    // Contact can throw neighbouring nodes to opposite sides of a limb, or push
+    // one past its tether. Close such a tear and clear the body again. A thigh
+    // raised into the jacket leaves no room for both, so there the body shows
+    // through instead. A sound fit is left alone.
     fn mend(&mut self, body: &Body, reach: &Reach) {
         const ROUNDS: usize = 4;
         const MAX_SWEEPS: usize = 256;
         let scale = body.hips.scale.y;
-        if !self.overlong(scale) {
+        if !self.hold_shown(scale) && !self.overlong(scale) {
             return;
         }
         for round in 0..=ROUNDS {
+            // Tethers go last, so no repair ends past its limit.
             for _ in 0..MAX_SWEEPS {
                 if !self.overlong(scale) {
                     break;
                 }
                 self.hold_links(scale);
+                self.hold_shown(scale);
             }
             if round == ROUNDS {
                 break;
@@ -992,6 +1006,7 @@ impl Cloth {
                 clear &= !self.clear_face(face, body, reach, false);
             }
             clear &= !self.order_layers(scale, false);
+            clear &= !self.hold_shown(scale);
             if clear {
                 break;
             }
@@ -1113,6 +1128,9 @@ impl Cloth {
             let sq: f32 = g.iter().map(|g| g.length_squared()).sum();
             let limit = MAX_SHEAR_MOVE_M * scale / g.iter().map(|g| g.length()).fold(0., f32::max);
             let dl = (-SHEAR_RELAXATION * cos / sq).clamp(-limit, limit);
+            if !dl.is_finite() {
+                continue;
+            }
             self.moves += 1;
             for (i, g) in s.ids.into_iter().zip(g) {
                 self.display[i] += g * dl;
@@ -1174,6 +1192,8 @@ impl Cloth {
         self.moved.resize(self.nodes.len(), 1);
         self.cleared.clear();
         self.cleared.resize(self.faces.len(), 0);
+        self.pushed.clear();
+        self.pushed.resize(self.nodes.len(), Vec3::ZERO);
         for pass in 0..relax_passes + 5 {
             let scale = body.hips.scale.y;
             let mut clear = if material && pass < MATERIAL_PASSES {
@@ -1305,6 +1325,7 @@ impl Cloth {
             let push = end - (*p - s.a).dot(normal);
             if push > 0. {
                 *p += normal * push;
+                self.pushed[i] += normal * push;
                 self.moved[i] = self.moves;
             }
         }
@@ -1679,6 +1700,18 @@ impl Cloth {
         }
     }
 
+    // How far the body surface nearest `p` moved between two bodies.
+    fn surface_travel(old: &Body, now: &Body, p: Vec3) -> Vec3 {
+        let shapes = now.shapes[..now.active].iter().zip(&old.shapes);
+        shapes
+            .min_by(|(s, _), (t, _)| s.gap(p, 0.).total_cmp(&t.gap(p, 0.)))
+            .map_or(Vec3::ZERO, |(s, was)| {
+                let axis = s.b - s.a;
+                let along = (s.closest(p) - s.a).dot(axis) / axis.length_squared().max(1e-12);
+                (s.a - was.a).lerp(s.b - was.b, along)
+            })
+    }
+
     pub fn step(&mut self, a: &[Anchor]) -> bool {
         if self.far {
             return true;
@@ -1747,17 +1780,31 @@ impl Cloth {
             from = to;
         }
         // Back to the travel of a whole step at the final pace.
-        for n in &mut self.nodes {
-            n.prev = n.p - (n.p - n.prev) * count;
-        }
-        for n in &mut self.nodes {
+        self.solved.clear();
+        self.solved.extend(self.nodes.iter_mut().map(|n| {
+            let p = n.p;
             if n.free {
-                n.p = Self::fit(&body, &reach, n.p);
+                n.p = Self::fit(&body, &reach, p);
             }
-        }
+            (p, (p - n.prev) * count, n.p - p)
+        }));
         self.fit_solver(&body, &reach);
-        for n in &mut self.nodes {
-            n.prev = n.p - (n.p - n.prev).clamp_length_max(travel_m);
+        for ((n, &(p, travel, first)), &pushed) in
+            self.nodes.iter_mut().zip(&self.solved).zip(&self.pushed)
+        {
+            // The weave, layers and tethers correct travel. A push out of the
+            // body stops travel against it and adds only the speed of the
+            // surface that made it.
+            let mut v = travel + (n.p - p);
+            let push = first + pushed;
+            let out = push.normalize_or_zero();
+            let gain = (n.p - p).dot(out).clamp(0., push.length());
+            if push != Vec3::ZERO {
+                let surface = Self::surface_travel(&old, &body, n.p).dot(out);
+                v -= out * gain;
+                v += out * (surface.clamp(0., gain) - v.dot(out)).max(0.);
+            }
+            n.prev = n.p - v.clamp_length_max(travel_m);
             if !n.p.is_finite() {
                 return false;
             }
@@ -2611,6 +2658,14 @@ mod tests {
         assert!(apart < 0.006, "{apart} m between cadences");
     }
 
+    const TETHER_LIMIT: f32 = TETHER_STRETCH * (1. + TETHER_SLACK) + 1e-4;
+
+    // `overreach` of the positions on show.
+    fn shown_overreach(c: &Cloth, scale: f32) -> f32 {
+        let reach = |t: &Tether| c.display[t.node].distance(c.display[t.pin]) / (t.length * scale);
+        c.tethers.iter().map(reach).fold(0., f32::max)
+    }
+
     // Largest reach of any free node over its cut length from its own pin.
     fn overreach(c: &Cloth, scale: f32) -> f32 {
         let reach = |t: &Tether| {
@@ -2677,14 +2732,32 @@ mod tests {
     const KICKS_RAD: [f32; 5] = [0.2094, 1.4661, 1.6581, 1.7453, 1.9];
 
     #[test]
+    fn repairs_and_display_never_escape_a_tether() {
+        // A leg thrown up in a few frames, shown up to a step ahead of the solver.
+        for (pitch, frames) in KICKS_RAD.into_iter().flat_map(|p| [(p, 6.), (p, 24.)]) {
+            let mut c = Cloth::pattern();
+            c.reseed(&kicked(0.));
+            let mut peak = [0_f32; 2];
+            for step in 1..=60 {
+                let at = |s: f32| kicked(pitch * (s / frames).min(1.));
+                assert!(c.step(&at(step as f32)));
+                c.prepare_display(&at(step as f32 + 0.9), false);
+                peak[0] = peak[0].max(overreach(&c, 1.));
+                peak[1] = peak[1].max(shown_overreach(&c, 1.));
+            }
+            println!("{pitch} rad in {frames} steps: solved, shown {peak:?}");
+            assert!(peak.iter().all(|p| *p <= TETHER_LIMIT), "{pitch}: {peak:?}");
+        }
+    }
+
+    #[test]
     fn tethers_hold_through_contact_and_reseeding() {
-        const LIMIT: f32 = TETHER_STRETCH * (1. + TETHER_SLACK) + 1e-4;
         for pitch in KICKS_RAD {
             let mut c = Cloth::pattern();
             c.reseed(&kicked(pitch));
             let reach = overreach(&c, 1.);
             println!("reseed at {pitch} rad: {reach}");
-            assert!(reach <= LIMIT, "{pitch} rad: {reach}");
+            assert!(reach <= TETHER_LIMIT, "{pitch} rad: {reach}");
         }
         for sweep in [Sweep::Walk, Sweep::KneeLift] {
             let mut c = Cloth::pattern();
@@ -2695,7 +2768,7 @@ mod tests {
                 peak = peak.max(overreach(&c, 1.));
             }
             println!("{sweep:?}: {peak}");
-            assert!(peak <= LIMIT, "{sweep:?}: {peak}");
+            assert!(peak <= TETHER_LIMIT, "{sweep:?}: {peak}");
         }
     }
 
@@ -2747,6 +2820,8 @@ mod tests {
                 let fitted = longest(&c, &nodes);
                 c.prepare_display(&a, false);
                 let shown = longest(&c, &c.display);
+                let reach = overreach(&c, 1.).max(shown_overreach(&c, 1.));
+                assert!(reach <= TETHER_LIMIT, "{case}: tether at {reach}");
                 assert!(
                     fitted.max(shown) <= 1.401,
                     "{case}: {fitted}, shown {shown}"
@@ -2840,6 +2915,80 @@ mod tests {
                 "{v}"
             );
         }
+    }
+
+    // One triangle at rest across a shin, its corners clear and its middle 5 mm
+    // inside. Only the final clearance of a step can move it.
+    #[test]
+    fn the_last_clearance_of_a_step_adds_no_speed() {
+        let a = standing();
+        let body = threadfit::envelope(&a, &default());
+        let shin = body.shapes[..body.active]
+            .iter()
+            .min_by(|s, t| (s.a.y + s.b.y).total_cmp(&(t.a.y + t.b.y)))
+            .unwrap();
+        let along = (shin.b - shin.a).normalize();
+        let out = (Vec3::X * shin.a.x.signum()).reject_from(along).normalize();
+        let depth = shin.radius + THICKNESS - 0.005;
+        let half = ((shin.radius + THICKNESS + 0.001).powi(2) - depth * depth).sqrt();
+        let side = along.cross(out) * half;
+        let mid = shin.a.midpoint(shin.b) + out * depth;
+        for slide in [Vec3::ZERO, along * 0.002] {
+            let mut c = Cloth::pattern();
+            c.reseed(&a);
+            let face = c
+                .faces
+                .iter()
+                .position(|f| f.iter().all(|&i| c.nodes[i].free))
+                .unwrap();
+            let ids = c.faces[face];
+            c.faces.fill(ids);
+            c.links.clear();
+            c.bends.clear();
+            c.shears.clear();
+            c.tethers.clear();
+            for w in &mut c.weaves {
+                w.guide_k = 0.;
+                w.damping = 1.;
+                w.max_offset_m = 10.;
+            }
+            c.wind = Vec3::Y * 9.81;
+            let corners = [
+                side + along * 0.02,
+                -side + along * 0.02,
+                side - along * 0.03,
+            ];
+            for (i, corner) in ids.into_iter().zip(corners) {
+                c.nodes[i].p = mid + corner;
+                c.nodes[i].prev = mid + corner - slide;
+            }
+            assert!(c.step(&a));
+            for (i, corner) in ids.into_iter().zip(corners) {
+                let n = &c.nodes[i];
+                let push = n.p - (mid + corner + slide);
+                assert!(push.length() > 0.002, "{push}");
+                // The push alone would read as over 0.2 m/s next step.
+                let v = n.p - n.prev;
+                assert!(v.distance(slide) < 1e-5, "{v} after {slide}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_push_takes_the_speed_of_the_surface_beside_it() {
+        let mut now = threadfit::envelope(&standing(), &default());
+        now.active = 1;
+        let mut old = now;
+        let s = now.shapes[0];
+        // The capsule swung about its `a` end.
+        let swing = Vec3::new(0., 0., 0.004);
+        old.shapes[0].b -= swing;
+        let side = (s.b - s.a).any_orthonormal_vector() * (s.radius + THICKNESS);
+        for along in [0.25, 0.5] {
+            let v = Cloth::surface_travel(&old, &now, s.a.lerp(s.b, along) + side);
+            assert!(v.distance(swing * along) < 1e-6, "{along}: {v}");
+        }
+        assert_eq!(Cloth::surface_travel(&now, &now, s.a + side), Vec3::ZERO);
     }
 
     #[test]

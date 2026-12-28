@@ -231,9 +231,10 @@ pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
 
 /// What each timed run draws, what it draws ahead of the color pass, and its
 /// SMAA. Up to `full` each adds to the one before, so their differences are the
-/// price of a step. `low` and `full` match the two levels of F9, and `smaa` keeps
-/// the step between their presets out of the others. `culled` compares with
-/// `prepass`, and `live`, which is full detail as played, with `full`.
+/// price of a step. `low` and `full` are the two levels of F9 as played, and
+/// `smaa` keeps the step between their presets out of the others. Play leaves
+/// occlusion culling off. `culled` and `live` add it to `prepass` and `full`, to
+/// show when it would pay.
 const COSTS: [(&str, Effects, Passes, SmaaPreset); 7] = [
     ("low", Effects::NONE, Passes::None, SmaaPreset::High),
     ("smaa", Effects::NONE, Passes::None, STILL_SMAA),
@@ -1215,15 +1216,15 @@ fn advance(
     let (effects, mut passes) = match step {
         Step::Time { cost, .. } => (COSTS[cost].1, COSTS[cost].2),
         // The lamp glow would count as light on the paving.
-        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (NO_GLOW, Passes::Culled),
+        Step::Look(Look::Gleam { .. } | Look::Pan(_)) => (NO_GLOW, Passes::Prepass),
         Step::Look(Look::Base { occlusion }) => (
             Effects {
                 occlusion,
                 ..Effects::FULL
             },
-            Passes::Culled,
+            Passes::Prepass,
         ),
-        Step::Look(_) => (Effects::FULL, Passes::Culled),
+        Step::Look(_) => (Effects::FULL, Passes::Prepass),
         _ => (Effects::NONE, Passes::None),
     };
     props.effects.set_if_neq(effects);
