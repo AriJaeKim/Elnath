@@ -344,6 +344,8 @@ fn joint_verdict_ranks_failure_above_missing_clips() {
     joints.walk_loop = clip(&sine(120));
     joints.idle_loop = clip(&sine(120));
     joints.run_loop = clip(&sine(120));
+    assert_eq!(joints.verdict(), None, "the heading is still unmeasured");
+    joints.heading = clip(&sine(120));
     assert_eq!(joints.verdict(), Some(true));
 }
 
@@ -652,6 +654,7 @@ fn bundled_gate_requires_three_measured_passes() {
     let clip = || Some(check(&sine(120), DT_S, true, LIMIT));
     let measured = || Joints {
         session: clip(),
+        heading: clip(),
         idle_loop: clip(),
         walk_loop: clip(),
         run_loop: clip(),
@@ -828,6 +831,7 @@ fn turntable_waits_for_the_final_tick_and_moves_only_the_camera() {
         shots: default(),
         readback_failed: false,
         poses: vec![],
+        headings: vec![],
         sweep: default(),
         model: None,
         staged: None,

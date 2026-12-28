@@ -31,13 +31,33 @@ pub(crate) const RUN: Limit = Limit {
     body: 3.,
     legs: 16.,
 };
-/// Starts, stops and reversals are quicker than any steady cycle. The scripted
-/// session changes the body by 8.4 rad/s in one frame and a leg by 12.6. The
-/// CPU rig reaches 16.8 in the legs when it starts to run on a 25% grade.
+/// Starts, stops and reversals are quicker than any steady cycle. On the CPU
+/// the scripted session changes the body by 10.3 rad/s in one frame and a leg
+/// by 15.6. The CPU rig reaches 16.8 in the legs when it starts to run on a 25%
+/// grade. The hips are measured against [`HEADING`].
 pub(crate) const SESSION: Limit = Limit {
     body: 12.,
     legs: 20.,
 };
+
+/// The visible heading: the actor's yaw and what the pivot has yet to turn.
+/// Half a turn on the 115 ms quintic changes speed by up to 22.9 rad/s in a
+/// frame, and no profile inside the 120 ms budget stays under 14. An actor
+/// turn that the body does not ease changes it by 188.
+pub(crate) const HEADING: Limit = Limit {
+    body: 23.,
+    legs: 0.,
+};
+
+/// Splits the visible heading off the hips of a local pose and returns it.
+/// The actor snaps round in one tick and the hips undo that in the same tick,
+/// so alone the local hips show a pop that nobody sees.
+pub(crate) fn split_heading(actor: Quat, offset: Quat, pose: &mut [Joint]) -> Joint {
+    if let Some((_, hips)) = pose.iter_mut().find(|(name, _)| *name == "hips") {
+        *hips = (offset.inverse() * *hips).normalize();
+    }
+    ("heading", (actor * offset).normalize())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Peak {
