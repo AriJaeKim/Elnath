@@ -40,18 +40,18 @@ fn occupied_regions_reuse_spawns_and_replay_identically() {
         ),
         (
             5,
-            "2e1581174f7eaca6329899373c534165fdce3eb582c983d4f65b2506b388bf2d",
-            "a1f4a3e31e2476a39b1f8c25e701a3fb142714e23edbb0ccb621a34045bc3e22",
+            "82cbce81bee890b98251953511a3ac6a6b6f7d24e3253983e9e5db535dff2b1d",
+            "d998bee9783d6e16dd71e1c7111925d3880dcbe40f8e407e07dd92629152c6c6",
         ),
         (
             20,
             "68131517322e34fad2c4edd98b74be22a217e4aa835905251200187404b90d00",
-            "b4b4b063f73a8b1fc3553e06b14fd420d3d5cf43f51780b9caa38f0112dc5dcc",
+            "82e1bd52c2c8b90fed197d880784eca623ed57a4902ed8461303b39bc46090fd",
         ),
         (
             64,
-            "f7da5245ce56dbb3052b738adc41709c63bc1f93471f21d7b8f104fa517fb185",
-            "6056de3dc6c443641238664b76d5ae8b5d1925233798098bd6dc839a5a26af62",
+            "6e4e26e83f8c9f7de315f5b3154e915d628f4431857b309a778649fd9f19b437",
+            "d5448a555e4dd68949b7d6c3113c79d066a9de454ea08fd120d38e795be59d3f",
         ),
     ] {
         wilds::SPAWN_BUILDS.set(0);
