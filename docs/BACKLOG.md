@@ -128,6 +128,18 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 6: commission prices, flora marks and meadow patches rollup](evidence/2026-12-29-rollup-161-wave6.md)
+
+- [x] C38: show the price per item and the total on a player's commission for several items, in English and Japanese, solo and connected.
+- [x] C40: mark where the sparse, healthy and lush flora tiers start for the biome on the solo wilds bar.
+- [x] A41: steady the gold meadow flecks with four coverage samples per pixel. CPU checks pass.
+- [ ] A41: pan across the meadow on the RTX 2080 Ti and confirm that the flecks cost at most 0.15 ms.
+- [x] N41: group meadow tufts into short and tall patches without new sites or entities. The 24 test seeds together draw no more triangles.
+- [x] F40: list matched pasture edge and core cells for visual QA over 64 seeds (test only).
+- [x] E41: audit the wildlife refuge route check against a 1 mm scan (test only).
+- [ ] Decide whether the refuge selector should use the finer `open_walk` check. In 20 of 48 audited cases the selector calls a route clear although a narrow trough blocks it. The animal stops at the water instead of reaching its refuge.
+- [ ] Run hidden Vulkan QA on the combined head, and review the bar marks, prices and meadow with a human player.
+
 ### [Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)
 
 - [x] Silver Palace Rank 8: keep velvet, leather, metal and lace distinct at every distance in `silk.wesl`. Hidden GPU run passes.

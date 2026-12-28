@@ -706,6 +706,17 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Civics prices, flora marks and meadow patches
+
+CPU tests check these six slices on the combined head ([evidence](evidence/2026-12-29-rollup-161-wave6.md)). GPU and human review are open. None of them changes the simulation, saves, replay or the protocol.
+
+- Commission prices: `civics::unit_price_coins` returns whole coins per item only for a player's commission with more than one item and an even split. `DisplayState::render` formats the result. The reward, escrow and `PostNotice` are unchanged.
+- Flora marks: `wilds::tier_start` places three `TierMark` nodes at 20, 50 and 80% of `BiomeEcologyParams::flora_cap_bp`, mirroring `AbundanceTier::from_bp`. The track still spans `0..=CAPACITY_BP`. `refresh` writes a mark only when its place changes.
+- Meadow flecks: `forward.wesl` `gold_cover` averages four threshold tests at quarter-pixel offsets instead of one at the center. `fragment` takes the ground derivatives before any branch. The CPU copies in `paint.rs` are tied to the shader text by `pasture_stipple_matches_the_shader`. Each ground pixel now evaluates the fleck field four more times. The GPU cost is unmeasured, with a limit of 0.15 ms.
+- Meadow patches: `garden::Sward` draws value noise on an 11.3 m lattice from world millimetres, so a shared region edge matches on both sides. It picks the shared `tuft` or `cropped_tuft` mesh and the height stretch. It adds one mesh per planted region and no entity.
+- Pasture finder: `PastureGrid` in `elnath_worldgen/tests/regions.rs` marks dry grass outside roads and buildings, erodes each four-connected patch once and matches an edge cell with a core cell by slope and grass weight. Ties and the region boundary count as unknown. Test code only.
+- Refuge route audit: `segment_clear_for_wildlife` samples five points between home and refuge, so it can step over a trough narrower than their spacing. The audit in `simulation/wilds.rs` records 20 misses and 0 false alarms in 48 cases. `open_walk` and the stepper agree with the 1 mm scan in all 48, and no replay touches water. Test code only.
+
 ### Material identity, occlusion culling and cloth stability
 
 CPU tests and the static shader audit check these three slices. A hidden Vulkan run on an RTX 2080 Ti passes on the combined head, before the review fixes and with stock secondary motion, so simulated cloth was not drawn ([evidence](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)). One repeat timing run failed the `shading` cost limit. Human review is open.

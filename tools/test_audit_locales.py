@@ -43,9 +43,9 @@ class RealRepositoryLocalesTests(unittest.TestCase):
             sorted(report["panels"]),
             ["civics", "combat", "craft", "duel", "focus", "forge", "plots", "wilds"],
         )
-        self.assertEqual(report["panel_key_count"], 242)
+        self.assertEqual(report["panel_key_count"], 244)
         expected_counts = {
-            "civics": 64,
+            "civics": 66,
             "combat": 10,
             "craft": 41,
             "duel": 2,
@@ -69,7 +69,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(human.stderr, "")
         self.assertIn("Fluent locale parity audit: PASS", human.stdout)
         self.assertIn("261 keys, 28 help-* card keys", human.stdout)
-        self.assertIn("Panels checked: 8 (242 keys per locale)", human.stdout)
+        self.assertIn("Panels checked: 8 (244 keys per locale)", human.stdout)
         self.assertIn("Errors: 0", human.stdout)
 
         as_json = subprocess.run(
