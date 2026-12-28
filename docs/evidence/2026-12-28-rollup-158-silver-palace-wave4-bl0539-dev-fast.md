@@ -86,7 +86,7 @@ These were **not rerun here**. The rollup's author reported them from the earlie
 
 ## Report hashes
 
-SHA-256. The images, reports and logs stayed outside Git and are deleted after this run.
+SHA-256. The images, reports and logs stayed in the system temp folder, outside Git.
 
 | File | SHA-256 |
 |---|---|
