@@ -60,7 +60,8 @@ pub fn register(app: &mut App) {
 /// has the same layout.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Air {
-    /// Sunlight left on far surfaces in rgb, colour saturation in alpha.
+    /// Sunlight left on far surfaces in rgb, colour saturation in alpha. The
+    /// shader stops the dimming before a surface stands out from the haze.
     light: Vec4,
     /// Distance of full haze in metres, its strength, and how much wider the
     /// steps between painted tones get. The last lane is how far dark surfaces
@@ -1217,6 +1218,12 @@ mod tests {
     const SLATE_SHADE: Vec3 = Vec3::new(0.8, 1., 1.589);
     const SLATE_FULL_Y: f32 = 0.16;
     const SLATE_NONE_Y: f32 = 0.4;
+    const FAR_DIP: f32 = 0.4;
+
+    /// Rust copy of `far_floor` in world.wgsl.
+    fn far_floor(y: f32, haze_y: f32) -> f32 {
+        y.min(haze_y) - FAR_DIP * (haze_y - y).max(0.)
+    }
 
     /// Rust copy of `slate_shadow` in world.wgsl. `day` is the light of the hour.
     fn slate_shadow(color: Vec3, day: Vec3, strength: f32) -> Vec3 {
@@ -1234,10 +1241,13 @@ mod tests {
         let tint = fog / slate(Vec3::new(0.54, 0.79, 1.));
         let day = Vec3::ONE.lerp(tint, 0.85);
         let color = slate_shadow(lit * day, day, air.veil.w);
-        let hue = Vec3::splat(luminance(color)).lerp(color, air.light.w);
-        let graded = hue.max(Vec3::ZERO) * air.light.truncate();
+        let grey = luminance(color);
+        let hue = Vec3::splat(grey).lerp(color, air.light.w);
+        let dim = hue.max(Vec3::ZERO) * air.light.truncate();
+        let haze_y = luminance(fog) * HAZE_LEVEL;
+        let lift = (far_floor(grey, haze_y) / luminance(dim).max(1e-4)).max(1.);
         color
-            .lerp(graded, smoothstep(68., 128., distance_m))
+            .lerp(dim * lift, smoothstep(68., 128., distance_m))
             .lerp(fog * HAZE_LEVEL, air.veil_at(distance_m))
     }
 
@@ -1255,7 +1265,12 @@ mod tests {
             ),
             format!("const SLATE_FULL_Y = {SLATE_FULL_Y};"),
             format!("const SLATE_NONE_Y = {SLATE_NONE_Y};"),
-            // The formulas `veil_at`, `slate_shadow` and `seen` copy.
+            format!("const FAR_DIP = {FAR_DIP};"),
+            // The formulas `veil_at`, `slate_shadow`, `far_floor` and `seen` copy.
+            "return min(y, haze_y) - FAR_DIP * max(haze_y - y, 0.0);".to_owned(),
+            "let haze_y = dot(slate(fog.base_color.rgb), luma) * HAZE_LEVEL;".to_owned(),
+            "let lift = max(far_floor(grey, haze_y) / max(dot(dim, luma), 1e-4), 1.0);".to_owned(),
+            "return mix(color, dim * lift, remote(distance_m));".to_owned(),
             "let slope_per_m = 2.0 * HAZE_PER_M2 * (NEAR_HAZE_M - HAZE_START_M) * (FULL_HAZE - near);".to_owned(),
             "let knee = slope_per_m * HAZE_KNEE_M / 3.0 * (1.0 - left * left * left);".to_owned(),
             "return mix(near + knee, far_share, smoothstep(NEAR_HAZE_M, far_m, distance_m));".to_owned(),
@@ -1345,9 +1360,13 @@ mod tests {
     fn the_grade_removes_the_glow_the_fog_tint_leaves_at_night() {
         let clock = phase(TimeOfDay::Night, Weather::Clear);
         let air = Air::at(clock, RenderStyleMode::Hybrid);
+        // The same blue shade without the far light. The tint covers every
+        // distance and lifts blue water by under 1%, which is not the glow.
+        let mut plain = air;
+        plain.light = Vec4::ONE;
         for paint in PAINTS {
             for distance_m in FAR {
-                let ungraded = luminance(seen(paint, clock, Air::NEUTRAL, distance_m));
+                let ungraded = luminance(seen(paint, clock, plain, distance_m));
                 assert!(luminance(seen(paint, clock, air, distance_m)) < ungraded);
             }
         }
@@ -1507,11 +1526,29 @@ mod tests {
         }
     }
 
+    /// Unlit to fully lit neutral surfaces in steps of 0.05.
+    fn neutrals() -> impl Iterator<Item = Vec3> {
+        (0..=20).map(|i| Vec3::splat(i as f32 / 20.))
+    }
+
+    #[test]
+    fn mid_grey_at_clear_dusk_does_not_leave_the_haze_again() {
+        let clock = phase(TimeOfDay::Dusk, Weather::Clear);
+        let air = Air::at(clock, RenderStyleMode::Hybrid);
+        let haze = luminance(slate(scenery::palette(clock).0) * HAZE_LEVEL);
+        // This grey nearly matches the haze. Dimming it by the hour alone took
+        // the contrast from 0.00166 at 68 m to 0.01255 at 128 m.
+        let [near, far] =
+            [68., 128.].map(|d| (luminance(seen(Vec3::splat(0.5), clock, air, d)) - haze).abs());
+        assert!((near - 0.00166).abs() < 1e-4, "{near}");
+        assert!(far <= near, "{near} {far}");
+    }
+
     #[test]
     fn contrast_against_the_haze_falls_with_distance() {
-        /// The far grade can push paint that already matches the haze away from
-        /// it again, in linear luminance. Dark leaves at night are an example.
-        const GRADE_RISE: f32 = 0.01;
+        const ROUNDING: f32 = 1e-6;
+        /// Rise allowed between any two points 2 m apart while the grade sets in.
+        const LOCAL_RISE: f32 = 5e-4;
         for time in TIMES {
             for weather in SKIES {
                 let clock = phase(time, weather);
@@ -1520,7 +1557,7 @@ mod tests {
                     let air = Air::at(clock, style);
                     let mut ungraded = air;
                     ungraded.light = Vec4::ONE;
-                    for paint in PAINTS.into_iter().chain([NEUTRAL_SHADE]) {
+                    for paint in PAINTS.into_iter().chain([NEUTRAL_SHADE]).chain(neutrals()) {
                         let off = |air, d| (luminance(seen(paint, clock, air, d)) - haze).abs();
                         for pair in SAMPLES_M.windows(2) {
                             let label = format!("{time:?} {weather:?} {style:?} {paint} {pair:?}");
@@ -1528,10 +1565,12 @@ mod tests {
                             let [near, far] = [pair[0], pair[1]].map(|d| off(ungraded, d));
                             assert!(far <= near + 1e-6, "{label} {near} {far}");
                             let [near, far] = [pair[0], pair[1]].map(|d| off(air, d));
-                            assert!(far <= near + GRADE_RISE, "{label} {near} {far}");
-                            if air == Air::NEUTRAL {
-                                assert!(far <= near + 1e-6, "{label} {near} {far}");
-                            }
+                            assert!(far <= near + ROUNDING, "{label} {near} {far}");
+                        }
+                        for i in 34..130 {
+                            let [near, far] = [i, i + 1].map(|i| off(air, i as f32 * 2.));
+                            let label = format!("{time:?} {weather:?} {style:?} {paint} {i}");
+                            assert!(far <= near + LOCAL_RISE, "{label} {near} {far}");
                         }
                     }
                     // Light and dark surfaces close up on each other as well.

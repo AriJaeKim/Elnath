@@ -68,12 +68,26 @@ fn remote(distance_m: f32) -> f32 {
     return smoothstep(NEAR_HAZE_M, GRADED_M, distance_m);
 }
 
-// Callers add lantern light afterwards, so warm pools skip both steps.
+// Least luminance the far grade leaves a surface of luminance `y` in haze of
+// luminance `haze_y`. Bright surfaces stop at the haze. Dark ones may move away
+// from it by FAR_DIP of their gap, which the thicker haze closes again.
+// Matches the constant in atmosphere.rs.
+const FAR_DIP = 0.4;
+
+fn far_floor(y: f32, haze_y: f32) -> f32 {
+    return min(y, haze_y) - FAR_DIP * max(haze_y - y, 0.0);
+}
+
+// Callers that add lantern light do so afterwards, so warm pools skip both steps.
 fn graded(lit: vec3<f32>, distance_m: f32, air: Air) -> vec3<f32> {
     let color = slate_shadow(lit, air.veil.w);
-    let grey = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let grey = dot(color, luma);
     let hue = max(mix(vec3<f32>(grey), color, air.light.a), vec3<f32>(0.0));
-    return mix(color, hue * air.light.rgb, remote(distance_m));
+    let dim = hue * air.light.rgb;
+    let haze_y = dot(slate(fog.base_color.rgb), luma) * HAZE_LEVEL;
+    let lift = max(far_floor(grey, haze_y) / max(dot(dim, luma), 1e-4), 1.0);
+    return mix(color, dim * lift, remote(distance_m));
 }
 
 // Fog colour at a clear midday. The characters' shader uses the same reference.
