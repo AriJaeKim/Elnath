@@ -5,7 +5,7 @@ use super::{
     sway::{Hold, Sway},
 };
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
-use elnath_core::{Biome, Region};
+use elnath_core::{Biome, PositionMm, Region};
 use std::f32::consts::TAU;
 
 #[derive(Default)]
@@ -63,6 +63,22 @@ impl Brush {
         for i in 0..14 {
             let [u, v] = [i, i + 1].map(|k| centre + fluted(k) * radius);
             self.triangle([centre, v, u], rgb);
+        }
+    }
+
+    // Five open petals on the end of a grass blade.
+    fn flower(&mut self, tip: Vec3) {
+        for j in 0..5 {
+            let t = j as f32 * TAU / 5.;
+            let petal = Vec3::new(t.cos(), 0., t.sin()) * 0.085;
+            self.triangle(
+                [
+                    tip,
+                    tip + petal + Vec3::Y * 0.052,
+                    tip + petal.cross(Vec3::Y) * 0.84,
+                ],
+                FLOWER,
+            );
         }
     }
 
@@ -206,10 +222,44 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
     }
 }
 
+const FLOWER: u32 = 0xffe588;
+/// Two blade colours and the warm tip of meadow grass.
+const GRASS: [u32; 3] = [0x41604a, 0x74854f, 0x9da06a];
+
 /// Depth of a tuft's roots. The outer blades stand 0.8 m from the pivot, so
 /// shallower ones would lift out of the ground on the windward side.
 const ROOT_M: f32 = 0.15;
 
+/// A grazed tuft: every blade is bitten off blunt at its own height, and few
+/// flower heads are left. Roots are buried as deep as those of `tuft`.
+fn cropped_tuft(palette: [u32; 3]) -> Mesh {
+    const BLADES: usize = 56;
+    const BITE_SLANT_M: f32 = 0.013;
+    let mut brush = Brush::default();
+    for i in 0..BLADES {
+        let angle = i as f32 * 2.4;
+        let lean = Vec3::new(angle.cos(), 0., angle.sin());
+        // Fewer blades than a tall tuft, spread over the same footprint.
+        let foot = lean * (0.8 * i as f32 / BLADES as f32) - Vec3::Y * 0.053;
+        let edge = lean.cross(Vec3::Y) * 0.054;
+        let cut = foot + lean * 0.14 + Vec3::Y * (0.14 + 0.016 * (i % 7) as f32);
+        let knee = foot.lerp(cut, 0.57) - lean * 0.03;
+        let (a, b) = (knee - edge * 0.8, knee + edge * 0.8);
+        let slant = Vec3::Y * [BITE_SLANT_M, -BITE_SLANT_M][i % 2];
+        let (c, d) = (cut - edge * 0.61 - slant, cut + edge * 0.61 + slant);
+        let foot = foot + (foot - knee) * (ROOT_M + foot.y) / (knee.y - foot.y);
+        brush.triangle([foot - edge, foot + edge, a], palette[i % 3]);
+        brush.triangle([a, foot + edge, b], palette[i % 3]);
+        brush.triangle([a, b, c], palette[1]);
+        brush.triangle([c, b, d], palette[1]);
+        if i % 21 == 0 {
+            brush.flower(cut);
+        }
+    }
+    brush.finish()
+}
+
+/// An ungrazed tuft with tapered blades and warm tips.
 fn tuft(palette: [u32; 3]) -> Mesh {
     let mut brush = Brush::default();
     for i in 0..64 {
@@ -226,18 +276,7 @@ fn tuft(palette: [u32; 3]) -> Mesh {
         brush.triangle([a, foot + edge, b], palette[i % 3]);
         brush.triangle([a, b, tip], palette[2]);
         if i % 7 == 0 {
-            for j in 0..5 {
-                let t = j as f32 * TAU / 5.;
-                let petal = Vec3::new(t.cos(), 0., t.sin()) * 0.085;
-                brush.triangle(
-                    [
-                        tip,
-                        tip + petal + Vec3::Y * 0.052,
-                        tip + petal.cross(Vec3::Y) * 0.84,
-                    ],
-                    0xffe588,
-                );
-            }
+            brush.flower(tip);
         }
     }
     brush.finish()
@@ -547,6 +586,59 @@ fn varied(scale: f32, i: usize) -> f32 {
     scale * (0.85 + (i % 7) as f32 * 0.06)
 }
 
+/// Spacing of the noise lattice that groups meadow tufts into short and tall
+/// patches. Coarse against the scatter, and no divisor of a region's span.
+const SWARD_PATCH_MM: i64 = 11_300;
+/// Extra height of meadow tufts, so both profiles show above the grass field.
+/// Tall ones get more: with few tufts in a region, their random sizes could
+/// otherwise hide the difference.
+const SHORT_LIFT: f32 = 1.5;
+const TALL_LIFT: f32 = 1.65;
+
+/// How a meadow tuft stands. Drawn from its world position alone, so it is the
+/// same on every visit and says nothing about the region's grazing stock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sward {
+    tall: bool,
+    /// Height over width of the tuft.
+    stretch: f32,
+}
+
+impl Sward {
+    fn new(region: &Region, PositionMm([x, _, z]): PositionMm) -> Self {
+        let span_mm = i64::from(region.side - 1) * i64::from(region.spacing_mm);
+        let [x, z] = [(region.id.x, x), (region.id.z, z)]
+            .map(|(id, mm)| i64::from(id) * span_mm + i64::from(mm));
+        let tall = sward_noise(x, z) > 0.5;
+        let lift = if tall { TALL_LIFT } else { SHORT_LIFT };
+        Self {
+            tall,
+            stretch: lift * (0.92 + 0.16 * unit_hash(x, z)),
+        }
+    }
+}
+
+/// Value noise from 0 to 1 over world millimetres, continuous across regions.
+fn sward_noise(x_mm: i64, z_mm: i64) -> f32 {
+    let split = |mm: i64| {
+        let t = mm.rem_euclid(SWARD_PATCH_MM) as f32 / SWARD_PATCH_MM as f32;
+        (mm.div_euclid(SWARD_PATCH_MM), t * t * (3. - 2. * t))
+    };
+    let ((x, u), (z, v)) = (split(x_mm), split(z_mm));
+    let row = |z| unit_hash(x, z).lerp(unit_hash(x + 1, z), u);
+    row(z).lerp(row(z + 1), v)
+}
+
+/// A fixed number from 0 to 1 for each integer pair (SplitMix64 finalizer).
+fn unit_hash(x: i64, z: i64) -> f32 {
+    let mut n = (x as u64)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add((z as u64).wrapping_mul(0xd1b5_4a32_d192_ed03));
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((n ^ (n >> 31)) >> 40) as f32 / (1_u32 << 24) as f32
+}
+
 /// Every tree in the region: scattered first, then the ones along its streets.
 /// The active region and the horizon both plant from this list.
 pub(crate) fn tree_sites(region: &Region) -> Vec<TreeSite> {
@@ -596,7 +688,8 @@ pub fn plant(
         let tree = tree(evergreen);
         [tree.trunk, tree.boughs, tree.crown].map(|mesh| meshes.add(mesh))
     });
-    let grass = meshes.add(tuft([0x41604a, 0x74854f, 0x9da06a]));
+    let grass = meshes.add(tuft(GRASS));
+    let grazed = meshes.add(cropped_tuft(GRASS));
     let sage = meshes.add(tuft([0x365950, 0x64806b, 0x93a283]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
     let rock = materials.add(Paint::PLASTER.tinted(0x707997));
@@ -628,8 +721,8 @@ pub fn plant(
             commands.entity(id).insert(sway);
         }
     }
-    let sprout = |commands: &mut Commands, mesh: &Handle<Mesh>, at: Vec3, scale: f32| {
-        let pose = stand(at, Vec3::splat(scale));
+    let sprout = |commands: &mut Commands, mesh: &Handle<Mesh>, at: Vec3, scale: Vec3| {
+        let pose = stand(at, scale);
         let id = place(commands, mesh, &paint, pose);
         let sway = Sway::new(Hold::Tuft, pose, Vec3::ZERO);
         commands.entity(id).insert(sway);
@@ -639,11 +732,15 @@ pub fn plant(
             let (mesh, scale) = match zone.biome {
                 Biome::Snow => continue,
                 Biome::Grass if i % 5 == 0 => continue,
-                Biome::Rock => (&sage, 0.45),
-                Biome::Dirt => (&sage, 0.84),
-                Biome::Grass => (&grass, 1.),
+                Biome::Rock => (&sage, Vec3::splat(0.45)),
+                Biome::Dirt => (&sage, Vec3::splat(0.84)),
+                Biome::Grass => {
+                    let sward = Sward::new(region, *site);
+                    let mesh = if sward.tall { &grass } else { &grazed };
+                    (mesh, Vec3::new(1., sward.stretch, 1.))
+                }
             };
-            sprout(commands, mesh, site.metres().into(), varied(scale, i));
+            sprout(commands, mesh, site.metres().into(), scale * varied(1., i));
         }
         for site in &zone.prop_sites {
             let p = Vec3::from_array(site.metres());
@@ -661,7 +758,7 @@ pub fn plant(
     }
     // The generator deliberately excludes the village apron from scatter.
     for Verge { at, .. } in verge(valley, region) {
-        sprout(commands, &grass, at, 0.79);
+        sprout(commands, &grass, at, Vec3::splat(0.79));
     }
 }
 
@@ -686,6 +783,7 @@ mod tests {
             fir.crown,
             flower_box(),
             tuft([0x629650; 3]),
+            cropped_tuft([0x629650; 3]),
             pool(1.76),
         ] {
             let count = mesh.count_vertices();
@@ -715,17 +813,242 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_full_lean_never_lifts_tuft_roots_out_of_the_ground() {
-        let tuft = points(&tuft([0x629650; 3]));
+    /// Height of the highest blade root of a scaled tuft over every full lean.
+    fn highest_root(tuft: &[Vec3], scale: Vec3) -> f32 {
         // The buried end of each blade is its lowest pair of corners.
         let roots: Vec<_> = tuft.iter().filter(|p| p.y < -ROOT_M + 0.01).collect();
         assert!(roots.len() >= 6, "{}", roots.len());
-        let top = leans(Hold::Tuft)
-            .flat_map(|lean| roots.iter().map(move |&&root| (lean * root).y))
-            .fold(f32::MIN, f32::max);
-        println!("highest root at a full lean: {top:.3} m");
-        assert!(top < 0.);
+        leans(Hold::Tuft)
+            .flat_map(|lean| roots.iter().map(move |&&root| (lean * (root * scale)).y))
+            .fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn a_full_lean_never_lifts_tuft_roots_out_of_the_ground() {
+        for mesh in [tuft(GRASS), cropped_tuft(GRASS)] {
+            let top = highest_root(&points(&mesh), Vec3::ONE);
+            println!("highest root at a full lean: {top:.3} m");
+            assert!(top < 0.);
+        }
+    }
+
+    fn median(mut values: Vec<f32>) -> f32 {
+        values.sort_by(f32::total_cmp);
+        values[values.len() / 2]
+    }
+
+    /// Highest point of each blade, without its flower.
+    fn blade_tips(mesh: &Mesh, blade_triangles: usize) -> Vec<f32> {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors")
+        };
+        let [_, r, g, b] = FLOWER.to_be_bytes();
+        let flower = Color::srgb_u8(r, g, b).to_linear().to_f32_array();
+        let blades: Vec<_> = points(mesh)
+            .into_iter()
+            .zip(colors)
+            .filter(|(_, color)| **color != flower)
+            .map(|(p, _)| p.y)
+            .collect();
+        assert_eq!(blades.len() % (blade_triangles * 3), 0);
+        blades
+            .chunks(blade_triangles * 3)
+            .map(|blade| {
+                // Every blade is rooted, so none floats or is cut from its foot.
+                assert!(blade.iter().any(|&y| (y + ROOT_M).abs() < 1e-4));
+                blade.iter().copied().fold(f32::MIN, f32::max)
+            })
+            .collect()
+    }
+
+    /// A tuft as planted: mesh, pose and sway pivot.
+    type Planted = (Handle<Mesh>, Transform, Vec3);
+
+    /// Tufts and tree crowns that `plant` spawns, in order, with their meshes.
+    fn planted(region: &Region, valley: &Valley) -> (Assets<Mesh>, Vec<Planted>, Vec<Transform>) {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut paints = Assets::<Paint>::default();
+        plant(
+            &mut world.commands(),
+            &mut meshes,
+            &mut paints,
+            valley,
+            region,
+        );
+        world.flush();
+        let (mut tufts, mut crowns) = (vec![], vec![]);
+        for (mesh, pose, sway) in world.query::<(&Mesh3d, &Transform, &Sway)>().iter(&world) {
+            assert_eq!(sway.rest, *pose);
+            match sway.hold {
+                Hold::Tuft => tufts.push((mesh.0.clone(), *pose, sway.pivot)),
+                // Boughs and crown of one tree share a pose.
+                _ => crowns.push(*pose),
+            }
+        }
+        (meshes, tufts, crowns)
+    }
+
+    #[test]
+    fn pasture_sward_mixes_two_profiles_on_the_baseline_sites_for_24_seeds() {
+        const SEEDS: u64 = 24;
+        const MIN_RATIO: f32 = 1.6;
+        let (tall_mesh, short_mesh) = (tuft(GRASS), cropped_tuft(GRASS));
+        let triangles = |mesh: &Mesh| mesh.count_vertices() / 3;
+        let baseline_triangles = triangles(&tall_mesh);
+        assert_eq!(baseline_triangles, 242);
+        assert!(triangles(&short_mesh) <= baseline_triangles);
+        let (tall_tips, short_tips) = (blade_tips(&tall_mesh, 3), blade_tips(&short_mesh, 4));
+        let mesh_ratio = median(tall_tips.clone()) / median(short_tips.clone());
+        println!("sward mesh: tall / short median tip = {mesh_ratio:.3}");
+        assert!(mesh_ratio >= MIN_RATIO);
+        let [tall_points, short_points] = [&tall_mesh, &short_mesh].map(points);
+
+        let (mut seeds, mut before, mut after) = (0, 0, 0);
+        let (mut shorts, mut talls) = (vec![], vec![]);
+        let (mut agree, mut pairs) = (0, 0);
+        let mut worst_ratio = f32::MAX;
+        for seed in 0..SEEDS {
+            seeds += 1;
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let valley = Valley::new(&region);
+            let verge = verge(&valley, &region);
+
+            // The selection as it was before the profiles: position and width.
+            let (mut sites, mut trees) = (vec![], vec![]);
+            for zone in &region.scatter {
+                for (i, site) in zone.foliage_sites.iter().enumerate() {
+                    let at = Vec3::from_array(site.metres());
+                    let size = 0.85 + (i % 7) as f32 * 0.06;
+                    match zone.biome {
+                        Biome::Snow => trees.push(TreeSite::new(at, 0.73 * size, true)),
+                        Biome::Grass if i % 5 == 0 => {
+                            trees.push(TreeSite::new(at, 1.1 * size, false));
+                        }
+                        Biome::Grass => sites.push((at, size, true)),
+                        Biome::Rock => sites.push((at, 0.45 * size, false)),
+                        Biome::Dirt => sites.push((at, 0.84 * size, false)),
+                    }
+                }
+            }
+            for plant in &verge {
+                sites.push((plant.at, 0.79, false));
+                if plant.tree {
+                    trees.push(TreeSite::new(plant.at, 0.73, !plant.right));
+                }
+            }
+            assert_eq!(tree_sites(&region), trees, "seed {seed}");
+
+            let (meshes, tufts, crowns) = planted(&region, &valley);
+            let poses: Vec<_> = trees.iter().flat_map(|tree| [tree.pose(); 2]).collect();
+            assert_eq!(crowns, poses, "seed {seed}");
+            assert_eq!(tufts.len(), sites.len(), "seed {seed}");
+            let mut shared: Vec<_> = tufts.iter().map(|(mesh, ..)| mesh.id()).collect();
+            shared.sort();
+            shared.dedup();
+            // Meadow and sage tufts before, and at most one more now.
+            assert!(shared.len() <= 3, "seed {seed}");
+
+            let mut meadow = vec![];
+            let (mut seed_shorts, mut seed_talls) = (vec![], vec![]);
+            for ((mesh, pose, pivot), &(at, size, grass)) in tufts.iter().zip(&sites) {
+                assert_eq!(pose.translation, at);
+                assert_eq!(*pivot, at);
+                assert_eq!(pose.rotation, Quat::from_rotation_y(yaw(at)));
+                assert_eq!([pose.scale.x, pose.scale.z], [size; 2]);
+                let mesh = meshes.get(mesh).unwrap();
+                before += baseline_triangles;
+                after += triangles(mesh);
+                if !grass {
+                    // Sage and the street verge keep their size and shape.
+                    assert_eq!(pose.scale.y, size);
+                    assert_eq!(points(mesh), tall_points);
+                    continue;
+                }
+                let tall = points(mesh) == tall_points;
+                let (shape, tips, heights) = if tall {
+                    (&tall_points, &tall_tips, &mut seed_talls)
+                } else {
+                    (&short_points, &short_tips, &mut seed_shorts)
+                };
+                assert_eq!(&points(mesh), shape);
+                heights.extend(tips.iter().map(|y| y * pose.scale.y));
+                meadow.push((at.xz(), tall, pose.scale));
+            }
+            // Roots come nearest the surface on the tuft that is widest for
+            // its height. Check that one and the largest of each profile.
+            for tall in [false, true] {
+                let shape = if tall { &tall_points } else { &short_points };
+                let scales = || meadow.iter().filter(|m| m.1 == tall).map(|m| m.2);
+                let slender = |s: &Vec3| s.y / s.x;
+                let lowest = scales().min_by(|a, b| slender(a).total_cmp(&slender(b)));
+                let widest = scales().max_by(|a, b| a.x.total_cmp(&b.x));
+                for scale in [lowest, widest] {
+                    let root = highest_root(shape, scale.expect("both profiles grow"));
+                    assert!(root < 0., "seed {seed}: {root}");
+                }
+            }
+            let share = meadow.iter().filter(|m| m.1).count() as f32 / meadow.len() as f32;
+            assert!((0.2..=0.8).contains(&share), "seed {seed}: {share}");
+            // Patches, not salt and pepper: neighbours mostly match.
+            for (i, a) in meadow.iter().enumerate() {
+                for b in &meadow[i + 1..] {
+                    if a.0.distance(b.0) < 3. {
+                        pairs += 1;
+                        agree += usize::from(a.1 == b.1);
+                    }
+                }
+            }
+            let ratio = median(seed_talls.clone()) / median(seed_shorts.clone());
+            worst_ratio = worst_ratio.min(ratio);
+            talls.extend(seed_talls);
+            shorts.extend(seed_shorts);
+        }
+        assert_eq!(seeds, 24);
+        let (tall, short) = (median(talls), median(shorts));
+        let matching = agree as f32 / pairs as f32;
+        println!(
+            "sward planted: tall {tall:.3} m / short {short:.3} m = {:.3}, worst seed {worst_ratio:.3}",
+            tall / short
+        );
+        println!(
+            "sward triangles: {before} -> {after}; {matching:.3} of {pairs} close pairs match"
+        );
+        assert!(worst_ratio >= MIN_RATIO);
+        assert!(after <= before);
+        assert!(matching > 0.7);
+    }
+
+    #[test]
+    fn pasture_sward_patches_neither_alternate_nor_repeat() {
+        const SIDE: i64 = 48;
+        let tall = |x: i64, z: i64| {
+            let [x, z] = [x, z].map(|i| i * SWARD_PATCH_MM + SWARD_PATCH_MM / 2);
+            sward_noise(x, z) > 0.5
+        };
+        // A checkerboard agrees with its shifts never or always.
+        for shift in 1..=16 {
+            for [dx, dz] in [[shift, 0], [0, shift], [shift, shift], [shift, -shift]] {
+                let same = (0..SIDE * SIDE)
+                    .map(|i| (i % SIDE - SIDE / 2, i / SIDE - SIDE / 2))
+                    .filter(|&(x, z)| tall(x, z) == tall(x + dx, z + dz))
+                    .count() as f32
+                    / (SIDE * SIDE) as f32;
+                assert!((0.4..0.8).contains(&same), "[{dx}, {dz}]: {same}");
+            }
+        }
+        // The two samples on a shared region edge stand alike.
+        let mut west = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let span_mm = i32::from(west.side - 1) * west.spacing_mm as i32;
+        let edge = Sward::new(&west, PositionMm([span_mm, 0, 7_310]));
+        west.id.x += 1;
+        assert_eq!(edge, Sward::new(&west, PositionMm([0, 0, 7_310])));
     }
 
     #[test]
