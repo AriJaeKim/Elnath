@@ -45,7 +45,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         )
         self.assertEqual(report["panel_key_count"], 244)
         expected_counts = {
-            "civics": 64,
+            "civics": 66,
             "combat": 10,
             "craft": 41,
             "duel": 2,
