@@ -390,6 +390,19 @@ const BANNER_ALONG_MM: i32 = 1700;
 const FRONTAGE_MM: i32 = 7000;
 const HEM_M: f32 = 2.45;
 const BRACKET_M: f32 = 3.72;
+/// Centre of the shop badge above the foot of the wall, and out from it.
+const BADGE_Y_M: f32 = HEM_M + 0.8;
+const BADGE_Z_M: f32 = 0.33;
+/// Warm dark ground between the rim and the boss of the badge.
+const BADGE_FIELD: u32 = 0x5c4428;
+/// Rings of the square badge from the outside in: half width, then height above
+/// its middle plane. The cloth ends 0.013 m from the same plane.
+pub(crate) const BADGE_EDGE_M: Vec2 = Vec2::new(0.08, 0.015);
+const BADGE_CREST_OUT_M: Vec2 = Vec2::new(0.074, 0.021);
+pub(crate) const BADGE_CREST_IN_M: Vec2 = Vec2::new(0.068, 0.021);
+pub(crate) const BADGE_FIELD_OUT_M: Vec2 = Vec2::new(0.062, 0.016);
+pub(crate) const BADGE_FIELD_IN_M: Vec2 = Vec2::new(0.028, 0.016);
+pub(crate) const BADGE_BOSS_M: Vec2 = Vec2::new(0.022, 0.021);
 /// Centre of each planter: beside the 1.55 m steps, in front of the plinth.
 const PLANTER_M: Vec2 = Vec2::new(1., 0.62);
 
@@ -407,8 +420,8 @@ impl PropKind {
     /// Finishes in `model`, and so entities per prop.
     fn entities(self) -> usize {
         match self {
-            Self::Lamp => 2,
-            Self::Banner | Self::Planter => 1,
+            Self::Lamp | Self::Banner => 2,
+            Self::Planter => 1,
         }
     }
 
@@ -521,7 +534,8 @@ fn lamp(kit: &mut Kit) {
 }
 
 // A blade sign: the cloth hangs in the plane of the bracket and the wall normal.
-// Its arm shares the cloth's fine-grained sheet, so the whole prop is one entity.
+// Its arm shares the cloth's fine-grained sheet and casts a shadow with it. The
+// iron badge is a second entity that swings about the same pivot.
 fn banner(kit: &mut Kit) {
     for (y, z, height, depth, rgb) in [
         (BRACKET_M, 0.29, 0.05, 0.6, IRON),
@@ -580,11 +594,62 @@ fn banner(kit: &mut Kit) {
             );
         });
     }
-    let badge = Transform::from_xyz(0., HEM_M + 0.8, -middle)
-        .with_rotation(Quat::from_rotation_x(FRAC_PI_4));
-    kit.shape("banner badge", Finish::Plaster, |brush| {
-        cuboid(brush, badge, Vec3::new(0.034, 0.16, 0.16), TRIM);
-    });
+    kit.shape("banner badge", Finish::Iron, medallion);
+}
+
+/// The badge in the space of its banner: local X leaves the cloth and the
+/// square stands on one corner.
+pub(crate) fn badge_pose() -> Transform {
+    Transform::from_xyz(0., BADGE_Y_M, BADGE_Z_M).with_rotation(Quat::from_rotation_x(FRAC_PI_4))
+}
+
+/// Corner `k` of a badge ring, counterclockwise when seen from `side` of the cloth.
+pub(crate) fn badge_corner(ring: Vec2, side: f32, k: usize) -> Vec3 {
+    const CORNERS: [Vec2; 4] = [
+        Vec2::new(1., 1.),
+        Vec2::new(-1., 1.),
+        Vec2::new(-1., -1.),
+        Vec2::new(1., -1.),
+    ];
+    let at = CORNERS[k % 4] * ring.x;
+    Vec3::new(side * ring.y, at.x, side * at.y)
+}
+
+/// One closed solid: a bevelled rim, a sunk field and a small boss on both faces.
+fn medallion(brush: &mut Brush) {
+    let pose = badge_pose();
+    let mut quad = |points: [Vec3; 4], rgb| {
+        let [a, b, c, d] = points.map(|p| pose.transform_point(p));
+        brush.triangle([a, b, c], rgb);
+        brush.triangle([a, c, d], rgb);
+    };
+    for side in [-1., 1.] {
+        let at = |ring, k| badge_corner(ring, side, k);
+        for (outer, inner, rgb) in [
+            (BADGE_EDGE_M, BADGE_CREST_OUT_M, TRIM),
+            (BADGE_CREST_OUT_M, BADGE_CREST_IN_M, TRIM),
+            (BADGE_CREST_IN_M, BADGE_FIELD_OUT_M, TRIM),
+            (BADGE_FIELD_OUT_M, BADGE_FIELD_IN_M, BADGE_FIELD),
+            (BADGE_FIELD_IN_M, BADGE_BOSS_M, TRIM),
+        ] {
+            for k in 0..4 {
+                let points = [
+                    at(outer, k),
+                    at(outer, k + 1),
+                    at(inner, k + 1),
+                    at(inner, k),
+                ];
+                quad(points, rgb);
+            }
+        }
+        quad([0, 1, 2, 3].map(|k| at(BADGE_BOSS_M, k)), TRIM);
+    }
+    // The outer wall joins the two faces.
+    let front = |k| badge_corner(BADGE_EDGE_M, 1., k);
+    let back = |k| front(k) * Vec3::new(-1., 1., 1.);
+    for k in 0..4 {
+        quad([back(k), back(k + 1), front(k + 1), front(k)], TRIM);
+    }
 }
 
 // Stone and leaves share the plaster sheet, which keeps the pair to one entity.
@@ -718,9 +783,36 @@ fn banner_spots(valley: &Valley, region: &Region) -> Vec<(Spot, (f32, i32))> {
     spots
 }
 
+/// Entities left for props once every house has its larger set.
+fn prop_budget(valley: &Valley) -> usize {
+    // Only forges are built of brick.
+    let forges = valley
+        .houses
+        .iter()
+        .filter(|h| h.kind == elnath_core::BuildingKind::Forge);
+    let walls = valley.houses.len() * (Finish::ALL.len() - 1) + forges.count();
+    ENTITIES.saturating_sub(walls)
+}
+
 /// Furnishes the streets from the plaza outward until the entity budget is
 /// spent. The houses must already be in `valley`.
+///
+/// Every shop sign keeps the site it has in `sites`. Where the badges do not
+/// fit, the lamps and planters placed last make room.
 pub(crate) fn dress(valley: &Valley, region: &Region) -> Vec<Prop> {
+    let budget = prop_budget(valley);
+    let mut props = sites(valley, region, budget);
+    let mut spent: usize = props.iter().map(|prop| prop.kind.entities()).sum();
+    while spent > budget {
+        let last = props.iter().rposition(|prop| prop.kind != PropKind::Banner);
+        let gone = props.remove(last.unwrap_or(props.len() - 1));
+        spent -= gone.kind.entities();
+    }
+    props
+}
+
+/// The sites that fill `budget` when a banner is charged for its cloth alone.
+fn sites(valley: &Valley, region: &Region, mut budget: usize) -> Vec<Prop> {
     let [x, _, z] = region.settlement.centre.0;
     let hub = [x, z];
     let on_wall = |kind, spots| -> Vec<Prop> {
@@ -752,21 +844,18 @@ pub(crate) fn dress(valley: &Valley, region: &Region) -> Vec<Prop> {
         let (_, queue) = queues.iter_mut().find(|(kind, _)| *kind == wanted)?;
         queue.next()
     };
-    // Only forges are built of brick.
-    let forges = valley
-        .houses
-        .iter()
-        .filter(|h| h.kind == elnath_core::BuildingKind::Forge);
-    let walls = valley.houses.len() * (Finish::ALL.len() - 1) + forges.count();
-    let mut budget = ENTITIES.saturating_sub(walls);
+    let cost = |kind: PropKind| match kind {
+        PropKind::Banner => 1,
+        _ => kind.entities(),
+    };
     let mut props = vec![];
     loop {
         let before = props.len();
         for kind in CYCLE {
-            if budget >= kind.entities()
+            if budget >= cost(kind)
                 && let Some(prop) = next(kind)
             {
-                budget -= kind.entities();
+                budget -= cost(kind);
                 props.push(prop);
             }
         }
@@ -851,6 +940,38 @@ mod tests {
         let planter = points(PropKind::Planter);
         assert!(range(&planter, |p| p.x.abs())[0] >= HALF_STEPS_M.max(HALF_DOOR_M));
         assert!(range(&planter, |p| p.z)[0] > 0.13);
+    }
+
+    #[test]
+    fn the_badge_is_warm_iron_on_plaster_cloth() {
+        use bevy::mesh::VertexAttributeValues::Float32x4;
+        let model = PropKind::Banner.model();
+        let [cloth, badge] = &model[..] else {
+            panic!("{} banner parts", model.len());
+        };
+        assert_eq!(cloth.finish, Finish::Plaster);
+        assert_eq!(badge.finish, Finish::Iron);
+        let Some(Float32x4(tints)) = badge.mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
+            panic!("the badge has no tint");
+        };
+        assert!(tints.iter().all(|[r, g, b, _]| r > g && g > b));
+
+        // The swallowtail and the bracket, whose shadow needs the plaster sheet.
+        let sheet = vectors(&cloth.mesh, Mesh::ATTRIBUTE_POSITION);
+        assert!((range(&sheet, |p| p.y)[0] - HEM_M).abs() < TOLERANCE_M);
+        assert!(range(&sheet, |p| p.y)[1] > BRACKET_M);
+        assert!(range(&sheet, |p| p.z)[0] < TOLERANCE_M);
+
+        // Proud of the cloth on both faces and inside its outline.
+        let rim = vectors(&badge.mesh, Mesh::ATTRIBUTE_POSITION);
+        let [back, front] = range(&rim, |p| p.x);
+        assert!(back < -0.013 && front > 0.013 && (back + front).abs() < 1e-6);
+        let [near, far] = range(&rim, |p| p.z);
+        assert!(near > 0.165 && far < 0.495, "{near} {far}");
+        // Narrow, with a bevel that turns away from the flat of the face.
+        const { assert!(BADGE_EDGE_M.x - BADGE_FIELD_OUT_M.x <= 0.02) };
+        let normals = vectors(&badge.mesh, Mesh::ATTRIBUTE_NORMAL);
+        assert!(normals.iter().any(|n| (0.5..0.95).contains(&n.x.abs())));
     }
 
     #[test]
@@ -949,6 +1070,7 @@ mod tests {
             let valley = settled(region);
             let props = dress(&valley, region);
             assert_eq!(props, dress(&valley, region));
+            let before = sites(&valley, region, prop_budget(&valley));
             if valley.houses.is_empty() {
                 assert!(props.is_empty());
                 continue;
@@ -1003,6 +1125,12 @@ mod tests {
             let count = |kind| props.iter().filter(|prop| prop.kind == kind).count();
             let [lamps, banners, planters] = PropKind::ALL.map(count);
             assert!(lamps > 0 && banners > 0 && planters > 0);
+            // Every sign keeps its shop. Only lamps and planters give way, and
+            // nothing moves.
+            let was = PropKind::ALL.map(|kind| before.iter().filter(|p| p.kind == kind).count());
+            assert_eq!(banners, was[1]);
+            let mut old = before.iter();
+            assert!(props.iter().all(|prop| old.any(|p| p == prop)));
             let lit: Vec<_> = lights(&props).collect();
             assert_eq!(lit.len(), lamps.min(LIGHTS));
             let hub = Vec3::from_array(region.settlement.centre.metres()).xz();
@@ -1023,10 +1151,12 @@ mod tests {
             let lots = valley.houses.len();
             if lots == 16 {
                 full_town += 1;
-                assert_eq!([lamps, banners, planters], [7, 3, 4]);
+                assert_eq!(was, [7, 3, 4]);
+                // Those took all 120, so three badges cost a lamp and a planter pair.
+                assert_eq!([lamps, banners, planters], [6, 3, 3]);
             }
             println!(
-                "seed {}: {lots} lots, {lamps} lamps, {banners} banners, {planters} planter pairs, {houses_used} + {props_used} entities",
+                "seed {}: {lots} lots, {lamps} lamps, {banners} banners, {planters} planter pairs (sites {was:?}), {houses_used} + {props_used} entities",
                 region.id.seed
             );
             for (max, value) in largest.iter_mut().zip([
