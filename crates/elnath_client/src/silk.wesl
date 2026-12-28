@@ -150,6 +150,9 @@ const SKIN_GLOSS_ROUGHNESS: f32 = 0.44;
 const SKIN_GLOSS_WEIGHT: f32 = 0.30;
 const SUN_SPECULAR_LIMIT: f32 = 1.4;
 const LAMP_SPECULAR_LIMIT: f32 = 1.2;
+// Radius of a lace eyelet, in cells of the net, and the share of the net it opens.
+const EYELET_RADIUS: f32 = 0.30;
+const EYELET_OPEN: f32 = 0.28274334;
 // Clean-room derivative-smoothed surface crease/contour lines (Hybrid, Endfield, ZZZ).
 const CREASE_STYLE_GAIN: vec3<f32> = vec3<f32>(0.65, 0.45, 1.00);
 // Fade crease lines past mid-range so distant figures stay clean.
@@ -769,16 +772,41 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     return ring + (1.0 + 0.25 * silk.wet) * crown * seen * lit * min(strands, given);
 }
 
-// Fade procedural detail out before its period reaches two pixels. A weave is a
-// product of sines, so it also repeats along u + v and u - v. When skewed UVs run
-// together those turn faster than either axis: up to |du| + |dv| per pixel.
-fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
+// Periods of a procedural detail that one pixel covers. A weave is a product of
+// sines, so it also repeats along u + v and u - v. When skewed UVs run together
+// those turn faster than either axis: up to |du| + |dv| per pixel.
+fn detail_footprint(uv: vec2<f32>, cycles: f32) -> f32 {
     let across = abs(dpdx(uv));
     let down = abs(dpdy(uv));
     let threads = across + down;
     let diagonal = max(across.x + across.y, down.x + down.y);
-    let footprint = max(max(threads.x, threads.y), diagonal) * cycles;
-    return 1.0 - smoothstep(0.25, 0.5, footprint);
+    return max(max(threads.x, threads.y), diagonal) * cycles;
+}
+
+// Fade procedural detail out before its period reaches two pixels.
+fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
+    return 1.0 - smoothstep(0.25, 0.5, detail_footprint(uv, cycles));
+}
+
+// Squared GGX alpha held by the threads, grain or brush strokes of a fabric.
+fn relief_variance(kind: u32) -> f32 {
+    switch kind {
+        case CLOTH, LACE: { return 0.020; }
+        case TIGHTS: { return 0.008; }
+        case SATIN: { return 0.0015; }
+        case LEATHER: { return 0.010; }
+        case METAL: { return 0.002; }
+        default: { return 0.0; }
+    }
+}
+
+// Detail too fine to draw still scatters light. Hand its slopes to the highlight
+// as it fades, so leather and metal soften with distance instead of sparkling.
+fn unresolved_relief(uv: vec2<f32>) -> f32 {
+    if silk.fabric.w <= 0.0 {
+        return 0.0;
+    }
+    return relief_variance(silk.kind) * (1.0 - detail_fade(uv, silk.fabric.w));
 }
 
 // Signed knit or grain relief. Zero once it can no longer be resolved.
@@ -824,15 +852,18 @@ fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<
     return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
 }
 
-// Staggered round eyelets. Far away this settles to their mean coverage.
+// Staggered round eyelets. Far away this settles to their mean coverage. A soft
+// edge `aa` wide opens pi * aa^2 / 5 more of the net, so the radius gives that back
+// and the net is equally open at every distance.
 fn eyelets(uv: vec2<f32>) -> f32 {
     let cycles = silk.fabric.w;
     var p = uv * cycles;
     p.x += 0.5 * (floor(p.y) % 2.0);
     let radius = length(fract(p) - 0.5);
-    let aa = clamp(0.55 * max(fwidth(uv.x), fwidth(uv.y)) * cycles, 0.01, 0.2);
-    let hole = 1.0 - smoothstep(0.3 - aa, 0.3 + aa, radius);
-    return mix(0.28, hole, detail_fade(uv, cycles));
+    let aa = clamp(0.55 * detail_footprint(uv, cycles), 0.01, 0.2);
+    let rim = sqrt(max(EYELET_RADIUS * EYELET_RADIUS - 0.2 * aa * aa, 0.0));
+    let hole = 1.0 - smoothstep(rim - aa, rim + aa, radius);
+    return mix(EYELET_OPEN, hole, detail_fade(uv, cycles));
 }
 
 // Kajiya-Kay with a narrow surface lobe and a wide lobe tinted by the hair.
@@ -971,7 +1002,7 @@ const LTC_C23: vec3<f32> = vec3<f32>(-0.00659403671, -0.00359028159, 0.015163344
 const PILE_EPSILON: f32 = 0.0001;
 fn pile_fabric() -> bool {
     let wool = all(abs(silk.fabric.yz - vec2<f32>(0.90, 0.85)) < vec2<f32>(PILE_EPSILON));
-    let velvet = all(abs(silk.fabric.yz - vec2<f32>(0.80, 1.0)) < vec2<f32>(PILE_EPSILON));
+    let velvet = all(abs(silk.fabric.yz - vec2<f32>(0.85, 1.0)) < vec2<f32>(PILE_EPSILON));
     return silk.kind == CLOTH && silk.fabric.w == 0.0 && (wool || velvet);
 }
 
@@ -1032,6 +1063,17 @@ fn ggx(n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>, f0: vec3<f32>, alpha: f32
     return lobe * nl * F_Schlick_vec(f0, 1.0, saturate(dot(eye, h)));
 }
 
+// How far the sun's shoulder follows the crest of the lobe instead of each pixel.
+// At 0 it flattens a bright lobe into a disc, which made polished metal look wider
+// than leather. At 1 the highlight keeps the shape its roughness gives it.
+fn highlight_hold(kind: u32) -> f32 {
+    switch kind {
+        case LEATHER: { return 0.15; }
+        case METAL, JEWEL: { return 0.60; }
+        default: { return 0.0; }
+    }
+}
+
 @if(!PREPASS_PIPELINE)
 fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alpha: f32, spread: f32) -> vec3<f32> {
     var reflection = ggx(n, eye, sun, f0, alpha);
@@ -1044,7 +1086,14 @@ fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alp
     let lobe = 3.927 * reflection;
     // A shoulder keeps a flat wet panel from turning into one white patch.
     let limit = SUN_SPECULAR_LIMIT * (0.25 + 0.75 * max(f0, vec3<f32>(0.0)));
-    return limit * lobe / max(limit + lobe, vec3<f32>(1e-5));
+    var held = lobe;
+    let hold = highlight_hold(silk.kind);
+    if hold > 0.0 {
+        // The same lobe seen head-on: 3.927 * D * V * F is 0.3125 * f0 / alpha^2.
+        let crest = 0.3125 * f0 / max(alpha * alpha, 1e-5);
+        held = mix(lobe, max(lobe, crest), hold);
+    }
+    return limit * lobe / max(limit + held, vec3<f32>(1e-5));
 }
 
 // The highlight of each lamp in this cluster. Same falloff as `lantern`, which
@@ -1285,7 +1334,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     let local = transpose(mat3x3<f32>(in.right, in.up, cross(in.right, in.up)));
     let gaze = local * eye;
     let halfway = safe_normalize(eye + sun, n);
-    let spread = normal_spread(n);
+    let spread = min(normal_spread(n) + unresolved_relief(in.uv), SPREAD_LIMIT);
     var uv = in.uv;
     var iris_light = 0.0;
     var cornea = 0.0;
@@ -1316,6 +1365,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     var metal_aniso = vec3<f32>(0.0);
     var scatter = 0.0;
     var hair_sweep = 1.0;
+    var grain = 0.0;
     var shade = vec3<f32>(0.54, 0.48, 0.75);
     if silk.custom != 0u {
         shade = silk.shade.rgb;
@@ -1391,7 +1441,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         base *= mix(vec3<f32>(0.57, 0.54, 0.82), vec3<f32>(1.08, 1.19, 1.46), smoothstep(0.18, 0.34, uv.y));
     } else if silk.kind == LEATHER {
         let sheen = smoothstep(0.84, 0.9, dot(n, halfway));
-        let grain = weave(uv + 0.004 * sin(uv.yx * 71.0));
+        grain = weave(uv + 0.004 * sin(uv.yx * 71.0));
         base *= 1.0 + 0.05 * grain;
         accent = vec3<f32>(0.075, 0.06, 0.115) * sheen * (1.0 + 0.35 * grain);
     } else if silk.kind == TIGHTS {
@@ -1495,6 +1545,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
                 }
                 accent = specular + surface.fuzz * fuzz(n, eye, sun, halfway, surface.roughness, base);
             }
+            // Pores break up the highlight while they can still be drawn.
+            accent *= 1.0 + 0.35 * grain;
             if silk.kind == LEATHER || silk.kind == METAL || silk.kind == JEWEL {
                 accent = (accent + surroundings(n, eye, f0, surface.roughness)) * (1.0 + 0.30 * silk.wet);
                 glint = lamp_specular(in.clip.xy, in.point, n, eye, f0, alpha);

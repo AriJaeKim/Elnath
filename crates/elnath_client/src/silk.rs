@@ -615,11 +615,11 @@ pub(crate) fn fabric(name: &str, kind: u32) -> Vec4 {
         TIGHTS => Vec4::new(30., 0.35, 0.6, 220.),
         SATIN => Vec4::new(0., 0.25, 0.9, 180.),
         LACE => Vec4::new(0., 0.8, 0.35, 28.),
-        METAL => Vec4::new(0., 0.3, 0.7, 140.),
+        METAL => Vec4::new(0., 0.27, 0.7, 140.),
         // A scuffed outsole never takes the polish of the upper.
         LEATHER if has("sole") => Vec4::new(0., 0.62, 0., 90.),
-        LEATHER => Vec4::new(0., 0.38, 0., 90.),
-        CLOTH if has("velvet") => Vec4::new(0., 0.8, 1., 0.),
+        LEATHER => Vec4::new(0., 0.35, 0., 90.),
+        CLOTH if has("velvet") => Vec4::new(0., 0.85, 1., 0.),
         CLOTH if has("wool") => Vec4::new(0., 0.9, 0.85, 0.),
         CLOTH => Vec4::new(0., 0.75, 0.35, 160.),
         _ => Vec4::ZERO,
@@ -2079,7 +2079,7 @@ mod tests {
             ("M-Blouse_001", CLOTH, true, cotton),
             ("Silhouette/Skirt", CLOTH, true, cotton),
             ("M Jacket Wool", CLOTH, true, Vec4::new(0., 0.9, 0.85, 0.)),
-            ("Dress-Velvet", CLOTH, true, Vec4::new(0., 0.8, 1., 0.)),
+            ("Dress-Velvet", CLOTH, true, Vec4::new(0., 0.85, 1., 0.)),
             ("Boot_Sole", LEATHER, true, sole),
             ("Sole-Boot_001", LEATHER, true, sole),
             ("Sole_Gold", JEWEL, false, Vec4::ZERO),
@@ -2192,7 +2192,7 @@ mod tests {
                 assert_eq!(surface(name), expected, "{name}");
                 assert_eq!(paint_name(name), paint, "{name}");
                 let weave = if expected.0 == LEATHER {
-                    Vec4::new(0., 0.38, 0., 90.)
+                    Vec4::new(0., 0.35, 0., 90.)
                 } else {
                     Vec4::ZERO
                 };
@@ -2380,9 +2380,9 @@ mod tests {
                 TIGHTS => Vec4::new(30., 0.35, 0.6, 220.),
                 SATIN => Vec4::new(0., 0.25, 0.9, 180.),
                 LACE => Vec4::new(0., 0.8, 0.35, 28.),
-                METAL => Vec4::new(0., 0.3, 0.7, 140.),
+                METAL => Vec4::new(0., 0.27, 0.7, 140.),
                 LEATHER if name == "VH.Sole.leather" => Vec4::new(0., 0.62, 0., 90.),
-                LEATHER => Vec4::new(0., 0.38, 0., 90.),
+                LEATHER => Vec4::new(0., 0.35, 0., 90.),
                 CLOTH if name.ends_with(".wool") => Vec4::new(0., 0.9, 0.85, 0.),
                 CLOTH => Vec4::new(0., 0.75, 0.35, 160.),
                 _ => Vec4::ZERO,
@@ -2943,7 +2943,10 @@ mod tests {
         let active = |style, kind, row: Vec4| {
             let matches =
                 |r: f32, strength: f32| (row.y - r).abs() < eps && (row.z - strength).abs() < eps;
-            style != Zzz && kind == CLOTH && row.w == 0. && (matches(0.9, 0.85) || matches(0.8, 1.))
+            style != Zzz
+                && kind == CLOTH
+                && row.w == 0.
+                && (matches(0.9, 0.85) || matches(0.85, 1.))
         };
         for style in [Hybrid, Endfield, Zzz] {
             for (name, kind) in YURA {
@@ -2974,7 +2977,7 @@ mod tests {
                 assert!(!active(style, kind, wool));
             }
             assert!(!active(style, CLOTH, wool.with_w(0.001)));
-            assert!(!active(style, CLOTH, wool.with_y(0.8)));
+            assert!(!active(style, CLOTH, wool.with_y(0.85)));
             assert!(!active(style, CLOTH, wool.with_z(1.)));
         }
         // The existing style and layout tests check semi_pbr and the 192-byte upload.
@@ -2984,7 +2987,7 @@ mod tests {
                 .contains("abs(silk.fabric.yz - vec2<f32>(0.90, 0.85)) < vec2<f32>(PILE_EPSILON)")
         );
         assert!(
-            shader.contains("abs(silk.fabric.yz - vec2<f32>(0.80, 1.0)) < vec2<f32>(PILE_EPSILON)")
+            shader.contains("abs(silk.fabric.yz - vec2<f32>(0.85, 1.0)) < vec2<f32>(PILE_EPSILON)")
         );
         assert!(shader.contains("silk.kind == CLOTH && silk.fabric.w == 0.0 && (wool || velvet)"));
         assert!(shader.contains("accent = specular + surface.fuzz * fuzz("));
@@ -3265,7 +3268,7 @@ mod tests {
             assert_eq!(shader.matches(limit).count(), 1);
             assert!((0.5..=1.5).contains(&shader_f32(name)));
         }
-        assert!(shader.contains("return limit * lobe / max(limit + lobe, vec3<f32>(1e-5));"));
+        assert!(shader.contains("return limit * lobe / max(limit + held, vec3<f32>(1e-5));"));
         let dry = [
             fabric("leather", LEATHER).y,
             fabric("sole.leather", LEATHER).y,
@@ -3722,7 +3725,7 @@ mod tests {
     fn weave_diagonals_fade_before_they_alias_when_turned_or_skewed() {
         let shader = include_str!("silk.wesl").replace("\r\n", "\n");
         let (_, body) = shader
-            .split_once("fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {\n")
+            .split_once("fn detail_footprint(uv: vec2<f32>, cycles: f32) -> f32 {\n")
             .unwrap();
         let body: Vec<_> = body.split_once("\n}\n").unwrap().0.lines().collect();
         assert_eq!(
@@ -3732,9 +3735,11 @@ mod tests {
                 "let down = abs(dpdy(uv));",
                 "let threads = across + down;",
                 "let diagonal = max(across.x + across.y, down.x + down.y);",
-                "let footprint = max(max(threads.x, threads.y), diagonal) * cycles;",
-                "return 1.0 - smoothstep(0.25, 0.5, footprint);",
+                "return max(max(threads.x, threads.y), diagonal) * cycles;",
             ]
+        );
+        assert!(
+            shader.contains("return 1.0 - smoothstep(0.25, 0.5, detail_footprint(uv, cycles));")
         );
         assert!(shader.contains("return sin(p.x) * sin(p.y) * detail_fade(uv, cycles);"));
 
@@ -5452,6 +5457,366 @@ mod tests {
                 // Old channel-wise clamp forced R == G == 7.5 at scale >= 12.
                 assert!(out.x > out.y * 1.3, "amber collapsed toward yellow: {out}");
             }
+        }
+    }
+
+    #[test]
+    fn material_identity_keeps_192_bytes_and_every_binding() {
+        use bevy::render::render_resource::ShaderType;
+        assert_eq!(
+            _SilkAsBindGroupUniformStructBindGroup0::min_size().get(),
+            192
+        );
+        let slots: Vec<u32> = include_str!("silk.wesl")
+            .split("@group(constants::MATERIAL_BIND_GROUP) @binding(")
+            .skip(1)
+            .map(|rest| rest.split_once(')').unwrap().0.parse().unwrap())
+            .collect();
+        assert_eq!(slots, (0..=8).collect::<Vec<_>>());
+    }
+
+    /// The value that `silk.wesl` returns for `kind` from a `switch` in `name`.
+    fn switch_value(name: &str, kind: &str) -> f32 {
+        let (_, rest) = include_str!("silk.wesl")
+            .split_once(&format!("fn {name}(kind: u32) -> f32 {{"))
+            .expect(name);
+        let mut fallback = None;
+        for line in rest.lines().map(str::trim).take_while(|line| *line != "}") {
+            let value = || {
+                let (_, value) = line.split_once("return ").unwrap();
+                value.split_once(';').unwrap().0.parse().unwrap()
+            };
+            if let Some((kinds, _)) = line.strip_prefix("case ").and_then(|l| l.split_once(':')) {
+                if kinds.split(',').any(|item| item.trim() == kind) {
+                    return value();
+                }
+            } else if line.starts_with("default:") {
+                fallback = Some(value());
+            }
+        }
+        fallback.expect(name)
+    }
+
+    /// Brightness of a lit fabric in Hybrid, as its normal leans `lean` radians
+    /// from the eye toward a sun `turn` radians away. A curved surface of any
+    /// radius sweeps the same normals, so widths compare at matched curvature.
+    struct Sample {
+        kind: &'static str,
+        fabric: Vec4,
+        f0: f32,
+        wet: f32,
+        /// Pixel footprint, as squared alpha.
+        spread: f32,
+        /// How much of the relief the pixel can no longer draw.
+        lost: f32,
+    }
+
+    impl Sample {
+        fn at(&self, coefficients: &[[Vec3; 4]; 3], lean: f32, turn: f32) -> f32 {
+            let eye = Vec3::Z;
+            let sun = Vec3::new(turn.sin(), 0., turn.cos());
+            let n = Vec3::new(lean.sin(), 0., lean.cos());
+            let rough = self.fabric.y * (1. - 0.25 * self.wet);
+            let relief = switch_value("relief_variance", self.kind) * self.lost;
+            let spread = (self.spread + relief).min(shader_f32("SPREAD_LIMIT"));
+            let alpha = widened(rough, spread);
+            let schlick = (1. - (0.5 * turn).cos()).powi(5);
+            let lobe = 3.927 * ggx(n, eye, sun, alpha) * (self.f0 + (1. - self.f0) * schlick);
+            let limit = shader_f32("SUN_SPECULAR_LIMIT") * (0.25 + 0.75 * self.f0);
+            let hold = switch_value("highlight_hold", self.kind);
+            let crest = 0.3125 * self.f0 / (alpha * alpha).max(1e-5);
+            let held = lobe + (lobe.max(crest) - lobe) * hold;
+            let sunlit = limit * lobe / (limit + held).max(1e-5);
+            assert!(sunlit.is_finite() && (0. ..=limit).contains(&sunlit));
+            let (x, z) = (n.dot(eye).clamp(0., 1.), n.dot(sun).clamp(0., 1.));
+            if self.kind == "METAL" {
+                // Across the brush strokes, where the band is narrow.
+                let slope = (lean - 0.5 * turn).sin();
+                let [power, peak] = calm(
+                    (8. + 56. * self.fabric.z) / rough.max(0.2),
+                    lobe_spread(spread, slope.abs(), 1.),
+                );
+                let band = peak * (1. - slope * slope).max(0.).sqrt().powf(power);
+                let gloss = band * (0.25 + 0.75 * schlick);
+                let wide = smoothstep(-0.32, 0.64, n.dot(sun));
+                let brushed = 2.4 * self.f0 * gloss * wide * 0.75;
+                return sunlit + (sunlit * 0.45 + brushed - sunlit) * self.fabric.z;
+            }
+            if self.fabric.w == 0. && self.kind == "CLOTH" {
+                let viewer = sheen_ltc(coefficients, x, rough);
+                let light = sheen_ltc(coefficients, z, rough);
+                let vl = eye.dot(sun);
+                let sheen = sheen_density(viewer, x, z, vl).min(sheen_density(light, z, x, vl));
+                let strength = self.fabric.z;
+                return sunlit * (1. - strength * viewer.z.max(light.z))
+                    + 1.2 * std::f32::consts::PI * strength * sheen * z;
+            }
+            sunlit
+        }
+
+        /// Full width at half maximum, in degrees of surface normal, and the peak.
+        fn width(&self, coefficients: &[[Vec3; 4]; 3], turn: f32) -> [f32; 2] {
+            const STEPS: usize = 1800;
+            let lit: Vec<f32> = (1..STEPS)
+                .map(|i| {
+                    let lean = std::f32::consts::PI * (i as f32 / STEPS as f32 - 0.5);
+                    self.at(coefficients, lean, turn)
+                })
+                .collect();
+            let peak = lit.iter().copied().fold(0., f32::max);
+            let wide = lit.iter().filter(|v| **v >= 0.5 * peak).count();
+            [wide as f32 * 180. / STEPS as f32, peak]
+        }
+    }
+
+    /// Squared alpha a pixel adds, and the share of relief it hides, on a limb
+    /// seen from close up, from 4 m and from 8 m.
+    const VIEWS: [(&str, f32, f32); 3] = [
+        ("close", 0.0004, 0.),
+        ("4 m", 0.0062, 0.1),
+        ("8 m", 0.025, 1.),
+    ];
+
+    #[test]
+    fn velvet_leather_and_metal_highlights_keep_their_order_with_distance() {
+        let shader = include_str!("silk.wesl");
+        for snippet in [
+            "let crest = 0.3125 * f0 / max(alpha * alpha, 1e-5);",
+            "held = mix(lobe, max(lobe, crest), hold);",
+            "let hold = highlight_hold(silk.kind);",
+            "r = Response(0.26, 0.85, 0.0);",
+            "* (1.0 - 0.25 * silk.wet);",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        // Skin, faces and cloth keep the plain shoulder.
+        for kind in ["SKIN", "FACE", "HAIR", "CLOTH", "LACE"] {
+            assert_eq!(switch_value("highlight_hold", kind), 0., "{kind}");
+        }
+        let c = pile_coefficients();
+        for (view, spread, lost) in VIEWS {
+            for degrees in [0., 40., 80., 110_f32] {
+                let turn = degrees.to_radians();
+                let width = |kind, fabric: Vec4, f0, wet| {
+                    let sample = Sample {
+                        kind,
+                        fabric,
+                        f0,
+                        wet,
+                        spread,
+                        lost,
+                    };
+                    sample.width(&c, turn)[0]
+                };
+                let velvet = width("CLOTH", fabric("velvet", CLOTH), 0.04, 0.);
+                // Water never reaches velvet, but it sharpens the other two.
+                for wet in [0., 0.7, 1.] {
+                    let leather = width("LEATHER", fabric("leather", LEATHER), 0.04, wet);
+                    let metal = width("METAL", fabric("metal", METAL), 0.8, wet);
+                    let jewel = width("JEWEL", Vec4::new(0., 0.26, 0., 0.), 0.7, wet);
+                    let row =
+                        format!("{view} {degrees} wet {wet}: {velvet} {leather} {metal} {jewel}");
+                    assert!(velvet > 1.5 * leather, "{row}");
+                    assert!(leather > 1.08 * metal, "{row}");
+                    assert!(leather > 1.08 * jewel, "{row}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dyed_cloth_stays_diffuse_at_every_distance() {
+        let c = pile_coefficients();
+        for (view, spread, lost) in VIEWS {
+            let sample = Sample {
+                kind: "CLOTH",
+                fabric: fabric("cotton", CLOTH),
+                f0: 0.04,
+                wet: 0.,
+                spread,
+                lost,
+            };
+            let [width, peak] = sample.width(&c, 40_f32.to_radians());
+            // White paint in the sun is 1.25, so this never reads as plastic.
+            assert!(peak < 0.06 && width > 30., "{view} {width} {peak}");
+        }
+    }
+
+    #[test]
+    fn relief_moves_into_roughness_only_as_its_detail_fades() {
+        let shader = include_str!("silk.wesl");
+        for snippet in [
+            "return relief_variance(silk.kind) * (1.0 - detail_fade(uv, silk.fabric.w));",
+            "let spread = min(normal_spread(n) + unresolved_relief(in.uv), SPREAD_LIMIT);",
+            "if silk.fabric.w <= 0.0 {",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        for kind in [
+            "SKIN", "FACE", "HAIR", "IRIS", "SCLERA", "LASH", "DETAIL", "JEWEL",
+        ] {
+            assert_eq!(switch_value("relief_variance", kind), 0., "{kind}");
+        }
+        // Pile has no thread count, so its sheen is left alone.
+        for name in ["velvet", "wool"] {
+            assert_eq!(fabric(name, CLOTH).w, 0.);
+        }
+        let limit = shader_f32("SPREAD_LIMIT");
+        for (kind, row) in [
+            ("CLOTH", fabric("cotton", CLOTH)),
+            ("LACE", fabric("lace", LACE)),
+            ("TIGHTS", fabric("tights", TIGHTS)),
+            ("SATIN", fabric("satin", SATIN)),
+            ("LEATHER", fabric("leather", LEATHER)),
+            ("METAL", fabric("metal", METAL)),
+        ] {
+            let relief = switch_value("relief_variance", kind);
+            assert!(relief > 0. && relief < 0.25 * limit, "{kind}");
+            let mut last = 0.;
+            for step in 0..=200 {
+                let du = Vec2::X * (step as f32 * 0.005);
+                let dv = Vec2::Y * (step as f32 * 0.005);
+                let [footprint, fade] = detail_fade(du, dv);
+                let alpha = widened(row.y, (relief * (1. - fade)).min(limit));
+                assert!(alpha.is_finite() && alpha >= last, "{kind} {footprint}");
+                if footprint <= 0.25 {
+                    assert_eq!(alpha, widened(row.y, 0.), "{kind} {footprint}");
+                }
+                last = alpha;
+            }
+            assert!(last > widened(row.y, 0.), "{kind}");
+        }
+    }
+
+    /// CPU copy of `eyelets` at `p` cells, for a pixel `footprint` cells wide.
+    fn eyelet(p: Vec2, footprint: f32) -> f32 {
+        let r = shader_f32("EYELET_RADIUS");
+        let x = p.x + 0.5 * p.y.floor().rem_euclid(2.);
+        let radius = Vec2::new(x - x.floor() - 0.5, p.y - p.y.floor() - 0.5).length();
+        let aa = (0.55 * footprint).clamp(0.01, 0.2);
+        let rim = (r * r - 0.2 * aa * aa).max(0.).sqrt();
+        let hole = 1. - smoothstep(rim - aa, rim + aa, radius);
+        let fade = 1. - smoothstep(0.25, 0.5, footprint);
+        let open = shader_f32("EYELET_OPEN");
+        open + (hole - open) * fade
+    }
+
+    #[test]
+    fn lace_settles_to_its_mean_coverage_without_opening_new_holes() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let aa = clamp(0.55 * detail_footprint(uv, cycles), 0.01, 0.2);",
+            "let rim = sqrt(max(EYELET_RADIUS * EYELET_RADIUS - 0.2 * aa * aa, 0.0));",
+            "let hole = 1.0 - smoothstep(rim - aa, rim + aa, radius);",
+            "return mix(EYELET_OPEN, hole, detail_fade(uv, cycles));",
+            // An eyelet shows the opaque layer below. It never cuts the mesh.
+            "color = mix(color, under, eyelets(uv));",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        let (_, body) = shader.split_once("fn eyelets(").unwrap();
+        assert!(!body.split_once("\n}\n").unwrap().0.contains("discard"));
+
+        let open = shader_f32("EYELET_OPEN");
+        let r = shader_f32("EYELET_RADIUS");
+        assert!((open - std::f32::consts::PI * r * r).abs() < 1e-5);
+        const SIDE: usize = 200;
+        let mut last = f32::INFINITY;
+        for footprint in [
+            0.,
+            0.01,
+            0.05,
+            0.1,
+            0.2,
+            0.25,
+            0.3,
+            0.35,
+            0.4,
+            0.45,
+            0.5,
+            1.,
+            8.,
+            1e6,
+            f32::MAX,
+        ] {
+            let (mut sum, mut square) = (0_f64, 0_f64);
+            // Two rows hold the whole stagger.
+            for row in 0..2 * SIDE {
+                for column in 0..SIDE {
+                    let p = Vec2::new(column as f32 + 0.5, row as f32 + 0.5) / SIDE as f32;
+                    let hole = eyelet(p, footprint);
+                    assert!((0. ..=1.).contains(&hole), "{footprint} {p} {hole}");
+                    sum += f64::from(hole);
+                    square += f64::from(hole) * f64::from(hole);
+                }
+            }
+            let count = (2 * SIDE * SIDE) as f64;
+            let mean = (sum / count) as f32;
+            // The budget is 0.05. The compensated rim leaves only sampling error.
+            assert!((mean - open).abs() < 0.005, "{footprint} {mean}");
+            let contrast = (square / count) as f32 - mean * mean;
+            assert!(contrast <= last + 1e-4, "{footprint} {contrast} {last}");
+            if footprint >= 0.5 {
+                assert!(contrast.abs() < 1e-6, "{footprint} {contrast}");
+            }
+            last = contrast;
+        }
+    }
+
+    #[test]
+    fn repainting_keeps_fabric_and_blended_layers_stay_on_mtoon() {
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let root = world.spawn(CustomAvatar).id();
+        let names = [
+            ("lace", LACE),
+            ("leather", LEATHER),
+            ("metal", METAL),
+            ("velvet", CLOTH),
+        ];
+        let mut parts = Vec::new();
+        for (name, kind) in names {
+            for color in [
+                LinearRgba::rgb(0.8, 0.1, 0.1),
+                LinearRgba::rgb(0.1, 0.2, 0.7),
+            ] {
+                for alpha_mode in [AlphaMode::Opaque, AlphaMode::Mask(0.5), AlphaMode::Blend] {
+                    let handle = world
+                        .resource_mut::<Assets<MToonMaterial>>()
+                        .add(MToonMaterial {
+                            base_color: color.into(),
+                            alpha_mode,
+                            ..default()
+                        });
+                    let part = world
+                        .spawn((
+                            ChildOf(root),
+                            GltfMaterialName(name.into()),
+                            Mesh3d::default(),
+                            SkinnedMesh::default(),
+                            MeshMaterial3d(handle),
+                        ))
+                        .id();
+                    parts.push((part, name, kind, color, alpha_mode));
+                }
+            }
+        }
+        app.update();
+        let world = app.world();
+        for (part, name, kind, color, alpha_mode) in parts {
+            let silk = world.get::<MeshMaterial3d<Silk>>(part);
+            let mtoon = world.get::<MeshMaterial3d<MToonMaterial>>(part);
+            if alpha_mode != AlphaMode::Opaque {
+                assert!(silk.is_none() && mtoon.is_some(), "{name} {alpha_mode:?}");
+                continue;
+            }
+            assert!(mtoon.is_none(), "{name}");
+            let silk = world
+                .resource::<Assets<Silk>>()
+                .get(&silk.unwrap().0)
+                .unwrap();
+            assert_eq!((silk.kind, silk.color), (kind, color), "{name}");
+            assert_eq!(silk.fabric, fabric(name, kind), "{name}");
         }
     }
 }

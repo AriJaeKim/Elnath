@@ -72,7 +72,7 @@ fn hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face() {
 fn hidden_timing_reads_the_gpu_clock() {
     let report = run("timing");
     let timing = report["timing"].as_array().unwrap();
-    assert_eq!(timing.len(), 18);
+    assert_eq!(timing.len(), 21);
     for case in timing {
         assert_eq!(case["frames"], 300, "{case}");
         let (p50, p95) = (case["p50_ms"].as_f64(), case["p95_ms"].as_f64());

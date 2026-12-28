@@ -10,6 +10,8 @@ import bevy_pbr::render::{
 // Matches GRID and SPECIES in impostor.rs.
 const GRID = 8.0;
 const SPECIES = 2.0;
+// Matches TREE_FADE_M in horizon.rs. Bevy fades the real tree over the same metres.
+const TREE_FADE_M = 4.0;
 
 // Per species: centre height and radius in metres at scale 1.
 struct Volumes {
@@ -31,6 +33,8 @@ struct Card {
     @location(2) @interpolate(flat) eye: vec3<f32>,
     @location(3) @interpolate(flat) yaw: f32,
     @location(4) @interpolate(flat) species: f32,
+    // -16 (absent) to 0 (whole), as in fade.wgsl.
+    @location(5) @interpolate(flat) fade: i32,
 }
 
 // The same rotation as Quat::from_rotation_y.
@@ -61,8 +65,14 @@ fn vertex(input: Vertex) -> Card {
     card.at = right * v.uv.x + cross(d, right) * v.uv.y;
     card.point = centre + turn(card.at, card.yaw) * radius;
     card.clip = position_world_to_clip(card.point);
-    // The real tree stands here at this distance. Move the card out of the clip volume.
-    if distance(view.world_position, pivot) < v.color.y {
+    // A real tree stands here until v.color.y metres, and hands over just before.
+    card.fade = 0;
+    if v.color.y > 0.0 {
+        let along = (distance(view.lod_view_world_position, pivot) - v.color.y) / TREE_FADE_M + 1.0;
+        card.fade = clamp(i32(round(along * f32(FADE_LEVELS))), 0, FADE_LEVELS) - FADE_LEVELS;
+    }
+    // Nothing of the card shows yet. Move it out of the clip volume.
+    if card.fade <= -FADE_LEVELS {
         card.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
     return card;
@@ -120,7 +130,7 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     // fetch can run only on surviving fragments after the alpha discard.
     let uv_dx = dpdx(uv);
     let uv_dy = dpdy(uv);
-    if paint.a < LEAF_CUT {
+    if paint.a < LEAF_CUT || faded(in.clip.xy, in.fade) {
         discard;
     }
     let nearest = textureSampleGrad(normals, brush, uv, uv_dx, uv_dy);

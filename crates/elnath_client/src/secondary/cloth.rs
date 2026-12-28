@@ -1,6 +1,8 @@
 //! Humanoit cloth-sheet.js (MIT, see NOTICE). Pelvis-carried Verlet particles,
 //! pinned roots, warp / weft / cross bias, two-edge links and signed folds.
-//! XPBD runs at 120 Hz and welds sewn panel boundaries by index.
+//! XPBD takes small substeps inside each 120 Hz step (Macklin et al. 2019) and
+//! welds sewn panel boundaries by index. Long range attachments (Kim et al.
+//! 2012) stop a chain of links from stretching away from its pin.
 use super::{
     clock::Anchor,
     corrective::{ELBOW, HAND},
@@ -25,6 +27,16 @@ use std::{collections::BTreeMap, ops::Range, sync::Mutex};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
+// Farthest a particle moves in one 120 Hz step at unit hip scale.
+const MAX_TRAVEL_M: f32 = 0.035;
+// A particle may hang this much past its cut length from the pin above it.
+const TETHER_STRETCH: f32 = 1.02;
+// Overrun of that limit left alone, so rounding cannot keep a pass busy.
+const TETHER_SLACK: f32 = 1e-3;
+// Most times a pass may trade a tether against a body contact.
+const CONTACT_ROUNDS: usize = 4;
+// Longest a fitted link may stay over its cut length, seams included.
+const MAX_SHOWN_RATIO: f32 = 1.3;
 const ROWS: usize = 8;
 const PANELS: usize = 8;
 // How far behind an inner face an outer one still counts as slipped through.
@@ -54,6 +66,63 @@ pub(super) fn holds(far: bool, distance_m: Option<f32>) -> bool {
     distance_m.is_some_and(|d| d > if far { HOLD_NEAR_M } else { HOLD_FAR_M })
 }
 
+/// How one 120 Hz step is split. Both cadences make four constraint passes.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Cadence {
+    /// Two passes in each of two substeps, at 240 Hz.
+    #[default]
+    Steady,
+    /// One pass in each of four substeps, at 480 Hz.
+    Fast,
+}
+
+impl Cadence {
+    // Between a 4.5 m/s run and a 9 m/s dodge, apart so it cannot flicker.
+    const ENTER_MPS: f32 = 6.;
+    const LEAVE_MPS: f32 = 5.;
+    // How far cloth hangs from the anchor that turns it, at unit hip scale.
+    const LEVER_M: f32 = 0.4;
+
+    const fn substeps(self) -> usize {
+        match self {
+            Self::Steady => 2,
+            Self::Fast => 4,
+        }
+    }
+
+    const fn iterations(self) -> usize {
+        match self {
+            Self::Steady => 2,
+            Self::Fast => 1,
+        }
+    }
+
+    /// The cadence for anchors moving at `speed_mps`, at unit hip scale.
+    fn at(self, speed_mps: f32) -> Self {
+        let limit = match self {
+            Self::Steady => Self::ENTER_MPS,
+            Self::Fast => Self::LEAVE_MPS,
+        };
+        if speed_mps > limit {
+            Self::Fast
+        } else {
+            Self::Steady
+        }
+    }
+
+    /// Fastest a hanging particle is carried between two sets of layer seats
+    /// one fixed step apart.
+    fn speed_mps(from: &[Transform], to: &[Transform], scale: f32) -> f32 {
+        from.iter()
+            .zip(to)
+            .map(|(a, b)| {
+                let moved = a.translation.distance(b.translation) / scale;
+                (moved + a.rotation.angle_between(b.rotation) * Self::LEVER_M) / H
+            })
+            .fold(0., f32::max)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
     Skirt,
@@ -71,6 +140,9 @@ struct Weave {
     guide_k: f32,
     // Fraction of the velocity kept after each fixed step.
     damping: f32,
+    // Rayleigh damping of the links and folds: seconds of their own stiffness
+    // that resist how fast they change.
+    rayleigh_s: f32,
     // XPBD compliance of the two-edge bend links, in m/N.
     bend_alpha: f32,
     // Angular compliance before weighting by the cut triangles (rad / N m).
@@ -84,6 +156,7 @@ const TAILORED: Weave = Weave {
     guide_k: 120.,
     // Bleed off the extra recoil from restoring the signed folds.
     damping: 0.86,
+    rayleigh_s: 2e-4,
     bend_alpha: 1.5e-4,
     angular_compliance: Some(1.0),
     max_offset_m: 0.09,
@@ -92,6 +165,7 @@ const TAILORED: Weave = Weave {
 const LIGHT: Weave = Weave {
     guide_k: 196.,
     damping: 0.96,
+    rayleigh_s: 1e-4,
     bend_alpha: 1.2e-3,
     angular_compliance: None,
     max_offset_m: 0.105,
@@ -181,6 +255,14 @@ struct Node {
     p: Vec3,
     prev: Vec3,
 }
+
+/// Longest a free node may sit from the pin at the top of its own column.
+struct Tether {
+    node: usize,
+    pin: usize,
+    length: f32,
+}
+
 struct Link {
     a: usize,
     b: usize,
@@ -253,23 +335,31 @@ impl Shear {
         [edge * self.q00, edge * self.q01 + (c - a) * self.q11]
     }
 
-    fn project(&mut self, nodes: &mut [Node], scale: f32) {
-        let [u, v] = self.axes(self.ids.map(|i| nodes[i].p));
+    /// The cosine between the weft and warp, and its gradient at each corner.
+    fn slope(&self, p: [Vec3; 3]) -> Option<(f32, [Vec3; 3])> {
+        let [u, v] = self.axes(p);
         let (lu, lv) = (u.length(), v.length());
         if !(lu > 1e-6 && lv > 1e-6 && (lu + lv).is_finite()) {
-            return;
+            return None;
         }
         let (u, v) = (u / lu, v / lv);
         let cos = u.dot(v);
         if cos.abs() >= 0.999999 {
-            return;
+            return None;
         }
         // Differentiate the normalized dot product, then multiply by Q^T.
         let du = (v - u * cos) / lu;
         let dv = (u - v * cos) / lv;
         let gb = du * self.q00 + dv * self.q01;
         let gc = dv * self.q11;
-        let mut g = [-gb - gc, gb, gc];
+        Some((cos, [-gb - gc, gb, gc]))
+    }
+
+    /// `stiffen` is n² for n substeps.
+    fn project(&mut self, nodes: &mut [Node], scale: f32, stiffen: f32) {
+        let Some((cos, mut g)) = self.slope(self.ids.map(|i| nodes[i].p)) else {
+            return;
+        };
         let Some((denom, limit)) =
             projection_bounds(nodes, self.ids, &mut g, Self::MAX_MOVE_M * scale)
         else {
@@ -278,7 +368,8 @@ impl Shear {
         // Compliance of the dimensionless cosine in inverse joules.
         const SHEAR_COMPLIANCE: f32 = 0.001;
         const ALPHA: f32 = SHEAR_COMPLIANCE / (H * H);
-        let dl = (-cos - ALPHA * self.lambda) / (denom + ALPHA);
+        let alpha = ALPHA * stiffen;
+        let dl = (-cos - alpha * self.lambda) / (denom + alpha);
         if !dl.is_finite() {
             return;
         }
@@ -336,20 +427,30 @@ fn fold_error(angle: f32, rest: f32) -> f32 {
 }
 
 impl Bend {
-    fn project(&mut self, nodes: &mut [Node], scale: f32) {
+    /// `stiffen` is n² for n substeps and `gamma` the Rayleigh time over one.
+    fn project(&mut self, nodes: &mut [Node], scale: f32, stiffen: f32, gamma: f32) {
         let Some((angle, mut gradients)) = dihedral(self.ids.map(|i| nodes[i].p)) else {
             return;
         };
         const MAX_TURN_RAD: f32 = 0.10;
         const MAX_MOVE_M: f32 = 0.0005;
+        // Every corner counts here, pins included, so a hinge carried along
+        // with its pins reads as still.
+        let turned: f32 = self
+            .ids
+            .into_iter()
+            .zip(&gradients)
+            .map(|(i, g)| g.dot(nodes[i].p - nodes[i].prev))
+            .sum();
         let Some((denom, max_dl)) =
             projection_bounds(nodes, self.ids, &mut gradients, MAX_MOVE_M * scale)
         else {
             return;
         };
         let limit = (MAX_TURN_RAD / denom).min(max_dl);
-        let dl =
-            (-fold_error(angle, self.rest_rad) - self.alpha * self.lambda) / (denom + self.alpha);
+        let alpha = self.alpha * stiffen;
+        let dl = (-fold_error(angle, self.rest_rad) - alpha * self.lambda - gamma * turned)
+            / ((1. + gamma) * denom + alpha);
         if !dl.is_finite() || limit <= 0. {
             return;
         }
@@ -391,8 +492,12 @@ pub(super) struct Cloth {
     links: Vec<Link>,
     shears: Vec<Shear>,
     bends: Vec<Bend>,
+    tethers: Vec<Tether>,
+    cadence: Cadence,
     #[cfg(test)]
     bend_evals: usize,
+    #[cfg(test)]
+    layer_scans: usize,
     faces: Vec<Face>,
     // Face range of each layer, indexed by Layer.
     sheets: [Range<usize>; LAYERS.len()],
@@ -402,6 +507,10 @@ pub(super) struct Cloth {
     boxes: Vec<(Bounds, Face)>,
     lanes: Vec<[Vec4; 5]>,
     before: Vec<Vec3>,
+    // Where each node's target, or a pin itself, starts and ends this step.
+    paths: Vec<(Vec3, Vec3)>,
+    // Nodes the last tether pass pulled back.
+    held: Vec<bool>,
     // When each display node last moved and each face was last found clear of
     // the body, counted in moves. A clear face nobody moved needs no test.
     moves: u32,
@@ -631,6 +740,18 @@ impl Cloth {
                     }
                 }
             }
+            for x in 0..cols {
+                let mut length = 0.;
+                for y in 1..ROWS {
+                    let (node, above) = (at(x, y), at(x, y - 1));
+                    length += c.nodes[node].local.distance(c.nodes[above].local);
+                    c.tethers.push(Tether {
+                        node,
+                        pin: at(x, 0),
+                        length,
+                    });
+                }
+            }
             let mut link = |a: usize, b: usize, compliance: f32, in_plane: bool| {
                 let length = c.nodes[a].local.distance(c.nodes[b].local);
                 c.links.push(Link {
@@ -676,6 +797,8 @@ impl Cloth {
             .sum();
         c.pairs.reserve_exact(pairs);
         c.before.reserve_exact(vertices);
+        c.paths.reserve_exact(vertices);
+        c.held.reserve_exact(vertices);
         c.display.reserve_exact(vertices);
         c.moved.reserve_exact(vertices);
         c.cleared.reserve_exact(faces);
@@ -727,6 +850,7 @@ impl Cloth {
         self.old = None;
         self.far_fitted = false;
         self.far_measured = false;
+        self.cadence = Cadence::default();
         self.display_gen = self.display_gen.wrapping_add(1);
         *self.presented.lock().unwrap() = None;
         self.wake();
@@ -795,6 +919,7 @@ impl Cloth {
 
     pub fn reseed(&mut self, a: &[Anchor]) {
         self.wake();
+        self.cadence = Cadence::default();
         #[cfg(test)]
         {
             self.reseeds += 1;
@@ -823,24 +948,63 @@ impl Cloth {
         let mut hits = self.project_faces(body, reach, true, material);
         // A trapped face can flip and drive an outer layer through a seam.
         // Retry from the unrelaxed positions with the original contact cap.
-        const MAX_FIT_RATIO: f32 = 1.4;
-        if material
-            && self.links.iter().any(|l| {
-                self.display[l.a].distance_squared(self.display[l.b])
-                    > (l.length * body.hips.scale.y * MAX_FIT_RATIO).powi(2)
-            })
-        {
+        if material && self.overlong(body.hips.scale.y) {
             self.display.clear();
             self.display.extend(self.nodes.iter().map(|n| n.p));
             self.stats.layer_hits = layer_hits;
             hits = self.project_faces(body, reach, true, false);
         }
         self.stats.body_hits += hits;
-        for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
+        for p in &mut self.display {
             // Faces stop at three quarters of the margin. Finish corners
             // that a second capsule left a few hundredths short.
-            n.p = Self::fit(body, reach, p);
+            *p = Self::fit(body, reach, *p);
         }
+        self.mend(body, reach);
+        for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
+            n.p = p;
+        }
+    }
+
+    // Contact can throw neighbouring nodes to opposite sides of a limb. Close
+    // such a tear and clear the body again. A thigh raised into the jacket
+    // leaves no room for both, so there the body shows through instead. A
+    // sound fit is left alone.
+    fn mend(&mut self, body: &Body, reach: &Reach) {
+        const ROUNDS: usize = 4;
+        const MAX_SWEEPS: usize = 256;
+        let scale = body.hips.scale.y;
+        if !self.overlong(scale) {
+            return;
+        }
+        for round in 0..=ROUNDS {
+            for _ in 0..MAX_SWEEPS {
+                if !self.overlong(scale) {
+                    break;
+                }
+                self.hold_links(scale);
+            }
+            if round == ROUNDS {
+                break;
+            }
+            let mut clear = true;
+            for face in 0..self.faces.len() {
+                clear &= !self.clear_face(face, body, reach, false);
+            }
+            clear &= !self.order_layers(scale, false);
+            if clear {
+                break;
+            }
+        }
+    }
+
+    // Whether contact has torn the fitted weave open somewhere.
+    fn overlong(&self, scale: f32) -> bool {
+        const MAX_FIT_RATIO: f32 = 1.4;
+        self.links.iter().any(|l| {
+            self.display[l.a].distance_squared(self.display[l.b])
+                > (l.length * scale * MAX_FIT_RATIO).powi(2)
+        })
     }
 
     // The source pose runs up to one fixed step ahead of the solver. Carry
@@ -907,6 +1071,7 @@ impl Cloth {
             }
         }));
         self.project_faces(&body, &reach, false, false);
+        self.mend(&body, &reach);
         self.display_gen = self.display_gen.wrapping_add(1);
         if measure {
             self.measure(&body);
@@ -927,8 +1092,34 @@ impl Cloth {
         const STRETCH: f32 = 1.003;
         const COMPRESSION: f32 = 0.98;
         const RELAXATION: f32 = 1.6;
-        const MAX_SWEEPS: usize = 5;
+        const MAX_SWEEPS: usize = 8;
+        // The skirt spans both thighs, so a stride leaves it skewed. Undo a
+        // share of that before the links, which take back the strain it adds.
+        const SHEAR_RELAXATION: f32 = 0.15;
+        const MAX_SHEAR_MOVE_M: f32 = 0.01;
+        // A weave this close to square, as a cosine, is left alone.
+        const SQUARE: f32 = 0.02;
         let mut changed = false;
+        for s in &self.shears {
+            if self.nodes[s.ids[0]].layer != Layer::Skirt {
+                continue;
+            }
+            let Some((cos, g)) = s.slope(s.ids.map(|i| self.display[i])) else {
+                continue;
+            };
+            if cos.abs() < SQUARE {
+                continue;
+            }
+            let sq: f32 = g.iter().map(|g| g.length_squared()).sum();
+            let limit = MAX_SHEAR_MOVE_M * scale / g.iter().map(|g| g.length()).fold(0., f32::max);
+            let dl = (-SHEAR_RELAXATION * cos / sq).clamp(-limit, limit);
+            self.moves += 1;
+            for (i, g) in s.ids.into_iter().zip(g) {
+                self.display[i] += g * dl;
+                self.moved[i] = self.moves;
+            }
+            changed = true;
+        }
         for _ in 0..MAX_SWEEPS {
             let mut strained = false;
             for l in &self.links {
@@ -942,7 +1133,12 @@ impl Cloth {
                     // Another sweep only if a link still exceeds about 2%.
                     strained |= sq > cap * cap * 1.035;
                     cap
-                } else if unfold && sq > 1e-12 && sq < cap * cap * 0.96 {
+                } else if unfold
+                    // The arm squeezes its sleeve against the torso. Forcing
+                    // it open there flips it to the far side of the arm.
+                    && self.nodes[l.a].layer != Layer::Sleeve
+                    && sq > 1e-12 && sq < cap * cap * 0.96
+                {
                     cap * COMPRESSION
                 } else {
                     continue;
@@ -969,6 +1165,7 @@ impl Cloth {
         let mut hits = 0;
         const MATERIAL_PASSES: usize = 13;
         const UNFOLD_PASSES: usize = 5;
+        const FIRST_LAYER_PASS: usize = 15;
         let fit_weave = relax && !self.shears.is_empty() && !self.far;
         let relax_passes = if fit_weave { MATERIAL_PASSES + 9 } else { 14 };
         self.moves = 1;
@@ -978,26 +1175,16 @@ impl Cloth {
         self.cleared.clear();
         self.cleared.resize(self.faces.len(), 0);
         for pass in 0..relax_passes + 5 {
-            let mut clear = true;
-            if material && pass < MATERIAL_PASSES {
-                clear = !self.relax_weave(body.hips.scale.y, pass < UNFOLD_PASSES);
-            } else if pass < relax_passes && (relax || pass > 0) {
-                for l in &self.links {
-                    let d = self.display[l.a] - self.display[l.b];
-                    let cap = l.length * body.hips.scale.y * 1.3;
-                    if d.length_squared() > cap * cap {
-                        let correction = d * (0.5 * (1. - cap / d.length()));
-                        self.display[l.a] -= correction;
-                        self.display[l.b] += correction;
-                        self.moves += 1;
-                        self.moved[l.a] = self.moves;
-                        self.moved[l.b] = self.moves;
-                        clear = false;
-                    }
-                }
-            }
+            let scale = body.hips.scale.y;
+            let mut clear = if material && pass < MATERIAL_PASSES {
+                !self.relax_weave(scale, pass < UNFOLD_PASSES)
+            } else {
+                !((relax || pass > 0) && self.hold_links(scale))
+            };
+            clear &= !self.hold_shown(scale);
             // Try the nearest surface twice, then escape trapped contacts
-            // once before relaxing. End with contact alone taking priority.
+            // once before relaxing. Contact still ends every pass, so a
+            // link or tether cannot leave a face inside the body.
             let wrap = pass == 2 || pass > relax_passes;
             for face in 0..self.faces.len() {
                 if self.clear_face(face, body, reach, wrap) {
@@ -1006,11 +1193,15 @@ impl Cloth {
                 }
             }
             // Intermediate positions are still sliding over the body. Test
-            // layers on entry, convergence and every final clearance pass.
-            if !fit_weave || clear || pass == 0 || pass + 1 >= MATERIAL_PASSES {
+            // layers on entry, convergence and every late clearance pass.
+            if !fit_weave || clear || pass == 0 || pass >= FIRST_LAYER_PASS {
                 clear &= !self.order_layers(body.hips.scale.y, false);
             }
             if clear {
+                return hits;
+            }
+            // The caller retries a torn fit, so spend no more scans on it.
+            if material && pass + 1 >= relax_passes && self.overlong(scale) {
                 return hits;
             }
         }
@@ -1032,6 +1223,42 @@ impl Cloth {
             }
         }
         hits
+    }
+
+    // Bring links longer than the cap back to it, shared between both ends.
+    fn hold_links(&mut self, scale: f32) -> bool {
+        let mut changed = false;
+        for l in &self.links {
+            let d = self.display[l.a] - self.display[l.b];
+            let cap = l.length * scale * MAX_SHOWN_RATIO;
+            if d.length_squared() > cap * cap {
+                let correction = d * (0.5 * (1. - cap / d.length()));
+                self.display[l.a] -= correction;
+                self.display[l.b] += correction;
+                self.moves += 1;
+                self.moved[l.a] = self.moves;
+                self.moved[l.b] = self.moves;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    // The tethers of `hold_tethers`, over the fitted positions.
+    fn hold_shown(&mut self, scale: f32) -> bool {
+        let mut changed = false;
+        for t in &self.tethers {
+            let pin = self.display[t.pin];
+            let d = self.display[t.node] - pin;
+            let reach = t.length * scale * TETHER_STRETCH;
+            if d.length_squared() > (reach * (1. + TETHER_SLACK)).powi(2) {
+                self.display[t.node] = pin + d * (reach / d.length());
+                self.moves += 1;
+                self.moved[t.node] = self.moves;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn clear_face(&mut self, face: usize, body: &Body, reach: &Reach, wrap: bool) -> bool {
@@ -1134,6 +1361,10 @@ impl Cloth {
     // differ between neighbours that share corners, and they then undo each
     // other. `straight` lifts every crossing along the inner face's normal.
     fn order_layers(&mut self, scale: f32, straight: bool) -> bool {
+        #[cfg(test)]
+        {
+            self.layer_scans += 1;
+        }
         let reach = LAYER_REACH_M * scale;
         let mut hits = 0;
         self.pair_layers(reach);
@@ -1283,13 +1514,168 @@ impl Cloth {
         best.map_or(p, |(_, v)| v)
     }
 
-    fn solve_bends(&mut self, scale: f32) {
+    // The body part way through a step, `t` of the way from `old` to `new`.
+    fn between(old: &Body, new: &Body, t: f32) -> Body {
+        let mut body = *new;
+        body.active = old.active.max(new.active);
+        for (shape, from) in body.shapes.iter_mut().zip(&old.shapes) {
+            shape.a = from.a.lerp(shape.a, t);
+            shape.b = from.b.lerp(shape.b, t);
+            shape.radius = from.radius.lerp(shape.radius, t);
+        }
+        body
+    }
+
+    // Predict, then project every constraint, over share `index` of a fixed
+    // step, counted from one. `keep` is the velocity each layer keeps.
+    fn substep(
+        &mut self,
+        index: usize,
+        [old, body]: [&Body; 2],
+        swept: &Reach,
+        keep: &[f32; LAYERS.len()],
+        scale: f32,
+    ) {
+        let count = self.cadence.substeps() as f32;
+        let h = H / count;
+        // Compliance is stored over H squared.
+        let stiffen = count * count;
+        let t = index as f32 / count;
+        let travel_m = MAX_TRAVEL_M * scale / count;
+        for (n, &(from, to)) in self.nodes.iter_mut().zip(&self.paths) {
+            let v = (n.p - n.prev).clamp_length_max(travel_m) * keep[n.layer as usize];
+            let goal = from.lerp(to, t);
+            n.prev = n.p;
+            n.p = if n.free {
+                let guide_k = self.weaves[n.layer as usize].guide_k;
+                let force = Vec3::NEG_Y * 9.81 + self.wind + (goal - n.p) * guide_k;
+                n.p + v + force * (h * h)
+            } else {
+                goal
+            };
+        }
+        for l in &mut self.links {
+            l.lambda = 0.;
+        }
+        for bend in &mut self.bends {
+            bend.lambda = 0.;
+        }
+        for shear in &mut self.shears {
+            shear.lambda = 0.;
+        }
+        let iterations = self.cadence.iterations();
+        for pass in 1..=iterations {
+            self.solve_links(scale, stiffen, h);
+            self.solve_bends(scale, stiffen, h);
+            for shear in &mut self.shears {
+                shear.project(&mut self.nodes, scale, stiffen);
+            }
+            for (n, &(from, to)) in self.nodes.iter_mut().zip(&self.paths) {
+                if n.free {
+                    let goal = from.lerp(to, t);
+                    let reach = self.weaves[n.layer as usize].max_offset_m * scale;
+                    n.p = goal + (n.p - goal).clamp_length_max(reach);
+                }
+            }
+            self.hold_tethers(scale);
+            if index == self.cadence.substeps() && pass == iterations {
+                self.separate();
+            }
+            // The body has the last word, but its push can overrun a tether.
+            self.meet_body([old, body], swept, false);
+            for _ in 0..CONTACT_ROUNDS {
+                if !self.hold_tethers(scale) {
+                    break;
+                }
+                self.meet_body([old, body], swept, true);
+            }
+        }
+    }
+
+    // Push free nodes out of the body. `held` limits it to those a tether has
+    // just pulled back.
+    fn meet_body(&mut self, [old, body]: [&Body; 2], swept: &Reach, held: bool) {
+        for (n, &held_back) in self.nodes.iter_mut().zip(&self.held) {
+            if !n.free || held && !held_back {
+                continue;
+            }
+            let from = Vec3A::from(n.prev);
+            let path = |p: Vec3| (from.min(p.into()), from.max(p.into()));
+            let mut v = n.p - n.prev;
+            let mut hit = false;
+            let mut bounds = path(n.p);
+            for (i, (s, before)) in body.shapes[..body.active.max(old.active)]
+                .iter()
+                .zip(old.shapes.iter().copied())
+                .enumerate()
+            {
+                let start = n.p;
+                if !swept.misses(i, bounds) && s.resolve(before, n.prev, &mut n.p, THICKNESS) {
+                    self.stats.body_hits += 1;
+                    bounds = path(n.p);
+                    // Contact stops the fall into the body. The push out
+                    // adds no speed of its own, or the hem bounces.
+                    let out = (n.p - start).normalize_or_zero();
+                    v -= out * v.dot(out).min(0.);
+                    hit = true;
+                }
+            }
+            if hit {
+                n.prev = n.p - v;
+            }
+        }
+    }
+
+    fn solve_links(&mut self, scale: f32, stiffen: f32, h: f32) {
+        for l in &mut self.links {
+            let [a, b] = [&self.nodes[l.a], &self.nodes[l.b]];
+            let (wa, wb) = (f32::from(a.free), f32::from(b.free));
+            let d = a.p - b.p;
+            let length = d.length();
+            if length < 1e-8 {
+                continue;
+            }
+            let along = d / length;
+            let alpha = l.alpha * stiffen;
+            let gamma = self.weaves[a.layer as usize].rayleigh_s / h;
+            let stretched = along.dot((a.p - a.prev) - (b.p - b.prev));
+            let dl = (l.length * scale - length - alpha * l.lambda - gamma * stretched)
+                / ((1. + gamma) * (wa + wb) + alpha);
+            l.lambda += dl;
+            self.nodes[l.a].p += along * (wa * dl);
+            self.nodes[l.b].p -= along * (wb * dl);
+        }
+    }
+
+    // Pull a node straight back to its longest reach from its pin. Links alone
+    // pass a pull down one row per pass and stretch when the pin moves fast.
+    // Marks and reports the nodes it moved.
+    fn hold_tethers(&mut self, scale: f32) -> bool {
+        self.held.clear();
+        self.held.resize(self.nodes.len(), false);
+        let mut any = false;
+        for t in &self.tethers {
+            let pin = self.nodes[t.pin].p;
+            let d = self.nodes[t.node].p - pin;
+            let reach = t.length * scale * TETHER_STRETCH;
+            if d.length_squared() > (reach * (1. + TETHER_SLACK)).powi(2) {
+                self.nodes[t.node].p = pin + d * (reach / d.length());
+                self.held[t.node] = true;
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn solve_bends(&mut self, scale: f32, stiffen: f32, h: f32) {
         for bend in &mut self.bends {
             #[cfg(test)]
             {
                 self.bend_evals += 1;
             }
-            bend.project(&mut self.nodes, scale);
+            let layer = self.nodes[bend.ids[0]].layer;
+            let gamma = self.weaves[layer as usize].rayleigh_s / h;
+            bend.project(&mut self.nodes, scale, stiffen, gamma);
         }
     }
 
@@ -1325,81 +1711,44 @@ impl Cloth {
         let settle = if settling { SETTLE_KEEP } else { 1. };
         self.before.clear();
         self.before.extend(self.nodes.iter().map(|n| n.p));
+        let seats = LAYERS.map(|layer| Self::seat(layer, a));
+        let speed_mps = Cadence::speed_mps(&self.seats, &seats, scale);
+        self.cadence = self.cadence.at(speed_mps);
+        self.seats = seats;
+        let substeps = self.cadence.substeps();
+        let count = substeps as f32;
+        let travel_m = MAX_TRAVEL_M * scale;
+        self.paths.clear();
         for n in &mut self.nodes {
-            let target = Self::guide(n, a, shifts);
-            n.target = target;
+            let last = carry(n.target);
+            n.target = Self::guide(n, a, shifts);
             n.p = carry(n.p);
-            n.prev = carry(n.prev);
-            let weave = self.weaves[n.layer as usize];
-            let v = (n.p - n.prev).clamp_length_max(0.035 * scale) * weave.damping * settle;
-            n.prev = n.p;
-            n.p = if n.free {
-                let force = Vec3::NEG_Y * 9.81 + self.wind + (target - n.p) * weave.guide_k;
-                n.p + v + force * (H * H)
+            // History holds the travel of a whole step. Solve in shares of it.
+            let travel = (n.p - carry(n.prev)).clamp_length_max(travel_m);
+            n.prev = n.p - travel / count;
+            self.paths.push(if n.free {
+                (last, n.target)
             } else {
-                Self::fit(&body, &reach, target)
-            };
+                (n.p, Self::fit(&body, &reach, n.target))
+            });
         }
         self.old = Some(body);
-        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
         self.still = still;
-        for l in &mut self.links {
-            l.lambda = 0.;
-        }
-        for bend in &mut self.bends {
-            bend.lambda = 0.;
-        }
-        for shear in &mut self.shears {
-            shear.lambda = 0.;
-        }
         let swept = Reach::new(&old, &body);
-        for pass in 0..4 {
-            for l in &mut self.links {
-                let wa = f32::from(self.nodes[l.a].free);
-                let wb = f32::from(self.nodes[l.b].free);
-                let d = self.nodes[l.a].p - self.nodes[l.b].p;
-                let length = d.length();
-                if length < 1e-8 {
-                    continue;
-                }
-                let dl = (l.length * scale - length - l.alpha * l.lambda) / (wa + wb + l.alpha);
-                l.lambda += dl;
-                let change = d * (dl / length);
-                self.nodes[l.a].p += wa * change;
-                self.nodes[l.b].p -= wb * change;
-            }
-            self.solve_bends(scale);
-            for shear in &mut self.shears {
-                shear.project(&mut self.nodes, scale);
-            }
-            for n in &mut self.nodes {
-                if n.free {
-                    let target = n.target;
-                    let reach = self.weaves[n.layer as usize].max_offset_m * scale;
-                    n.p = target + (n.p - target).clamp_length_max(reach);
-                }
-            }
-            if pass == 3 {
-                self.separate();
-            }
-            for n in &mut self.nodes {
-                if !n.free {
-                    continue;
-                }
-                let from = Vec3A::from(n.prev);
-                let path = |p: Vec3| (from.min(p.into()), from.max(p.into()));
-                let mut bounds = path(n.p);
-                for (i, (s, before)) in body.shapes[..body.active.max(old.active)]
-                    .iter()
-                    .zip(old.shapes.iter().copied())
-                    .enumerate()
-                {
-                    if !swept.misses(i, bounds) && s.resolve(before, n.prev, &mut n.p, THICKNESS) {
-                        self.stats.body_hits += 1;
-                        bounds = path(n.p);
-                    }
-                }
-            }
+        let keep = self.weaves.map(|w| (w.damping * settle).powf(1. / count));
+        let mut from = old;
+        for substep in 1..=substeps {
+            let to = if substep == substeps {
+                body
+            } else {
+                Self::between(&old, &body, substep as f32 / count)
+            };
+            self.substep(substep, [&from, &to], &swept, &keep, scale);
+            from = to;
+        }
+        // Back to the travel of a whole step at the final pace.
+        for n in &mut self.nodes {
+            n.prev = n.p - (n.p - n.prev) * count;
         }
         for n in &mut self.nodes {
             if n.free {
@@ -1408,7 +1757,7 @@ impl Cloth {
         }
         self.fit_solver(&body, &reach);
         for n in &mut self.nodes {
-            n.prev = n.p - (n.p - n.prev).clamp_length_max(0.035 * scale);
+            n.prev = n.p - (n.p - n.prev).clamp_length_max(travel_m);
             if !n.p.is_finite() {
                 return false;
             }
@@ -1603,8 +1952,12 @@ impl Cloth {
             return;
         }
         let push = delta.try_normalize().unwrap_or(normal) * ((THICKNESS - delta.length()) / denom);
+        // This runs once a step, but history is scaled up by the substep count.
+        // Leave only one share of the push in it.
+        let excess = 1. - 1. / self.cadence.substeps() as f32;
         for (i, w) in ids.into_iter().zip(weights) {
             self.nodes[i].p += push * w;
+            self.nodes[i].prev += push * w * excess;
         }
         self.stats.self_hits += 1;
     }
@@ -1700,6 +2053,7 @@ fn smooth_normals(rows: &mut [[f32; 3]], faces: impl Iterator<Item = (Face, [Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
         let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
@@ -1903,7 +2257,7 @@ mod tests {
             nodes[1].p = Vec3::X;
             nodes[2].free = true;
             nodes[2].p = p;
-            s.project(nodes, 1.);
+            s.project(nodes, 1., 1.);
             assert_eq!(positions(nodes), [Vec3::ZERO, Vec3::X, p]);
             assert_eq!(s.lambda, 0.);
         }
@@ -1911,11 +2265,11 @@ mod tests {
         nodes[2].p = Vec3::new(1.5, 1., 0.);
         let before = positions(nodes);
         nodes[2].free = false;
-        s.project(nodes, 1.);
+        s.project(nodes, 1., 1.);
         assert_eq!(positions(nodes), before);
         nodes[2].free = true;
         assert!((error(&s, nodes) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-        s.project(nodes, 1.);
+        s.project(nodes, 1., 1.);
         assert_eq!(positions(nodes)[..2], before[..2]);
         assert!(error(&s, nodes).abs() < std::f32::consts::FRAC_1_SQRT_2);
         assert!(s.lambda < 0.);
@@ -1941,7 +2295,7 @@ mod tests {
                 shear.lambda = 0.;
                 for pass in 0..4 {
                     let old = nodes[2].p;
-                    shear.project(nodes, scale);
+                    shear.project(nodes, scale, 1.);
                     let moved = old.distance(nodes[2].p);
                     assert!(moved <= limit + 1e-7 && shear.lambda.is_finite());
                     if step == 0 && pass == 0 {
@@ -2117,7 +2471,7 @@ mod tests {
             n.p = p;
         }
         cloth.nodes[3].free = true;
-        bend.project(&mut cloth.nodes, 1.);
+        bend.project(&mut cloth.nodes, 1., 1., 0.);
         assert!((bend.lambda - 0.0001).abs() < 1e-6);
         assert_eq!([0, 1, 2].map(|i| cloth.nodes[i].p), points[..3]);
         assert!(cloth.nodes[3].p.z.abs() < 1e-6);
@@ -2187,6 +2541,452 @@ mod tests {
     }
 
     #[test]
+    fn a_dodge_doubles_the_rate_and_a_run_does_not() {
+        for cadence in [Cadence::Steady, Cadence::Fast] {
+            assert_eq!(cadence.substeps() * cadence.iterations(), 4);
+        }
+        let hz = |c: Cadence| (c.substeps() as f32 / H).round();
+        assert_eq!([Cadence::Steady, Cadence::Fast].map(hz), [240., 480.]);
+
+        // Speeds in m/s: a run, a dodge, the band between, then a walk.
+        let mut c = Cloth::pattern();
+        let mut a = standing();
+        c.reseed(&a);
+        for (speed_mps, want) in [
+            (0., Cadence::Steady),
+            (4.5, Cadence::Steady),
+            (5.5, Cadence::Steady),
+            (9., Cadence::Fast),
+            (5.5, Cadence::Fast),
+            (4.5, Cadence::Steady),
+        ] {
+            for _ in 0..12 {
+                for n in &mut a {
+                    n.pose.translation.x += speed_mps * H;
+                }
+                assert!(c.step(&a));
+                assert_eq!(c.cadence, want, "{speed_mps} m/s");
+            }
+        }
+        // A fast turn on the spot swings the hem just as hard.
+        let hips = a[2].pose.translation;
+        turned(&mut a, Quat::from_rotation_y(20. * H), hips);
+        assert!(c.step(&a));
+        assert_eq!(c.cadence, Cadence::Fast);
+    }
+
+    #[test]
+    fn both_cadences_settle_to_one_drape() {
+        let a = standing();
+        let settled = [Cadence::Steady, Cadence::Fast].map(|cadence| {
+            let mut c = Cloth::pattern();
+            c.reseed(&a);
+            for n in c.nodes.iter_mut().filter(|n| n.free) {
+                n.p += Vec3::new(0.01, 0., 0.01);
+            }
+            let body = threadfit::envelope(&a, &default());
+            let swept = Reach::new(&body, &body);
+            c.paths = c.nodes.iter().map(|n| (n.target, n.target)).collect();
+            for (n, path) in c.nodes.iter().zip(&mut c.paths) {
+                if !n.free {
+                    *path = (n.p, n.p);
+                }
+            }
+            c.cadence = cadence;
+            let count = cadence.substeps();
+            let keep = c.weaves.map(|w| w.damping.powf(1. / count as f32));
+            for _ in 0..480 {
+                for index in 1..=count {
+                    c.substep(index, [&body, &body], &swept, &keep, 1.);
+                }
+            }
+            assert!(c.nodes.iter().all(|n| n.p.is_finite()));
+            let pace = c.nodes.iter().map(|n| n.p.distance(n.prev));
+            assert!(pace.fold(0., f32::max) < 5e-4);
+            c.nodes.iter().map(|n| n.p).collect::<Vec<_>>()
+        });
+        let [steady, fast] = &settled;
+        let apart = steady.iter().zip(fast).map(|(a, b)| a.distance(*b));
+        let apart = apart.fold(0., f32::max);
+        assert!(apart < 0.006, "{apart} m between cadences");
+    }
+
+    // Largest reach of any free node over its cut length from its own pin.
+    fn overreach(c: &Cloth, scale: f32) -> f32 {
+        let reach = |t: &Tether| {
+            let [node, pin] = [t.node, t.pin].map(|i| c.nodes[i].p);
+            node.distance(pin) / (t.length * scale)
+        };
+        c.tethers.iter().map(reach).fold(0., f32::max)
+    }
+
+    #[test]
+    fn tethers_clamp_only_what_hangs_past_its_cut_length() {
+        let mut c = Cloth::pattern();
+        c.reseed(&standing());
+        let pins = c.nodes.iter().filter(|n| !n.free).count();
+        assert_eq!(c.tethers.len(), c.nodes.len() - pins);
+        for t in &c.tethers {
+            let [node, pin] = [t.node, t.pin].map(|i| &c.nodes[i]);
+            assert!(node.free && !pin.free && node.layer == pin.layer);
+            assert!(t.length >= node.local.distance(pin.local) - 1e-6);
+        }
+        let place = |c: &mut Cloth, share: f32| {
+            for t in &c.tethers {
+                let pin = c.nodes[t.pin].p;
+                let away = Vec3::new(0.6, -0.8, 0.) * t.length * share;
+                c.nodes[t.node].p = pin + away;
+            }
+            c.nodes.iter().map(|n| n.p).collect::<Vec<_>>()
+        };
+        // Slack and just inside the limit: untouched.
+        for share in [0., 0.5, TETHER_STRETCH - 1e-3] {
+            let before = place(&mut c, share);
+            c.hold_tethers(1.);
+            assert!(
+                c.nodes
+                    .iter()
+                    .zip(&before)
+                    .all(|(n, &p)| (n.p - p).length() < 1e-6)
+            );
+        }
+        // Past it: back to the limit along the same line, with pins unmoved.
+        for share in [1.1, 3., 1e4] {
+            let before = place(&mut c, share);
+            c.hold_tethers(1.);
+            assert!(overreach(&c, 1.) <= TETHER_STRETCH + 1e-4);
+            for t in &c.tethers {
+                let pin = c.nodes[t.pin].p;
+                assert_eq!(pin, before[t.pin]);
+                let turn = (c.nodes[t.node].p - pin).angle_between(before[t.node] - pin);
+                assert!(turn < 2e-3);
+            }
+        }
+    }
+
+    // One thigh lifted forward by `pitch`, its shin hanging.
+    fn kicked(pitch: f32) -> [Anchor; 21] {
+        let mut a = standing();
+        a[10].pose.translation =
+            a[9].pose.translation + Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
+        a[11].pose.translation = a[10].pose.translation + Vec3::NEG_Y * 0.4;
+        a
+    }
+
+    // 12 degrees, a high kick and 1.9 rad, where the first fit fails.
+    const KICKS_RAD: [f32; 5] = [0.2094, 1.4661, 1.6581, 1.7453, 1.9];
+
+    #[test]
+    fn tethers_hold_through_contact_and_reseeding() {
+        const LIMIT: f32 = TETHER_STRETCH * (1. + TETHER_SLACK) + 1e-4;
+        for pitch in KICKS_RAD {
+            let mut c = Cloth::pattern();
+            c.reseed(&kicked(pitch));
+            let reach = overreach(&c, 1.);
+            println!("reseed at {pitch} rad: {reach}");
+            assert!(reach <= LIMIT, "{pitch} rad: {reach}");
+        }
+        for sweep in [Sweep::Walk, Sweep::KneeLift] {
+            let mut c = Cloth::pattern();
+            c.reseed(&swept(sweep, 0.));
+            let mut peak = 0_f32;
+            for step in 1..=240 {
+                assert!(c.step(&swept(sweep, step as f32 * H)));
+                peak = peak.max(overreach(&c, 1.));
+            }
+            println!("{sweep:?}: {peak}");
+            assert!(peak <= LIMIT, "{sweep:?}: {peak}");
+        }
+    }
+
+    #[test]
+    fn a_kick_never_tears_a_seam_or_link() {
+        for pitch in KICKS_RAD {
+            let mut c = Cloth::pattern();
+            c.reseed(&kicked(pitch));
+            let ratio = |l: &Link| c.nodes[l.a].p.distance(c.nodes[l.b].p) / l.length;
+            let worst = c.links.iter().map(ratio).fold(0., f32::max);
+            // The skirt's closing seam, opposite the lifted thigh's pull.
+            let seam = c
+                .links
+                .iter()
+                .find(|l| [l.a, l.b] == [0, COLS - 1] || [l.b, l.a] == [0, COLS - 1])
+                .map(ratio)
+                .unwrap();
+            println!("{pitch} rad: worst link {worst}, seam {seam}");
+            assert!(worst < MAX_SHOWN_RATIO + 0.02, "{pitch} rad: {worst}");
+            assert!(seam < 1.1, "{pitch} rad: {seam}");
+            c.measure(&threadfit::envelope(&kicked(pitch), &default()));
+            assert!(c.gap_mm.unwrap() > 2., "{:?}", c.gap_mm);
+        }
+    }
+
+    // Past about 106 degrees the thigh fills the front of the jacket, so contact
+    // and cloth length cannot both hold. Length wins, on either leg or both.
+    #[test]
+    fn no_kick_past_the_jacket_tears_a_link() {
+        const LEGS: [&[usize]; 3] = [&[9], &[15], &[9, 15]];
+        let mut peak = 0_f32;
+        for (straight, legs) in [false, true].into_iter().flat_map(|s| LEGS.map(|l| (s, l))) {
+            for pitch in (0..=12).map(|k| 1.8 + k as f32 * 0.03) {
+                let mut a = standing();
+                let shin = Quat::from_rotation_x(-pitch) * Vec3::NEG_Y * 0.4;
+                for &hip in legs {
+                    a[hip + 1].pose.translation = a[hip].pose.translation + shin;
+                    a[hip + 2].pose.translation = a[hip + 1].pose.translation
+                        + if straight { shin } else { Vec3::NEG_Y * 0.4 };
+                }
+                let mut c = Cloth::pattern();
+                c.reseed(&a);
+                let case = format!("{pitch} rad, straight {straight}, hips {legs:?}");
+                let longest = |c: &Cloth, p: &[Vec3]| {
+                    let ratio = |l: &Link| p[l.a].distance(p[l.b]) / l.length;
+                    c.links.iter().map(ratio).fold(0., f32::max)
+                };
+                let nodes: Vec<Vec3> = c.nodes.iter().map(|n| n.p).collect();
+                let fitted = longest(&c, &nodes);
+                c.prepare_display(&a, false);
+                let shown = longest(&c, &c.display);
+                assert!(
+                    fitted.max(shown) <= 1.401,
+                    "{case}: {fitted}, shown {shown}"
+                );
+                peak = peak.max(fitted).max(shown);
+            }
+        }
+        println!("longest link {peak}");
+    }
+
+    #[test]
+    fn a_fit_scans_the_layers_a_bounded_number_of_times() {
+        for pitch in KICKS_RAD {
+            let mut c = Cloth::pattern();
+            c.reseed(&kicked(pitch));
+            println!("{pitch} rad: {} scans", c.layer_scans);
+            assert!(c.layer_scans <= 27, "{pitch} rad: {}", c.layer_scans);
+            assert_eq!(crossings(&c).0, 0, "{pitch} rad");
+        }
+    }
+
+    #[test]
+    fn a_reseed_forgets_the_last_pace() {
+        let run = |c: &mut Cloth, a: &mut [Anchor; 21], speed_mps: f32| {
+            for _ in 0..12 {
+                for n in a.iter_mut() {
+                    n.pose.translation.x += speed_mps * H;
+                }
+                assert!(c.step(a));
+            }
+        };
+        // 5.5 m/s keeps whichever cadence came before it.
+        let start = standing();
+        let mut fresh = Cloth::pattern();
+        fresh.reseed(&start);
+        run(&mut fresh, &mut start.clone(), 5.5);
+        assert_eq!(fresh.cadence, Cadence::Steady);
+        for reset in [true, false] {
+            let mut c = Cloth::pattern();
+            let mut a = start;
+            c.reseed(&a);
+            run(&mut c, &mut a, 9.);
+            assert_eq!(c.cadence, Cadence::Fast);
+            if reset {
+                // The next step reseeds.
+                c.reset();
+            } else {
+                c.reseed(&start);
+            }
+            run(&mut c, &mut start.clone(), 5.5);
+            assert_eq!(c.cadence, Cadence::Steady, "reset {reset}");
+            if !reset {
+                assert_eq!(history_bits(&c), history_bits(&fresh));
+            }
+        }
+    }
+
+    #[test]
+    fn contact_stops_the_fall_without_adding_speed() {
+        let a = standing();
+        let body = threadfit::envelope(&a, &default());
+        let reach = Reach::new(&body, &body);
+        let mut c = Cloth::pattern();
+        c.reseed(&a);
+        let node = c.nodes.iter().position(|n| n.free).unwrap();
+        c.held.clear();
+        c.held.resize(c.nodes.len(), false);
+        // Outside the lowest leg capsule, clear of every other.
+        let shin = body.shapes[..body.active]
+            .iter()
+            .min_by(|s, t| (s.a.y + s.b.y).total_cmp(&(t.a.y + t.b.y)))
+            .unwrap();
+        let along = (shin.b - shin.a).normalize();
+        let out = (Vec3::X * shin.a.x.signum()).reject_from(along).normalize();
+        let surface = shin.a.midpoint(shin.b) + out * 0.2;
+        let surface = surface - out * shin.gap(surface, THICKNESS);
+        for (sink_m, slide_m) in [(0.001, 0.), (0.002, 0.003), (0.0001, 0.001)] {
+            let slide = Vec3::Z * slide_m;
+            c.nodes[node].prev = surface + out * 0.0005;
+            c.nodes[node].p = surface - out * sink_m + slide;
+            c.meet_body([&body; 2], &reach, false);
+            let n = &c.nodes[node];
+            assert!(shin.gap(n.p, THICKNESS) > -1e-5);
+            let v = n.p - n.prev;
+            // `v` is metres per substep. Nothing inward survives to pump the
+            // next step, and the push out is not a bounce.
+            assert!(v.dot(out) > -1e-4, "{v} along {out}");
+            assert!(v.dot(out) < 1e-4, "{v} along {out}");
+            assert!(
+                (v.dot(Vec3::Z) - slide_m).abs() < 1e-4 + 0.1 * slide_m,
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pinned_hinge_carried_along_feels_no_rayleigh_damping() {
+        let mut c = Cloth::pattern();
+        c.reseed(&standing());
+        let mut bends = std::mem::take(&mut c.bends);
+        let mut pinned = 0;
+        for bend in &mut bends {
+            let free = bend.ids.iter().filter(|&&i| c.nodes[i].free).count();
+            if !(1..4).contains(&free) {
+                continue;
+            }
+            pinned += 1;
+            let mut moved = |carry: Vec3| {
+                bend.lambda = 0.;
+                for &i in &bend.ids {
+                    c.nodes[i].p = c.nodes[i].local;
+                    c.nodes[i].prev = c.nodes[i].p - carry;
+                }
+                bend.project(&mut c.nodes, 1., 4., 10.);
+                bend.ids.map(|i| c.nodes[i].p)
+            };
+            let still = moved(Vec3::ZERO);
+            for carry in [Vec3::X, Vec3::Y, Vec3::Z] {
+                for (a, b) in moved(carry * 0.01).into_iter().zip(still) {
+                    assert!(a.distance(b) < 2e-6, "{a} {b} carried along {carry}");
+                }
+            }
+        }
+        assert!(pinned > 0);
+    }
+
+    #[test]
+    fn tethers_hold_the_hem_when_the_links_go_soft() {
+        // A strong wind on links too soft to carry it.
+        let hang = |tethered: bool| {
+            let mut c = Cloth::pattern();
+            let a = standing();
+            c.reseed(&a);
+            for l in &mut c.links {
+                l.alpha *= 1e6;
+            }
+            if !tethered {
+                c.tethers.clear();
+            }
+            // Fitting relaxes a sheared weave, which hides what the step held.
+            c.shears.clear();
+            c.wind = Vec3::new(0., -150., 0.);
+            let lengths = Cloth::pattern().tethers;
+            let mut peak = 0_f32;
+            for _ in 0..120 {
+                assert!(c.step(&a));
+                for t in &lengths {
+                    let reach = c.nodes[t.node].p.distance(c.nodes[t.pin].p);
+                    peak = peak.max(reach / t.length);
+                }
+            }
+            peak
+        };
+        let (free, held) = (hang(false), hang(true));
+        println!("reach over cut length: free {free}, tethered {held}");
+        assert!(free > 1.2, "{free}");
+        // Body contact has the last word and may add a little.
+        assert!(held < 1.05, "{held}");
+    }
+
+    #[test]
+    fn a_hitch_or_a_violent_dodge_stays_bounded_at_both_cadences() {
+        let mut c = Cloth::pattern();
+        let mut a = standing();
+        c.reseed(&a);
+        let mut seen = [false; 2];
+        let mut noise = 0x2545_f491_u32;
+        for step in 0..600 {
+            // Steady, then 18 m/s zigzags with whip turns, then 0.9 m pops
+            // like the first step after a 500 ms hitch.
+            let shift = match step / 200 {
+                0 => 1.4 * H,
+                1 => 18. * H * if step / 10 % 2 == 0 { 1. } else { -1. },
+                _ if step % 40 == 0 => 0.9,
+                _ => 0.,
+            };
+            for n in &mut a {
+                n.pose.translation.x += shift;
+            }
+            if step / 200 == 1 {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let yaw = (noise as f32 / u32::MAX as f32 - 0.5) * 0.5;
+                let hips = a[2].pose.translation;
+                turned(&mut a, Quat::from_rotation_y(yaw), hips);
+                // Rounding from 200 turns alone reads as movement.
+                for n in &mut a {
+                    n.pose.rotation = n.pose.rotation.normalize();
+                }
+            }
+            assert!(c.step(&a), "step {step}");
+            seen[usize::from(c.cadence == Cadence::Fast)] = true;
+            for n in &c.nodes {
+                assert!(n.p.is_finite() && n.prev.is_finite());
+                assert!(n.p.distance(n.prev) <= MAX_TRAVEL_M + 1e-4);
+                assert!(n.p.distance(n.target) < 0.3, "step {step}");
+            }
+            assert!(
+                overreach(&c, 1.) < 1.6,
+                "step {step}: {}",
+                overreach(&c, 1.)
+            );
+        }
+        assert_eq!(seen, [true; 2]);
+        assert!(c.stats.residual_mm < 0.01, "{}", c.stats.residual_mm);
+        // It comes to rest afterwards.
+        for _ in 0..720 {
+            assert!(c.step(&a));
+        }
+        assert!(c.stats.asleep);
+    }
+
+    #[test]
+    fn rayleigh_damping_resists_stretching_but_not_carrying() {
+        let run = |rayleigh_s: f32, stretch: bool| {
+            let weave = Weave {
+                rayleigh_s,
+                ..TAILORED
+            };
+            let mut c = Cloth::woven([weave; 4]);
+            c.reseed(&standing());
+            for (i, n) in c.nodes.iter_mut().enumerate() {
+                n.p = n.local;
+                let by = if stretch { n.local.y } else { 0.1 };
+                n.prev = n.p - Vec3::Y * by * 0.01;
+                n.free |= i < COLS;
+            }
+            for l in &mut c.links {
+                l.lambda = 0.;
+            }
+            c.solve_links(1., 4., H / 2.);
+            let moved = |n: &Node| n.p.distance(n.local);
+            c.nodes.iter().map(moved).fold(0., f32::max)
+        };
+        assert!(run(2e-3, false) < 1e-6);
+        assert!(run(2e-3, true) > 2. * run(0., true) + 1e-5);
+    }
+
+    #[test]
     fn bend_projection_respects_pins_and_both_limits_or_skips_bad_faces() {
         let mut cloth = Cloth::pattern();
         let mut bend = Bend {
@@ -2208,7 +3008,7 @@ mod tests {
                 for (n, p) in nodes.iter_mut().zip(points) {
                     n.p = p;
                 }
-                bend.project(nodes, 1.);
+                bend.project(nodes, 1., 1., 0.);
                 assert_eq!(bend.lambda, 0.);
                 for (n, p) in nodes.iter().zip(points) {
                     assert_eq!(
@@ -2225,7 +3025,7 @@ mod tests {
             }
             bend.lambda = 0.;
             let (before, g) = dihedral(cut).unwrap();
-            bend.project(nodes, 0.8);
+            bend.project(nodes, 0.8, 1., 0.);
             let after = dihedral(bend.ids.map(|i| nodes[i].p)).unwrap().0;
             assert!(after.abs() < before.abs());
             assert_eq!([nodes[0].p, nodes[1].p], [cut[0], cut[1]]);
@@ -2761,12 +3561,14 @@ mod tests {
 
     // Twist, shift and lift a knee over 0.15 s, then hold. Returns the mean
     // travel of each layer's free particles past where they come to rest.
-    fn overshoot_mm(mut c: Cloth) -> [f32; 4] {
+    // `amount` scales the whole motion.
+    fn overshoot_mm(mut c: Cloth, amount: f32) -> [f32; 4] {
         const DRIVE_STEPS: u32 = 18;
         const STEPS: u32 = 360;
         let pose = |step: u32| {
             let k = (step as f32 / DRIVE_STEPS as f32).min(1.);
             let mut a = standing();
+            let k = amount * k;
             stride(&mut a, 0.7 * k);
             sway(&mut a, 0.6 * k, 0.06 * k);
             a
@@ -2795,11 +3597,24 @@ mod tests {
     }
 
     #[test]
+    fn a_squeezed_sleeve_settles_alike_at_nearby_amplitudes() {
+        // A fit that pops the sleeve across the arm at some amplitudes and
+        // not at others passes one of these by luck, never all of them.
+        const SLEEVE: usize = Layer::Sleeve as usize;
+        for amount in [0.9, 0.94, 0.98, 1.02, 1.06, 1.1] {
+            let [heavy, light] = [TAILORED, LIGHT]
+                .map(|weave| overshoot_mm(Cloth::woven([weave; 4]), amount)[SLEEVE]);
+            println!("{amount}: heavy {heavy} light {light} mm");
+            assert!(heavy < 0.7 * light, "{amount}: {heavy} {light}");
+        }
+    }
+
+    #[test]
     fn tailored_weave_settles_with_less_overshoot_than_light() {
         // The same panels and excitation, so only the weave differs.
-        let heavy = overshoot_mm(Cloth::woven([TAILORED; 4]));
-        let light = overshoot_mm(Cloth::woven([LIGHT; 4]));
-        let shipped = overshoot_mm(Cloth::pattern());
+        let heavy = overshoot_mm(Cloth::woven([TAILORED; 4]), 1.);
+        let light = overshoot_mm(Cloth::woven([LIGHT; 4]), 1.);
+        let shipped = overshoot_mm(Cloth::pattern(), 1.);
         println!("skirt, scarf, sleeve, jacket mm");
         println!("heavy {heavy:?}\nlight {light:?}\nshipped {shipped:?}");
         for (h, l) in heavy.into_iter().zip(light) {

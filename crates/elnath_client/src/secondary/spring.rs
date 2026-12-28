@@ -17,6 +17,13 @@ use std::{cell::Cell, collections::HashMap, f32::consts::PI};
 
 const VRM_STEP_S: f32 = 1. / 60.;
 const PASSES: usize = 4;
+// Most authored steps one frame takes over after a hitch: four seconds.
+const MAX_CATCH_UP: usize = 240;
+// Rounding in the dropped time never loses a whole authored step.
+const STEP_SLACK: f32 = 1e-3;
+// A step shorter than this in both senses has reached equilibrium.
+const SETTLED_STEP_M: f32 = 5e-7;
+const SETTLED_TURN_RAD: f32 = 2e-6;
 // Rest spacing that makes one hem chain an outer layer of another on the same
 // side of the pelvis, and the extra standoff each outer layer keeps.
 const HEM_RANK_GAP_M: f32 = 0.008;
@@ -104,6 +111,8 @@ pub(crate) struct Owned {
     order: Vec<usize>,
     clock: Clock,
     previous: Vec<Transform>,
+    // Fraction of an authored step still owed after a hitch.
+    owed: f32,
     // World acceleration for the stylized limits. None keeps their default.
     wind: Option<Vec3>,
     scratch: Scratch,
@@ -918,18 +927,20 @@ impl Pair {
         let prev = chain.space.transform_point(history.prev);
         // Authored drag and gravity are per 60 Hz step. Humanoid rigs add
         // one fixed-step wind acceleration here, independent of packet timing.
-        let velocity = current - prev;
-        let drift = match chain.limits {
-            Some(limits) => limits.drift(velocity, props.drag_force, rest.length(), VRM_STEP_S),
-            None => velocity * (1. - props.drag_force),
-        };
-        let trial = current
-            + drift
-            + VRM_STEP_S * (direction * props.stiffness + props.gravity_dir * props.gravity_power);
+        let length_m = rest.length();
+        let mut velocity = current - prev;
+        let mut drag = props.drag_force;
+        let mut push =
+            VRM_STEP_S * (direction * props.stiffness + props.gravity_dir * props.gravity_power);
+        if let Some(limits) = chain.limits {
+            (velocity, drag) = limits.inertia(velocity, drag, length_m);
+            push += limits.breeze(VRM_STEP_S);
+        }
+        let trial = current - head + velocity * (1. - drag.clamp(0., 1.)) + push;
         if !trial.is_finite() {
             return None;
         }
-        let mut next = head + (trial - head).try_normalize().unwrap_or(direction) * rest.length();
+        let mut next = head + kawaii::unit(trial).unwrap_or(direction) * length_m;
         let hem = chain.hem.as_ref();
         let outward = hem.and_then(Hem::outward);
         for _ in 0..PASSES {
@@ -986,6 +997,7 @@ impl Pair {
         if !tail.is_finite() {
             return None;
         }
+        // Both ends of the stored step have met every constraint.
         self.history = Some(History {
             prev: history.tail,
             tail,
@@ -1214,6 +1226,7 @@ impl Owned {
             return Some(());
         }
 
+        let dropped_s = self.clock.dropped_s(now) as f32;
         let batch = self.clock.advance_into(
             now,
             packet,
@@ -1239,6 +1252,7 @@ impl Owned {
         self.stats.spring_steps = self.scratch.fractions.len();
         self.stats.reset = batch.reset;
         if batch.reset.is_some() {
+            self.owed = 0.;
             for node in &mut self.nodes {
                 if let Some(pair) = &mut node.pair {
                     pair.reset();
@@ -1260,6 +1274,9 @@ impl Owned {
                         .map(|(&a, &b)| clock::interpolate(a, b, t)),
                 );
                 self.evaluate_inputs(bones)?;
+                if idx == 0 {
+                    self.catch_up(dropped_s, bones)?;
+                }
             }
         }
         self.evaluate_source(bones, Some(batch.display), false)?;
@@ -1371,6 +1388,31 @@ impl Owned {
             display,
             seed,
         )
+    }
+
+    /// Take the authored steps a hitch dropped, one at a time on the current inputs.
+    /// The span, cone and collider limits are not linear, so only whole constrained
+    /// steps land where an uninterrupted run would.
+    fn catch_up(&mut self, dropped_s: f32, bones: &Bones) -> Option<()> {
+        self.owed += dropped_s / VRM_STEP_S;
+        let whole = (self.owed + STEP_SLACK).floor();
+        self.owed = (self.owed - whole).max(0.);
+        // One still step may be the top of a swing. Two in a row are the end of it.
+        let mut still = 0;
+        for _ in 0..(whole as usize).min(MAX_CATCH_UP) {
+            self.evaluate_inputs(bones)?;
+            self.stats.spring_steps += 1;
+            let settled = self.nodes.iter().filter_map(|n| n.pair.as_ref()).all(|p| {
+                p.history
+                    .is_some_and(|h| h.tail.distance(h.prev) <= SETTLED_STEP_M)
+                    && kawaii::turned(p.previous, p.current) <= SETTLED_TURN_RAD
+            });
+            still = if settled { still + 1 } else { 0 };
+            if still == 2 {
+                break;
+            }
+        }
+        Some(())
     }
 
     fn evaluate_inputs(&mut self, bones: &Bones) -> Option<()> {
@@ -1532,10 +1574,10 @@ fn evaluate_into(
             stats.nonuniform_scale |= approx;
             let hit = props.hit_radius * scale;
             let inverse = parent.affine().inverse();
-            let aim = |target: Vec3| -> Option<Quat> {
+            let aim = |last: Quat, target: Vec3| -> Option<Quat> {
                 let from = inverse.transform_vector3(rest).try_normalize()?;
                 let to = inverse.transform_vector3(target).try_normalize()?;
-                Some(Quat::from_rotation_arc(from, to).normalize())
+                Some(kawaii::frame(last, from, to))
             };
             if display.is_none()
                 && chain.torso_contact
@@ -1551,7 +1593,7 @@ fn evaluate_into(
                     .transform_vector3(rotation * inverse.transform_vector3(rest));
                 let mut point = head + aimed.try_normalize()? * pair.length_m;
                 if pair.project_display(chain, head, rest, hit, &mut point) {
-                    aim(point - head)?
+                    aim(rotation, point - head)?
                 } else {
                     rotation
                 }
@@ -1573,7 +1615,7 @@ fn evaluate_into(
             } else {
                 let next = pair.integrate(chain, head, rest, &props, hit, stats)?;
                 pair.previous = pair.current;
-                pair.current = aim(next)?;
+                pair.current = aim(pair.current, next)?;
                 pair.current
             };
             output[i].rotation = (delta * source[i].rotation).normalize();
@@ -2118,6 +2160,198 @@ mod tests {
         let tail = (parent * local).transform_point(Vec3::Y);
         assert!((tail - Vec3::Y * 2.).length() < 1e-5);
         assert!(local.rotation.is_normalized());
+    }
+
+    #[test]
+    fn a_500_ms_hitch_lands_on_the_settled_pose_without_a_kick() {
+        let (mut app, _, joints) = rig();
+        let pose = |app: &App| joints.map(|e| app.world().get::<Transform>(e).unwrap().rotation);
+        let hitch = |app: &mut App, seconds: f64| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f64(seconds));
+            app.update();
+            let now = pose(app);
+            assert!(now.iter().all(|q| q.is_finite() && q.is_normalized()));
+            now
+        };
+        // The chain has barely begun to fall toward its sideways gravity.
+        for _ in 0..3 {
+            step(&mut app);
+        }
+        for seconds in [0.5, 0.5, 2., 0.07, 30.] {
+            hitch(&mut app, seconds);
+        }
+        let landed = hitch(&mut app, 0.5);
+        for _ in 0..600 {
+            step(&mut app);
+        }
+        for (a, b) in landed.into_iter().zip(pose(&app)) {
+            assert!(a.angle_between(b) < 0.02, "{a} {b}");
+        }
+    }
+
+    fn wait(app: &mut App, seconds: f64) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f64(seconds));
+        app.update();
+    }
+
+    fn tails(app: &App, owner: Entity) -> Vec<[Vec3; 2]> {
+        let owned = app.world().get::<Owned>(owner).unwrap();
+        assert!(!owned.stats.invalid && owned.stats.reset.is_none());
+        let pairs = owned.nodes.iter().filter_map(|n| n.pair.as_ref());
+        pairs
+            .map(|p| p.history.map(|h| [h.prev, h.tail]).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_hitch_equals_the_same_time_in_single_steps() {
+        // Spans of 0.2 m pushed 10 mm per step: straight back along the bind
+        // direction, a degree off it, and across it.
+        for (pull, moves) in [
+            (Vec3::NEG_Y, false),
+            (Vec3::new(0.0175, -1., 0.), true),
+            (Vec3::X, true),
+        ] {
+            let run = |hitch: bool| {
+                let (mut app, owner, [head, _, middle, tail]) = rig();
+                let world = app.world_mut();
+                for (e, y) in [(middle, 0.1), (tail, 0.2)] {
+                    world.get_mut::<Transform>(e).unwrap().translation.y = y;
+                }
+                let skipped = world.get::<ChildOf>(middle).unwrap().parent();
+                world.get_mut::<Transform>(skipped).unwrap().translation.y = 0.1;
+                for e in [head, middle, tail] {
+                    *world.get_mut::<SpringJointProps>(e).unwrap() = SpringJointProps {
+                        stiffness: 0.,
+                        drag_force: 0.4,
+                        gravity_dir: pull.normalize(),
+                        gravity_power: 0.6,
+                        ..default()
+                    };
+                }
+                for _ in 0..3 {
+                    step(&mut app);
+                }
+                let start = tails(&app, owner);
+                if hitch {
+                    wait(&mut app, 0.5);
+                } else {
+                    for _ in 0..30 {
+                        step(&mut app);
+                    }
+                }
+                (start, tails(&app, owner))
+            };
+            let ((start, hitched), (_, walked)) = (run(true), run(false));
+            for ((from, a), b) in start.iter().zip(&hitched).zip(&walked) {
+                for (a, b) in a.iter().zip(b) {
+                    assert!((*a - *b).length() < 1e-4, "{pull}: {a} {b}");
+                }
+                if !moves {
+                    assert!((a[1] - from[1]).length() < 1e-5, "{from:?} {a:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cone_limited_span_does_not_recoil_after_a_hitch() {
+        let (mut app, owner, [head, ..]) = rig();
+        let world = app.world_mut();
+        let [hips, chest, skull] = [0.9, 1.2, 1.5].map(|y| {
+            world
+                .spawn((ChildOf(owner), Transform::from_xyz(0., y, 0.)))
+                .id()
+        });
+        world.entity_mut(owner).insert((
+            HipsBoneEntity(hips),
+            ChestBoneEntity(chest),
+            HeadBoneEntity(skull),
+        ));
+        world.entity_mut(head).insert(ChildOf(skull));
+        world.get_mut::<Transform>(head).unwrap().translation = Vec3::Z * 0.3;
+        for _ in 0..240 {
+            step(&mut app);
+        }
+        let lean = |app: &App| {
+            let owned = app.world().get::<Owned>(owner).unwrap();
+            assert!(owned.chains[0].limits.is_some());
+            let pair = owned.nodes.iter().find_map(|n| n.pair.as_ref()).unwrap();
+            (pair.current * Vec3::Y).angle_between(Vec3::Y).to_degrees()
+        };
+        assert!((lean(&app) - 65.).abs() < 0.1, "{}", lean(&app));
+        wait(&mut app, 0.5);
+        assert!((lean(&app) - 65.).abs() < 0.1, "{}", lean(&app));
+        for [prev, tail] in tails(&app, owner) {
+            assert!(prev.distance(tail) < 1e-4, "{prev} {tail}");
+        }
+        for _ in 0..5 {
+            step(&mut app);
+            assert!((lean(&app) - 65.).abs() < 0.1, "{}", lean(&app));
+        }
+    }
+
+    #[test]
+    fn a_huge_finite_pull_points_the_span_without_nan() {
+        let (app, owner, _) = rig();
+        let mut rig = prepare(app.world(), owner).unwrap();
+        let pair = rig.nodes.iter_mut().find_map(|n| n.pair.as_mut()).unwrap();
+        let props = SpringJointProps {
+            gravity_dir: Vec3::X,
+            gravity_power: 2e19 / VRM_STEP_S,
+            ..default()
+        };
+        for _ in 0..3 {
+            let end = pair
+                .integrate(
+                    &rig.chains[0],
+                    Vec3::ZERO,
+                    Vec3::Y * 0.2,
+                    &props,
+                    0.,
+                    &mut Stats::default(),
+                )
+                .unwrap();
+            assert!((end - Vec3::X * 0.2).length() < 1e-6, "{end}");
+        }
+    }
+
+    #[test]
+    fn a_chain_swung_past_180_degrees_turns_without_flipping() {
+        let (mut app, owner, [head, ..]) = rig();
+        app.world_mut()
+            .get_mut::<SpringJointProps>(head)
+            .unwrap()
+            .drag_force = 0.4;
+        step(&mut app);
+        // Swing the authored pull once around the bind direction, passing it a
+        // hair off centre on the far side.
+        let mut last = app.world().get::<Transform>(head).unwrap().rotation;
+        let mut lowest = 1_f32;
+        for i in 0..600 {
+            let angle = std::f32::consts::TAU * i as f32 / 300.;
+            let pull = Vec3::new(angle.sin(), angle.cos(), 0.001).normalize();
+            app.world_mut()
+                .get_mut::<SpringJointProps>(head)
+                .unwrap()
+                .gravity_dir = pull;
+            step(&mut app);
+            assert!(!app.world().get::<Owned>(owner).unwrap().is_asleep());
+            let next = app.world().get::<Transform>(head).unwrap().rotation;
+            assert!(next.is_finite());
+            let turn = next.angle_between(last);
+            assert!(turn < 0.5, "frame {i}: {turn} rad");
+            lowest = lowest.min((next * Vec3::Y).y);
+            last = next;
+        }
+        assert!(
+            lowest < -0.98,
+            "the span never passed straight back: {lowest}"
+        );
     }
 
     #[test]

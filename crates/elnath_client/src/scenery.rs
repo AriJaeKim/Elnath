@@ -1,7 +1,8 @@
 use super::{
     Valley,
     atmosphere::{STREET_LUMENS, lamp_sites, lantern},
-    facade::{Facade, Finish, IRON, Part, STONES, TRIM, cuboid, turned},
+    facade::{self, Facade, Finish, IRON, Part, STONES, TRIM, cuboid, turned},
+    fade::{Pane, crossfade},
     garden::Brush,
     masonry::{COBBLE_TILE_M, Masonry, Stuff, clad},
     paint::Paint,
@@ -11,12 +12,11 @@ use super::{
 };
 use bevy::{
     asset::RenderAssetUsages,
-    camera::visibility::VisibilityRange,
     light::{
         CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, NotShadowCaster,
         cascade::Cascade,
     },
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
 };
 use bevy_symbios_ground::{HeightMap, HeightMapMeshBuilder};
@@ -177,8 +177,10 @@ fn rings(size: Vec2) -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-// Camera distance in metres where a house drops its small trim.
-const FACADE_LOD_M: f32 = 30.;
+/// No house starts to drop its small trim nearer the camera than this.
+pub(crate) const FACADE_LOD_M: f32 = 30.;
+/// Metres over which it goes.
+pub(crate) const FACADE_FADE_M: f32 = 4.;
 
 /// One material per finish. Vertex colours carry each tint, so every house
 /// and street prop shares them.
@@ -189,7 +191,7 @@ struct Finishes {
     slate: Handle<Masonry>,
     timber: Handle<Masonry>,
     iron: Handle<Masonry>,
-    paper: Handle<StandardMaterial>,
+    paper: Handle<Pane>,
 }
 
 impl Finishes {
@@ -477,34 +479,32 @@ pub fn spawn(
         ));
         finishes.wear(&mut entity, Finish::Stone);
     }
-    for house in &valley.houses {
-        let base = Transform::from_translation(Vec3::from_array(house.base.metres()));
-        let Facade { near, far } = Facade::build(house);
-        for (parts, range, window) in [
-            (
-                near,
-                VisibilityRange::abrupt(0., FACADE_LOD_M),
-                room.as_ref(),
-            ),
-            (far, VisibilityRange::abrupt(FACADE_LOD_M, f32::MAX), None),
-        ] {
+    let mut dress = |origin: Vec3, reach_m: f32, facade: Facade, window: Option<MeshTag>| {
+        // Distance is taken from the origin, so allow for the farthest house.
+        let start_m = FACADE_LOD_M + reach_m;
+        let [near, far] = crossfade(start_m, start_m + FACADE_FADE_M);
+        for (parts, range, window) in [(facade.near, near, window), (facade.far, far, None)] {
             for part in parts {
                 let mut entity = commands.spawn((
                     crate::RegionVisual,
                     Name::new(part.name),
                     Mesh3d(meshes.add(part.mesh)),
-                    base,
+                    Transform::from_translation(origin),
                     range.clone(),
                 ));
-                if part.finish == Finish::Glass
-                    && let Some(handle) = window
-                    && let Some(tag) = room::footprint(house.size_mm)
-                {
-                    entity.insert((MeshMaterial3d(handle.clone()), tag, NotShadowCaster));
+                if let (Some(handle), Some(tag)) = (&room, &window) {
+                    entity.insert((MeshMaterial3d(handle.clone()), tag.clone(), NotShadowCaster));
                 } else {
                     finishes.wear(&mut entity, part.finish);
                 }
             }
+        }
+    };
+    for block in facade::blocks(&valley.houses) {
+        dress(block.anchor, block.reach_m, block.facade, None);
+        for windows in block.windows {
+            let tag = room::footprint(windows.size_mm);
+            dress(windows.base, 0., windows.glass, tag);
         }
     }
     furnish(commands, meshes, &finishes, valley, centre, region);
@@ -972,15 +972,14 @@ mod tests {
 
     #[test]
     fn only_near_facade_glass_gets_one_room_material_and_a_tag() {
-        use bevy::mesh::MeshTag;
         use room::RoomMaterial;
         let region = &elnath_worldgen::generate(crate::REGION).unwrap().region;
         let valley = Valley::new(region);
         assert!(!valley.houses.is_empty());
-        let mut paper_assets = Assets::<StandardMaterial>::default();
-        let paper = paper_assets.add(StandardMaterial::default());
+        let mut paper_assets = Assets::<Pane>::default();
+        let paper = paper_assets.add(crate::fade::pane(default()));
         let mut rooms = Assets::<RoomMaterial>::default();
-        let shared = rooms.add(room::window(paper_assets.get(&paper).unwrap()));
+        let shared = rooms.add(room::window(&paper_assets.get(&paper).unwrap().base));
         let mut counts = Vec::new();
         for room in [None, Some(shared.clone())] {
             let mut world = World::new();
@@ -1020,7 +1019,7 @@ mod tests {
                 }
                 glass += 1;
                 assert!(entity.contains::<NotShadowCaster>());
-                let plain = entity.get::<MeshMaterial3d<StandardMaterial>>();
+                let plain = entity.get::<MeshMaterial3d<Pane>>();
                 if room.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
                     mapped += 1;
                     assert_eq!(window.unwrap().0, shared);

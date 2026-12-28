@@ -94,6 +94,17 @@ impl Clock {
                 .is_some_and(|(t, p)| t < p || t.saturating_sub(p) > MAX_PACKET_GAP_TICKS)
     }
 
+    /// Seconds a hitch puts beyond the step budget if the clock advances to `now`.
+    /// The first sample after it is a mean over this time as well as its own.
+    pub fn dropped_s(&self, now: f64) -> f64 {
+        let elapsed = self.time.map_or(0., |t| self.debt_s + (now - t));
+        if elapsed.is_finite() {
+            (elapsed - MAX_STEPS as f64 * STEP_S).max(0.)
+        } else {
+            0.
+        }
+    }
+
     #[cfg(test)]
     pub fn advance(
         &mut self,
@@ -139,6 +150,7 @@ impl Clock {
             return None;
         }
         let dt = now - self.time.unwrap_or(now);
+        let dropped_s = self.dropped_s(now);
         let reset = if self.time.is_none() || self.source.len() != source.len() {
             Some("seed")
         } else if dt < 0. || packet.zip(self.packet).is_some_and(|(t, p)| t < p) {
@@ -173,14 +185,14 @@ impl Clock {
             self.anchors
                 .extend(source.iter().map(|&pose| Anchor { pose, ..default() }));
         } else {
-            let elapsed = self.debt_s + dt;
-            self.debt_s = elapsed.min(MAX_STEPS as f64 * STEP_S);
+            self.debt_s = (self.debt_s + dt).min(MAX_STEPS as f64 * STEP_S);
             // The first derivative spans any time dropped on a hitch.
-            let mut sample_s = (STEP_S + (elapsed - self.debt_s)) as f32;
-            let alpha = 1. - (-std::f32::consts::TAU * CUTOFF_HZ * STEP_S as f32).exp();
+            let mut sample_s = (STEP_S + dropped_s) as f32;
             while self.debt_s + 1e-9 >= STEP_S && batch.steps < MAX_STEPS {
                 self.debt_s = (self.debt_s - STEP_S).max(0.);
                 let fraction = (1. - self.debt_s / dt).clamp(0., 1.) as f32;
+                // The filter forgets for as long as the sample lasted.
+                let alpha = 1. - (-std::f32::consts::TAU * CUTOFF_HZ * sample_s).exp();
                 for ((a, &from), &to) in self.anchors.iter_mut().zip(&self.source).zip(source) {
                     let pose = interpolate(from, to, fraction);
                     let v = (pose.translation - a.pose.translation) / sample_s;
@@ -267,6 +279,9 @@ mod tests {
         let mut c = Clock::default();
         c.advance(0., None, pose(0.)).unwrap();
         c.advance(0.025, None, pose(0.025)).unwrap();
+        assert_eq!(c.dropped_s(0.026), 0.);
+        assert!((c.dropped_s(0.525) - (0.5 - 4. * STEP_S)).abs() < 1e-9);
+        assert_eq!((c.dropped_s(0.), c.dropped_s(f64::NAN)), (0., 0.));
         let b = c.advance(0.067, None, pose(0.067)).unwrap();
         assert_eq!(b.reset, None);
         assert_eq!((b.steps, b.spring_fractions.len()), (MAX_STEPS, 2));
@@ -276,6 +291,19 @@ mod tests {
             c.advance(0.067 + STEP_S, None, pose(0.075)).unwrap().steps,
             1
         );
+    }
+
+    #[test]
+    fn a_hitch_forgets_old_acceleration_as_time_passing_would() {
+        let mut c = Clock::default();
+        c.advance(0., None, pose(0.)).unwrap();
+        c.advance(STEP_S, None, pose(0.01)).unwrap();
+        assert!(c.anchors[0].acceleration.x > 50.);
+        // Half a second at rest. Only the mean deceleration over it remains.
+        c.advance(STEP_S + 0.5, None, pose(0.01)).unwrap();
+        let a = &c.anchors[0];
+        assert!(a.acceleration.length() < 1., "{}", a.acceleration);
+        assert!(a.angular_acceleration.length() < 1.);
     }
 
     #[test]

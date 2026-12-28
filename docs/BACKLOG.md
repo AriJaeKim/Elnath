@@ -128,6 +128,17 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup
+
+- [x] Silver Palace Rank 8: keep velvet, leather, metal and lace distinct at every distance in `silk.wesl`. CPU tests and the static shader audit only. **Not GPU-verified.**
+- [x] BL-0506: run Bevy's Hi-Z `OcclusionCulling` whenever the prepass runs, fade houses, trees and tree cards over 4 m, and merge houses in 16 m blocks. `render_qa` now times 21 cases. **Not GPU-verified on rebased head** ([evidence](evidence/2026-12-27-hiz-occlusion-lod.md)).
+- [x] BL-0508: adaptive XPBD substeps, long-range tethers, Rayleigh damping and bounded links for cloth, constrained hitch catch-up for springs, and a Cosserat span frame for ribbons. The slice includes 11 fixes from its blind review. That review reported 0 of 999 cases with a link past 1.4 times its cut length.
+- [x] All nine core Silver Palace roadmap ranks (1–9) are implemented. Ranks 2, 3, 5 and 6 (lamp halo, rooflines, wet paving and hair) shipped in Wave 2, ranks 1 and 4 in Wave 3, ranks 7 and 9 in Wave 4, and rank 8 here. Human review stays open for all of them.
+- [ ] Capture Rank 8 and the detail fades on a GPU, and time all 21 cases in a release build.
+- [ ] Run the ignored `cloth_cost` benchmark with `--release`. The cost of the new cloth substeps is unmeasured.
+- [ ] Decide from release timings whether culling stays on. On the earlier base it lost no surface but added 0.10 to 0.92 ms to the median frame in the plaza.
+- [ ] Review fabrics, the 30–34 m house fade and cloth in fast motion with a human player.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
@@ -288,7 +299,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Carry mask weights to garments within 28 mm, normalize faint masks and set hard surface limits per region. Check hashed lookup, following, excluded meshes, layer order, display rates and same-frame uploads. See the [evidence](evidence/2026-12-24-soft-tissue-garment-coupling.md).
   - [x] Raise the `--motion-qa` limit in `smoke.rs` to 600 s in debug builds. An RTX 2080 Ti debug build timed out at 300 s near tick 1,100 of 1,320. Release builds keep 300 s.
   - [x] Move soft tissue in the `Silk` vertex shader from baked weights and one 144-byte buffer. Keep the CPU path for other materials. Check the shader against the CPU path in millimetres and in pixels. Stop `avatar::normalize_skins` from rewriting every skinned mesh of an avatar on each frame. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
-  - [x] Measure Bevy's `OcclusionCulling` and look for props to cut with `VisibilityRange`. Neither is enabled: the prepass that culling needs costs more than it saves here, and a cut prop would visibly pop. Measure again when a region is larger or denser. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
+  - [x] Measure Bevy's `OcclusionCulling` and look for props to cut with `VisibilityRange`. Neither was enabled then: the prepass that culling needs cost more than it saved, and a cut prop would visibly pop. BL-0506 has since enabled culling, because the prepass now runs for ambient occlusion and contact shadows ([evidence](evidence/2026-12-27-hiz-occlusion-lod.md)). Props still have no cut distance. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
   - [ ] Review the mask-driven motion by eye, with a sprint. Couple it to garment contact and recompute normals if shading looks flat. Find why the local dressed avatar failed the XPBD probe check on the parent of the garment change.
   - [x] Seed idle breathing and facial timing from the actor's slot, so an unrelated spawn no longer shifts an avatar capture. The blink schedule is the same at 30, 60 and 120 Hz. See [148-B](evidence/2026-12-26-client-148b-stable-avatar-timing.md).
   - [ ] Seed the breathing phase of opt-in XPBD skins the same way. `Skin::update` keeps its own unshifted phase.

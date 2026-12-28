@@ -127,5 +127,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, paint.air);
     lit += lantern(in.position.xy, p, n) * (0.06 + color);
+    @if(VISIBILITY_RANGE_DITHER) {
+        if faded(in.position.xy, in.visibility_range_dither) {
+            discard;
+        }
+    }
     return vec4<f32>(haze(lit, distance_m, paint.air), 1.0);
 }

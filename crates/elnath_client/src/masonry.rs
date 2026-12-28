@@ -125,6 +125,10 @@ impl MaterialExtension for Weathered {
         MASONRY.into()
     }
 
+    fn prepass_fragment_shader() -> ShaderRef {
+        crate::fade::PREPASS.into()
+    }
+
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -323,6 +327,8 @@ pub fn register(app: &mut App) {
         include_str!("gleam.wgsl"),
         "\n",
         include_str!("mist.wgsl"),
+        "\n",
+        include_str!("fade.wgsl"),
         "\n",
         include_str!("world.wgsl")
     );
@@ -2371,11 +2377,11 @@ pub(crate) mod tests {
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<crate::paint::Paint>>()
             .init_resource::<Assets<Masonry>>()
-            .init_resource::<Assets<StandardMaterial>>();
+            .init_resource::<Assets<crate::fade::Pane>>();
         let paper = app
             .world_mut()
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial::default());
+            .resource_mut::<Assets<crate::fade::Pane>>()
+            .add(crate::fade::pane(default()));
         app.world_mut()
             .run_system_once(
                 move |mut commands: Commands,

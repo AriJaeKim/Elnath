@@ -537,5 +537,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);
     lit += lamps.pool * (body * 0.95 + 0.010) * lamp_gain * mix(1.0, shelter, 0.55)
          + lamps.gleam * lamp_gain * mix(orm_occlusion, 2.2, wet_sheen);
+    @if(VISIBILITY_RANGE_DITHER) {
+        if faded(in.position.xy, in.visibility_range_dither) {
+            discard;
+        }
+    }
     return vec4<f32>(haze(lit, distance_m, masonry.air), 1.0);
 }

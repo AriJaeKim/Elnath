@@ -1079,6 +1079,7 @@ pub(crate) mod tests {
             .init_resource::<avatar::Wardrobe>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<crate::fade::Pane>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<bevy_grass::GrassStyle>>()
             .init_resource::<Assets<paint::Paint>>()
@@ -3928,6 +3929,7 @@ pub(crate) mod tests {
     fn stream_furnishes_the_streets_within_the_entity_budget() {
         use crate::{
             atmosphere::{Lantern, lamp_sites},
+            scenery::{FACADE_FADE_M, FACADE_LOD_M},
             street::{self, PropKind},
         };
         use bevy::{camera::visibility::VisibilityRange, light::NotShadowCaster};
@@ -3970,10 +3972,30 @@ pub(crate) mod tests {
         }
 
         let ranges: Vec<_> = world.query::<&VisibilityRange>().iter(world).collect();
-        let near = VisibilityRange::abrupt(0., 30.);
-        let far = VisibilityRange::abrupt(30., f32::MAX);
-        assert!(ranges.iter().all(|range| [&near, &far].contains(range)));
-        in_view += ranges.iter().filter(|range| ***range == near).count();
+        let blocks = crate::facade::blocks(&world.resource::<Valley>().houses);
+        let expected: Vec<_> = blocks
+            .iter()
+            // Each house's glass keeps its own origin, so its reach is zero.
+            .flat_map(|block| [block.reach_m, 0.])
+            .map(|reach_m| {
+                let start_m = FACADE_LOD_M + reach_m;
+                crate::fade::crossfade(start_m, start_m + FACADE_FADE_M)
+            })
+            .collect();
+        assert!(
+            ranges
+                .iter()
+                .all(|range| expected.as_flattened().contains(range))
+        );
+        let near = ranges
+            .iter()
+            .filter(|range| range.start_margin.end == 0.)
+            .count();
+        let glass = blocks.iter().flat_map(|block| &block.windows);
+        let parts = blocks.iter().map(|b| b.facade.near.len()).sum::<usize>()
+            + glass.map(|windows| windows.glass.near.len()).sum::<usize>();
+        assert_eq!(near, parts);
+        in_view += near;
         assert!(in_view <= 120, "{in_view}");
 
         let lights: Vec<_> = world

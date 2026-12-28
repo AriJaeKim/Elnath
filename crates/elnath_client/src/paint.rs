@@ -236,6 +236,8 @@ pub fn register(app: &mut App) {
         "\n",
         include_str!("mist.wgsl"),
         "\n",
+        include_str!("fade.wgsl"),
+        "\n",
         include_str!("world.wgsl")
     );
     app.world_mut()
@@ -246,7 +248,10 @@ pub fn register(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             MASK.id(),
-            Shader::from_wesl(include_str!("mask.wesl"), "elnath_mask.wesl"),
+            Shader::from_wesl(
+                concat!(include_str!("mask.wesl"), "\n", include_str!("fade.wgsl")),
+                "elnath_mask.wesl",
+            ),
         )
         .unwrap();
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
