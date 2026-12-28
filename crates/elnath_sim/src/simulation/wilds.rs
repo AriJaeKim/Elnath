@@ -1109,4 +1109,330 @@ mod tests {
             }
         });
     }
+
+    // Pasture-ledge audit: does the refuge selector's coarse dry-route check
+    // agree with the return check, the stepper and a 1 mm scan? Diagnostic
+    // only. A change to the selector is expected to change the counts below.
+
+    const LEDGE_SPACING_MM: i32 = 2_000;
+    /// 32 m square, wide enough for a row outside the stall's sanctuary.
+    const LEDGE_SIDE: i32 = 17;
+    const LEDGE_WATER_MM: i32 = 7_000;
+    const LEDGE_BANK_MM: i32 = 7_900;
+    /// Grid row the walks follow. The only sanctuary is 8 m around a stall
+    /// at `[4_000, 4_000]`.
+    const LEDGE_ROW_MM: i32 = 24_000;
+
+    /// A synthetic region with its ground height given per grid node.
+    struct Ledge {
+        id: RegionId,
+        terrain: Terrain,
+        shore: Shore,
+        sanctuary: Sanctuary,
+    }
+
+    impl Ledge {
+        /// Water is stored only on nodes at or below the surface.
+        fn new(seed: u64, height_mm: impl Fn([i32; 2]) -> i32) -> Self {
+            let nodes = (0..LEDGE_SIDE).flat_map(|z| (0..LEDGE_SIDE).map(move |x| [x, z]));
+            let heights_mm: Vec<_> = nodes.map(height_mm).collect();
+            let stall = PositionMm([4_000, 0, 4_000]);
+            let region = crate::Region {
+                schema: 2,
+                generator: 2,
+                // Region [0, 0] would add the flooded-road sanctuary.
+                id: RegionId { seed, x: 1, z: 0 },
+                side: LEDGE_SIDE as u16,
+                spacing_mm: LEDGE_SPACING_MM as u32,
+                water_mm: heights_mm
+                    .iter()
+                    .map(|&h| (h <= LEDGE_WATER_MM).then_some(LEDGE_WATER_MM))
+                    .collect(),
+                biome_weights: vec![[255, 0, 0, 0]; heights_mm.len()],
+                heights_mm,
+                scatter: Vec::new(),
+                settlement: crate::Settlement {
+                    centre: stall,
+                    plaza: None,
+                    roads: Vec::new(),
+                    buildings: Vec::new(),
+                },
+            };
+            Self {
+                id: region.id,
+                terrain: Terrain::new(&region).unwrap(),
+                shore: Shore::new(&region),
+                sanctuary: Sanctuary::from_region(&region, stall),
+            }
+        }
+
+        /// Banks everywhere but one trough column, `dip_mm` below the water.
+        fn trough(seed: u64, column: i32, dip_mm: i32) -> Self {
+            Self::new(seed, |[x, _]| {
+                if x == column {
+                    LEDGE_WATER_MM - dip_mm
+                } else {
+                    LEDGE_BANK_MM
+                }
+            })
+        }
+
+        fn coarse(&self, a: [i32; 2], b: [i32; 2]) -> bool {
+            segment_clear_for_wildlife(a, b, &self.terrain, &self.shore, &self.sanctuary)
+        }
+
+        fn fine(&self, a: [i32; 2], b: [i32; 2]) -> bool {
+            open_walk(a, b, &self.terrain, &self.shore, &self.sanctuary)
+        }
+
+        /// How the selector ranks `refuge` for a creature living at `home`.
+        fn choice(&self, home: [i32; 2], refuge: [i32; 2]) -> Choice {
+            let min_refuge_sq = i128::from(MIN_REFUGE_DIST_MM).pow(2);
+            if dist_sq_xz(home, refuge) < min_refuge_sq
+                || !valid_wildlife_spot(refuge, &self.terrain, &self.shore, &self.sanctuary)
+            {
+                Choice::NoMovement
+            } else if self.coarse(home, refuge) {
+                Choice::PreferredClear
+            } else {
+                Choice::Fallback
+            }
+        }
+
+        fn spawns(&self) -> SpawnTable {
+            compute_spawn_table(self.id, &self.terrain, &self.shore, &self.sanctuary)
+        }
+
+        /// Steps a fleeing creature from `a` straight at `b`.
+        fn replay(&self, a: [i32; 2], b: [i32; 2], wet: impl Fn(i32) -> bool) -> Replay {
+            let mut replay = Replay::default();
+            let (mut pos, mut last) = (a, [0i64; 2]);
+            for _ in 0..LEDGE_REPLAY_TICKS {
+                if pos == b {
+                    break;
+                }
+                let next = step_member(
+                    pos,
+                    b,
+                    crate::pve::DEFAULT_FLEE_SPEED_MM_PER_TICK,
+                    &self.terrain,
+                    &self.shore,
+                    &self.sanctuary,
+                );
+                let step = [0, 1].map(|k| i64::from(next[k] - pos[k]));
+                replay.ticks += 1;
+                if step == [0; 2] {
+                    replay.stalls += 1;
+                } else {
+                    if step[0] * last[0] + step[1] * last[1] < 0 {
+                        replay.reversals += 1;
+                    }
+                    last = step;
+                }
+                // Every millimetre crossed counts, not only where the tick ends.
+                replay.water_entries += usize::from(wet_between(pos[0], next[0], &wet));
+                pos = next;
+            }
+            replay.arrived = pos == b;
+            replay.end = pos;
+            replay
+        }
+    }
+
+    /// Twice the ticks of a level 6 m walk, so a slow slope is not a failure.
+    const LEDGE_REPLAY_TICKS: usize = 200;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Choice {
+        PreferredClear,
+        Fallback,
+        NoMovement,
+    }
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct Replay {
+        arrived: bool,
+        end: [i32; 2],
+        ticks: usize,
+        stalls: usize,
+        /// Moves pointing backwards along the previous move.
+        reversals: usize,
+        /// Ticks whose move touched water.
+        water_entries: usize,
+    }
+
+    /// Whether the trough is wet at `x`, from its cross-section alone: the bank
+    /// rises linearly over one cell on either side. Shares no code with `Shore`.
+    fn trough_wet(x: i32, trough_mm: i32, dip_mm: i32) -> bool {
+        let rise = LEDGE_BANK_MM - LEDGE_WATER_MM + dip_mm;
+        let from_trough = (x - trough_mm).abs();
+        from_trough < LEDGE_SPACING_MM && from_trough * rise < dip_mm * LEDGE_SPACING_MM
+    }
+
+    /// Whether any whole millimetre of X from `a` to `b` is wet. The trough
+    /// runs along Z, so this covers sloping walks too.
+    fn wet_between(a: i32, b: i32, wet: impl Fn(i32) -> bool) -> bool {
+        (a.min(b)..=a.max(b)).any(wet)
+    }
+
+    #[test]
+    fn pasture_ledge_desk_check_reproduces_the_coarse_miss() {
+        let ledge = Ledge::trough(1, 1, 100);
+        let wet = |x| trough_wet(x, 2_000, 100);
+        let submerged = |x| ledge.shore.submerged([x, LEDGE_ROW_MM]);
+        let found: Vec<_> = (500..=6_500).filter(|&x| submerged(x)).collect();
+        assert_eq!(found, (1_801..=2_199).collect::<Vec<_>>());
+        assert!((500..=6_500).all(|x| submerged(x) == wet(x)));
+
+        let coarse = (1..REFUGE_PATH_SAMPLES).map(|i| 500 + 6_000 * i / REFUGE_PATH_SAMPLES);
+        let coarse: Vec<_> = coarse.collect();
+        assert_eq!(coarse, [1_500, 2_500, 3_500, 4_500, 5_500]);
+        assert!(!coarse.into_iter().any(submerged));
+
+        let samples = 6_000 / PATH_SAMPLE_MM as i32 + 1;
+        let fine = (1..=samples).map(|i| 500 + 6_000 * i / samples);
+        let fine_wet: Vec<_> = fine.filter(|&x| submerged(x)).collect();
+        assert_eq!(fine_wet, [1_940, 2_180]);
+
+        let [a, b] = [500, 6_500].map(|x| [x, LEDGE_ROW_MM]);
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!(ledge.choice(a, b), Choice::PreferredClear);
+            assert!(!ledge.fine(a, b));
+            assert!(!ledge.replay(a, b, wet).arrived);
+        }
+    }
+
+    #[test]
+    fn pasture_ledge_matrix_compares_route_checks_with_the_stepper() {
+        // Four cells in, so the -250 mm start keeps clear of the region wall.
+        const COLUMN: i32 = 5;
+        const TROUGH_MM: i32 = COLUMN * LEDGE_SPACING_MM;
+        let mut cases = 0;
+        let (mut preferred, mut fallback) = (0, 0);
+        let (mut coarse_misses, mut coarse_false_alarms, mut fine_errors) = (0, 0, 0);
+        let (mut stepper_errors, mut incomplete) = (0, 0);
+        let (mut stalls, mut reversals, mut water_entries) = (0, 0, 0);
+        for dip_mm in [0, 50, 100, 200] {
+            let ledge = Ledge::trough(1, COLUMN, dip_mm);
+            let wet = |x| trough_wet(x, TROUGH_MM, dip_mm);
+            for offset_mm in [-250, 0, 250] {
+                for length_mm in [4_000, 6_000] {
+                    // 500 mm into the cell before the trough.
+                    let near = TROUGH_MM - LEDGE_SPACING_MM + 500 + offset_mm;
+                    let ends = [near, near + length_mm].map(|x| [x, LEDGE_ROW_MM]);
+                    for x in near..=near + length_mm {
+                        let at = [x, LEDGE_ROW_MM];
+                        assert_eq!(ledge.shore.submerged(at), wet(x), "dip {dip_mm} at {at:?}");
+                        assert!(!ledge.sanctuary.contains(at));
+                    }
+                    for (way, a, b) in
+                        [("forward", ends[0], ends[1]), ("reverse", ends[1], ends[0])]
+                    {
+                        cases += 1;
+                        let case = format!("dip {dip_mm} offset {offset_mm} {length_mm} mm {way}");
+                        for end in [a, b] {
+                            assert!(
+                                valid_wildlife_spot(
+                                    end,
+                                    &ledge.terrain,
+                                    &ledge.shore,
+                                    &ledge.sanctuary
+                                ),
+                                "{case}"
+                            );
+                        }
+                        let oracle = !wet_between(a[0], b[0], wet);
+                        let choice = ledge.choice(a, b);
+                        let coarse = choice == Choice::PreferredClear;
+                        let fine = ledge.fine(a, b);
+                        let replay = ledge.replay(a, b, wet);
+
+                        match choice {
+                            Choice::PreferredClear => preferred += 1,
+                            Choice::Fallback => fallback += 1,
+                            Choice::NoMovement => panic!("{case}: refuge refused"),
+                        }
+                        fine_errors += usize::from(fine != oracle);
+                        stepper_errors += usize::from(replay.arrived != oracle);
+                        incomplete += usize::from(!replay.arrived);
+                        assert_eq!(replay.water_entries, 0, "{case}: {replay:?}");
+                        if dip_mm == 0 {
+                            assert!(oracle && coarse && fine && replay.arrived, "{case}");
+                            assert_eq!((replay.stalls, replay.reversals), (0, 0), "{case}");
+                            assert_eq!(replay.end, b, "{case}");
+                        }
+                        if coarse != oracle || coarse != replay.arrived {
+                            coarse_misses += usize::from(coarse && !oracle);
+                            coarse_false_alarms += usize::from(!coarse && oracle);
+                            // The other direction is a case of its own, so
+                            // both ways of a disagreement are replayed.
+                            stalls += replay.stalls;
+                            reversals += replay.reversals;
+                            water_entries += replay.water_entries;
+                            println!(
+                                "{case}: {choice:?}, fine {fine}, oracle {oracle}, {replay:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "{cases} cases: {preferred} preferred clear, {fallback} fallback; \
+             coarse {coarse_misses} misses, {coarse_false_alarms} false alarms; \
+             fine {fine_errors} errors; stepper {stepper_errors} errors, {incomplete} incomplete; \
+             in disagreements {stalls} stalls, {reversals} reversals, {water_entries} water entries"
+        );
+        assert_eq!(cases, 48);
+        assert_eq!((preferred, fallback), (32, 16));
+        assert_eq!((coarse_misses, coarse_false_alarms), (20, 0));
+        assert_eq!((fine_errors, stepper_errors, incomplete), (0, 0, 36));
+        assert_eq!(water_entries, 0);
+        // A blocked creature never finishes, by standing still or turning back.
+        assert!(stalls + reversals > 0);
+    }
+
+    #[test]
+    fn pasture_ledge_selector_separates_clear_fallback_and_no_movement() {
+        let islands = |nodes: &'static [[i32; 2]]| {
+            Ledge::new(1, move |node| {
+                if nodes.contains(&node) {
+                    LEDGE_BANK_MM
+                } else {
+                    LEDGE_WATER_MM - 1_000
+                }
+            })
+        };
+        // Dry ground less than 1 m from the only home: nowhere to run.
+        let alone = islands(&[[12, 12]]).spawns();
+        assert_eq!(alone.len, 1);
+        assert!(alone.iter().all(|home| home.refuge_xz == home.home_xz));
+
+        // Two islands 6 m apart: each one's only refuge is over the water.
+        let pair = islands(&[[9, 12], [12, 12]]);
+        let table = pair.spawns();
+        assert_eq!(table.len, 2);
+        for home in table.iter() {
+            assert_ne!(home.refuge_xz, home.home_xz);
+            assert_eq!(pair.choice(home.home_xz, home.refuge_xz), Choice::Fallback);
+        }
+
+        // Open pasture with one trough: always a preferred refuge. Count the
+        // ones the selector calls clear although the trough lies between.
+        let (mut homes, mut across_water) = (0, 0);
+        for seed in 1..=16 {
+            let ledge = Ledge::trough(seed, 8, 100);
+            for home in ledge.spawns().iter() {
+                let (a, b) = (home.home_xz, home.refuge_xz);
+                assert_eq!(ledge.choice(a, b), Choice::PreferredClear, "seed {seed}");
+                homes += 1;
+                across_water +=
+                    usize::from(wet_between(a[0], b[0], |x| trough_wet(x, 16_000, 100)));
+            }
+        }
+        println!("{homes} generated homes, {across_water} preferred refuges across the trough");
+        assert!(homes > 0);
+        // The miss is reachable through the selector, not only by hand.
+        assert!(across_water > 0);
+    }
 }
