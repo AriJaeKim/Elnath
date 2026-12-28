@@ -44,8 +44,23 @@ fn water(p: vec2<f32>, depth: f32, time: f32, shadow: f32) -> Water {
     return Water(color, 0.05 * tilt + vec2<f32>(0.0, 0.035 * swell));
 }
 
+fn meadow_field(p: vec2<f32>) -> f32 {
+    return wash(p * 0.32) + 0.26 * wash(p * 5.0);
+}
+
+// Share of the pixel inside gold flecks. `dx` and `dy` are the screen derivatives
+// of `p`. Four quarter-offset samples keep small flecks steady on a slow pan.
+fn gold_cover(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let a = 0.25 * (dx + dy);
+    let b = 0.25 * (dx - dy);
+    let field = vec4<f32>(meadow_field(p + a), meadow_field(p - a),
+                          meadow_field(p + b), meadow_field(p - b));
+    return dot(step(vec4<f32>(0.83), field), vec4<f32>(0.25));
+}
+
 fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
-       sun: vec3<f32>, shadow: f32, card: vec2<f32>, soft: f32) -> vec3<f32> {
+       sun: vec3<f32>, shadow: f32, card: vec2<f32>, soft: f32,
+       ground_dx: vec2<f32>, ground_dy: vec2<f32>) -> vec3<f32> {
     // Project vertical faces along their dominant axis, keeping a common
     // scale across adjacent pieces.
     let wall = vec2<f32>(select(p.x,p.z,abs(n.x)>abs(n.z)), -p.y);
@@ -62,9 +77,9 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     if surface == LEAVES {
         diffuse += leaf_light(stroke.g);
     } else if surface == MEADOW {
-        let meadow = wash(p.xz * 0.32) + 0.26 * wash(p.xz * 5.0);
+        let meadow = meadow_field(p.xz);
         pigment *= 0.83 + 0.24 * smoothstep(0.42,0.64,meadow);
-        pigment += vec3<f32>(0.06,0.05,0.0) * step(0.83,meadow);
+        pigment += vec3<f32>(0.06,0.05,0.0) * gold_cover(p.xz, ground_dx, ground_dy);
     }
     return tone(pigment, diffuse, n, v, shadow, soft);
 }
@@ -72,6 +87,9 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
+    // Derivatives need uniform control flow, so take them first.
+    let ground_dx = dpdx(p.xz);
+    let ground_dy = dpdy(p.xz);
     let eye = view.world_position - p;
     let v = normalize(eye);
     let distance_m = length(eye);
@@ -116,7 +134,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     @if(VERTEX_UVS_A)
     uv = in.uv;
     let soft = paint.air.veil.z * remote(distance_m);
-    let color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, soft);
+    let color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, soft,
+                    ground_dx, ground_dy);
     var lit = color * day;
     // Ambient occlusion grounds rocks, tufts and house walls in the meadow.
     @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
