@@ -2,7 +2,12 @@
 //! standard material supplies the maps, sun shadows, contact shadows and
 //! ambient occlusion. `masonry.wesl` adds rain, sky and house reflections and
 //! lamp light.
-use crate::{RegionVisual, Valley, atmosphere::Air, facade, paint, scenery::Shade};
+use crate::{
+    RegionVisual, Valley,
+    atmosphere::{self, Air, RAIN_MASK_SIDE},
+    facade, paint,
+    scenery::Shade,
+};
 use bevy::{
     asset::{uuid::Uuid, uuid_handle},
     math::Affine2,
@@ -10,7 +15,8 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+        AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+        TextureDimension, TextureFormat,
     },
     shader::{ShaderDefVal, ShaderRef},
 };
@@ -19,6 +25,8 @@ use elnath_core::{Building, BuildingKind, RegionId};
 use elnath_sim::TimeOfDay;
 
 const MASONRY: Handle<Shader> = uuid_handle!("0b0c61d4-6a0c-4b43-9d6c-2f6a4f1f7c31");
+/// The exposure mask of a region without roofs.
+const OPEN_SKY: Handle<Image> = uuid_handle!("5f3a8c2e-91d4-4a6b-8e57-3b2c0d9f6a14");
 
 /// Maximum opaque building wall blockers packed into the `Weathered` uniform.
 /// Covers every generated settlement (up to 4x4 = 16 buildings).
@@ -78,6 +86,29 @@ pub(crate) struct Weathered {
     /// put it below their walls.
     #[uniform(100)]
     pub(crate) blocker_y: [Vec4; MAX_WALL_BLOCKERS],
+    /// Rain falling now, from 0 to 1. A wet film can outlast it; splash rings
+    /// cannot. Kept current by [`soak`].
+    #[uniform(100)]
+    pub(crate) rain: f32,
+    /// Where roofs keep the region dry, from `atmosphere::bake_rain_mask`.
+    /// [`soak`] swaps the handle when the region changes.
+    #[texture(101, sample_type = "u_int")]
+    pub(crate) rain_mask: Handle<Image>,
+}
+
+/// An R16Uint texture of `side` by `side` cover heights.
+fn mask_image(side: usize, cover: &[u16]) -> Image {
+    Image::new(
+        Extent3d {
+            width: side as u32,
+            height: side as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        cover.iter().flat_map(|cm| cm.to_le_bytes()).collect(),
+        TextureFormat::R16Uint,
+        default(),
+    )
 }
 
 /// How strongly the Victorian noir blue-slate shadow contrast engages for `time`.
@@ -240,6 +271,8 @@ impl Stuff {
             blocker_meta: UVec4::ZERO,
             blocker_xz: [Vec4::ZERO; MAX_WALL_BLOCKERS],
             blocker_y: [Vec4::ZERO; MAX_WALL_BLOCKERS],
+            rain: 0.,
+            rain_mask: OPEN_SKY,
         }
     }
 
@@ -301,6 +334,7 @@ pub fn register(app: &mut App) {
         )
         .unwrap();
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    images.insert(OPEN_SKY.id(), mask_image(1, &[0])).unwrap();
     for (i, sheet) in SHEETS.iter().enumerate() {
         for (map, image) in maps(i).iter().zip(sheet.images()) {
             images.insert(map.id(), image).unwrap();
@@ -734,14 +768,18 @@ fn detect_plaza(
 
 #[derive(Default)]
 pub(crate) struct SoakState {
-    weather: Option<(f32, f32)>,
+    weather: Option<(f32, f32, f32)>,
+    mask: Option<Handle<Image>>,
     region: Option<RegionId>,
     plaza: Vec4,
     blockers: WallBlockers,
+    /// Scratch space for [`refresh`].
+    stale: Vec<AssetId<Masonry>>,
 }
 
-/// Keeps every `Masonry` material synced with weather wetness, noir shadow contrast,
-/// plaza cobble seam alignment, and opaque building wall blockers for gaslamps.
+/// Keeps every `Masonry` material synced with rain and wetness, noir shadow
+/// contrast, plaza cobble seam alignment, opaque building wall blockers for
+/// gaslamps, and the rain exposure mask of the region's roofs.
 /// Steady-state frames skip the material scan via change detection.
 pub(crate) fn soak(
     shade: Res<Shade>,
@@ -750,22 +788,33 @@ pub(crate) fn soak(
     meshes: Option<Res<Assets<Mesh>>>,
     paving: Query<(&Transform, &Mesh3d, &MeshMaterial3d<Masonry>), With<RegionVisual>>,
     mut last: Local<SoakState>,
+    images: Option<ResMut<Assets<Image>>>,
 ) {
     let Some(mut materials) = materials else {
         return;
     };
-    let weather = (shade.wet, nocturne(shade.time));
+    let weather = (shade.wet, shade.rain, nocturne(shade.time));
     let current_region = valley.as_ref().map(|v| v.id);
     let plaza_missing = last.plaza.w <= 0.
         && valley.as_ref().is_some_and(|v| !v.houses.is_empty())
         && !paving.is_empty();
-    let region_dirty = last.region != current_region
-        || valley.as_ref().is_some_and(|v| v.is_changed())
-        || plaza_missing;
+    let reroofed = last.region != current_region || valley.as_ref().is_some_and(|v| v.is_changed());
+    let region_dirty = reroofed || plaza_missing;
     if last.weather == Some(weather) && !region_dirty && !materials.is_changed() {
         return;
     }
     last.weather = Some(weather);
+    // Only new roofs bake and upload a mask; a missing plaza does not.
+    if reroofed {
+        last.mask = valley
+            .as_deref()
+            .filter(|v| !v.houses.is_empty())
+            .zip(images)
+            .map(|(v, mut images)| {
+                let cover = atmosphere::bake_rain_mask(&v.houses);
+                images.add(mask_image(RAIN_MASK_SIDE, &cover))
+            });
+    }
     if region_dirty {
         last.region = current_region;
         last.plaza = meshes
@@ -778,9 +827,12 @@ pub(crate) fn soak(
     }
     let plaza = last.plaza;
     let blockers = last.blockers;
-    refresh(&mut materials, |weathered| {
+    let mask = last.mask.clone().unwrap_or(OPEN_SKY);
+    refresh(&mut materials, &mut last.stale, |weathered| {
         weathered.wet = weather.0;
-        weathered.nocturne = weather.1;
+        weathered.rain = weather.1;
+        weathered.nocturne = weather.2;
+        weathered.rain_mask = mask.clone();
         weathered.plaza = if weathered.pooling > 0.9 {
             plaza
         } else {
@@ -793,18 +845,25 @@ pub(crate) fn soak(
 }
 
 /// Applies `change` to the materials it would alter and no others, so
-/// unchanged ones aren't uploaded again.
-pub(crate) fn refresh(materials: &mut ResMut<Assets<Masonry>>, change: impl Fn(&mut Weathered)) {
-    let stale: Vec<_> = materials
-        .iter()
-        .filter(|(_, material)| {
-            let mut next = material.extension.clone();
-            change(&mut next);
-            next != material.extension
-        })
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale {
+/// unchanged ones aren't uploaded again. `stale` is scratch space the caller
+/// keeps, so a weather transition doesn't allocate every frame.
+pub(crate) fn refresh(
+    materials: &mut ResMut<Assets<Masonry>>,
+    stale: &mut Vec<AssetId<Masonry>>,
+    change: impl Fn(&mut Weathered),
+) {
+    stale.clear();
+    stale.extend(
+        materials
+            .iter()
+            .filter(|(_, material)| {
+                let mut next = material.extension.clone();
+                change(&mut next);
+                next != material.extension
+            })
+            .map(|(id, _)| id),
+    );
+    for id in stale.drain(..) {
         if let Some(mut material) = materials.get_mut(id) {
             change(&mut material.extension);
         }
@@ -1061,10 +1120,10 @@ pub(crate) mod tests {
 
         // Check the actual uniform generated by Bevy's AsBindGroup derive.
         type Uniform = _WeatheredAsBindGroupUniformStructBindGroup100<'static>;
-        assert_eq!(Uniform::min_size().get(), 592);
+        assert_eq!(Uniform::min_size().get(), 608);
         assert_eq!(
             std::array::from_fn(|i| Uniform::METADATA.offset(i)),
-            [0, 32, 36, 40, 44, 48, 64, 80, 336]
+            [0, 32, 36, 40, 44, 48, 64, 80, 336, 592]
         );
         let (fields, binding) = include_str!("masonry.wesl")
             .split_once("struct Weathered {")
@@ -1086,10 +1145,116 @@ pub(crate) mod tests {
             "blocker_meta: vec4<u32>,",
             "blocker_xz: array<vec4<f32>, 16>,",
             "blocker_y: array<vec4<f32>, 16>,",
+            "rain: f32,",
         ]));
+        let shader = include_str!("masonry.wesl");
+        for line in [
+            "@group(constants::MATERIAL_BIND_GROUP) @binding(101) var rain_mask: texture_2d<u32>;"
+                .to_owned(),
+            format!("const RAIN_MASK_CELL_M = {};", atmosphere::RAIN_MASK_CELL_M),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
         assert!(binding.trim_start().starts_with(
             "@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;"
         ));
+    }
+
+    #[test]
+    fn only_falling_rain_in_the_open_raises_rings() {
+        let shader = include_str!("masonry.wesl");
+        for term in [
+            "let open_sky = mix(1.0, rain_reach, level);",
+            "let film = masonry.wet * open_sky * ",
+            "puddle *= open_sky;",
+            "* masonry.rain * step(0.999, rain_reach);",
+        ] {
+            assert_eq!(shader.matches(term).count(), 1, "{term}");
+        }
+        let mut app = App::new();
+        app.init_resource::<Assets<Masonry>>()
+            .add_systems(Update, soak);
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
+        // Rain has stopped while the paving is still wet.
+        let mut shade = Shade::from(WorldClock {
+            weather: Weather::Rain,
+            ..WorldClock::at(42, 0)
+        });
+        for rain in [1., 0.] {
+            shade.rain = rain;
+            app.insert_resource(shade);
+            app.update();
+            let materials = app.world().resource::<Assets<Masonry>>();
+            let stone = &materials.get(&stone).unwrap().extension;
+            assert_eq!((stone.rain, stone.wet), (rain, 0.7));
+        }
+    }
+
+    #[test]
+    fn a_region_swap_replaces_the_rain_mask_once() {
+        let valley = |seed| {
+            let region = RegionId { seed, x: 0, z: 0 };
+            Valley::new(&elnath_worldgen::generate(region).unwrap().region)
+        };
+        let mut app = App::new();
+        app.init_resource::<Assets<Masonry>>()
+            .init_resource::<Assets<Image>>()
+            .insert_resource(Shade::from(WorldClock {
+                weather: Weather::Storm,
+                ..WorldClock::at(42, 0)
+            }))
+            .add_systems(Update, soak);
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
+        let mask = |app: &App| {
+            let materials = app.world().resource::<Assets<Masonry>>();
+            materials.get(&stone).unwrap().extension.rain_mask.clone()
+        };
+        let bytes = |app: &App, handle: &Handle<Image>| {
+            let images = app.world().resource::<Assets<Image>>();
+            images.get(handle).unwrap().data.clone().unwrap()
+        };
+        let expect = |seed| {
+            let cover = atmosphere::bake_rain_mask(&valley(seed).houses);
+            mask_image(RAIN_MASK_SIDE, &cover).data.unwrap()
+        };
+        app.update();
+        assert_eq!(mask(&app), OPEN_SKY);
+
+        app.insert_resource(valley(42));
+        app.update();
+        let home = mask(&app);
+        assert_eq!(bytes(&app, &home), expect(42));
+        let uploaded = app.world().resource_ref::<Assets<Image>>().last_changed();
+        // Weather keeps changing; the mask does not upload again.
+        for weather in [Weather::Rain, Weather::Clear, Weather::Storm] {
+            let shade = Shade::from(WorldClock {
+                weather,
+                ..WorldClock::at(42, 0)
+            });
+            app.insert_resource(shade);
+            app.update();
+            app.update();
+            assert_eq!(mask(&app), home);
+            let images = app.world().resource_ref::<Assets<Image>>();
+            assert_eq!(images.last_changed(), uploaded);
+        }
+
+        app.insert_resource(valley(43));
+        app.update();
+        let away = mask(&app);
+        assert_ne!(away, home);
+        assert_eq!(bytes(&app, &away), expect(43));
+        assert_ne!(expect(43), expect(42));
+
+        app.world_mut().remove_resource::<Valley>();
+        app.update();
+        assert_eq!(mask(&app), OPEN_SKY);
     }
 
     #[test]
@@ -1324,6 +1489,89 @@ pub(crate) mod tests {
             .get(&second)
             .unwrap();
         assert_eq!((mat.extension.wet, mat.extension.nocturne), (0.7, 1.0));
+    }
+
+    #[test]
+    fn weather_transition_soak_and_match_sky_allocate_zero_heap() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        fn meter_start(mut meter: ResMut<Meter>) {
+            meter.before = crate::heap::count();
+        }
+        fn meter_stop(mut meter: ResMut<Meter>) {
+            meter.allocs += crate::heap::count() - meter.before;
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Masonry>()
+            .init_asset::<crate::paint::Paint>()
+            .init_asset::<crate::impostor::Impostor>()
+            .init_resource::<Meter>()
+            .insert_resource(Shade::from(WorldClock {
+                weather: Weather::Rain,
+                ..WorldClock::at(42, 0)
+            }))
+            .edit_schedule(Update, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            })
+            .add_systems(
+                Update,
+                (meter_start, soak, crate::horizon::match_sky, meter_stop).chain(),
+            );
+        let stones: Vec<_> = {
+            let mut materials = app.world_mut().resource_mut::<Assets<Masonry>>();
+            [Stuff::Cobble, Stuff::Brick, Stuff::Stone]
+                .map(|stuff| materials.add(stuff.material()))
+                .into()
+        };
+        let timber = app
+            .world_mut()
+            .resource_mut::<Assets<crate::paint::Paint>>()
+            .add(crate::paint::Paint::TIMBER);
+        let cards = crate::impostor::Impostor::bake(&mut Assets::default());
+        let cards = app
+            .world_mut()
+            .resource_mut::<Assets<crate::impostor::Impostor>>()
+            .add(cards);
+
+        // Every frame changes the wetness, the rain and the haze. The first ones
+        // grow the scratch buffers and Bevy's asset event queues.
+        let mut last_air = None;
+        for i in 0..=64 {
+            let part = i as f32 / 64.;
+            if i == 4 {
+                app.world_mut().resource_mut::<Meter>().allocs = 0;
+            }
+            {
+                let mut shade = app.world_mut().resource_mut::<Shade>();
+                shade.wet = part;
+                shade.rain = part;
+                shade.cloud = part;
+            }
+            app.update();
+            let materials = app.world().resource::<Assets<Masonry>>();
+            let mut air = None;
+            for stone in &stones {
+                let weathered = &materials.get(stone).unwrap().extension;
+                assert_eq!((weathered.wet, weathered.rain), (part, part));
+                air = Some(weathered.air);
+            }
+            let paints = app.world().resource::<Assets<crate::paint::Paint>>();
+            assert_eq!(Some(paints.get(&timber).unwrap().air), air);
+            let impostors = app.world().resource::<Assets<crate::impostor::Impostor>>();
+            assert_eq!(Some(impostors.get(&cards).unwrap().air), air);
+            assert_ne!(air, last_air, "frame {i}");
+            last_air = air;
+        }
+        assert_eq!(
+            app.world().resource::<Meter>().allocs,
+            0,
+            "a weather transition must not allocate"
+        );
     }
 
     // Mirror world.wgsl's floor-based fract, including negative world coordinates.

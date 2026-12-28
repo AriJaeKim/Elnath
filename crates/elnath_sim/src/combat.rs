@@ -29,6 +29,7 @@
 //!    [`CombatEvent::Staggered`] with `>= 6` ticks of post-stagger immunity,
 //!    and integer `pushback_mm` on hit and block.
 
+use crate::dodge::INVULNERABLE_OFFSETS;
 use crate::hitbox::{
     CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, FULL_CIRCLE_COS_PERMILLE, GUARD_IMPACT_DIVISOR,
     HALF_CIRCLE_COS_PERMILLE, HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, LIGHT_FLINCH_TICKS,
@@ -70,9 +71,14 @@ pub const PUNISH_COUNTER_HITSTUN_BONUS_TICKS: u8 = 5;
 pub const CLASH_MIN_PUSHBACK_MM: u32 = 450;
 
 /// Dodge motion offsets (0-indexed) granting Perfect Evade vs Standard Evade.
-/// Together `2..=7` match `dodge::INVULNERABLE_OFFSETS`.
-pub const PERFECT_EVADE_OFFSETS: RangeInclusive<u8> = 2..=4;
-pub const STANDARD_EVADE_OFFSETS: RangeInclusive<u8> = 5..=7;
+/// Together `4..=15` match `dodge::INVULNERABLE_OFFSETS`.
+pub const PERFECT_EVADE_OFFSETS: RangeInclusive<u8> = 4..=9;
+pub const STANDARD_EVADE_OFFSETS: RangeInclusive<u8> = 10..=15;
+const _: () = assert!(
+    *PERFECT_EVADE_OFFSETS.start() == *INVULNERABLE_OFFSETS.start()
+        && *PERFECT_EVADE_OFFSETS.end() + 1 == *STANDARD_EVADE_OFFSETS.start()
+        && *STANDARD_EVADE_OFFSETS.end() == *INVULNERABLE_OFFSETS.end()
+);
 /// Stamina refunded on a Perfect Evade (clamped to `max_stamina`).
 pub const PERFECT_EVADE_STAMINA_REFUND: u16 = 120;
 
@@ -238,9 +244,9 @@ pub enum CombatFaction {
 /// Active evade window derived from dodge timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum EvadeWindow {
-    /// Dodge offset in `2..=4`: 0 damage, stamina refund, riposte ready.
+    /// Dodge offset in `4..=9`: 0 damage, stamina refund, riposte ready.
     Perfect,
-    /// Dodge offset in `5..=7`: 0 damage, normal cost.
+    /// Dodge offset in `10..=15`: 0 damage, normal cost.
     Standard,
 }
 
@@ -257,12 +263,12 @@ pub fn evade_window_for_offset(offset: u8) -> Option<EvadeWindow> {
 
 /// Bridge helper mapping an authoritative [`Dodge`] onto its [`EvadeWindow`].
 ///
-/// `Dodge::invulnerable_ticks()` returns `6, 5, 4` on offsets `2, 3, 4`
-/// (Perfect Evade) and `3, 2, 1` on offsets `5, 6, 7` (Standard Evade).
+/// `Dodge::invulnerable_ticks()` counts `12` down to `7` on offsets `4..=9`
+/// (Perfect Evade) and `6` down to `1` on offsets `10..=15` (Standard Evade).
 pub fn evade_window_from_dodge(dodge: Dodge) -> Option<EvadeWindow> {
     match dodge.invulnerable_ticks() {
-        4..=6 => Some(EvadeWindow::Perfect),
-        1..=3 => Some(EvadeWindow::Standard),
+        7..=12 => Some(EvadeWindow::Perfect),
+        1..=6 => Some(EvadeWindow::Standard),
         _ => None,
     }
 }
@@ -420,6 +426,10 @@ pub struct CombatantSnapshot {
     pub action: CombatActionState,
     /// Active strike payload; only evaluated when `action == CombatActionState::Active`.
     pub active_strike: Option<StrikeSpec>,
+    /// Frozen by hitstop. The strike keeps its hyper armor and the contacts it
+    /// has, but makes no new contact and cannot whiff.
+    #[serde(default)]
+    pub held: bool,
     /// Bounded per-activation contact deduplication state carried across ticks.
     #[serde(default)]
     pub active_contacts: ActiveAttackContacts,
@@ -1079,7 +1089,7 @@ pub fn resolve_combat_tick_into<'a>(
         if scratch.working[attacker_slot].initial_hp == 0 {
             continue;
         }
-        if attacker.action != CombatActionState::Active {
+        if attacker.action != CombatActionState::Active || attacker.held {
             continue;
         }
         let Some(spec) = attacker.active_strike.filter(StrikeSpec::is_valid) else {
@@ -1666,7 +1676,7 @@ pub fn resolve_combat_tick_into<'a>(
         if scratch.working[slot].initial_hp == 0 || snap.in_sanctuary {
             continue;
         }
-        if snap.action != CombatActionState::Active {
+        if snap.action != CombatActionState::Active || snap.held {
             continue;
         }
         let Some(spec) = snap.active_strike.filter(StrikeSpec::is_valid) else {
@@ -1775,6 +1785,7 @@ mod tests {
             duel_id: Some(1),
             action: CombatActionState::Neutral,
             active_strike: None,
+            held: false,
             active_contacts: ActiveAttackContacts::empty(),
         }
     }
@@ -2050,14 +2061,84 @@ mod tests {
         );
     }
 
+    /// Armor decides a hit only where poise cannot break, so A has just been
+    /// staggered here. Otherwise the same hit staggers through the armor.
+    #[test]
+    fn a_strike_held_by_hitstop_keeps_its_hyper_armor_against_a_third_fighter() {
+        // A's heavy has hit B, and hitstop holds A when C strikes from behind.
+        let mut a = fighter(1, 0);
+        a.action = CombatActionState::Active;
+        a.active_strike = Some(StrikeSpec::heavy(10, [1, 0]));
+        a.active_contacts = ActiveAttackContacts::for_attack(10);
+        a.active_contacts.record_target(ActorId(2), true);
+        a.poise_damage_taken = 90;
+        a.post_stagger_immunity_ticks = 20;
+        a.held = true;
+        // In A's reach and out of C's.
+        let b = fighter(2, 1_600);
+        let mut c = fighter(3, -1_400);
+        c.action = CombatActionState::Active;
+        c.active_strike = Some(StrikeSpec::light(11, [1, 0]));
+        let tick = |a: CombatantSnapshot, b: CombatantSnapshot| {
+            resolve_combat_tick(CombatRuleset::PvpDuel, &[a, b, c]).unwrap()
+        };
+
+        let held = tick(a, b);
+        assert_eq!(
+            held,
+            resolve_combat_tick(CombatRuleset::PvpDuel, &[c, b, a]).unwrap()
+        );
+        let out = held.outcomes[&ActorId(1)];
+        assert!(out.damage_taken > 0, "C must land the hit");
+        assert_eq!((out.hitstun_ticks, out.staggered_ticks), (0, 0));
+        assert!(held.events.iter().any(|event| matches!(
+            event,
+            CombatEvent::Hit {
+                defender: ActorId(1),
+                attacker: ActorId(3),
+                classification: HitClassification::ArmoredTrade,
+                ..
+            }
+        )));
+        assert_eq!(out.active_contacts, a.active_contacts);
+        assert_eq!(held.outcomes[&ActorId(2)].damage_taken, 0);
+
+        // The hold changes nothing about how A takes the hit.
+        assert_eq!(tick(CombatantSnapshot { held: false, ..a }, b), held);
+        // Without the strike the same hit flinches A.
+        let bare = CombatantSnapshot {
+            active_strike: None,
+            ..a
+        };
+        assert!(tick(bare, b).outcomes[&ActorId(1)].hitstun_ticks > 0);
+
+        // Someone who steps into a held strike is hit only after the release,
+        // and a held strike that has touched nobody has not missed yet.
+        let fresh = CombatantSnapshot {
+            active_contacts: ActiveAttackContacts::for_attack(10),
+            ..a
+        };
+        let waiting = tick(fresh, b);
+        assert_eq!(waiting.outcomes[&ActorId(2)].damage_taken, 0);
+        assert!(!waiting.outcomes[&ActorId(1)].whiffed);
+        let released = tick(
+            CombatantSnapshot {
+                held: false,
+                ..fresh
+            },
+            b,
+        );
+        assert!(released.outcomes[&ActorId(2)].damage_taken > 0);
+    }
+
     #[test]
     fn perfect_evade_standard_evade_and_dodge_window_alignment() {
         let mut attacker = fighter(1, 0);
         attacker.action = CombatActionState::Active;
         attacker.active_strike = Some(StrikeSpec::heavy(5, [1, 0]));
 
-        // PerfectEvade on offsets 2..=4: 0 damage, +120 stamina refund, RiposteReady.
-        for offset in 2..=4 {
+        // PerfectEvade on offsets 4..=9: 0 damage, +120 stamina refund, RiposteReady.
+        for offset in 4..=9 {
             let mut defender = fighter(2, 1_500);
             defender.stamina = 300;
             defender.action = CombatActionState::Dodge { offset };
@@ -2078,7 +2159,7 @@ mod tests {
         // PerfectEvade stamina refund clamps at max_stamina.
         let mut near_full = fighter(2, 1_500);
         near_full.stamina = MAX_STAMINA - 20;
-        near_full.action = CombatActionState::Dodge { offset: 2 };
+        near_full.action = CombatActionState::Dodge { offset: 4 };
         let clamped = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, near_full]).unwrap();
         assert_eq!(clamped.outcomes[&ActorId(2)].stamina, MAX_STAMINA);
         assert!(clamped.events.contains(&CombatEvent::PerfectEvade {
@@ -2088,8 +2169,8 @@ mod tests {
             riposte_ready: true,
         }));
 
-        // StandardEvade on offsets 5..=7: 0 damage, 0 refund, no RiposteReady.
-        for offset in 5..=7 {
+        // StandardEvade on offsets 10..=15: 0 damage, 0 refund, no RiposteReady.
+        for offset in 10..=15 {
             let mut defender = fighter(2, 1_500);
             defender.stamina = 300;
             defender.action = CombatActionState::Dodge { offset };
@@ -2104,8 +2185,8 @@ mod tests {
             }));
         }
 
-        // Non-i-frame offsets (0, 1, 8, 9) take the hit.
-        for offset in [0, 1, 8, 9] {
+        // Offsets either side of the i-frames take the hit.
+        for offset in [0, 3, 16, 19] {
             let mut defender = fighter(2, 1_500);
             defender.action = CombatActionState::Dodge { offset };
             let res = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, defender]).unwrap();
@@ -2115,7 +2196,7 @@ mod tests {
             );
         }
 
-        // Verify bridge alignment with `dodge::Dodge` across all 22 ticks.
+        // Verify bridge alignment with `dodge::Dodge` across all 44 ticks.
         let mut dodge = Dodge::new([1, 0]);
         for offset in 0..(DODGE_TICKS + DODGE_RECOVERY_TICKS) {
             dodge.advance();
@@ -2536,7 +2617,7 @@ mod tests {
         ev_att.active_strike = Some(strike);
         let mut ev_def = fighter(2, 1_200);
         ev_def.stamina = 300;
-        ev_def.action = CombatActionState::Dodge { offset: 3 };
+        ev_def.action = CombatActionState::Dodge { offset: 8 };
 
         let e1 = resolve_combat_tick(CombatRuleset::PvpDuel, &[ev_att, ev_def]).unwrap();
         assert_eq!(e1.outcomes[&ActorId(2)].stamina, 420);
@@ -2544,8 +2625,8 @@ mod tests {
         ev_att = apply_outcome(&ev_att, &e1.outcomes[&ActorId(1)]);
         ev_def = apply_outcome(&ev_def, &e1.outcomes[&ActorId(2)]);
 
-        // Tick 2 still in PerfectEvade offset 4: no second stamina refund.
-        ev_def.action = CombatActionState::Dodge { offset: 4 };
+        // Tick 2 still in PerfectEvade offset 9: no second stamina refund.
+        ev_def.action = CombatActionState::Dodge { offset: 9 };
         let e2 = resolve_combat_tick(CombatRuleset::PvpDuel, &[ev_att, ev_def]).unwrap();
         assert_eq!(e2.outcomes[&ActorId(2)].stamina, 420);
         assert_eq!(e2.outcomes[&ActorId(2)].damage_taken, 0);
@@ -2785,7 +2866,7 @@ mod tests {
         };
         let mut c = fighter(3, 1_600);
         c.pos_mm[2] = 400;
-        c.action = CombatActionState::Dodge { offset: 3 };
+        c.action = CombatActionState::Dodge { offset: 5 };
         let roster = [c, a, b];
 
         // Duplicate ID rejection.
@@ -2938,6 +3019,7 @@ mod tests {
             ),
             arb_action(),
             prop::option::of(arb_strike()),
+            any::<bool>(),
         )
             .prop_map(
                 move |(
@@ -2950,6 +3032,7 @@ mod tests {
                     (in_sanctuary, duel_id),
                     action,
                     active_strike,
+                    held,
                 )| CombatantSnapshot {
                     actor_id: ActorId(actor_id),
                     faction,
@@ -2968,6 +3051,7 @@ mod tests {
                     duel_id,
                     action,
                     active_strike,
+                    held,
                     active_contacts: ActiveAttackContacts::empty(),
                 },
             )
@@ -3024,6 +3108,7 @@ mod tests {
             (any::<bool>(), any::<Option<u64>>()),
             arb_action(),
             prop::option::of(arb_extreme_strike()),
+            any::<bool>(),
         )
             .prop_map(
                 move |(
@@ -3036,6 +3121,7 @@ mod tests {
                     (in_sanctuary, duel_id),
                     action,
                     active_strike,
+                    held,
                 )| CombatantSnapshot {
                     actor_id: ActorId(actor_id),
                     faction,
@@ -3054,6 +3140,7 @@ mod tests {
                     duel_id,
                     action,
                     active_strike,
+                    held,
                     active_contacts: ActiveAttackContacts::empty(),
                 },
             )

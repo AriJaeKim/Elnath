@@ -3,7 +3,7 @@ use crate::{
     Chase, Player, RegionVisual, Valley,
     cone::{self, GaslampCone, GaslampConeUniform},
     detail::Effects,
-    facade::EAVE_M,
+    facade::{EAVE_M, PORCH_HOOD_BASE_Y_M},
     room::{self, Glazing, RoomMaterial},
     scenery::{self, Shade},
     silk::RenderStyleMode,
@@ -37,6 +37,7 @@ pub fn register(app: &mut App) {
             Update,
             (fade_flecks, animate)
                 .after(ease)
+                .after(blow)
                 .after(crate::follow)
                 .after(crate::qa::stage_shot),
         )
@@ -383,6 +384,67 @@ pub(crate) fn ease(
 const DROPS: usize = 560;
 const MOTES: usize = 86;
 const EXTENT_M: f32 = 16.;
+/// The fall of a drop along Z when no wind resource runs.
+const RAIN_DRIFT_Z_MPS: f32 = 0.42;
+/// The last pool slots show splash fans in place of streaks.
+const SPLASH_FANS: usize = 32;
+const SPLASH_SPOKES: usize = 4;
+const SPLASH_FIRST: usize = DROPS - SPLASH_FANS * SPLASH_SPOKES;
+/// Fans land in a square of this side around the traveler.
+const SPLASH_FIELD_M: f32 = 11.;
+/// Time between the impacts of one fan, and how long each shows.
+const SPLASH_PERIOD_S: f32 = 0.32;
+const SPLASH_LIFE_S: f32 = 0.18;
+const SPLASH_REACH_M: f32 = 0.16;
+const SPLASH_RISE_M: f32 = 0.09;
+/// Keeps droplets above the paving laid on the terrain.
+const SPLASH_LIFT_M: f32 = 0.04;
+const SPLASH_SIZE_M: Vec3 = Vec3::new(0.018, 0.07, 0.018);
+
+/// One droplet of a splash fan.
+struct Spray {
+    hit: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    fade: f32,
+}
+
+/// A value in [0, 1) that depends on the two keys alone.
+fn scatter(a: u32, b: u32) -> f32 {
+    let mut x = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b);
+    x = (x ^ (x >> 16)).wrapping_mul(0x7feb_352d);
+    x = (x ^ (x >> 15)).wrapping_mul(0x846c_a68b);
+    ((x ^ (x >> 16)) >> 8) as f32 / 16777216.
+}
+
+/// The droplet of pool slot `slot` at time `t`, or `None` between impacts.
+/// Impacts stay where they landed while the traveler walks.
+fn spray(slot: usize, t: f32, anchor: Vec3, ground: impl Fn(Vec2) -> f32) -> Option<Spray> {
+    let fan = (slot / SPLASH_SPOKES) as u32;
+    let spoke = (slot % SPLASH_SPOKES) as f32;
+    let beat = t / SPLASH_PERIOD_S + scatter(fan, 0);
+    let turn = beat.floor();
+    let age = (beat - turn) * SPLASH_PERIOD_S / SPLASH_LIFE_S;
+    if !(0. ..1.).contains(&age) {
+        return None;
+    }
+    let key = (turn as u32).wrapping_mul(2);
+    let seed = Vec2::new(
+        scatter(fan, key.wrapping_add(1)),
+        scatter(fan, key.wrapping_add(2)),
+    );
+    let low = anchor.xz() - Vec2::splat(0.5 * SPLASH_FIELD_M);
+    let xz = low + (seed * SPLASH_FIELD_M - low).rem_euclid(Vec2::splat(SPLASH_FIELD_M));
+    let hit = Vec3::new(xz.x, ground(xz) + SPLASH_LIFT_M, xz.y);
+    let (sin, cos) = (TAU * (spoke + seed.x) / SPLASH_SPOKES as f32).sin_cos();
+    let out = Vec3::new(cos, 0., sin) * SPLASH_REACH_M;
+    Some(Spray {
+        hit,
+        point: hit + out * age + Vec3::Y * (SPLASH_RISE_M * 4. * age * (1. - age)),
+        direction: (out + Vec3::Y * (SPLASH_RISE_M * 4. * (1. - 2. * age))).normalize(),
+        fade: 1. - age,
+    })
+}
 /// Flecks at full strength. `fade_flecks` scales only the alpha.
 const RAIN: LinearRgba = LinearRgba::new(0.62, 0.87, 1.3, 0.44);
 const GOLD: LinearRgba = LinearRgba::new(2.4, 1.65, 0.46, 0.82);
@@ -422,6 +484,18 @@ const PORCH_HOOD_TOP_M: f32 = 2.46;
 const SHELTER_CELL_M: f32 = 4.;
 const SHELTER_MAX_GRID_DIM: u32 = 64;
 const SHELTER_PAD_M: f32 = 0.001;
+/// The pitched roof breaks at this share of the eave-to-eave width from the
+/// ridge, this high between eave and peak. Matches `facade::roof`.
+const ROOF_BREAK_U: f32 = 0.31;
+const ROOF_BREAK_RISE: f32 = 0.24;
+/// A clipped streak stops this far short of the roof, and vanishes when less
+/// than the minimum is left.
+const STREAK_CLIP_GAP_M: f32 = 0.001;
+const STREAK_MIN_M: f32 = 0.02;
+/// Texel size and side of the rain exposure mask over one 128 m region.
+/// `RAIN_MASK_CELL_M` matches masonry.wesl.
+pub(crate) const RAIN_MASK_CELL_M: f32 = 0.25;
+pub(crate) const RAIN_MASK_SIDE: usize = 512;
 
 /// Precomputed axis-aligned roof and porch shelter volume for one building.
 #[derive(Clone, Copy, Debug)]
@@ -474,10 +548,10 @@ impl RoofFootprint {
         if dx <= self.half_xz.x && dz <= self.half_xz.y {
             // Swept gable profile matching `facade::roof`: ridge at 0, break at 0.31, eave at 0.5.
             let u = (dx / (2. * self.half_xz.x).max(1e-4)).clamp(0., 0.5);
-            let frac = if u <= 0.31 {
-                1. - (1. - 0.24) * (u / 0.31)
+            let frac = if u <= ROOF_BREAK_U {
+                1. - (1. - ROOF_BREAK_RISE) * (u / ROOF_BREAK_U)
             } else {
-                0.24 * (0.5 - u) / (0.5 - 0.31)
+                ROOF_BREAK_RISE * (0.5 - u) / (0.5 - ROOF_BREAK_U)
             };
             let roof_y = self.eave_y + frac * (self.peak_y - self.eave_y);
             if point.y <= roof_y + RAIN_OCCLUDE_MARGIN_M {
@@ -490,6 +564,118 @@ impl RoofFootprint {
             && point.z <= self.front_wall_z + PORCH_HOOD_DEPTH_M
             && point.y <= self.base_y + PORCH_HOOD_TOP_M + RAIN_OCCLUDE_MARGIN_M
     }
+
+    /// Share of the way from `from` to `to` at which the segment first enters
+    /// the volume of [`Self::occludes`], or `None` when it stays clear.
+    pub(crate) fn first_hit(&self, from: Vec3, to: Vec3) -> Option<f32> {
+        let a = from - Vec3::new(self.center_xz.x, 0., self.center_xz.y);
+        let b = to - Vec3::new(self.center_xz.x, 0., self.center_xz.y);
+        let half = self.half_xz;
+        let rise = self.peak_y - self.eave_y;
+        let width = (2. * half.x).max(1e-4);
+        // The gable is the union of two convex prisms, one under each pitch:
+        // height at the ridge and fall per metre to either side.
+        let upper = (1., (1. - ROOF_BREAK_RISE) / ROOF_BREAK_U);
+        let lower_fall = ROOF_BREAK_RISE / (0.5 - ROOF_BREAK_U);
+        let gable = [upper, (0.5 * lower_fall, lower_fall)].map(|(ridge, fall)| {
+            let top = self.eave_y + ridge * rise + RAIN_OCCLUDE_MARGIN_M;
+            let fall = fall * rise / width;
+            segment_entry([a, b].map(|p| {
+                [
+                    half.x - p.x,
+                    half.x + p.x,
+                    half.y - p.z,
+                    half.y + p.z,
+                    top - fall * p.x - p.y,
+                    top + fall * p.x - p.y,
+                ]
+            }))
+        });
+        let front = self.front_wall_z - self.center_xz.y;
+        let porch = segment_entry([a, b].map(|p| {
+            [
+                PORCH_HOOD_HALF_W_M - p.x,
+                PORCH_HOOD_HALF_W_M + p.x,
+                p.z - front,
+                front + PORCH_HOOD_DEPTH_M - p.z,
+                self.base_y + PORCH_HOOD_TOP_M + RAIN_OCCLUDE_MARGIN_M - p.y,
+            ]
+        }));
+        gable.into_iter().chain([porch]).flatten().reduce(f32::min)
+    }
+}
+
+/// Where a segment enters a convex volume. `planes` holds the signed distances
+/// of both ends to each face, positive inside.
+fn segment_entry<const N: usize>(planes: [[f32; N]; 2]) -> Option<f32> {
+    let (mut enter, mut leave) = (0_f32, 1_f32);
+    for (a, b) in planes[0].into_iter().zip(planes[1]) {
+        if a < 0. && b < 0. {
+            return None;
+        }
+        if a < 0. {
+            enter = enter.max(a / (a - b));
+        } else if b < 0. {
+            leave = leave.min(a / (a - b));
+        }
+    }
+    (enter <= leave).then_some(enter)
+}
+
+/// Cuts a streak of `length` centred on `point` where it first meets a roof.
+/// Returns its new centre and length, or `None` when nothing of it is clear.
+fn clip_streak<'a>(
+    roofs: impl Iterator<Item = &'a RoofFootprint>,
+    point: Vec3,
+    direction: Vec3,
+    length: f32,
+) -> Option<(Vec3, f32)> {
+    let from = point - direction * (0.5 * length);
+    let to = from + direction * length;
+    let Some(hit) = roofs
+        .filter_map(|roof| roof.first_hit(from, to))
+        .reduce(f32::min)
+    else {
+        return Some((point, length));
+    };
+    let clear = length * hit - STREAK_CLIP_GAP_M;
+    (clear > STREAK_MIN_M).then(|| (from + direction * (0.5 * clear), clear))
+}
+
+/// Where rain lands in one region, row by row along Z. A texel holds 0 under
+/// open sky, else the height in centimetres below which a roof, eave or porch
+/// keeps it dry. A texel that any sheltered ground touches counts as covered.
+pub(crate) fn bake_rain_mask(buildings: &[Building]) -> Vec<u16> {
+    let mut mask = vec![0_u16; RAIN_MASK_SIDE * RAIN_MASK_SIDE];
+    for roof in buildings.iter().map(RoofFootprint::from_building) {
+        let (low, high) = roof.shelter_bounds();
+        let [first, last] = [low, high].map(|xz| (xz / RAIN_MASK_CELL_M).floor().as_ivec2());
+        let first = first.max(IVec2::ZERO);
+        let last = last.min(IVec2::splat(RAIN_MASK_SIDE as i32 - 1));
+        for z in first.y..=last.y {
+            for x in first.x..=last.x {
+                let corner = IVec2::new(x, z).as_vec2();
+                let covered = [(0., 0.), (1., 0.), (0., 1.), (1., 1.), (0.5, 0.5)]
+                    .into_iter()
+                    .map(|(dx, dz)| (corner + Vec2::new(dx, dz)) * RAIN_MASK_CELL_M)
+                    .filter(|xz| roof.occludes(Vec3::new(xz.x, roof.base_y, xz.y)))
+                    .map(|xz| {
+                        let eaves = (xz - roof.center_xz).abs().cmple(roof.half_xz).all();
+                        if eaves {
+                            roof.eave_y
+                        } else {
+                            roof.base_y + PORCH_HOOD_BASE_Y_M
+                        }
+                    })
+                    .reduce(f32::max);
+                if let Some(cover_y) = covered {
+                    let texel = &mut mask[z as usize * RAIN_MASK_SIDE + x as usize];
+                    *texel = (*texel).max((cover_y * 100.).round().max(1.) as u16);
+                }
+            }
+        }
+    }
+    mask
 }
 
 /// Region-local XZ index. Each cell owns one contiguous run of roof IDs.
@@ -588,6 +774,38 @@ impl ShelterGrid {
             &self.ids[self.offsets[i]..self.offsets[i + 1]]
         };
         ids.iter().map(|&id| &self.roofs[id])
+    }
+
+    /// Roofs in every cell that a short segment passes over. One can repeat.
+    fn along(&self, from: Vec3, to: Vec3) -> impl Iterator<Item = &RoofFootprint> {
+        let (low, high) = (from.xz().min(to.xz()), from.xz().max(to.xz()));
+        let outside = self.roofs.is_empty()
+            || from.y.min(to.y) > self.max_occlude_y
+            || !high.cmpge(self.low).all()
+            || !low.cmple(self.high).all();
+        let (a, b) = if outside {
+            (UVec2::ONE, UVec2::ZERO)
+        } else {
+            (self.cell(low), self.cell(high))
+        };
+        (a.y..=b.y)
+            .flat_map(move |z| (a.x..=b.x).map(move |x| (z * self.dims.x + x) as usize))
+            .flat_map(|i| &self.ids[self.offsets[i]..self.offsets[i + 1]])
+            .map(|&id| &self.roofs[id])
+    }
+
+    fn clip(&self, point: Vec3, direction: Vec3, length: f32) -> Option<(Vec3, f32)> {
+        let reach = direction * (0.5 * length);
+        clip_streak(
+            self.along(point - reach, point + reach),
+            point,
+            direction,
+            length,
+        )
+    }
+
+    fn covers(&self, point: Vec3) -> bool {
+        self.candidates(point).any(|roof| roof.occludes(point))
     }
 }
 
@@ -1054,12 +1272,12 @@ fn fade_flecks(
 
 fn animate(
     shade: Res<Shade>,
-    (time, captures): (Res<Time>, Captures),
-    (palette, shelter): (Res<Palette>, Res<ShelterGrid>),
+    (time, captures, air): (Res<Time>, Captures, Option<Res<EnvironmentWind>>),
+    (palette, shelter, valley): (Res<Palette>, Res<ShelterGrid>, Option<Res<Valley>>),
     player: Single<&Transform, With<Player>>,
     camera: Single<&Transform, With<Chase>>,
     mut particles: Flecks,
-    mut blown_m: Local<f32>,
+    (mut blown_m, mut swept_m): (Local<f32>, Local<Vec2>),
 ) {
     let wind = shade.drift_mps;
     let (motes, late) = swap(shade.rain);
@@ -1071,7 +1289,16 @@ fn animate(
     } else {
         wind * t
     };
+    // Rain leans with the gusting air. Adding the way up keeps every streak in
+    // place when a gust turns.
+    let gust = air.map_or(Vec2::new(wind, RAIN_DRIFT_Z_MPS), |air| air.velocity.xz());
+    *swept_m = if live(&captures) {
+        (*swept_m + gust * time.delta_secs()).rem_euclid(Vec2::splat(EXTENT_M))
+    } else {
+        gust * t
+    };
     let anchor = player.translation;
+    let splash = shade.rain * f32::from(shade.wet > 0.);
     for (particle, mut pose, mut visible, mut material) in &mut particles {
         let shared = particle.index < MOTES;
         let mote = shared && motes > 0.;
@@ -1086,12 +1313,45 @@ fn animate(
             visible.set_if_neq(Visibility::Hidden);
             continue;
         }
+        if particle.index >= SPLASH_FIRST {
+            let drop = valley
+                .as_deref()
+                .filter(|_| splash > 0.)
+                .and_then(|valley| {
+                    spray(particle.index - SPLASH_FIRST, t, anchor, |xz| {
+                        valley.ground.get_height_at(xz.x, xz.y)
+                    })
+                })
+                .filter(|drop| !shelter.covers(drop.hit) && !shelter.covers(drop.point));
+            let scale = drop.as_ref().map_or(0., |drop| {
+                splash * drop.fade * (drop.point.distance(camera.translation) - 0.85).clamp(0., 1.)
+            });
+            let cut = drop.filter(|_| scale > 0.01).and_then(|drop| {
+                let length = SPLASH_SIZE_M.y * scale;
+                let (point, length) = shelter.clip(drop.point, drop.direction, length)?;
+                Some((point, length, drop.direction))
+            });
+            let Some((point, length, direction)) = cut else {
+                visible.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            visible.set_if_neq(Visibility::Inherited);
+            if material.0 != palette.rain {
+                material.0 = palette.rain.clone();
+            }
+            *pose = Transform {
+                translation: point,
+                rotation: Quat::from_rotation_arc(Vec3::NEG_Y, direction),
+                scale: (SPLASH_SIZE_M * scale).with_y(length),
+            };
+            continue;
+        }
         let seed = particle.seed;
         let phase = seed.z * 31. + t * (1.2 + seed.y);
         let (drift, rotation, size, tint) = if !mote {
-            let velocity = Vec3::new(wind, -9. - 4. * seed.x, 0.42);
+            let velocity = Vec3::new(gust.x, -9. - 4. * seed.x, gust.y);
             (
-                (velocity * t).with_x(*blown_m),
+                Vec3::new(swept_m.x, velocity.y * t, swept_m.y),
                 Quat::from_rotation_arc(Vec3::NEG_Y, velocity.normalize()),
                 Vec3::new(0.015, 0.28 + seed.z * 0.21, 0.015),
                 &palette.rain,
@@ -1117,10 +1377,6 @@ fn animate(
         let span = Vec3::new(EXTENT_M, 8., EXTENT_M);
         let low = anchor - Vec3::new(EXTENT_M * 0.5, 1., EXTENT_M * 0.5);
         let point = low + (seed * span + drift - low).rem_euclid(span);
-        if !mote && shelter.candidates(point).any(|roof| roof.occludes(point)) {
-            visible.set_if_neq(Visibility::Hidden);
-            continue;
-        }
         let edge = (point - anchor).xz().length();
         let scale = strength
             * (8. - edge).clamp(0., 1.)
@@ -1129,15 +1385,25 @@ fn animate(
             visible.set_if_neq(Visibility::Hidden);
             continue;
         }
-        visible.set_if_neq(Visibility::Inherited);
-        if material.0 != *tint {
-            material.0 = tint.clone();
-        }
-        *pose = Transform {
+        let mut drawn = Transform {
             translation: point,
             rotation,
             scale: size * scale,
         };
+        if !mote {
+            let along = rotation * Vec3::NEG_Y;
+            let Some((centre, length)) = shelter.clip(point, along, drawn.scale.y) else {
+                visible.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            drawn.translation = centre;
+            drawn.scale.y = length;
+        }
+        visible.set_if_neq(Visibility::Inherited);
+        if material.0 != *tint {
+            material.0 = tint.clone();
+        }
+        *pose = drawn;
     }
 }
 
@@ -2465,9 +2731,265 @@ mod tests {
             reference.run((), open.world_mut()).unwrap();
             let mut expected = drawn(&mut open);
             let exposed = expected.len();
-            expected.retain(|f| !roofs.iter().any(|r| r.occludes(f.pose.translation)));
+            let mut cut = 0;
+            expected.retain_mut(|f| {
+                if !f.streak {
+                    return true;
+                }
+                let pose = &mut f.pose;
+                let along = pose.rotation * Vec3::NEG_Y;
+                let Some((centre, length)) =
+                    clip_streak(roofs.iter(), pose.translation, along, pose.scale.y)
+                else {
+                    return false;
+                };
+                cut += usize::from(length < pose.scale.y);
+                pose.translation = centre;
+                pose.scale.y = length;
+                true
+            });
             assert!(!expected.is_empty() && expected.len() < exposed);
+            assert!(cut > 0, "no streak met a roof edge");
             assert_eq!(drawn(&mut village), expected);
+        }
+    }
+
+    /// A cottage and a forge from the home region, with their footprints.
+    fn both_roofs() -> [(Building, RoofFootprint); 2] {
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        [BuildingKind::Cottage, BuildingKind::Forge].map(|kind| {
+            let house = region.settlement.buildings.iter().find(|h| h.kind == kind);
+            let house = house.unwrap().clone();
+            let roof = RoofFootprint::from_building(&house);
+            (house, roof)
+        })
+    }
+
+    #[test]
+    fn swept_streaks_end_at_both_roofs_their_eaves_and_porches() {
+        for (house, roof) in both_roofs() {
+            let grid = ShelterGrid::bake(vec![roof]);
+            let base = Vec3::from_array(house.base.metres());
+            let half = roof.half_xz;
+            let porch = base + Vec3::new(0., 1.5, roof.front_wall_z - base.z + 0.7);
+            let eave = base + Vec3::new(half.x - 0.2, 1.5, 0.);
+            let ground = base + Vec3::new(0.5, 0.05, 0.);
+            let along = Vec3::new(0.5, -9., 0.3).normalize();
+            // Buried ends are gone, whatever grid cell they sit in.
+            for sheltered in [porch, eave, ground] {
+                assert!(roof.occludes(sheltered));
+                assert_eq!(grid.clip(sheltered, along, 0.4), None);
+                // A long sweep down to the same spot stops on the roof.
+                let from = sheltered - along * 14.;
+                let hit = roof.first_hit(from, sheltered).unwrap();
+                assert!(hit > 0. && hit < 1., "{hit}");
+                let (centre, length) = grid.clip(from.lerp(sheltered, 0.5), along, 14.).unwrap();
+                for i in 0..=1000 {
+                    let p = centre + along * (length * (i as f32 / 1000. - 0.5));
+                    assert!(!roof.occludes(p), "crossed the roof at {p}");
+                }
+                let tip = centre + along * (0.5 * length + 0.01);
+                assert!(roof.occludes(tip), "stopped short of the roof at {tip}");
+            }
+            // Sideways into the porch and under the eave.
+            for (from, toward) in [
+                (porch + Vec3::X * 2., Vec3::NEG_X),
+                (eave + Vec3::X * 1., Vec3::NEG_X),
+                (porch + Vec3::Z * 1., Vec3::NEG_Z),
+            ] {
+                let (centre, length) = grid.clip(from + toward, toward, 2.).unwrap();
+                assert!(!roof.occludes(centre + toward * (0.5 * length)));
+                assert!(length < 2.);
+            }
+            let open = base + Vec3::new(half.x + 0.5, 1.5, 0.);
+            assert_eq!(grid.clip(open, along, 0.4), Some((open, 0.4)));
+        }
+    }
+
+    #[test]
+    fn segment_entry_agrees_with_the_point_predicate() {
+        let roofs = both_roofs().map(|(_, roof)| roof);
+        let mut rng = crate::vfx::VfxRng::new(77);
+        let mut hits = 0;
+        for i in 0..4000 {
+            let roof = roofs[i % 2];
+            let mut point = || {
+                let x = rng.range_f32(-7., 7.);
+                let z = rng.range_f32(-7., 7.);
+                let y = rng.range_f32(0., 8.);
+                Vec3::new(roof.center_xz.x + x, roof.base_y + y, roof.center_xz.y + z)
+            };
+            let (from, to) = (point(), point());
+            let hit = roof.first_hit(from, to);
+            hits += usize::from(hit.is_some());
+            let clear = hit.unwrap_or(1.) - 1e-4;
+            for step in 0..=200 {
+                let t = step as f32 / 200.;
+                if t < clear {
+                    assert!(!roof.occludes(from.lerp(to, t)), "{from} {to} {t}");
+                }
+            }
+            if let Some(t) = hit {
+                let entry = from.lerp(to, t);
+                assert!(
+                    (-2..=2).any(|e| roof.occludes(from.lerp(to, t + e as f32 * 1e-4))),
+                    "{entry}"
+                );
+            }
+        }
+        assert!(hits > 200, "{hits}");
+    }
+
+    #[test]
+    fn gusts_lean_the_rain_without_moving_it_sideways_at_once() {
+        let mut app = weather_app();
+        let dt = FRAME.as_secs_f32();
+        let mut old: Vec<Fleck> = vec![];
+        for frame in 0..240 {
+            // The wind swings right around every half second.
+            let turn = if frame / 30 % 2 == 0 { 1. } else { -1. };
+            app.insert_resource(EnvironmentWind {
+                velocity: Vec3::new(8., 0., 5.) * turn,
+                acceleration: Vec3::ZERO,
+            });
+            show(&mut app, Weather::Storm, 3000. + frame as f32 * dt, FRAME);
+            let new = drawn(&mut app);
+            for fleck in new.iter().filter(|f| f.streak) {
+                let Some(was) = old.iter().find(|was| was.index == fleck.index) else {
+                    continue;
+                };
+                for axis in [0, 2] {
+                    let moved = fleck.pose.translation[axis] - was.pose.translation[axis];
+                    let moved = (moved + EXTENT_M / 2.).rem_euclid(EXTENT_M) - EXTENT_M / 2.;
+                    assert!(moved.abs() <= 8. * dt + 1e-3, "frame {frame}: {moved}");
+                }
+                let along = fleck.pose.rotation * Vec3::NEG_Y;
+                assert!(along.x * turn > 0. && along.z * turn > 0.);
+            }
+            old = new;
+        }
+    }
+
+    fn splashes(app: &mut App) -> Vec<Fleck> {
+        let mut all = drawn(app);
+        all.retain(|f| f.index >= SPLASH_FIRST);
+        all
+    }
+
+    #[test]
+    fn splashes_land_in_the_open_and_stop_with_the_rain() {
+        let houses: Vec<_> = both_roofs()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (mut house, _))| {
+                // Beside and over the traveler at (8, 8, 8).
+                house.base.0 = [8_000 + i as i32 * 9_000, 7_000, 8_000];
+                house
+            })
+            .collect();
+        let roofs: Vec<_> = houses.iter().map(RoofFootprint::from_building).collect();
+        let mut ground = bevy_symbios_ground::HeightMap::new(20, 20, 1.);
+        ground.data_mut().fill(7.);
+        let valley = Valley {
+            id: crate::REGION,
+            ground,
+            houses: houses.clone(),
+        };
+        let mut app = pool_app_with_houses(houses);
+        app.insert_resource(valley)
+            .add_systems(Update, (ease, animate).chain());
+        app.insert_resource(crate::smoke::Capture::marker());
+        let (mut landed, mut blocked) = (0, 0);
+        for frame in 0..300 {
+            let t = 2. + frame as f32 / 60.;
+            show(&mut app, Weather::Storm, t, Duration::ZERO);
+            for fleck in splashes(&mut app) {
+                assert!(fleck.streak);
+                let along = fleck.pose.rotation * Vec3::NEG_Y * (0.5 * fleck.pose.scale.y);
+                for p in [
+                    fleck.pose.translation,
+                    fleck.pose.translation - along,
+                    fleck.pose.translation + along,
+                ] {
+                    assert!(
+                        !roofs.iter().any(|r| r.occludes(p)),
+                        "splash under cover at {p}"
+                    );
+                }
+                landed += 1;
+            }
+            for slot in 0..DROPS - SPLASH_FIRST {
+                let drop = spray(slot, t, Vec3::splat(8.), |_| 7.);
+                blocked +=
+                    usize::from(drop.is_some_and(|d| roofs.iter().any(|r| r.occludes(d.hit))));
+            }
+        }
+        assert!(landed > 1000, "{landed}");
+        assert!(blocked > 100, "{blocked}");
+        let mut system = IntoSystem::into_system(animate);
+        system.initialize(app.world_mut());
+        system.run((), app.world_mut()).unwrap();
+        let allocs = crate::heap::allocs(|| {
+            system.run((), app.world_mut()).unwrap();
+        });
+        assert_eq!(allocs, 0, "splash fans allocate");
+        // The same clock gives the same fans.
+        show(&mut app, Weather::Storm, 2., Duration::ZERO);
+        let first = splashes(&mut app);
+        show(&mut app, Weather::Storm, 3., Duration::ZERO);
+        assert_ne!(splashes(&mut app), first);
+        show(&mut app, Weather::Storm, 2., Duration::ZERO);
+        assert_eq!(splashes(&mut app), first);
+        for frame in 0..60 {
+            for weather in [Weather::Clear, Weather::Breeze] {
+                show(&mut app, weather, 2. + frame as f32 / 60., Duration::ZERO);
+                assert!(splashes(&mut app).is_empty());
+            }
+        }
+        // Lingering wet paving alone raises nothing.
+        let mut wet = Shade::from(phase(TimeOfDay::Night, Weather::Clear));
+        wet.wet = 1.;
+        app.insert_resource(wet);
+        app.world_mut().run_system_once(animate).unwrap();
+        assert!(splashes(&mut app).is_empty());
+    }
+
+    #[test]
+    fn rain_mask_follows_the_roof_predicate() {
+        let houses = both_roofs().map(|(house, _)| house);
+        let mask = bake_rain_mask(&houses);
+        assert_eq!(mask.len(), RAIN_MASK_SIDE * RAIN_MASK_SIDE);
+        let roofs = houses.each_ref().map(RoofFootprint::from_building);
+        let texel = |xz: Vec2| {
+            let cell = (xz / RAIN_MASK_CELL_M).floor().as_uvec2();
+            mask[cell.y as usize * RAIN_MASK_SIDE + cell.x as usize]
+        };
+        let mut rng = crate::vfx::VfxRng::new(9);
+        for i in 0..40_000 {
+            let roof = roofs[i % 2];
+            let xz = roof.center_xz + Vec2::new(rng.range_f32(-6., 6.), rng.range_f32(-6., 6.));
+            if xz.min_element() < 0. || xz.max_element() >= 128. {
+                continue;
+            }
+            let at = |xz: Vec2| {
+                let p = Vec3::new(xz.x, roof.base_y, xz.y);
+                roofs.iter().any(|r| r.occludes(p))
+            };
+            if at(xz) {
+                assert!(texel(xz) > 0, "rain reaches under cover at {xz}");
+            } else if texel(xz) > 0 {
+                // Only the texels on a drip line are generous.
+                let near = (-1..=1).any(|x| {
+                    (-1..=1).any(|z| at(xz + IVec2::new(x, z).as_vec2() * RAIN_MASK_CELL_M))
+                });
+                assert!(near, "dry patch in the open at {xz}");
+            }
+        }
+        for (house, roof) in houses.iter().zip(&roofs) {
+            let base = Vec3::from_array(house.base.metres());
+            assert_eq!(texel(base.xz()), (roof.eave_y * 100.).round() as u16);
+            let porch = Vec2::new(base.x, roof.front_wall_z + PORCH_HOOD_DEPTH_M - 0.01);
+            assert!(texel(porch) >= ((roof.base_y + PORCH_HOOD_BASE_Y_M) * 100.) as u16);
         }
     }
 

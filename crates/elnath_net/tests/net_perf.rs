@@ -239,7 +239,7 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000D);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000E);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
@@ -507,16 +507,16 @@ const MESSAGES: [(usize, &str); 3] = [
         "5823f26e178d62c0faaa1aa70cdceb940f699d54bb5110d57054114d908a8872",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file (Protocol 13). The
+/// Token user data with fingerprints, then a revocation file (Protocol 14). The
 /// signed bytes hold the protocol, so every fingerprint moves with it.
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "d868a7f3d593bf842af7c0549c52b42cc375163b7cd5fcd2377e59f3f1c4a558",
+        "8e1365ff9e2ffdef3a10ff1c260d86cb09412de318ce17f8a47faef0e1b990b0",
     ),
     (
         27374,
-        "ba67f824eec5d5ccd1edfb8aa68352f9df0835926446df9dc55ada540fb97c67",
+        "6e1c0708d542ef3f44789cd775aaf91bcf2c71ba43d398581c3f1552457f680b",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.
@@ -527,23 +527,24 @@ const STORE: (usize, &str) = (
 /// Owner states received and everything the clients saw, for each zone. Then the
 /// atlas and seat number files of the generated one. Protocol 13 changed the first
 /// two, which hash the owner state and the stamp, and seat file schema 2 the last.
-/// The atlas file is unchanged since Protocol 10.
+/// The 20-tick dodges of Protocol 14 moved the players, so all four changed. The
+/// atlas file keeps its Protocol 10 format.
 const ZONES: [(usize, &str); 4] = [
     (
-        969,
-        "3baf2e81920c727c747fe6ab8556e248debb500dcd6a4113c3251039c541fc2d",
+        902,
+        "658bcd937b863169e1451eca323cf64478c28e8ed2cc884827f929d5bbb0d28c",
     ),
     (
-        559,
-        "e9283c44b5771c6f5e9559650456927a894cf49ef5c36c8ca028e149d481f091",
+        527,
+        "c8c234319f3110c8b0e6b1bfe42010f603f1753b0b3d04575221ff94fbb88cfa",
     ),
     (
         3980,
-        "1d4e9917e2342c78dfa88a1432d09b7c7ec7be8afb8947824490c349b0d12915",
+        "a832b9b6f26562335b99cc41ff4681a9bccf77b45efa7d4eac6a859c27306b77",
     ),
     (
         540,
-        "0dc32c27432aa449fa83d411dfbcc4be64934232c623a919dbf7d489ce88564b",
+        "03947e5d1aba528ba7cb71916dd27c1a9b24ae423c530de7750c271c4671595d",
     ),
 ];
 

@@ -1152,6 +1152,29 @@ fn recessed_uv(uv: vec2<f32>, view_uv: vec2<f32>, facing: f32, green: f32) -> ve
     return saturate(uv + hit * protected_ray);
 }
 
+// Refractive index of the human cornea. An artistic start, tune by eye.
+const CORNEA_IOR: f32 = 1.376;
+// Radius of the painted pupil around the middle of the iris sheet, and the soft
+// edge outside it, in UV. IRIS_PUPIL_RADIUS_UV in generate_yura_face_maps.py.
+const PUPIL_RADIUS_UV: f32 = 0.150;
+const PUPIL_FADE_UV: f32 = 0.040;
+
+// Bend the view ray where it enters the cornea. `view_uv` is the tangential part
+// of the direction to the viewer, so its length is the sine of incidence and
+// Snell only divides it. Returns the bent xy and the cosine inside the eye, which
+// stays above 0.68, so the iris slides less and never races away at the limbus.
+fn corneal_refraction(view_uv: vec2<f32>, facing: f32) -> vec3<f32> {
+    let incidence = saturate(facing);
+    let sine_squared = (1.0 - incidence * incidence) / (CORNEA_IOR * CORNEA_IOR);
+    return vec3<f32>(view_uv / CORNEA_IOR, sqrt(max(1.0 - sine_squared, 0.0)));
+}
+
+// Zero over the pupil as seen through the cornea. The glint stays on the surface
+// while the iris moves below it, so at an angle the pupil can pass underneath.
+fn off_pupil(iris_uv: vec2<f32>) -> f32 {
+    return smoothstep(PUPIL_RADIUS_UV, PUPIL_RADIUS_UV + PUPIL_FADE_UV, length(iris_uv - 0.5));
+}
+
 fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     let top = length((uv - vec2<f32>(0.36, 0.32) - motion) * vec2<f32>(0.9, 1.1));
     let aa = clamp(0.55 * fwidth(top), 0.012, 0.10);
@@ -1272,14 +1295,16 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
     } else if silk.kind == IRIS && silk.has_sweep != 0u {
         let frame = iris_frame(in.point, in.uv, n);
         let hdmf = textureSample(sweep, field_sampler, in.uv);
-        uv = recessed_uv(in.uv, frame * eye, dot(n, eye), hdmf.g);
+        let entry = corneal_refraction(frame * eye, dot(n, eye));
+        uv = recessed_uv(in.uv, entry.xy, entry.z, hdmf.g);
         let light = smoothstep(-0.45, 0.48, dot(n, sun));
         let lobe = textureSample(sweep, field_sampler, uv).r;
         let nh = saturate(dot(n, halfway));
-        iris_light = 0.2 * lobe * smoothstep(0.4, 0.8, nh) * smoothstep(0.15, 1.0, light);
+        let clear = off_pupil(uv);
+        iris_light = 0.2 * lobe * smoothstep(0.4, 0.8, nh) * smoothstep(0.15, 1.0, light) * clear;
         let drift = frame * (0.04 * sun + 0.02 * eye);
         let motion = drift * min(1.0, 0.05 / max(length(drift), 1e-6));
-        cornea = 0.30 * hdmf.b + corneal_highlights(in.uv, motion, light);
+        cornea = (0.30 * hdmf.b + corneal_highlights(in.uv, motion, light)) * clear;
     }
     var base = silk.color.rgb * textureSample(paint, brush, uv).rgb;
     let albedo = base;
@@ -1586,7 +1611,13 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         * mix(vec3<f32>(1.0), base, surface_rim.w) * mix(0.45, 1.0, ao);
     // Leave less room for the rim on surfaces that are already bright.
     let room = 1.0 / max(1.0 + dot(lit, LUMA), 1e-5);
-    lit += lantern(in.clip.xy, in.point, n) * lamp_color + specular + glint;
+    // Lamps shine through skin too, whatever the sun does. The same blood tints
+    // them, and creases that hold the sky back hold this back as well.
+    var lamp_scatter = vec3<f32>(0.0);
+    if silk.kind == FACE || silk.kind == SKIN {
+        lamp_scatter = SCATTER_ADD * SCATTER_GAIN[style] * ao_tint;
+    }
+    lit += lantern_scattered(in.clip.xy, in.point, n, lamp_scatter) * lamp_color + specular + glint;
     var glow = rim * edge * surface_rim.x * RIM_GAIN[style] * room;
     glow *= min(1.0, RIM_LIMIT / max(max(glow.r, glow.g), max(glow.b, 0.001)));
     return vec4<f32>(mix(lit + glow, fog.base_color.rgb, mist(distance_m)), 1.0);

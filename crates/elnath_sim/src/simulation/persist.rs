@@ -297,8 +297,12 @@ impl Simulation {
     /// saved before [`MAX_RESIDENT_SUPPLIES`] existed are cut down to it, and
     /// legacy saves with more than [`crate::routine::MAX_KNOWN_PLAYERS`] relationships
     /// are deterministically trimmed after validating every entry.
+    /// Dodges saved under the 30 Hz counts are brought to the current ones.
     fn adopt(mut self, mut state: State) -> Result<Self, &'static str> {
         let sim = &mut self;
+        for crafter in &mut state.crafters {
+            crafter.upgrade_legacy_dodge();
+        }
         let (actors, population) = (state.actors.len(), state.residents.len());
         let second = state.tick / u64::from(TICKS_PER_SECOND);
         if state.clock != WorldClock::at(sim.region.seed, state.tick) {

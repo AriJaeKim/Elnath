@@ -5,23 +5,74 @@
 //! `elnath_sim` stays the authority on damage, dodge and hitstop lengths. Its
 //! counts arrive as [`ActionEvent`] payloads.
 pub use crate::StrikeWeight as StrikeKind;
+use crate::dodge::INVULNERABLE_OFFSETS;
 use crate::{DODGE_RECOVERY_TICKS, DODGE_TICKS, STRIKE_RECOVERY_TICKS};
 use std::ops::Range;
 
-// The MECHANICS_LOCK §4 strike, in ticks. `elnath_sim` owns the recovery.
-pub const STARTUP_TICKS: u8 = 6;
-pub const ACTIVE_TICKS: u8 = 3;
-/// Recovery ticks, counted from contact, that a dodge may cut short. All of
-/// them: the region starts a dodge whatever the arm is doing.
-const RECOVERY_DODGE_WINDOW: Range<u8> = 0..STRIKE_RECOVERY_TICKS;
-/// Recovery ticks a guard may cut short. Provisional: the second half.
-const RECOVERY_GUARD_WINDOW: Range<u8> = STRIKE_RECOVERY_TICKS / 2..STRIKE_RECOVERY_TICKS;
+// The MECHANICS_LOCK §4 strike: 12/6/24 ticks at 60 Hz.
+// `elnath_sim` owns the recovery.
+pub const STARTUP_TICKS: u8 = 12;
+pub const ACTIVE_TICKS: u8 = 6;
+/// The recovery tick, counted from contact, from which a guard may cut it
+/// short. Provisional: the second half. A dodge may at any time, because the
+/// region starts one whatever the arm is doing.
+const RECOVERY_LATE_TICK: u8 = STRIKE_RECOVERY_TICKS / 2;
 
 /// A whole region dodge: its motion, then its recovery.
 pub const DODGE_TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
 /// Dodge ticks, counting the one that started it as 1, that no strike touches.
 /// The same ticks as `Dodge::invulnerable_ticks`.
-const DODGE_INVULNERABLE_WINDOW: Range<u8> = 3..9;
+const DODGE_INVULNERABLE_WINDOW: Range<u8> =
+    *INVULNERABLE_OFFSETS.start() + 1..*INVULNERABLE_OFFSETS.end() + 2;
+
+/// One bit for each action a press can ask for. [`CANCEL_TABLE`] masks them and
+/// [`crate::InputRing`] buffers them.
+pub mod action_bits {
+    pub const LIGHT: u16 = 1 << 0;
+    pub const HEAVY: u16 = 1 << 1;
+    pub const DODGE: u16 = 1 << 2;
+    pub const GUARD: u16 = 1 << 3;
+    pub const TEA: u16 = 1 << 4;
+    pub const STRIKES: u16 = LIGHT | HEAVY;
+    pub const ALL: u16 = STRIKES | DODGE | GUARD | TEA;
+}
+use action_bits::{DODGE, GUARD, STRIKES, TEA};
+
+/// The rows of [`CANCEL_TABLE`]: the moments that differ in what may cut them
+/// short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelRow {
+    Idle,
+    Locomotion,
+    Resting,
+    Defending,
+    /// The dodge's motion.
+    EvadeBurst,
+    EvadeRecovery,
+    Startup,
+    Active,
+    RecoveryEarly,
+    RecoveryLate,
+    Frozen,
+    Reeling,
+}
+
+pub const CANCEL_ROWS: usize = CancelRow::Reeling as usize + 1;
+
+/// The [`action_bits`] that may start in each moment. Everything else waits.
+pub const CANCEL_TABLE: [u16; CANCEL_ROWS] = {
+    let mut table = [0; CANCEL_ROWS];
+    table[CancelRow::Idle as usize] = STRIKES | DODGE | GUARD | TEA;
+    table[CancelRow::Locomotion as usize] = STRIKES | DODGE | GUARD;
+    table[CancelRow::Resting as usize] = STRIKES | DODGE | GUARD;
+    // Raising a raised guard again would restart its count.
+    table[CancelRow::Defending as usize] = STRIKES | DODGE;
+    // The burst itself cannot be cut short. Its recovery can.
+    table[CancelRow::EvadeRecovery as usize] = GUARD;
+    table[CancelRow::RecoveryEarly as usize] = DODGE;
+    table[CancelRow::RecoveryLate as usize] = DODGE | GUARD;
+    table
+};
 
 /// Where a strike is. Each phase counts its own ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +172,22 @@ pub struct ActionFsm {
     guarding: bool,
 }
 
+impl StrikeKind {
+    pub fn action_bit(self) -> u16 {
+        match self {
+            Self::Light => action_bits::LIGHT,
+            Self::Heavy => action_bits::HEAVY,
+        }
+    }
+
+    /// The strike one of the [`action_bits`] asks for.
+    pub fn from_action_bit(bit: u16) -> Option<Self> {
+        [Self::Light, Self::Heavy]
+            .into_iter()
+            .find(|kind| kind.action_bit() == bit)
+    }
+}
+
 impl ActionState {
     pub fn phase(self) -> ActionPhase {
         match self {
@@ -142,33 +209,33 @@ impl ActionState {
         matches!(self, Self::Dodge { tick, .. } if DODGE_INVULNERABLE_WINDOW.contains(&tick))
     }
 
-    fn strikes(self) -> bool {
-        matches!(
-            self.phase(),
-            ActionPhase::Neutral | ActionPhase::Resting | ActionPhase::Defending
-        )
-    }
-
-    fn dodges(self) -> bool {
-        self.strikes() || self.recovers_within(RECOVERY_DODGE_WINDOW)
-    }
-
-    fn guards(self) -> bool {
-        match self.phase() {
-            ActionPhase::Neutral | ActionPhase::Resting => true,
-            // The burst itself cannot be cut short. Its recovery can.
-            ActionPhase::Evading => {
-                matches!(self, Self::Dodge { tick, .. } if tick > DODGE_TICKS)
-            }
-            _ => self.recovers_within(RECOVERY_GUARD_WINDOW),
+    pub fn cancel_row(self) -> CancelRow {
+        match self {
+            Self::Idle => CancelRow::Idle,
+            Self::Locomotion => CancelRow::Locomotion,
+            Self::TeaBreak => CancelRow::Resting,
+            Self::Guard { .. } => CancelRow::Defending,
+            Self::Dodge { tick, .. } if tick <= DODGE_TICKS => CancelRow::EvadeBurst,
+            Self::Dodge { .. } => CancelRow::EvadeRecovery,
+            Self::Strike { phase, tick, .. } => match phase {
+                StrikePhase::Windup => CancelRow::Startup,
+                StrikePhase::Active => CancelRow::Active,
+                StrikePhase::Recovery if tick < RECOVERY_LATE_TICK => CancelRow::RecoveryEarly,
+                StrikePhase::Recovery => CancelRow::RecoveryLate,
+            },
+            Self::Hitstop { .. } => CancelRow::Frozen,
+            Self::Flinch { .. } => CancelRow::Reeling,
         }
     }
 
-    fn recovers_within(self, window: Range<u8>) -> bool {
-        matches!(
-            self,
-            Self::Strike { phase: StrikePhase::Recovery, tick, .. } if window.contains(&tick)
-        )
+    /// The [`action_bits`] that may start now.
+    pub fn legal(self) -> u16 {
+        CANCEL_TABLE[self.cancel_row() as usize]
+    }
+
+    /// Whether any of `actions` may start now.
+    pub fn allows(self, actions: u16) -> bool {
+        self.legal() & actions != 0
     }
 }
 
@@ -213,16 +280,20 @@ impl ActionFsm {
                     state => state,
                 }
             }
-            ActionEvent::Tea(true) if self.state == ActionState::Idle => ActionState::TeaBreak,
+            ActionEvent::Tea(true) if self.state.allows(TEA) => ActionState::TeaBreak,
             ActionEvent::Tea(false) if self.state == ActionState::TeaBreak => self.stance(),
-            ActionEvent::Dodge { tick, duration } if tick < duration && self.state.dodges() => {
+            ActionEvent::Dodge { tick, duration }
+                if tick < duration && self.state.allows(DODGE) =>
+            {
                 ActionState::Dodge { tick, duration }
             }
-            ActionEvent::Strike(kind) if self.state.strikes() => ActionState::Strike {
-                kind,
-                phase: StrikePhase::Windup,
-                tick: 0,
-            },
+            ActionEvent::Strike(kind) if self.state.allows(kind.action_bit()) => {
+                ActionState::Strike {
+                    kind,
+                    phase: StrikePhase::Windup,
+                    tick: 0,
+                }
+            }
             ActionEvent::Landed { hitstop_ticks } => {
                 let ActionState::Strike {
                     kind,
@@ -251,7 +322,7 @@ impl ActionFsm {
             }
             _ => return false,
         };
-        self.state = if self.guarding && next.guards() {
+        self.state = if self.guarding && next.allows(GUARD) {
             ActionState::Guard { tick: 0 }
         } else {
             next
@@ -333,7 +404,7 @@ mod tests {
     use super::{ActionEvent as E, ActionState as S, *};
     use crate::{HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS};
 
-    const DODGE: E = E::Dodge {
+    const EVADE: E = E::Dodge {
         tick: 1,
         duration: DODGE_TOTAL_TICKS,
     };
@@ -383,25 +454,25 @@ mod tests {
             (S::TeaBreak, [0, 1, 1, 1, 0, 1, 1]),
             (S::Guard { tick: 4 }, [0, 0, 1, 1, 0, 1, 1]),
             (strike(Windup, 0), [0, 0, 0, 0, 0, 1, 0]),
-            (strike(Windup, 5), [0, 0, 0, 0, 0, 1, 0]),
+            (strike(Windup, 11), [0, 0, 0, 0, 0, 1, 0]),
             (strike(Active, 0), [0, 0, 0, 0, 1, 1, 0]),
-            (strike(Active, 2), [0, 0, 0, 0, 1, 1, 0]),
+            (strike(Active, 5), [0, 0, 0, 0, 1, 1, 0]),
             (strike(Recovery, 0), [0, 0, 1, 0, 0, 1, 0]),
-            (strike(Recovery, 5), [0, 0, 1, 0, 0, 1, 0]),
-            (strike(Recovery, 6), [0, 0, 1, 0, 0, 1, 1]),
+            (strike(Recovery, 11), [0, 0, 1, 0, 0, 1, 0]),
+            (strike(Recovery, 12), [0, 0, 1, 0, 0, 1, 1]),
             (strike(Recovery, last), [0, 0, 1, 0, 0, 1, 1]),
             (dodge(1), [0, 0, 0, 0, 0, 1, 0]),
-            (dodge(2), [0, 0, 0, 0, 0, 1, 0]),
-            (dodge(3), [0, 0, 0, 0, 0, 0, 0]),
-            (dodge(8), [0, 0, 0, 0, 0, 0, 0]),
-            (dodge(9), [0, 0, 0, 0, 0, 1, 0]),
+            (dodge(4), [0, 0, 0, 0, 0, 1, 0]),
+            (dodge(5), [0, 0, 0, 0, 0, 0, 0]),
+            (dodge(16), [0, 0, 0, 0, 0, 0, 0]),
+            (dodge(17), [0, 0, 0, 0, 0, 1, 0]),
             (dodge(DODGE_TICKS), [0, 0, 0, 0, 0, 1, 0]),
             (dodge(DODGE_TICKS + 1), [0, 0, 0, 0, 0, 1, 1]),
             (held(3, recovery), [0, 0, 0, 0, 0, 1, 0]),
             (held(3, flinch), [0, 0, 0, 0, 0, 1, 0]),
             (S::Flinch { remaining_ticks: 2 }, [0, 0, 0, 0, 0, 1, 0]),
         ] {
-            let events = [E::Tea(true), E::Tea(false), DODGE, LIGHT, LANDED, STRUCK];
+            let events = [E::Tea(true), E::Tea(false), EVADE, LIGHT, LANDED, STRUCK];
             for (event, legal) in events.into_iter().zip(legal) {
                 let mut fsm = at(state);
                 assert_eq!(fsm.apply(event), legal == 1, "{state:?} {event:?}");
@@ -522,7 +593,7 @@ mod tests {
             last = fsm.state;
             fsm.apply(E::Tick);
         }
-        let shut = RECOVERY_GUARD_WINDOW.start - 1;
+        let shut = RECOVERY_LATE_TICK - 1;
         assert_eq!(last, strike(StrikePhase::Recovery, shut));
         // It returns after a flinch, and falls back to the walk when dropped.
         fsm.apply(STRUCK);
@@ -571,7 +642,7 @@ mod tests {
                     tick: value,
                     duration: DODGE_TOTAL_TICKS,
                 },
-                4 => DODGE,
+                4 => EVADE,
                 5 => E::Strike(kind),
                 6 => E::Landed {
                     hitstop_ticks: value % 7,
@@ -624,6 +695,65 @@ mod tests {
             fsm.apply(E::Guard(false));
             fsm.apply(E::Tea(false));
             assert!(ticks_to_neutral(&mut fsm) < 64);
+        }
+    }
+
+    #[test]
+    fn the_locked_strike_and_evade_keep_their_time_at_60_hz() {
+        // First written as 6/3/12 and offsets 2 to 7 of 10 at 30 Hz.
+        assert_eq!(crate::TICKS_PER_SECOND, 60);
+        assert_eq!(
+            [STARTUP_TICKS, ACTIVE_TICKS, STRIKE_RECOVERY_TICKS],
+            [12, 6, 24]
+        );
+        assert_eq!((DODGE_TICKS, DODGE_TOTAL_TICKS), (20, 44));
+        // The window counts from 1 where the lock counts offsets from 0.
+        assert_eq!(DODGE_INVULNERABLE_WINDOW, 4 + 1..15 + 2);
+        // A strike entered at T first connects at T+12.
+        let mut fsm = ActionFsm::default();
+        fsm.apply(LIGHT);
+        for tick in 0..12 {
+            assert_eq!(fsm.state, strike(StrikePhase::Windup, tick));
+            assert!(!fsm.apply(LANDED));
+            fsm.apply(E::Tick);
+        }
+        assert_eq!(fsm.state, strike(StrikePhase::Active, 0));
+        assert!(fsm.apply(LANDED));
+    }
+
+    #[test]
+    fn the_cancel_table_lists_every_legal_edge() {
+        use action_bits::*;
+        use {CancelRow as Row, StrikePhase::*};
+        let held = held(3, SuspendedKind::Flinch { ticks: 9 });
+        let rows = [
+            (S::Idle, Row::Idle, ALL),
+            (S::Locomotion, Row::Locomotion, STRIKES | DODGE | GUARD),
+            (S::TeaBreak, Row::Resting, STRIKES | DODGE | GUARD),
+            (S::Guard { tick: 0 }, Row::Defending, STRIKES | DODGE),
+            (dodge(DODGE_TICKS), Row::EvadeBurst, 0),
+            (dodge(DODGE_TICKS + 1), Row::EvadeRecovery, GUARD),
+            (strike(Windup, 0), Row::Startup, 0),
+            (strike(Active, 0), Row::Active, 0),
+            (strike(Recovery, 11), Row::RecoveryEarly, DODGE),
+            (strike(Recovery, 12), Row::RecoveryLate, DODGE | GUARD),
+            (held, Row::Frozen, 0),
+            (S::Flinch { remaining_ticks: 1 }, Row::Reeling, 0),
+        ];
+        assert_eq!(rows.len(), CANCEL_ROWS);
+        for (index, (state, row, legal)) in rows.into_iter().enumerate() {
+            assert_eq!((row as usize, state.cancel_row()), (index, row));
+            assert_eq!(CANCEL_TABLE[index], legal, "{row:?}");
+            assert_eq!(state.legal(), legal, "{row:?}");
+            assert_eq!(legal & !ALL, 0, "{row:?} names an unknown action");
+            // No bits ask for nothing, and an unknown bit is never legal.
+            assert!(!state.allows(0) && !state.allows(1 << 15));
+        }
+        for kind in [StrikeKind::Light, StrikeKind::Heavy] {
+            assert_eq!(StrikeKind::from_action_bit(kind.action_bit()), Some(kind));
+        }
+        for bits in [0, STRIKES, DODGE, 1 << 15] {
+            assert_eq!(StrikeKind::from_action_bit(bits), None);
         }
     }
 

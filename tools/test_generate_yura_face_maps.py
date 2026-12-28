@@ -413,7 +413,7 @@ class TestYuraFaceMaps(unittest.TestCase):
             "let d = field - 0.47 + facing * select(0.64, 0.05, facing > 0.0);",
             "let depth = 1.0 - green;",
             "let lobe = textureSample(sweep, field_sampler, uv).r;",
-            "cornea = 0.30 * hdmf.b + corneal_highlights(in.uv, motion, light);",
+            "cornea = (0.30 * hdmf.b + corneal_highlights(in.uv, motion, light)) * clear;",
         ):
             self.assertIn(snippet, shader)
 

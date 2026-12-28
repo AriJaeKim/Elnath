@@ -175,7 +175,7 @@ fn a_recorded_dodge_replays_and_a_held_one_is_refused() {
     assert_eq!(session.digest().unwrap(), replay.digest().unwrap());
     let region = replay.region([0, 0]).unwrap();
     assert_eq!(region.stamina(0).unwrap().current(), 420);
-    assert_eq!(region.dodge(0).unwrap().remaining_ticks(), 6);
+    assert_eq!(region.dodge(0).unwrap().remaining_ticks(), 28);
 }
 
 /// An airborne body ignores upward input, so both values reach the same state.

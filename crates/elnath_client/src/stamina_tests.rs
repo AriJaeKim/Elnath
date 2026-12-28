@@ -114,13 +114,23 @@ fn shift_spam_is_heard_once_a_dodge_and_stops_when_tired() {
     whooshes(&mut app);
     press(&mut app, KeyCode::KeyD);
     let (mut paid, mut heard, mut said) = (0, 0, vec![]);
+    let mut beside_wall = false;
     let first = sim(&app).tick();
-    while sim(&app).tick() < first + 130 {
+    while sim(&app).tick() < first + 200 {
         let (tick, was, had) = (sim(&app).tick(), at(&app), current(&app));
         tap(&mut app, KeyCode::ShiftLeft);
         // A refusal costs neither the tick nor the step.
         assert!(sim(&app).tick() > tick);
         assert!(at(&app).distance(was) > 1., "stopped at {tick}");
+        // The third dodge ends inside a house's clearance, where walking goes on.
+        let ready = sim(&app)
+            .dodge(0)
+            .is_none_or(|dodge| dodge.motion_ticks() == 0);
+        beside_wall |= ready
+            && !app
+                .world()
+                .resource::<crate::Valley>()
+                .clear(at(&app) / 1000.);
         heard += whooshes(&mut app);
         // Only a dodge spends, so this counts them without the cue's own test.
         paid += usize::from(current(&app) < had);
@@ -134,6 +144,7 @@ fn shift_spam_is_heard_once_a_dodge_and_stops_when_tired() {
     assert_eq!(said, ["Still dodging", "Not enough stamina"]);
     // Three from a full bar, then a fourth once 180 has come back.
     assert_eq!((paid, heard), (4, 4));
+    assert!(beside_wall);
     release(&mut app, KeyCode::KeyD);
     assert_replay(&app);
 }

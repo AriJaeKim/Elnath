@@ -16,6 +16,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
+- Protocol 14 (`0x454C_4E41_5448_000E`) counts strike, dodge and stamina windows in 60 Hz ticks, repacks the tick acknowledgement and adds coyote and hitstop counts. Protocol 13 and older builds are refused; reissue their tokens. Saves convert a dodge in progress, but may be refused in the middle of a strike. [BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md).
 - Protocol 13 (`0x454C_4E41_5448_000D`) adds a world ID and generation to `ZoneStamp` and `OwnerState`, an optional world fence after the seat token and rules digest, and the `TeaLeaf` material. A server with `--save` keeps the world ID in `<save>.seats` and brackets each checkpoint with a pending and then committed revision in `<save>.mark`. Both zone loaders reject an ambiguous restart. Retry an interrupted `--import-solo` with its original atlas. For a server write, recover the matching pair or use `--restore-backup` with a valid backup. Protocol 12 and older builds are refused; reissue their tokens.
 - Protocol 12 (`0x454C_4E41_5448_000C`) adds `OwnerMastery` (10 Hz craft-counter throttle) and `RegionBoard` to `OwnerState`/`OwnerLedgerDelta`, `Who::Wildlife`, and opt-in `Atlas::enable_living()` activation in `open_atlas` (`load_atlas`/`load_zone`). Protocol 11 and older builds are refused; reissue their tokens.
 - Protocol 10 freezes the Gate 0B contract (`rules_digest` in handshake `user_data` and `ZoneStamp`, `OwnerState.disciplines`, `Item` `purity`/`craft_stamp`, six stubbed one-shot `RegionIntent` variants with per-sequence clamping). Protocol 9 and older builds are refused; reissue their tokens.
@@ -113,6 +114,19 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Measure highlight shimmer in motion, and SMAA Ultra and edge filter GPU cost in a release build.
 - [ ] Review the blue shade, haze, captions, leaf and badge with a human player.
 - [ ] Give players a way to turn on reduced motion. The caption reads `PhotoCameraRig::reduce_motion`, which only tests set.
+
+### [Silver Palace Wave 4, 60 Hz combat and faster iteration rollup](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)
+
+- [x] Silver Palace Rank 7: warm lamp scatter at the skin terminator, and corneal refraction with a pupil mask on mapped irises. Hidden GPU run passes.
+- [x] Silver Palace Rank 9: wind-swept rain that ends at roofs, a per-region rain mask, rings only under falling rain, and splashes. Hidden GPU run passes.
+- [x] BL-0539: 60 Hz strike, dodge and stamina windows, `InputRing<16>` and camera shake in practice, coyote ticks, per-actor hitstop and Protocol 14 ([evidence](evidence/2026-12-27-bl0539-combat-60hz.md)).
+- [x] `tools/dev_fast.py` and `[profile.dev-fast]` for focused tests, client runs and shader audits ([guide](DEV_ITERATION.md)).
+- [x] Capture Rank 7 and Rank 9 on the RTX 2080 Ti in a release build. GPU p95 is at most 10.77 ms at 1080p ([evidence](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)).
+- [ ] Compare Rank 7 and Rank 9 images and frame cost with the previous build.
+- [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
+- [ ] Change the `.rs` shader loader so `file_watcher` can reload shaders. `include_str!` embeds them today.
+- [ ] Buffer early presses in region melee, and apply flinch to fighters there.
+- [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
@@ -329,10 +343,11 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Connected dodge: replicate dodge state and stamina with a `PROTOCOL_ID` bump first, then bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
   - [ ] Bind dodge in the terminal client.
   - [ ] Have a person review the solo dodge: dash pose, cue timing and bar legibility.
-  - [ ] Settle two dodge values (product decision): 30 or 60 Hz ticks for the burst, and the stamina recovery rate. The code uses 60 Hz and 6 per tick.
-  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 2–7, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Region checkpoints and replay digests are unchanged.
+  - [x] Settle the dodge burst at 60 Hz: 20 ticks, then 24 recovery ticks and a 60-tick stamina delay ([BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md)).
+  - [ ] Settle the stamina recovery rate (product decision). The code uses 6 per tick.
+  - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 4–15, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Region checkpoints and replay digests are unchanged.
   - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
-  - [x] Solo practice dummy in the client: J light, N heavy, H dummy guard, 6/3/12 ticks, sight, one hit per activation, hitstop pose, cues and a readout. It is outside the journal and saves.
+  - [x] Solo practice dummy in the client: J light, N heavy, H dummy guard, 12/6/24 ticks, sight, one hit per activation, hitstop pose, cues and a readout. It is outside the journal and saves.
   - [ ] Playtest the practice dummy: strike timing, hitstop feel, arm pose on custom VRMs, and the three cues. Only stills have been checked.
   - [ ] Wire strikes between region actors and in connected play (M1/M2): an intent, checkpointed health, stamina cost and a `PROTOCOL_ID` bump. Decide whether actor capsules should push each other; today they are query hitboxes only.
   - [x] One explicit enum action state machine (`elnath_sim::action_fsm`) runs the solo practice attacker and dummy: strike, dodge, guard, hitstop, flinch and tea break. The strike and arm timing match the old rules on every tested tick. [Evidence](evidence/m1-two-bone-ik-and-action-fsm.md).
@@ -340,7 +355,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Call `ik::solve_feet_ground_ik` from `locomotion.rs` with stance/release weighting and verify against `gait_continuity.rs` limits (landed in Wave P2-D; GPU capture & human slope/motion review remain open).
   - [x] Use shared two-bone IK for the bundle and [tea arms](evidence/2026-12-26-client-149c-tea-arm-ik.md). Preserve [downhill knee direction and stair contact](evidence/2026-12-27-client-p1-locomotion-ik-knee-and-stairs.md) through release.
   - [ ] Reach the potter's bench and review sleeve, palm and stair motion in play.
-  - [ ] Settle the recovery cancel windows (product decision). A dodge cancels all 12 recovery ticks, as it already did. A guard cancels from tick 6, but no key guards the traveler yet.
+  - [ ] Settle the recovery cancel windows (product decision). In practice a dodge cancels all 24 recovery ticks, as it already did. A guard cancels from tick 12, but no key guards the traveler yet.
   - `statig` was not adopted: the machine is one `Copy` enum with no handler hierarchy to share. No ozz-animation code or binding was added.
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.

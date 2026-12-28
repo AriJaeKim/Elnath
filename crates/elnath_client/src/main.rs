@@ -51,6 +51,7 @@ mod room;
 mod scaffold;
 mod scenery;
 mod secondary;
+mod shake;
 mod silk;
 mod smoke;
 mod sound;

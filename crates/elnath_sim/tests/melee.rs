@@ -5,8 +5,8 @@ mod heap;
 use elnath_core::specialization::{ActivityLock, CharacterSpecialization, SpecializationError};
 use elnath_sim::combat::{CombatActionState, POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS};
 use elnath_sim::fighter::{
-    DODGE_CANCEL_RECOVERY_TICKS, Fighter, SPIRIT_DAMAGE, SPIRIT_LEASH_MM, SPIRIT_MAX_HP,
-    SPIRIT_RECOVERY_TICKS, SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
+    DODGE_CANCEL_RECOVERY_TICKS, Fighter, LONGEST_HITSTOP_TICKS, SPIRIT_DAMAGE, SPIRIT_LEASH_MM,
+    SPIRIT_MAX_HP, SPIRIT_RECOVERY_TICKS, SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
 };
 use elnath_sim::*;
 use elnath_worldgen::generate;
@@ -90,7 +90,7 @@ fn walk_to(sim: &mut Simulation, slot: usize, goal: [i32; 2]) {
 }
 
 #[test]
-fn a_strike_first_connects_on_tick_t_plus_6() {
+fn a_strike_first_connects_on_tick_t_plus_12() {
     let bundle = clearing_bundle(11);
     let mut sim = Simulation::new(&bundle, 1).unwrap();
     // Rev-0 gate stays untouched before enabling living_rev.
@@ -128,8 +128,8 @@ fn a_strike_first_connects_on_tick_t_plus_6() {
     assert_eq!(spirit.hp, SPIRIT_MAX_HP);
     let spirit_start = spirit.body.position;
 
-    // Ticks T+1 ..= T+5 remain in startup: zero damage dealt.
-    for offset in 1..=5 {
+    // Ticks T+1 ..= T+11 remain in startup: zero damage dealt.
+    for offset in 1..=11 {
         sim.step(&[IDLE]).unwrap();
         assert_eq!(sim.tick(), t_enter + offset);
         assert_eq!(
@@ -140,18 +140,18 @@ fn a_strike_first_connects_on_tick_t_plus_6() {
         assert_eq!(
             sim.training_spirit(0).unwrap().hp,
             SPIRIT_MAX_HP,
-            "must not connect before T+6 (tick T+{offset})"
+            "must not connect before T+12 (tick T+{offset})"
         );
     }
 
-    // Tick T+6: strike enters Active and connects for the first time!
+    // Tick T+12: strike enters Active and connects for the first time!
     sim.step(&[IDLE]).unwrap();
-    assert_eq!(sim.tick(), t_enter + 6);
+    assert_eq!(sim.tick(), t_enter + 12);
     assert_eq!(sim.fighter(0).unwrap().action, CombatActionState::Active);
     let spirit_after = sim.training_spirit(0).unwrap();
     assert!(
         spirit_after.hp < SPIRIT_MAX_HP,
-        "expected first contact on tick T+6, hp stayed {}",
+        "expected first contact on tick T+12, hp stayed {}",
         spirit_after.hp
     );
     // Pushback moved the spirit along +X through terrain.walk.
@@ -176,7 +176,7 @@ fn simultaneous_strikes_trade_regardless_of_slot_order() {
         walk_to(&mut sim, fighter_slot, clearing);
         walk_to(&mut sim, other_slot, bystander);
 
-        // Tick T: wake Training Spirit with first strike; spirit starts 30-tick telegraph on tick T.
+        // Tick T: wake Training Spirit with first strike; spirit starts its 60-tick telegraph on tick T.
         let mut frame = [IDLE; 2];
         frame[fighter_slot] = RegionIntent::UseSkill {
             skill: PRIMITIVE_LIGHT_STRIKE,
@@ -193,18 +193,19 @@ fn simultaneous_strikes_trade_regardless_of_slot_order() {
             }
         ));
 
-        // Advance to T+23 (spirit has 7 telegraph ticks left, player cooldown is 0).
-        for _ in 0..23 {
+        // The first strike lands on T+12 and holds both sides for three ticks, so
+        // the telegraph ends on T+63. Advance to T+50, past the first recovery.
+        for _ in 0..50 {
             sim.step(&[IDLE; 2]).unwrap();
         }
-        assert_eq!(sim.tick(), t_enter + 23);
+        assert_eq!(sim.tick(), t_enter + 50);
         let spirit_hp_before_trade = sim.training_spirit(fighter_slot).unwrap().hp;
         let player_hp_before_trade = sim.fighter(fighter_slot).unwrap().hp;
         assert_eq!(player_hp_before_trade, MAX_FIGHTER_HP);
         assert!(spirit_hp_before_trade < SPIRIT_MAX_HP);
 
-        // Tick T+24: player enters 6-tick startup so player Active lands on T+30,
-        // the exact tick the spirit's 30-tick telegraph transitions to Active.
+        // Tick T+51: player enters 12-tick startup so player Active lands on T+63,
+        // the exact tick the spirit's telegraph transitions to Active.
         let mut strike_frame = [IDLE; 2];
         strike_frame[fighter_slot] = RegionIntent::UseSkill {
             skill: PRIMITIVE_LIGHT_STRIKE,
@@ -212,10 +213,10 @@ fn simultaneous_strikes_trade_regardless_of_slot_order() {
             aim: [1_000, 0],
         };
         sim.step(&strike_frame).unwrap();
-        for _ in 0..5 {
+        for _ in 0..11 {
             sim.step(&[IDLE; 2]).unwrap();
         }
-        assert_eq!(sim.tick(), t_enter + 29);
+        assert_eq!(sim.tick(), t_enter + 62);
         assert_eq!(
             sim.fighter(fighter_slot).unwrap().hp,
             player_hp_before_trade
@@ -225,24 +226,24 @@ fn simultaneous_strikes_trade_regardless_of_slot_order() {
             spirit_hp_before_trade
         );
 
-        // Tick T+30: simultaneous trade!
+        // Tick T+63: simultaneous trade!
         sim.step(&[IDLE; 2]).unwrap();
-        assert_eq!(sim.tick(), t_enter + 30);
+        assert_eq!(sim.tick(), t_enter + 63);
 
         let f = *sim.fighter(fighter_slot).unwrap();
         let s = *sim.training_spirit(fighter_slot).unwrap();
         let pos = sim.actor(fighter_slot).unwrap();
         assert!(
             f.hp < player_hp_before_trade,
-            "slot {fighter_slot}: player should take spirit trade damage on T+30"
+            "slot {fighter_slot}: player should take spirit trade damage on T+63"
         );
         assert!(
             s.hp < spirit_hp_before_trade,
-            "slot {fighter_slot}: spirit should take player trade damage on T+30"
+            "slot {fighter_slot}: spirit should take player trade damage on T+63"
         );
         assert!(
             matches!(s.phase, SpiritPhase::Active { .. }) || s.staggered_ticks > 0,
-            "spirit should be Active or staggered from simultaneous trade on T+30: {s:?}"
+            "spirit should be Active or staggered from simultaneous trade on T+63: {s:?}"
         );
         (
             player_hp_before_trade - f.hp,
@@ -289,7 +290,7 @@ fn sanctuary_rejects_strikes_already_in_flight() {
     .unwrap();
     assert_eq!(sim.training_spirit(0).unwrap().hp, SPIRIT_MAX_HP);
 
-    // During startup ticks T+1..=T+5, walk west back INTO sanctuary!
+    // During startup ticks T+1..=T+5 of twelve, walk west back INTO sanctuary!
     for _ in 0..5 {
         sim.step(&[RegionIntent::Move([-(MM_PER_TICK as i16), 0, 0])])
             .unwrap();
@@ -297,11 +298,11 @@ fn sanctuary_rejects_strikes_already_in_flight() {
     let pos = sim.actor(0).unwrap();
     assert!(
         sim.in_sanctuary([pos.0[0], pos.0[2]]),
-        "actor must be inside sanctuary before T+6 impact: {pos:?}"
+        "actor must be inside sanctuary before T+12 impact: {pos:?}"
     );
 
-    // Active ticks T+6, T+7, T+8: in-flight strike must be rejected by sanctuary!
-    for _ in 0..3 {
+    // Active ticks T+12..=T+17: in-flight strike must be rejected by sanctuary!
+    for _ in 6..=18 {
         sim.step(&[IDLE]).unwrap();
         assert_eq!(
             sim.training_spirit(0).unwrap().hp,
@@ -329,10 +330,10 @@ fn one_swing_hits_a_target_once() {
         aim: [1_000, 0],
     }])
     .unwrap();
-    for _ in 0..5 {
+    for _ in 0..11 {
         sim.step(&[IDLE]).unwrap();
     }
-    // Tick T+6: Active tick 1 -> connects once.
+    // Tick T+12: Active tick 1 -> connects once.
     sim.step(&[IDLE]).unwrap();
     let hp_after_first = sim.training_spirit(0).unwrap().hp;
     let xp_after_first = sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT);
@@ -340,8 +341,8 @@ fn one_swing_hits_a_target_once() {
     assert_eq!(xp_after_first, 1);
     assert_eq!(sim.fighter(0).unwrap().active_contacts.len, 1);
 
-    // Tick T+7 and T+8: Active ticks 2 and 3 -> same swing must NOT hit again!
-    for tick_idx in 2..=3 {
+    // Three ticks of hitstop and active ticks 2 to 6: same swing must NOT hit again!
+    for tick_idx in 2..=3 + 6 {
         sim.step(&[IDLE]).unwrap();
         assert_eq!(
             sim.fighter(0).unwrap().action,
@@ -357,9 +358,10 @@ fn one_swing_hits_a_target_once() {
             sim.disciplines(0).unwrap().xp(DISCIPLINE_COMBAT),
             xp_after_first
         );
+        assert_eq!(sim.fighter(0).unwrap().active_contacts.len, 1);
     }
 
-    // Tick T+9: transitions to Recovery and clears active_contacts.
+    // Tick T+21: transitions to Recovery and clears active_contacts.
     sim.step(&[IDLE]).unwrap();
     assert!(matches!(
         sim.fighter(0).unwrap().action,
@@ -400,8 +402,8 @@ fn defeat_resets_without_item_loss() {
 
     let mut saw_damage = false;
     let mut defeated_and_reset = false;
-    // Spirit deals 20..23 dmg every ~76 ticks; 1000 HP falls within ~4000 ticks.
-    for _ in 0..5_000 {
+    // Spirit deals 20..23 dmg every ~157 ticks; 1000 HP falls within ~8000 ticks.
+    for _ in 0..10_000 {
         sim.step(&[IDLE]).unwrap();
         let f = sim.fighter(0).unwrap();
         if f.hp < MAX_FIGHTER_HP {
@@ -461,8 +463,8 @@ fn combat_state_survives_save_mid_swing() {
     let mut restored = Simulation::restore(&bundle, &mid_startup_bytes).unwrap();
     assert_eq!(restored.digest().unwrap(), continuous.digest().unwrap());
 
-    // Advance 3 more ticks to T+6 (first contact), then save mid-Active too!
-    for _ in 0..3 {
+    // Advance 9 more ticks to T+12 (first contact), then save mid-Active too!
+    for _ in 0..9 {
         continuous.step(&[IDLE]).unwrap();
         restored.step(&[IDLE]).unwrap();
     }
@@ -531,7 +533,7 @@ fn bladesmith_becomes_reachable() {
             aim: [1_000, 0],
         }])
         .unwrap();
-        for _ in 0..25 {
+        while sim.check(0, skill(PRIMITIVE_LIGHT_STRIKE)).is_err() {
             sim.step(&[IDLE]).unwrap();
         }
     }
@@ -572,7 +574,7 @@ fn bladesmith_becomes_reachable() {
 
 #[test]
 fn fighter_dodge_validation_and_unimplemented_primitive_refusals() {
-    // Dodge offset must be strictly < DODGE_TICKS (0..=9; 10 is recovery).
+    // Dodge offset must be strictly < DODGE_TICKS (0..=19; 20 is recovery).
     let valid_dodge = Fighter {
         action: CombatActionState::Dodge {
             offset: DODGE_TICKS - 1,
@@ -675,7 +677,7 @@ fn target_lock_aim_and_leash_break_and_zero_alloc_steady_tick() {
         ])
         .unwrap();
     // Advance past first contact so DISCIPLINE_COMBAT map entry is warm.
-    for _ in 0..8 {
+    for _ in 0..14 {
         perf_sim.step(&[IDLE, IDLE]).unwrap();
     }
     let (_, used) = heap::allocated(|| {
@@ -689,7 +691,7 @@ fn target_lock_aim_and_leash_break_and_zero_alloc_steady_tick() {
     );
 
     // Wait for strike to finish, then walk beyond the 6 m leash so the spirit despawns.
-    for _ in 0..20 {
+    for _ in 0..45 {
         sim.step(&[IDLE, IDLE]).unwrap();
     }
     let marker = sim.training_spirit(0).unwrap().marker.position;
@@ -812,7 +814,7 @@ fn stagger_and_guard_break_refuse_every_escape() {
 #[test]
 fn a_dodge_starts_only_from_ready_or_late_recovery() {
     let bundle = clearing_bundle(21);
-    for strike in [PRIMITIVE_LIGHT_STRIKE, PRIMITIVE_HEAVY_STRIKE] {
+    for (strike, hitstop) in [(PRIMITIVE_LIGHT_STRIKE, 3), (PRIMITIVE_HEAVY_STRIKE, 6)] {
         let mut sim = duelist(&bundle);
         assert_eq!(sim.check(0, DODGE), Ok(()));
         sim.step(&[skill(strike)]).unwrap();
@@ -840,8 +842,9 @@ fn a_dodge_starts_only_from_ready_or_late_recovery() {
             assert_eq!(sim.step(&[DODGE]), Err(refusal));
             sim.step(&[IDLE]).unwrap();
         }
-        assert_eq!((startup, active, early), (6, 3, 6));
-        // Every one of the last six recovery ticks lets a dodge through.
+        // The hitstop of the contact is spent inside the active window.
+        assert_eq!((startup, active, early), (12, 6 + hitstop, 12));
+        // Every one of the last twelve recovery ticks lets a dodge through.
         for left in (1..=DODGE_CANCEL_RECOVERY_TICKS).rev() {
             let fighter = sim.fighter(0).unwrap();
             assert!(matches!(fighter.action, CombatActionState::Recovery { .. }));
@@ -919,15 +922,16 @@ fn every_tick_after_a_bystander_just_guard_saves_and_restores() {
     sim.enable_living();
     walk_to(&mut sim, 0, CLEARING);
     walk_to(&mut sim, 1, [CLEARING[0], CLEARING[1] + 600]);
-    // Actor 0 wakes a spirit whose first swing lands 30 ticks later.
+    // Actor 0 wakes a spirit whose first swing lands 63 ticks later: a
+    // 60-tick telegraph and the three ticks its own strike holds the spirit.
     sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE), IDLE]).unwrap();
-    for _ in 1..26 {
+    for _ in 1..59 {
         sim.step(&[IDLE; 2]).unwrap();
     }
     sim.step(&[IDLE, skill(PRIMITIVE_GUARD_STANCE)]).unwrap();
     let mut before = sim.stamina(1).unwrap().current();
     let (mut blocked, mut marked) = (false, false);
-    for _ in 0..60 {
+    for _ in 0..90 {
         sim.step(&[IDLE; 2]).unwrap();
         round_trip(&bundle, &sim);
         let stamina = sim.stamina(1).unwrap();
@@ -1098,6 +1102,9 @@ fn the_spirit_staggers_an_idle_fighter_who_cannot_dodge_out() {
         }
         sim.step(&[IDLE]).unwrap();
     }
+    // The blow holds the fighter before the stagger counts down.
+    let hitstop = sim.fighter(0).unwrap().hitstop_ticks;
+    assert!(hitstop > 0);
     let mut ticks = 0;
     while staggered(&sim) {
         ticks += 1;
@@ -1105,7 +1112,7 @@ fn the_spirit_staggers_an_idle_fighter_who_cannot_dodge_out() {
         sim.step(&[IDLE]).unwrap();
         round_trip(&bundle, &sim);
     }
-    assert_eq!(ticks, STAGGER_DURATION_TICKS);
+    assert_eq!(ticks, STAGGER_DURATION_TICKS + hitstop);
     assert_eq!(sim.check(0, DODGE), Ok(()));
 }
 
@@ -1243,4 +1250,182 @@ fn a_recording_that_changes_class_beside_a_spirit_is_refused_at_its_tick() {
         assert_eq!(error.to_string(), format!("Tick {tick}: {locked}"));
     }
     std::fs::remove_file(&file).unwrap();
+}
+
+/// The remaining ticks of the spirit's telegraph.
+fn telegraph(sim: &Simulation) -> u8 {
+    match sim.training_spirit(0).unwrap().phase {
+        SpiritPhase::Telegraph {
+            remaining_ticks, ..
+        } => remaining_ticks,
+        phase => panic!("not in a telegraph: {phase:?}"),
+    }
+}
+
+#[test]
+fn each_side_of_a_contact_is_released_by_its_own_hitstop() {
+    let bundle = clearing_bundle(33);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    while sim.training_spirit(0).unwrap().hp == SPIRIT_MAX_HP {
+        sim.step(&[IDLE]).unwrap();
+    }
+    let hit = *sim.fighter(0).unwrap();
+    assert_eq!((hit.hitstop_ticks, hit.spirit_hitstop_ticks), (3, 3));
+    let (was, warned) = (hit.phase_ticks, telegraph(&sim));
+    let hp = sim.training_spirit(0).unwrap().hp;
+    for (own, spirit) in [(3, 3), (3, 6), (3, 1)] {
+        let mut sim = forged(
+            &bundle,
+            &sim,
+            "\"spirit_hitstop_ticks\":3",
+            &format!("\"spirit_hitstop_ticks\":{spirit}"),
+        )
+        .unwrap();
+        for tick in 1..=8_u8 {
+            sim.step(&[IDLE]).unwrap();
+            round_trip(&bundle, &sim);
+            let fighter = sim.fighter(0).unwrap();
+            assert_eq!(fighter.hitstop_ticks, 3_u8.saturating_sub(tick));
+            assert_eq!(
+                fighter.spirit_hitstop_ticks,
+                u8::saturating_sub(spirit, tick)
+            );
+            // Six active ticks, the first of them spent on the contact.
+            let ran = tick.saturating_sub(own);
+            assert_eq!(fighter.action, CombatActionState::Active);
+            assert_eq!(fighter.phase_ticks, was - ran, "{own}/{spirit} at {tick}");
+            assert_eq!(telegraph(&sim), warned - tick.saturating_sub(spirit));
+            // The cooldown is not part of the action and never freezes.
+            assert_eq!(
+                fighter.cooldown_ticks,
+                hit.cooldown_ticks - u16::from(tick),
+                "{own}/{spirit} at {tick}"
+            );
+            assert_eq!(sim.training_spirit(0).unwrap().hp, hp, "hit twice");
+        }
+    }
+}
+
+#[test]
+fn hitstop_holds_only_the_actors_in_the_contact() {
+    let bundle = clearing_bundle(34);
+    let mut sim = Simulation::new(&bundle, 2).unwrap();
+    sim.enable_living();
+    walk_to(&mut sim, 0, CLEARING);
+    walk_to(&mut sim, 1, [CLEARING[0], CLEARING[1] + 8_000]);
+    sim.step(&[skill(PRIMITIVE_HEAVY_STRIKE), IDLE]).unwrap();
+    while sim.fighter(0).unwrap().hitstop_ticks == 0 {
+        sim.step(&[IDLE; 2]).unwrap();
+    }
+    assert_eq!(sim.fighter(0).unwrap().hitstop_ticks, 6);
+    assert_eq!(sim.fighter(1).unwrap().hitstop_ticks, 0);
+    assert_eq!(sim.check(1, DODGE), Ok(()));
+}
+
+#[test]
+fn a_held_fighter_starts_nothing_and_a_longer_hold_is_no_save() {
+    let bundle = clearing_bundle(35);
+    let mut sim = duelist(&bundle);
+    // Any cooldown keeps the fighter in the save, where the edit finds it.
+    sim.step(&[skill(PRIMITIVE_FORAGE_HARVEST)]).unwrap();
+    let tail = format!(
+        "\"combat_recovery_ticks\":{}",
+        sim.fighter(0).unwrap().combat_recovery_ticks
+    );
+    let with = |field: &str, ticks: u8| {
+        forged(&bundle, &sim, &tail, &format!("{tail},\"{field}\":{ticks}"))
+    };
+    let mut held = with("hitstop_ticks", LONGEST_HITSTOP_TICKS).unwrap();
+    for _ in 0..LONGEST_HITSTOP_TICKS {
+        for action in [
+            DODGE,
+            skill(PRIMITIVE_LIGHT_STRIKE),
+            skill(PRIMITIVE_GUARD_STANCE),
+        ] {
+            assert_eq!(held.check(0, action), Err("Held by hitstop"), "{action:?}");
+        }
+        let before = held.digest().unwrap();
+        assert_eq!(held.step(&[DODGE]), Err("Held by hitstop"));
+        assert_eq!(held.digest().unwrap(), before);
+        // Walking is no action. It goes on.
+        held.step(&[RegionIntent::Move([10, 0, 0])]).unwrap();
+    }
+    assert_eq!(held.check(0, DODGE), Ok(()));
+
+    let invalid = Some("Invalid checkpoint population");
+    assert_eq!(
+        with("hitstop_ticks", LONGEST_HITSTOP_TICKS + 1).err(),
+        invalid
+    );
+    // There is no spirit to hold.
+    assert_eq!(with("spirit_hitstop_ticks", 1).err(), invalid);
+}
+
+/// A hold can outlast the cooldown, so the cooldown alone must not free a forage.
+#[test]
+fn a_held_fighter_forages_only_after_the_hold() {
+    let bundle = clearing_bundle(37);
+    let mut sim = duelist(&bundle);
+    let forage = skill(PRIMITIVE_FORAGE_HARVEST);
+    sim.step(&[forage]).unwrap();
+    let fighter = sim.fighter(0).unwrap();
+    let from = format!("\"cooldown_ticks\":{}", fighter.cooldown_ticks);
+    let tail = format!(
+        "\"combat_recovery_ticks\":{}",
+        fighter.combat_recovery_ticks
+    );
+    let ready = forged(&bundle, &sim, &from, "\"cooldown_ticks\":0").unwrap();
+    assert_eq!(ready.check(0, forage), Ok(()));
+
+    let hold = format!("{tail},\"hitstop_ticks\":{LONGEST_HITSTOP_TICKS}");
+    let mut held = forged(&bundle, &ready, &tail, &hold).unwrap();
+    let carried = held.inventory(0).unwrap().clone();
+    for _ in 0..LONGEST_HITSTOP_TICKS {
+        assert_eq!(held.fighter(0).unwrap().cooldown_ticks, 0);
+        // The digest covers stamina and inventory.
+        let before = held.digest().unwrap();
+        assert_eq!(held.step(&[forage]), Err("Held by hitstop"));
+        assert_eq!(held.digest().unwrap(), before);
+        held.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(held.inventory(0).unwrap(), &carried);
+    held.step(&[forage]).unwrap();
+    assert_ne!(held.inventory(0).unwrap(), &carried);
+}
+
+/// The light cooldown runs out inside the strike it belongs to.
+#[test]
+fn a_strike_recovers_in_full_before_the_next_strike_or_guard() {
+    let bundle = clearing_bundle(36);
+    let mut sim = duelist(&bundle);
+    let again = [
+        skill(PRIMITIVE_LIGHT_STRIKE),
+        skill(PRIMITIVE_HEAVY_STRIKE),
+        skill(PRIMITIVE_GUARD_STANCE),
+    ];
+    sim.step(&[again[0]]).unwrap();
+    let entered = sim.tick();
+    let mut recovering = 0;
+    while sim.check(0, again[0]).is_err() {
+        if sim.fighter(0).unwrap().cooldown_ticks == 0
+            && matches!(
+                sim.fighter(0).unwrap().action,
+                CombatActionState::Recovery { .. }
+            )
+        {
+            recovering += 1;
+            for intent in again {
+                assert_eq!(sim.check(0, intent), Err("Still recovering from a strike"));
+            }
+        }
+        sim.step(&[IDLE]).unwrap();
+    }
+    assert!(recovering > 0);
+    for intent in again {
+        assert_eq!(sim.check(0, intent), Ok(()));
+    }
+    // 12 startup, 6 active, 3 hitstop and 24 recovery, then the next one.
+    sim.step(&[again[0]]).unwrap();
+    assert_eq!(sim.tick() - entered, 45);
 }

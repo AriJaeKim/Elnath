@@ -14,6 +14,7 @@ pub mod fishing;
 mod heap;
 pub mod inhabitation;
 pub use expedition::{BridgeState, ExpeditionPack};
+pub mod camera_shake;
 mod clock;
 mod content_ir;
 pub use content_ir::*;
@@ -26,6 +27,7 @@ mod events;
 pub mod fighter;
 mod glide;
 mod hitbox;
+mod input_ring;
 pub mod inspect;
 mod journal;
 mod market;
@@ -64,6 +66,7 @@ pub use hitbox::{
     STRIKE_COS_PERMILLE, STRIKE_REACH_MM, STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome,
     StrikeWeight, Swing, Target, WIDE_SWING_COS_PERMILLE,
 };
+pub use input_ring::InputRing;
 pub use journal::Journal;
 pub use market::{
     DEFAULT_MARKET_FEE_BPS, LimitOrder, ListingId, MARKET_CAPACITY, MARKET_FEE_BPS_SCALE,

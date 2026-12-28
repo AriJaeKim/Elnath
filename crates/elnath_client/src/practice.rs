@@ -8,11 +8,12 @@ use crate::{
 use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_sim::action_fsm::{
     ACTIVE_TICKS, ActionEvent, ActionFsm, ActionPhase, ActionState, DODGE_TOTAL_TICKS,
-    STARTUP_TICKS, StrikePhase,
+    STARTUP_TICKS, StrikePhase, action_bits,
 };
 use elnath_sim::{
-    CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, PositionMm, PracticeDummy, RegionId,
-    STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome, StrikeWeight,
+    CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, HEAVY_HITSTOP_TICKS, InputRing,
+    PositionMm, PracticeDummy, RegionId, STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome,
+    StrikeWeight,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::fmt::Write as _;
@@ -31,7 +32,14 @@ const NEAR_M: f32 = 4.;
 // Arm lift in radians from hanging: at contact and after a miss.
 const CONTACT_RAD: f32 = 1.4;
 const FOLLOW_RAD: f32 = 0.85;
-const WIND_UP_TICKS: f32 = 4.;
+const WIND_UP_TICKS: f32 = 8.;
+/// How long a buffered swing waits. A press at any point of a strike outlasts
+/// the rest of it, even when a dodge cuts in.
+const BUFFER_TICKS: u32 = STARTUP_TICKS as u32
+    + ACTIVE_TICKS as u32
+    + HEAVY_HITSTOP_TICKS as u32
+    + STRIKE_RECOVERY_TICKS as u32
+    + DODGE_TOTAL_TICKS as u32;
 /// The traveler walks when the feet cover more ground than this in one tick.
 const WALK_M_PER_TICK: f32 = 0.001;
 
@@ -88,7 +96,9 @@ pub(crate) struct Bout {
     /// even when a dodge has cut the recovery short.
     arm: Blow,
     settle_ticks: u8,
-    queued: Option<StrikeWeight>,
+    /// Swings asked for before the arm was free, by `clock`.
+    presses: InputRing<16>,
+    clock: u32,
     last: Option<StrikeOutcome>,
     /// Away from the attacker who last landed a strike.
     push: Vec3,
@@ -123,7 +133,8 @@ impl Bout {
             dummy_action: ActionFsm::default(),
             arm: Blow::default(),
             settle_ticks: 0,
-            queued: None,
+            presses: InputRing::default(),
+            clock: 0,
             last: None,
             push: -front,
             flinch_ticks: 0,
@@ -159,7 +170,12 @@ impl Bout {
             self.set_guard(!self.guard);
             self.idle_ticks = 0;
         }
-        self.queued = input.strike.or(self.queued).filter(|_| !attacker.busy);
+        self.clock = self.clock.wrapping_add(1);
+        if attacker.busy {
+            self.presses.clear();
+        } else if let Some(weight) = input.strike {
+            self.presses.push(self.clock, weight.action_bit());
+        }
         let away = self.centre.metres();
         let away = Vec3::from_array(away) - Vec3::from_array(attacker.at.metres());
         self.near = away.length() < NEAR_M;
@@ -178,10 +194,11 @@ impl Bout {
         }
         // The next swing waits for the arm, so a dodge cannot speed strikes up.
         if self.settle_ticks == 0
-            && let Some(weight) = self.queued
+            && let legal = self.action.state().legal() & action_bits::STRIKES
+            && let Some(press) = self.presses.take(self.clock, BUFFER_TICKS, legal)
+            && let Some(weight) = StrikeWeight::from_action_bit(press)
             && self.action.apply(ActionEvent::Strike(weight))
         {
-            self.queued = None;
             self.idle_ticks = 0;
             return None;
         }
@@ -356,6 +373,7 @@ pub(crate) fn register(app: &mut App) {
     if crate::qa::staged(app.world()) {
         return;
     }
+    crate::shake::register(app);
     app.init_resource::<Input>()
         .add_systems(PreUpdate, sample.after(live::input_owner::resolve))
         .add_systems(Startup, (stage.after(crate::stream), board))
@@ -381,9 +399,9 @@ fn sample(
         // A fixed tick may already have buffered the next swing in the bout.
         // Leave the current swing and its recovery running.
         if let Some(mut bout) = bout
-            && bout.queued.is_some()
+            && !bout.presses.is_empty()
         {
-            bout.queued = None;
+            bout.presses.clear();
         }
         return;
     }

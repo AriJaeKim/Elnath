@@ -35,7 +35,7 @@ pub fn register(app: &mut App) {
                 include_str!("silk.wesl"),
                 "\n",
                 include_str!("mist.wgsl"),
-                "\n@if(!PREPASS_PIPELINE)\n",
+                "\n",
                 include_str!("lantern.wgsl")
             ),
             "elnath_silk.wesl",
@@ -1379,10 +1379,14 @@ mod tests {
         Vec3::from_slice(&numbers(rest.split_once(')').unwrap().0))
     }
 
-    fn shader_f32(name: &str) -> f32 {
+    fn source_f32(shader: &str, name: &str) -> f32 {
         let head = format!("const {name}: f32 = ");
-        let (_, rest) = include_str!("silk.wesl").split_once(&head).expect(name);
+        let (_, rest) = shader.split_once(&head).expect(name);
         rest.split_once(';').unwrap().0.parse().unwrap()
+    }
+
+    fn shader_f32(name: &str) -> f32 {
+        source_f32(include_str!("silk.wesl"), name)
     }
 
     /// Rows of `rim_response`: surface names, then gain, start, falloff, tint.
@@ -1536,6 +1540,72 @@ mod tests {
             }
             assert!((gain * add).dot(luma) < 0.1, "{style}");
         }
+    }
+
+    /// Mirror of the per-lamp weight in `lantern_scattered`: wrap, then scatter band.
+    fn lamp_weight(facing: f32) -> (f32, f32) {
+        let source = include_str!("lantern.wgsl");
+        let center = source_f32(source, "LAMP_SCATTER_CENTER_COS");
+        let reach = source_f32(source, "LAMP_SCATTER_REACH_COS");
+        let d = ((facing - center).abs() / reach).clamp(0., 1.);
+        ((0.38 + 0.62 * facing).max(0.), (1. - d * d).powi(2))
+    }
+
+    #[test]
+    fn lamp_scatter_warms_skin_at_the_terminator_and_stays_bounded() {
+        let add = shader_vec3("SCATTER_ADD");
+        let luma = shader_vec3("LUMA");
+        for style in 0..3 {
+            let scatter = add * shader_vec3("SCATTER_GAIN")[style];
+            let mut last = Vec3::ZERO;
+            for step in -1000..=1000 {
+                let facing = step as f32 / 1000.;
+                let (wrap, band) = lamp_weight(facing);
+                let weight = Vec3::splat(wrap) + scatter * band;
+                assert!(weight.is_finite() && (0. ..=1.).contains(&band));
+                // Never brighter than a surface that faces the lamp squarely.
+                assert!(weight.max_element() <= 1. + 1e-6, "{style} {facing}");
+                // Turning toward a lamp never darkens skin, so no ring can form.
+                assert!(weight.cmpge(last - 1e-6).all(), "{style} {facing}");
+                if wrap == 0. {
+                    assert_eq!(weight, Vec3::ZERO, "{style} {facing}");
+                }
+                if facing >= 0.5 {
+                    assert!(band < 1e-6, "{style} {facing}");
+                }
+                last = weight;
+            }
+            // Visibly warm where the light grazes, without washing it out.
+            let (wrap, band) = lamp_weight(-0.05);
+            assert_eq!(band, 1.);
+            let warm = Vec3::splat(wrap) + scatter * band;
+            assert!(warm.x > 1.2 * warm.z && warm.x > warm.y && warm.y > warm.z);
+            assert!(warm.dot(luma) < 1.3 * wrap, "{style}");
+        }
+    }
+
+    #[test]
+    fn lamp_scatter_shares_the_lantern_walk_and_only_reaches_skin() {
+        let lantern = include_str!("lantern.wgsl").replace("\r\n", "\n");
+        // One walk for everyone. World callers keep the signature and scatter nothing.
+        assert_eq!(lantern.matches("for (").count(), 1);
+        assert!(lantern.contains(
+            "@if(!PREPASS_PIPELINE)\nfn lantern(pixel: vec2<f32>, point: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {\n    return lantern_scattered(pixel, point, normal, vec3<f32>(0.0));"
+        ));
+        assert!(lantern.contains("@if(!PREPASS_PIPELINE)\nfn lantern_scattered("));
+        for line in [
+            "let d = saturate(abs(facing - LAMP_SCATTER_CENTER_COS) / LAMP_SCATTER_REACH_COS);",
+            "return (1.0 - d * d) * (1.0 - d * d);",
+            "let wrap = max(0.0, 0.38 + 0.62 * facing);",
+            "* (wrap + scatter * lamp_scatter_band(facing));",
+        ] {
+            assert_eq!(lantern.matches(line).count(), 1, "{line}");
+        }
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        assert!(shader.contains(
+            "var lamp_scatter = vec3<f32>(0.0);\n    if silk.kind == FACE || silk.kind == SKIN {\n        lamp_scatter = SCATTER_ADD * SCATTER_GAIN[style] * ao_tint;\n    }\n"
+        ));
+        assert_eq!(shader.matches("lamp_scatter =").count(), 2);
     }
 
     #[test]
@@ -2919,7 +2989,9 @@ mod tests {
         assert!(shader.contains("silk.kind == CLOTH && silk.fabric.w == 0.0 && (wool || velvet)"));
         assert!(shader.contains("accent = specular + surface.fuzz * fuzz("));
         assert_eq!(
-            shader.matches("lantern(in.clip.xy, in.point, n)").count(),
+            shader
+                .matches("lantern_scattered(in.clip.xy, in.point, n, lamp_scatter)")
+                .count(),
             1
         );
         let bindings: Vec<u32> = shader
@@ -4881,6 +4953,180 @@ mod tests {
         let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
         let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
         (lid_shadow * lid_close, glint_vis)
+    }
+
+    /// Mirror of `corneal_refraction`: bent tangent and the cosine inside the eye.
+    fn corneal_refraction(view_uv: Vec2, facing: f32, ior: f32) -> (Vec2, f32) {
+        let incidence = facing.clamp(0., 1.);
+        let sine_squared = (1. - incidence * incidence) / (ior * ior);
+        (view_uv / ior, (1. - sine_squared).max(0.).sqrt())
+    }
+
+    /// Mirror of `recessed_uv` over a height field instead of the packed map.
+    fn recessed_uv(uv: Vec2, view_uv: Vec2, facing: f32, height: impl Fn(Vec2) -> f32) -> Vec2 {
+        let saturate = |p: Vec2| p.clamp(Vec2::ZERO, Vec2::ONE);
+        let boost = 1. + 0.6 * ((facing * facing + 0.25).sqrt().recip() - 1.);
+        let ray = -view_uv * 0.16 * boost;
+        let bounded = ray / (1. + ray.length_squared() / 0.25).sqrt();
+        let depth = 1. - height(uv);
+        let ray = bounded * smoothstep(0., 0.20, depth);
+        let middle = 0.5 - height(saturate(uv + 0.5 * ray));
+        let last = -height(saturate(uv + ray));
+        let second = middle > 0.;
+        let (before, after) = if second {
+            (middle, last)
+        } else {
+            (depth, middle)
+        };
+        let hit = if second { 0.5 } else { 0. } + 0.5 * before / (before - after).max(1e-6);
+        saturate(uv + hit * ray)
+    }
+
+    /// A recessed bowl with a white rim, as in `generate_yura_face_maps.py`.
+    fn iris_bowl(uv: Vec2) -> f32 {
+        let rho = smoothstep(0.150, 0.455, uv.distance(Vec2::splat(0.5)));
+        0.12 + 0.88 * rho
+    }
+
+    #[test]
+    fn corneal_refraction_mirrors_the_shader_and_only_reaches_mapped_eyes() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for line in [
+            "let incidence = saturate(facing);",
+            "let sine_squared = (1.0 - incidence * incidence) / (CORNEA_IOR * CORNEA_IOR);",
+            "return vec3<f32>(view_uv / CORNEA_IOR, sqrt(max(1.0 - sine_squared, 0.0)));",
+            "let boost = mix(1.0, inverseSqrt(facing * facing + 0.25), 0.6);",
+            "let depth_scale = 0.16;",
+            "let bounded = ray * inverseSqrt(1.0 + dot(ray, ray) / (max_offset * max_offset));",
+            "let hit = select(0.0, 0.5, second) + 0.5 * fraction;",
+            "return saturate(uv + hit * protected_ray);",
+            "return smoothstep(PUPIL_RADIUS_UV, PUPIL_RADIUS_UV + PUPIL_FADE_UV, length(iris_uv - 0.5));",
+        ] {
+            assert_eq!(shader.matches(line).count(), 1, "{line}");
+        }
+        // Refraction, depth and mask all live in the mapped branch. The glint reads
+        // the surface UV and the mask reads the refracted one.
+        let (before, rest) = shader
+            .split_once("} else if silk.kind == IRIS && silk.has_sweep != 0u {\n        let frame")
+            .unwrap();
+        let mapped = rest.split_once("\n    }\n").unwrap().0;
+        for line in [
+            "let entry = corneal_refraction(frame * eye, dot(n, eye));\n        uv = recessed_uv(in.uv, entry.xy, entry.z, hdmf.g);",
+            "let clear = off_pupil(uv);",
+            "* smoothstep(0.15, 1.0, light) * clear;",
+            "cornea = (0.30 * hdmf.b + corneal_highlights(in.uv, motion, light)) * clear;",
+        ] {
+            assert_eq!(mapped.matches(line).count(), 1, "{line}");
+        }
+        assert_eq!(shader.matches("corneal_refraction(").count(), 2); // def + gated call
+        assert_eq!(shader.matches("off_pupil(").count(), 2);
+        // Aster keeps the painted parallax. Unmapped custom eyes keep their one glint.
+        assert!(before.ends_with(
+            "if silk.custom == 0u && silk.kind == IRIS {\n        let depth = max(0.0, 1.0 - 4.0 * dot(uv - 0.5, uv - 0.5));\n        uv += depth * vec2<f32>(gaze.x, -gaze.y) * 0.075 / max(gaze.z, 0.5);\n    "
+        ));
+        assert!(shader.contains(
+            "} else if silk.kind == IRIS {\n            let center = vec2<f32>(0.36, 0.32) + vec2<f32>(0.12, -0.08) * gaze.xy;"
+        ));
+    }
+
+    #[test]
+    fn corneal_refraction_is_finite_in_bounds_and_never_reverses() {
+        let ior = shader_f32("CORNEA_IOR");
+        assert_eq!(ior, 1.376);
+        let slowest = (1. - 1. / (ior * ior)).sqrt();
+        assert!(slowest > 0.68);
+        for degrees in 0..=100 {
+            // Past 90 degrees an interpolated normal can turn from the viewer.
+            let (sine, facing) = (degrees as f32).to_radians().sin_cos();
+            for turn in 0..16 {
+                let toward = Vec2::from_angle(turn as f32 * std::f32::consts::TAU / 16.);
+                let view_uv = toward * sine;
+                let (bent, inside) = corneal_refraction(view_uv, facing, ior);
+                assert!(bent.is_finite() && (slowest - 1e-6..=1.).contains(&inside));
+                assert!(bent.dot(view_uv) >= 0.);
+                if facing >= 0. {
+                    // Snell, and the bent direction stays a unit vector.
+                    assert!((bent.length() * ior - sine).abs() < 1e-5);
+                    assert!((bent.length_squared() + inside * inside - 1.).abs() < 1e-5);
+                }
+                for x in 0..=10 {
+                    for y in 0..=10 {
+                        let uv = Vec2::new(x as f32, y as f32) / 10.;
+                        let seen = recessed_uv(uv, bent, inside, iris_bowl);
+                        assert!(seen.is_finite(), "{uv} {degrees}");
+                        assert!(seen.cmpge(Vec2::ZERO).all() && seen.cmple(Vec2::ONE).all());
+                        // The iris only slides away from the viewer, in every quadrant
+                        // and so for either mirrored eye.
+                        let shift = seen - uv;
+                        assert!(shift.dot(view_uv) <= 1e-6, "{uv} {degrees}");
+                        let straight = recessed_uv(uv, view_uv, facing.max(0.), iris_bowl);
+                        if uv == Vec2::splat(0.5) {
+                            assert!(shift.length() <= straight.distance(uv) + 1e-6);
+                        }
+                        if iris_bowl(uv) == 1. {
+                            assert_eq!(seen, uv, "the limbus stays put");
+                        }
+                    }
+                }
+            }
+        }
+        // An index of one is the unbent ray. Collapsed UVs give a zero ray.
+        let (same, inside) = corneal_refraction(Vec2::new(0.6, 0.), 0.8, 1.);
+        assert_eq!(same, Vec2::new(0.6, 0.));
+        assert!((inside - 0.8).abs() < 1e-6);
+        let (still, inside) = corneal_refraction(Vec2::ZERO, 0., ior);
+        let uv = Vec2::new(0.3, 0.6);
+        assert_eq!(recessed_uv(uv, still, inside, iris_bowl), uv);
+    }
+
+    #[test]
+    fn corneal_glint_opposes_the_caustic_and_clears_pupil_and_blink() {
+        let shader = include_str!("silk.wesl");
+        // Both read the surface UV and take the same drift with opposite signs.
+        let top = "(uv - vec2<f32>(0.36, 0.32) - motion) * vec2<f32>(0.9, 1.1)";
+        let lower = "(uv - vec2<f32>(0.60, 0.73) + 0.65 * motion) * vec2<f32>(0.65, 1.2)";
+        assert!(shader.contains(top) && shader.contains(lower));
+        assert!(shader.contains("let motion = drift * min(1.0, 0.05 / max(length(drift), 1e-6));"));
+        for turn in 0..16 {
+            let motion = 0.05 * Vec2::from_angle(turn as f32 * std::f32::consts::TAU / 16.);
+            let glint = Vec2::new(0.36, 0.32) + motion;
+            let caustic = Vec2::new(0.60, 0.73) - 0.65 * motion;
+            assert!((glint - Vec2::new(0.36, 0.32)).dot(caustic - Vec2::new(0.60, 0.73)) < 0.);
+            for center in [glint, caustic] {
+                assert!(center.cmpge(Vec2::ZERO).all() && center.cmple(Vec2::ONE).all());
+            }
+        }
+
+        let (radius, fade) = (shader_f32("PUPIL_RADIUS_UV"), shader_f32("PUPIL_FADE_UV"));
+        assert!(fade > 0.);
+        let off_pupil = |uv: Vec2| smoothstep(radius, radius + fade, uv.distance(Vec2::splat(0.5)));
+        for step in 0..=100 {
+            let r = step as f32 / 100. * 0.5;
+            let clear = off_pupil(Vec2::new(0.5 + r, 0.5));
+            assert!((0. ..=1.).contains(&clear));
+            if r < radius {
+                assert_eq!(clear, 0., "{r}");
+            }
+            if r > radius + fade {
+                assert_eq!(clear, 1., "{r}");
+            }
+        }
+        // The open eye still shows its glint, seen straight on.
+        assert_eq!(off_pupil(Vec2::new(0.36, 0.32)), 1.);
+
+        // Mapped and unmapped eyes both end in `glint_vis`, zero from 0.88 up.
+        assert!(shader.contains(
+            "accent = (iris_light * (0.12 + base) + silk.highlight.rgb * cornea) * glint_vis;"
+        ));
+        assert!(shader.contains("spot)) * glint_vis;"));
+        for step in 0..=100 {
+            let blink = step as f32 / 100.;
+            let (_, glint) = eval_iris(blink, 0.5);
+            assert!((0. ..=1.).contains(&glint));
+            if blink >= 0.88 {
+                assert_eq!(glint, 0., "{blink}");
+            }
+        }
     }
 
     #[test]

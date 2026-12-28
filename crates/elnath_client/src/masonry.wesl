@@ -42,8 +42,37 @@ struct Weathered {
     // Building opaque wall spans (min_y, max_y) in world metres, then the height where
     // brick gives way to plaster. All-plaster houses put it below their walls.
     blocker_y: array<vec4<f32>, 16>,
+    // Rain falling now, from 0 to 1.
+    rain: f32,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;
+// Per texel of the region, 0 under open sky, else the height in centimetres
+// below which a roof keeps it dry.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var rain_mask: texture_2d<u32>;
+const RAIN_MASK_CELL_M = 0.25;
+// Roofs and hoods at their own cover height stay in the rain.
+const RAIN_MASK_UNDER_M = 0.15;
+
+fn rain_texel(cell: vec2<i32>, height: f32) -> f32 {
+    let side = vec2<i32>(textureDimensions(rain_mask));
+    if any(cell < vec2<i32>(0)) || any(cell >= side) {
+        return 1.0;
+    }
+    let cm = textureLoad(rain_mask, cell, 0).r;
+    return select(1.0, 0.0, cm > 0u && height < f32(cm) * 0.01 - RAIN_MASK_UNDER_M);
+}
+
+// Share of the rain that lands around a point, soft across a drip line.
+fn rain_exposure(p: vec3<f32>) -> f32 {
+    let at = p.xz / RAIN_MASK_CELL_M - 0.5;
+    let cell = vec2<i32>(floor(at));
+    let f = fract(at);
+    return mix(
+        mix(rain_texel(cell, p.y), rain_texel(cell + vec2<i32>(1, 0), p.y), f.x),
+        mix(rain_texel(cell + vec2<i32>(0, 1), p.y), rain_texel(cell + vec2<i32>(1, 1), p.y), f.x),
+        f.y,
+    );
+}
 
 struct AlignedCobble {
     uv: vec2<f32>,
@@ -320,7 +349,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     var albedo = surface.material.base_color.rgb * (0.84 + 0.32 * patches);
 
     // Rain soaks into stone, pools in mortar joints first, then floods low basins.
-    let film = masonry.wet * mix(0.45, 1.0, smoothstep(-0.2, 0.7, face.y));
+    // Roofs keep the ground and ledges under them dry. Walls keep their film.
+    var rain_reach = 1.0;
+    if masonry.wet > 0.0 && level > 0.0 {
+        rain_reach = rain_exposure(p);
+    }
+    let open_sky = mix(1.0, rain_reach, level);
+    let film = masonry.wet * open_sky * mix(0.45, 1.0, smoothstep(-0.2, 0.7, face.y));
     var puddle = 0.0;
     var ring = vec2<f32>(0.0);
     var near_cobble = 0.0;
@@ -352,7 +387,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             let pooled = masonry.pooling * level * wet_ramp * smoothstep(-0.07, 0.07, head);
             puddle = mix(puddle, pooled, near_cobble);
         }
-        let ripple_weight = RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, masonry.wet);
+        puddle *= open_sky;
+        // Rings need rain falling now, clear of every drip line.
+        let ripple_weight = RIPPLE_STRENGTH * near * puddle * smoothstep(RIPPLE_WET_MIN, 0.85, masonry.wet)
+            * masonry.rain * step(0.999, rain_reach);
         if ripple_weight > 0.001 {
             ring = rings(p.xz, globals.time) * ripple_weight;
         }

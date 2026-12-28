@@ -542,7 +542,7 @@ fn a_guard_reduces_damage_and_hitstop_from_the_front() {
 
 /// Strike a region actor on every tick of a real dodge and past its end.
 #[test]
-fn dodge_offsets_two_to_seven_evade_and_every_other_tick_is_hit() {
+fn dodge_offsets_four_to_fifteen_evade_and_every_other_tick_is_hit() {
     let mut sim = Simulation::new(&hamlet(), 2).unwrap();
     let origin = sim.actor(0).unwrap();
     let still = Move([0; 3]);
@@ -561,7 +561,7 @@ fn dodge_offsets_two_to_seven_evade_and_every_other_tick_is_hit() {
             let before = sim.digest().unwrap();
             let outcome = strike.resolve(origin, &target).unwrap();
             assert_eq!(sim.digest().unwrap(), before);
-            let expected = if (2..=7).contains(&offset) {
+            let expected = if (4..=15).contains(&offset) {
                 StrikeOutcome::Evaded
             } else {
                 StrikeOutcome::Hit {
@@ -595,21 +595,21 @@ fn hitstop_holds_both_sides_for_its_ticks_before_they_move() {
             dummy.step();
             assert!(!attacker.advance(), "tick {tick}");
             assert_eq!(dummy.reaction().motion_ticks(), flinch);
-            assert_eq!(attacker.motion_ticks(), 12);
+            assert_eq!(attacker.motion_ticks(), 24);
         }
         // Both are released on the same tick.
-        for tick in 0..18_u8 {
+        for tick in 0..24_u8 {
             let left = dummy.reaction().motion_ticks();
             assert_eq!(left, flinch.saturating_sub(tick));
             dummy.step();
-            assert_eq!(attacker.advance(), tick < 12);
+            assert_eq!(attacker.advance(), tick < 24);
         }
         assert_eq!(dummy.reaction(), HitReaction::default());
         assert_eq!(attacker, HitReaction::default());
     }
     // A miss costs the attacker recovery only.
     let missed = HitReaction::recovery(StrikeOutcome::Missed);
-    assert_eq!((missed.hitstop_ticks(), missed.motion_ticks()), (0, 12));
+    assert_eq!((missed.hitstop_ticks(), missed.motion_ticks()), (0, 24));
 }
 
 #[test]
