@@ -417,6 +417,8 @@ pub(crate) fn register(app: &mut App) {
         "\n",
         include_str!("mist.wgsl"),
         "\n",
+        include_str!("fade.wgsl"),
+        "\n",
         include_str!("world.wgsl")
     );
     app.world_mut()
@@ -851,6 +853,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_card_fades_in_over_the_metres_its_tree_fades_out() {
+        let fade_m = crate::horizon::TREE_FADE_M;
+        let shader = include_str!("impostor.wesl");
+        assert!(shader.contains(&format!("const TREE_FADE_M = {fade_m:.1};")));
+        // Bevy measures the real tree's distance from the same point.
+        assert!(shader.contains("distance(view.lod_view_world_position, pivot)"));
     }
 
     #[test]

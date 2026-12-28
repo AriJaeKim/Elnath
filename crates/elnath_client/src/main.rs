@@ -16,6 +16,7 @@ mod dialogue;
 mod exposure;
 mod expression;
 mod facade;
+mod fade;
 mod fallback;
 mod fitting;
 mod framing;
@@ -516,6 +517,7 @@ fn main() -> AppExit {
     if !(qa_suite || motion_qa || render_qa) {
         vfx::register(&mut app);
     }
+    fade::register(&mut app);
     masonry::register(&mut app);
     room::register(&mut app);
     detail::register(&mut app);
@@ -719,8 +721,11 @@ type RegionAssets<'w> = (
     ResMut<'w, Assets<paint::Paint>>,
     ResMut<'w, Assets<masonry::Masonry>>,
     garden::GrassAssets<'w>,
-    ResMut<'w, Assets<StandardMaterial>>,
-    Option<ResMut<'w, Assets<room::RoomMaterial>>>,
+    (
+        ResMut<'w, Assets<StandardMaterial>>,
+        ResMut<'w, Assets<fade::Pane>>,
+        Option<ResMut<'w, Assets<room::RoomMaterial>>>,
+    ),
     Option<ResMut<'w, Assets<cone::GaslampConeUniform>>>,
 );
 
@@ -728,7 +733,14 @@ type RegionAssets<'w> = (
 // The camera, traveler, gaze target and HUD persist across region changes.
 fn stream(
     mut commands: Commands,
-    (mut meshes, mut materials, mut masonry, grass, mut standard, mut rooms, mut cones): RegionAssets,
+    (
+        mut meshes,
+        mut materials,
+        mut masonry,
+        grass,
+        (mut standard, mut panes, mut rooms),
+        mut cones,
+    ): RegionAssets,
     dressing: online::Dressing,
     snapshot: Option<Res<online::Snapshot>>,
     (journal, horizon): (Option<Res<RegionJournal>>, Option<ResMut<horizon::Horizon>>),
@@ -772,7 +784,7 @@ fn stream(
     let glazing = atmosphere::spawn(
         &mut commands,
         &mut meshes,
-        (&mut standard, rooms.as_deref_mut()),
+        (&mut standard, &mut panes, rooms.as_deref_mut()),
         cones.as_deref_mut(),
         &valley,
         centre,

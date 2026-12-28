@@ -7,6 +7,7 @@ use super::{
 };
 use crate::atmosphere::EnvironmentWind;
 use bevy::{math::Affine3A, prelude::*};
+use std::f32::consts::PI;
 
 const CONE_RAD: f32 = 65_f32.to_radians();
 // A coat, apron or skirt span may ride up over a raised thigh but should
@@ -36,6 +37,45 @@ pub(super) fn turned(a: Quat, b: Quat) -> f32 {
     2. * (a - b).length().min((a + b).length())
 }
 
+// Most a span frame may untwist in one authored step, in radians.
+const MAX_TWIST_RAD: f32 = 0.2;
+
+/// Direction of `v`. The square of a finite but huge vector overflows, so fall
+/// back to scaling by the largest component first.
+pub(super) fn unit(v: Vec3) -> Option<Vec3> {
+    v.try_normalize()
+        .or_else(|| (v / v.abs().max_element()).try_normalize())
+}
+
+/// Cosserat frame of one span: a rotation taking `from` to `to`, both unit.
+/// The shortest arc from rest turns over as a span passes straight back, so
+/// carry the last frame along with the tangent instead and let its twist relax
+/// to that arc. The rate falls to zero where the arc is undefined. The result
+/// keeps the sign of `last`, so its components stay continuous past 180 degrees.
+pub(super) fn frame(last: Quat, from: Vec3, to: Vec3) -> Quat {
+    const REVERSED_COS: f32 = -0.9999;
+    let tangent = last * from;
+    let carried = if tangent.dot(to) < REVERSED_COS {
+        // No shortest turn exists. Go about a direction fixed in the material.
+        let about = last * from.any_orthonormal_vector();
+        Quat::from_rotation_arc(-tangent, to) * Quat::from_axis_angle(about, PI) * last
+    } else {
+        Quat::from_rotation_arc(tangent, to) * last
+    }
+    .normalize();
+    let arc = Quat::from_rotation_arc(from, to).normalize();
+    let delta = arc * carried.inverse();
+    let delta = if delta.w < 0. { -delta } else { delta };
+    let twist = 2. * delta.xyz().dot(to).atan2(delta.w);
+    let limit = MAX_TWIST_RAD * 0.5 * (1. + from.dot(to)).max(0.);
+    let next = if twist.abs() <= limit {
+        arc
+    } else {
+        (Quat::from_axis_angle(to, twist.clamp(-limit, limit)) * carried).normalize()
+    };
+    if next.dot(last) < 0. { -next } else { next }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     floor_y: f32,
@@ -57,10 +97,17 @@ impl Limits {
         })
     }
 
-    pub fn drift(self, velocity: Vec3, drag: f32, length: f32, dt: f32) -> Vec3 {
-        // Limit stored inertia after abrupt direction reversals.
-        velocity.clamp_length_max(length * 0.6) * (1. - drag.max(DRAG_FLOOR))
-            + self.wind * (dt * dt * self.chest.scale.y)
+    /// Stored inertia and drag, limited after abrupt direction reversals.
+    pub fn inertia(self, velocity: Vec3, drag: f32, length: f32) -> (Vec3, f32) {
+        (
+            velocity.clamp_length_max(length * 0.6),
+            drag.max(DRAG_FLOOR),
+        )
+    }
+
+    /// Wind travel over one step of `dt` seconds.
+    pub fn breeze(self, dt: f32) -> Vec3 {
+        self.wind * (dt * dt * self.chest.scale.y)
     }
 
     // Update once per fixed step. Interpolated displays reuse that decision.
@@ -212,7 +259,8 @@ mod tests {
             for _ in 0..600 {
                 // The authored spring pull, as a stiffness of 60 s^-2.
                 let pull = (head + rest - tail) * (60. * DT * DT);
-                let mut next = tail + limits.drift(tail - prev, 0.4, 0.2, DT) + pull;
+                let (velocity, drag) = limits.inertia(tail - prev, 0.4, 0.2);
+                let mut next = tail + velocity * (1. - drag) + limits.breeze(DT) + pull;
                 limits.project(head, rest, 0.01, None, None, &mut next);
                 assert!(next.is_finite());
                 assert!((next.distance(head) - 0.2).abs() < 1e-5);
@@ -231,6 +279,90 @@ mod tests {
             "{baseline} {gale}"
         );
         assert!(lean(Some(Vec3::X * 500.)).1 <= 0.2);
+    }
+
+    #[test]
+    fn a_huge_finite_push_still_has_a_direction() {
+        for v in [
+            Vec3::X * 2e19,
+            Vec3::splat(-1.5e19),
+            Vec3::new(3e38, 0., -3e38),
+        ] {
+            let u = unit(v).unwrap();
+            assert!((u.length() - 1.).abs() < 1e-6, "{v}: {u}");
+            assert!((u - (v / 1e25).normalize()).length() < 1e-6, "{v}: {u}");
+        }
+        let v = Vec3::new(0.12, -0.16, 0.03);
+        assert_eq!(unit(v), v.try_normalize());
+        assert_eq!(unit(Vec3::ZERO), None);
+        assert_eq!(unit(Vec3::X * f32::INFINITY), None);
+        assert_eq!(unit(Vec3::Y * f32::NAN), None);
+    }
+
+    #[test]
+    fn a_frame_is_the_shortest_arc_while_it_is_well_defined() {
+        let from = Vec3::NEG_Y;
+        let mut last = Quat::IDENTITY;
+        for i in 0..240 {
+            let t = i as f32 / 20.;
+            let to = (from + Vec3::new(0.6 * t.sin(), 0., 0.5 * (1.7 * t).cos() - 0.5)).normalize();
+            last = frame(last, from, to);
+            assert_eq!(last, Quat::from_rotation_arc(from, to).normalize());
+        }
+    }
+
+    #[test]
+    fn a_ribbon_swung_through_180_degrees_never_flips() {
+        const STEP_RAD: f32 = 0.05;
+        let from = Vec3::NEG_Y;
+        // Over the top dead on, and a hair to either side of it.
+        for side in [0., 1e-7, 1e-4, 0.01, -0.01, 0.1] {
+            let at = |angle: f32| {
+                let p = Vec3::new(angle.sin(), -angle.cos(), 0.) + Vec3::Z * side * angle.sin();
+                (p + Vec3::Z * side * 0.5).normalize()
+            };
+            let (mut last, mut arc) = (Quat::IDENTITY, Quat::IDENTITY);
+            let (mut worst, mut arc_worst) = (0_f32, 0_f32);
+            // Two turns forward, then back again.
+            for i in (0..=252).chain((0..252).rev()) {
+                let to = at(i as f32 * STEP_RAD);
+                let next = frame(last, from, to);
+                assert!(next.is_finite() && next.is_normalized());
+                assert!((next * from - to).length() < 1e-4, "{side} {i}");
+                assert!(next.dot(last) >= 0., "{side} {i}: changed hemisphere");
+                worst = worst.max(next.angle_between(last));
+                last = next;
+                let next = Quat::from_rotation_arc(from, to).normalize();
+                arc_worst = arc_worst.max(next.angle_between(arc));
+                arc = next;
+            }
+            let cap = MAX_TWIST_RAD + 4. * STEP_RAD;
+            assert!(worst < cap, "{side}: {worst} rad in one step");
+            if side.abs() == 0.01 {
+                assert!(arc_worst > 0.5, "{side}: the arc alone turned {arc_worst}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_survives_an_exact_reversal_in_one_step() {
+        for from in [Vec3::NEG_Y, Vec3::X, Vec3::new(1., 2., -3.).normalize()] {
+            let bent = Quat::from_rotation_arc(from, from.any_orthonormal_vector());
+            for last in [Quat::IDENTITY, bent] {
+                let to = -(last * from);
+                let next = frame(last, from, to);
+                assert!(next.is_finite() && next.is_normalized());
+                assert!((next * from - to).length() < 1e-5, "{from}");
+                assert!(next.dot(last) >= 0., "{from}");
+            }
+        }
+        // Held just short of straight back, the twist still comes home.
+        let to = Vec3::new(0.3, 1., 0.).normalize();
+        let mut last = Quat::from_axis_angle(to, 2.5) * Quat::from_rotation_arc(Vec3::NEG_Y, to);
+        for _ in 0..2000 {
+            last = frame(last, Vec3::NEG_Y, to);
+        }
+        assert!(last.angle_between(Quat::from_rotation_arc(Vec3::NEG_Y, to)) < 1e-3);
     }
 
     #[test]

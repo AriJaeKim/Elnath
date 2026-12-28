@@ -146,5 +146,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             lit = vec4<f32>(mix(paper.rgb, glass, weight), paper.a);
         }
     }
+    @if(VISIBILITY_RANGE_DITHER) {
+        if faded(in.position.xy, in.visibility_range_dither) {
+            discard;
+        }
+    }
     return main_pass_post_lighting_processing(surface, lit);
 }

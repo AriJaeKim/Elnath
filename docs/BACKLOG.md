@@ -128,6 +128,23 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)
+
+- [x] Silver Palace Rank 8: keep velvet, leather, metal and lace distinct at every distance in `silk.wesl`. Hidden GPU run passes.
+- [x] BL-0506: time Bevy's Hi-Z `OcclusionCulling` in `render_qa` with play leaving it off, fade houses, trees and tree cards over 4 m, and merge houses in 16 m blocks. `render_qa` now times 21 cases. Hidden GPU run passes ([slice evidence](evidence/2026-12-27-hiz-occlusion-lod.md)).
+- [x] BL-0508: adaptive XPBD substeps, long-range tethers, Rayleigh damping and bounded links for cloth, constrained hitch catch-up for springs, and a Cosserat span frame for ribbons. The slice includes 11 fixes from its blind review. That review reported 0 of 999 cases with a link past 1.4 times its cut length. The rollup review added four fixes: part-step hitch debt shows, the last push out of the body adds no speed of its own, repairs keep the tether limit, and wet brushed highlights match their CPU test. Each spring step a hitch owes now reads the inputs of its own moment.
+- [x] All nine core Silver Palace roadmap ranks (1–9) are implemented. Ranks 2, 3, 5 and 6 (lamp halo, rooflines, wet paving and hair) shipped in Wave 2, ranks 1 and 4 in Wave 3, ranks 7 and 9 in Wave 4, and rank 8 here. Human review stays open for all of them.
+- [x] Capture Rank 8 and BL-0506 on the RTX 2080 Ti in a release build. GPU p95 is at most 14.32 ms at 1080p across all 21 cases ([evidence](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)).
+- [ ] Capture a house and a tree part way through a detail fade. No gate checks that yet.
+- [x] Run the ignored `cloth_cost` benchmark with `--release`. Running cloth takes 1,232 to 1,368 µs per 1/120 s step, against 901 to 939 µs on the base.
+- [ ] Reduce the running cloth cost, which rose about 40%, and draw `--secondary xpbd` on the GPU. The captures used stock secondary motion.
+- [ ] Find what added 0.8 to 1.9 ms to the median `full` frame against the base.
+- [ ] Make the `shading` minus `smaa` p95 check steady. One of two repeat runs failed at 3.64 ms against 3 ms, while the medians added 1.70 to 1.87 ms.
+- [x] Turn culling off in play. In the plaza, `live` with culling had a median 0.23 to 1.09 ms above `full` without it.
+- [ ] Time culling in a dense street, and turn it on there only if it saves time.
+- [ ] Give the light sleeve one resting shape. It has two, and a small change in motion picks between them. At 1 of 12 amplitudes outside the test, 1.09, it overshoots less than the tailored sleeve.
+- [ ] Review fabrics, the 30–34 m house fade and cloth in fast motion with a human player.
+
 ## Active Milestone: M0 — Playable Valley Vertical Slice
 
 - [x] **3D Desktop Client (`crates/elnath_client`, `cargo run --locked -p elnath_client`)**
@@ -288,7 +305,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Carry mask weights to garments within 28 mm, normalize faint masks and set hard surface limits per region. Check hashed lookup, following, excluded meshes, layer order, display rates and same-frame uploads. See the [evidence](evidence/2026-12-24-soft-tissue-garment-coupling.md).
   - [x] Raise the `--motion-qa` limit in `smoke.rs` to 600 s in debug builds. An RTX 2080 Ti debug build timed out at 300 s near tick 1,100 of 1,320. Release builds keep 300 s.
   - [x] Move soft tissue in the `Silk` vertex shader from baked weights and one 144-byte buffer. Keep the CPU path for other materials. Check the shader against the CPU path in millimetres and in pixels. Stop `avatar::normalize_skins` from rewriting every skinned mesh of an avatar on each frame. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
-  - [x] Measure Bevy's `OcclusionCulling` and look for props to cut with `VisibilityRange`. Neither is enabled: the prepass that culling needs costs more than it saves here, and a cut prop would visibly pop. Measure again when a region is larger or denser. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
+  - [x] Measure Bevy's `OcclusionCulling` and look for props to cut with `VisibilityRange`. Neither was enabled then: the prepass that culling needs cost more than it saved, and a cut prop would visibly pop. BL-0506 tried culling again, because the prepass now runs for ambient occlusion and contact shadows. It still cost more than it saved in the plaza, so play leaves it off ([evidence](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)). Props still have no cut distance. See the [evidence](evidence/2026-12-24-perf-gpu-soft-tissue-culling.md).
   - [ ] Review the mask-driven motion by eye, with a sprint. Couple it to garment contact and recompute normals if shading looks flat. Find why the local dressed avatar failed the XPBD probe check on the parent of the garment change.
   - [x] Seed idle breathing and facial timing from the actor's slot, so an unrelated spawn no longer shifts an avatar capture. The blink schedule is the same at 30, 60 and 120 Hz. See [148-B](evidence/2026-12-26-client-148b-stable-avatar-timing.md).
   - [ ] Seed the breathing phase of opt-in XPBD skins the same way. `Skin::update` keeps its own unshifted phase.

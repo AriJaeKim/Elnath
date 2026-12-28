@@ -405,17 +405,19 @@ struct Node {
 }
 
 impl Node {
-    /// One 60 Hz step. `felt` is acceleration in bind axes and is zero at rest.
-    fn step(&mut self, spec: &Spec, felt: Vec3, bias: Vec3) {
+    /// Advance by `dt_s`, normally one 60 Hz step and longer after a hitch.
+    /// `felt` is acceleration in bind axes and is zero at rest.
+    fn step(&mut self, spec: &Spec, felt: Vec3, bias: Vec3, dt_s: f32) {
         self.previous = self.offset;
         let limit = spec.limit_mm * 1e-3;
         let omega = spec.hz * TAU;
         let rest = (bias + felt * spec.gain / (omega * omega)).clamp_length_max(limit);
-        // Exact for a constant drive over the step, so no frequency can blow up.
+        // Exact for a constant drive over any step, so no frequency can blow up
+        // and a long step lands on the equilibrium.
         let decay = spec.damping * omega;
         let ring = omega * (1. - spec.damping * spec.damping).sqrt();
-        let fade = (-decay * STEP_S).map(f32::exp);
-        let (sin, cos) = ((ring * STEP_S).map(f32::sin), (ring * STEP_S).map(f32::cos));
+        let fade = (-decay * dt_s).map(f32::exp);
+        let (sin, cos) = ((ring * dt_s).map(f32::sin), (ring * dt_s).map(f32::cos));
         let from = self.offset - rest;
         let offset = rest + fade * (from * cos + (self.rate + decay * from) / ring * sin);
         self.rate =
@@ -441,17 +443,17 @@ impl Node {
 }
 
 /// Apparent gravity in bind axes, less its value for an upright body at rest.
-/// `None` marks a pop that no motion explains.
-fn felt(a: &Anchor) -> Option<Vec3> {
+/// `gain` scales the linear part. `None` marks a pop that no motion explains.
+fn felt(a: &Anchor, gain: f32) -> Option<Vec3> {
     let down = Vec3::NEG_Y * GRAVITY_MPS2;
     let inward = a.pose.rotation.inverse();
-    let felt = inward * down - down - inward * a.acceleration / a.pose.scale.y.abs();
+    let felt = inward * down - down - inward * a.acceleration * gain / a.pose.scale.y.abs();
     (felt.is_finite() && a.velocity.length() <= MAX_SPEED_MPS)
         .then(|| felt.clamp_length_max(MAX_FELT_MPS2))
 }
 
 /// Where bent joints and a landing press each region, in metres.
-fn compression(anchors: &[Anchor]) -> [Vec3; REGIONS] {
+fn compression(anchors: &[Anchor], gain: f32) -> [Vec3; REGIONS] {
     let bend = |parent: usize, child: usize| {
         let q = anchors[parent].pose.rotation.inverse() * anchors[child].pose.rotation;
         (if q.w < 0. { -q } else { q }).to_scaled_axis().x
@@ -460,7 +462,8 @@ fn compression(anchors: &[Anchor]) -> [Vec3; REGIONS] {
         [0, 1].map(|leg| smoothstep(FLEX_FROM, 1., -bend(PELVIS, THIGH + leg) / FULL_HIP_RAD));
     let knees =
         [0, 1].map(|leg| smoothstep(FLEX_FROM, 1., bend(THIGH + leg, SHIN + leg) / FULL_KNEE_RAD));
-    let impact = smoothstep(IMPACT_MPS2.0, IMPACT_MPS2.1, anchors[PELVIS].acceleration.y);
+    let jolt = anchors[PELVIS].acceleration.y * gain;
+    let impact = smoothstep(IMPACT_MPS2.0, IMPACT_MPS2.1, jolt);
     std::array::from_fn(|r| {
         let spec = &SPECS[r];
         let (hip, knee) = if r == BELLY_REGION {
@@ -477,10 +480,12 @@ fn compression(anchors: &[Anchor]) -> [Vec3; REGIONS] {
 /// Felt acceleration and rest shift per region.
 type Drive = [(Vec3, Vec3); REGIONS];
 
-fn drive(anchors: &[Anchor]) -> Option<Drive> {
-    let mut out = compression(anchors).map(|bias| (Vec3::ZERO, bias));
+/// `gain` scales linear acceleration: one for a normal sample, more for the mean
+/// over a longer one, and zero for the pose alone.
+fn drive(anchors: &[Anchor], gain: f32) -> Option<Drive> {
+    let mut out = compression(anchors, gain).map(|bias| (Vec3::ZERO, bias));
     for (out, anchor) in out.iter_mut().zip(anchors) {
-        out.0 = felt(anchor)?;
+        out.0 = felt(anchor, gain)?;
     }
     Some(out)
 }
@@ -532,14 +537,26 @@ impl Solver {
             quiet,
             rejected,
         } = self;
+        let mut dropped_s = clock.dropped_s(now) as f32;
+        // The pose to coast on after a hitch, and for how long.
+        let mut coast = (Drive::default(), 0.);
         let batch = clock.advance_into(now, None, poses, scratch, |anchors| {
+            // A hitch's first sample averages its jolt over all the time it spans.
+            // Give the jolt back its one 120 Hz sample, then let the dropped time
+            // pass without it. A jolt already pending gets no extra time either.
+            let hitch_s = std::mem::take(&mut dropped_s);
+            let sample = drive(anchors, 1. + 2. * hitch_s / STEP_S);
+            if hitch_s > 0. {
+                coast = (drive(anchors, 0.).unwrap_or_default(), hitch_s);
+            }
             *odd = !*odd;
             if *odd {
-                *between = drive(anchors);
+                *between = sample;
                 return;
             }
-            let pair = between.take().zip(drive(anchors));
-            if pair.is_none() {
+            let pair = between.take().zip(sample);
+            let popped = pair.is_none();
+            if popped {
                 *quiet = QUIET_TICKS;
                 *rejected += 1;
             }
@@ -548,12 +565,22 @@ impl Solver {
             let (a, b) = pair.filter(|_| !calm).unwrap_or_default();
             for (r, node) in nodes.iter_mut().enumerate() {
                 let (felt, bias) = (a[r].0.midpoint(b[r].0), a[r].1.midpoint(b[r].1));
-                node.step(&SPECS[r], felt, bias);
+                node.step(&SPECS[r], felt, bias, STEP_S);
+            }
+            let (rest, coast_s) = std::mem::take(&mut coast);
+            if coast_s > 0. {
+                if !popped {
+                    *quiet = quiet.saturating_sub((coast_s / STEP_S) as u8);
+                }
+                let rest = if *quiet > 0 { default() } else { rest };
+                for ((node, spec), (felt, bias)) in nodes.iter_mut().zip(&SPECS).zip(rest) {
+                    node.step(spec, felt, bias, coast_s);
+                }
             }
         });
         match batch {
             Some(batch) if batch.reset.is_none() => {
-                nodes.map(|n| n.previous.lerp(n.offset, batch.display))
+                nodes.map(|n| n.previous.lerp(n.offset, clock.display()))
             }
             // The first pose, a seek, a teleport or a broken pose starts from rest.
             _ => {
@@ -2158,15 +2185,87 @@ mod tests {
         // A huge impulse on one node pins it at the limit and lets it go.
         let mut node = Node::default();
         for _ in 0..30 {
-            node.step(&BREAST, Vec3::splat(1e6), Vec3::ZERO);
+            node.step(&BREAST, Vec3::splat(1e6), Vec3::ZERO, STEP_S);
             assert!(node.offset.length() <= 0.022 + 1e-6);
         }
         for _ in 0..240 {
-            node.step(&BREAST, Vec3::ZERO, Vec3::ZERO);
+            node.step(&BREAST, Vec3::ZERO, Vec3::ZERO, STEP_S);
         }
         assert_eq!((node.offset, node.rate), (Vec3::ZERO, Vec3::ZERO));
-        node.step(&BREAST, Vec3::NAN, Vec3::ZERO);
+        node.step(&BREAST, Vec3::NAN, Vec3::ZERO, STEP_S);
         assert_eq!((node.offset, node.rate), (Vec3::ZERO, Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_500_ms_step_equals_thirty_short_ones_and_a_hitch_decays_the_ring() {
+        let start = Node {
+            // Small enough to stay off the travel limit, which is not linear.
+            offset: Vec3::new(4e-4, -6e-4, 3e-4),
+            rate: Vec3::new(2e-3, 3e-3, -2e-3),
+            ..default()
+        };
+        for spec in &SPECS {
+            let (mut long, mut short) = (start, start);
+            long.step(spec, Vec3::ZERO, Vec3::ZERO, 30. * STEP_S);
+            for _ in 0..30 {
+                short.step(spec, Vec3::ZERO, Vec3::ZERO, STEP_S);
+            }
+            assert!((long.offset - short.offset).length() < 1e-6);
+            assert!((long.rate - short.rate).length() < 1e-4);
+            for dt_s in [0.5, 5., 600.] {
+                let mut node = start;
+                node.step(spec, Vec3::splat(1e6), Vec3::ZERO, dt_s);
+                assert!(node.offset.is_finite() && node.rate.is_finite());
+            }
+        }
+
+        // Through the solver: the dropped time counts, so what rang before a
+        // hitch has decayed after it. `frame` checks the bounds.
+        let mut rig = Rig::new();
+        rig.run(30, Vec3::X * 2., 0.);
+        let ringing = rig.run(4, Vec3::ZERO, 0.);
+        let before = peak(&ringing, 0);
+        assert!(before > 1e-3, "{before}");
+        rig.time += 1.5;
+        let after = rig.run(8, Vec3::ZERO, 0.);
+        assert!(peak(&after[4..], 0) < 0.2 * before);
+        rig.settle();
+    }
+
+    #[test]
+    fn a_jolt_before_or_during_a_hitch_decays_as_in_single_steps() {
+        const SAMPLE_HZ: f64 = 120.;
+        const HITCH_SAMPLES: usize = 60;
+        // Still samples before a 10 mm jolt, which leave it waiting for its tick
+        // or already solved, then the speed held through the hitch.
+        for (lead, speed_mps) in [(2, 0.), (1, 0.), (2, 1.5), (1, 1.5)] {
+            let run = |hitch: bool| {
+                let mut rig = Rig::new();
+                for _ in 1..lead {
+                    rig.frame(SAMPLE_HZ);
+                }
+                rig.root.translation.x += 0.01;
+                rig.frame(SAMPLE_HZ);
+                assert_eq!(rig.solver.odd, lead == 2);
+                let travel = Vec3::X * speed_mps / SAMPLE_HZ as f32;
+                if hitch {
+                    rig.root.translation += travel * HITCH_SAMPLES as f32;
+                    rig.time += (HITCH_SAMPLES - 1) as f64 / SAMPLE_HZ;
+                    return rig.frame(SAMPLE_HZ);
+                }
+                for _ in 1..HITCH_SAMPLES {
+                    rig.root.translation += travel;
+                    rig.frame(SAMPLE_HZ);
+                }
+                rig.root.translation += travel;
+                rig.frame(SAMPLE_HZ)
+            };
+            for (r, (hitched, walked)) in run(true).into_iter().zip(run(false)).enumerate() {
+                let gap_mm = hitched.distance(walked) * 1e3;
+                assert!(gap_mm < 0.2, "{lead} {speed_mps} {r}: {hitched} {walked}");
+                assert!(hitched.length() < 5e-4, "{lead} {speed_mps} {r}: {hitched}");
+            }
+        }
     }
 
     #[test]
@@ -2188,17 +2287,17 @@ mod tests {
     #[test]
     fn hip_and_knee_bends_and_impacts_press_mirrored_regions_outward() {
         let mut anchors = vec![Anchor::default(); FRAMES];
-        assert_eq!(compression(&anchors), [Vec3::ZERO; REGIONS]);
+        assert_eq!(compression(&anchors, 1.), [Vec3::ZERO; REGIONS]);
         // A walking stride stays below the threshold.
         anchors[THIGH].pose.rotation = Quat::from_rotation_x(-0.3);
-        assert_eq!(compression(&anchors), [Vec3::ZERO; REGIONS]);
+        assert_eq!(compression(&anchors, 1.), [Vec3::ZERO; REGIONS]);
 
         let hip = Quat::from_rotation_x(-1.6);
         for leg in 0..2 {
             anchors[THIGH + leg].pose.rotation = hip;
             anchors[SHIN + leg].pose.rotation = hip * Quat::from_rotation_x(2.);
         }
-        let squat = compression(&anchors);
+        let squat = compression(&anchors, 1.);
         for r in [2, 4, 6] {
             let mirror = squat[r + 1] * Vec3::new(-1., 1., 1.);
             assert!(squat[r].x > 5e-4, "{}: {:?}", MASKS[r].name, squat[r]);
@@ -2209,12 +2308,12 @@ mod tests {
         // One bent leg leaves the other alone.
         anchors[THIGH + 1] = default();
         anchors[SHIN + 1] = default();
-        let step = compression(&anchors);
+        let step = compression(&anchors, 1.);
         assert!(step[6].x > 1e-3 && step[7] == Vec3::ZERO && step[3] == Vec3::ZERO);
 
         let mut landing = vec![Anchor::default(); FRAMES];
         landing[PELVIS].acceleration.y = 60.;
-        let landing = compression(&landing);
+        let landing = compression(&landing, 1.);
         assert!(landing[6].x > 2e-3 && landing[7].x < -2e-3 && landing[0].z < -1e-3);
     }
 

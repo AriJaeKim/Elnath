@@ -1,4 +1,5 @@
 //! Shared opaque lamp paper with a house-local interior on near panes.
+use crate::fade::Pane;
 use bevy::{
     asset::uuid_handle,
     material::OpaqueRendererMethod,
@@ -28,6 +29,10 @@ impl MaterialExtension for Room {
     fn fragment_shader() -> ShaderRef {
         ROOM.into()
     }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        crate::fade::PREPASS.into()
+    }
 }
 
 pub(crate) fn register(app: &mut App) {
@@ -35,7 +40,10 @@ pub(crate) fn register(app: &mut App) {
         .resource_mut::<Assets<Shader>>()
         .insert(
             ROOM.id(),
-            Shader::from_wesl(include_str!("room.wesl"), "elnath_room.wesl"),
+            Shader::from_wesl(
+                concat!(include_str!("room.wesl"), "\n", include_str!("fade.wgsl")),
+                "elnath_room.wesl",
+            ),
         )
         .unwrap();
     app.add_plugins(MaterialPlugin::<RoomMaterial>::default());
@@ -62,13 +70,13 @@ pub(crate) fn footprint([w, _, d]: [u32; 3]) -> Option<MeshTag> {
 }
 
 pub(crate) struct Glazing {
-    pub paper: Handle<StandardMaterial>,
+    pub paper: Handle<Pane>,
     pub room: Option<Handle<RoomMaterial>>,
 }
 
-// Headless scenery fixtures supply only standard paper.
-impl From<&Handle<StandardMaterial>> for Glazing {
-    fn from(paper: &Handle<StandardMaterial>) -> Self {
+// Headless scenery fixtures supply only plain paper.
+impl From<&Handle<Pane>> for Glazing {
+    fn from(paper: &Handle<Pane>) -> Self {
         Self {
             paper: paper.clone(),
             room: None,

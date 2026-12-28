@@ -24,6 +24,7 @@ use bevy::{
     prelude::*,
     render::{
         ExtractSchedule, Render, RenderApp, RenderSystems,
+        batching::gpu_preprocessing::GpuPreprocessingSupport,
         diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin},
         mesh::RenderMesh,
         occlusion_culling::OcclusionCulling,
@@ -47,7 +48,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -230,16 +231,18 @@ pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
 
 /// What each timed run draws, what it draws ahead of the color pass, and its
 /// SMAA. Up to `full` each adds to the one before, so their differences are the
-/// price of a step. `low` and `full` match the two levels of F9, and `smaa` keeps
-/// the step between their presets out of the others. `culled` compares with
-/// `prepass`.
-const COSTS: [(&str, Effects, Passes, SmaaPreset); 6] = [
+/// price of a step. `low` and `full` are the two levels of F9 as played, and
+/// `smaa` keeps the step between their presets out of the others. Play leaves
+/// occlusion culling off. `culled` and `live` add it to `prepass` and `full`, to
+/// show when it would pay.
+const COSTS: [(&str, Effects, Passes, SmaaPreset); 7] = [
     ("low", Effects::NONE, Passes::None, SmaaPreset::High),
     ("smaa", Effects::NONE, Passes::None, STILL_SMAA),
     ("prepass", Effects::NONE, Passes::Prepass, STILL_SMAA),
     ("shading", NO_GLOW, Passes::Prepass, STILL_SMAA),
     ("full", Effects::FULL, Passes::Prepass, STILL_SMAA),
     ("culled", Effects::NONE, Passes::Culled, STILL_SMAA),
+    ("live", Effects::FULL, Passes::Culled, STILL_SMAA),
 ];
 /// Full detail without the glow around lamps.
 const NO_GLOW: Effects = Effects {
@@ -271,6 +274,15 @@ fn smaa_name(preset: SmaaPreset) -> &'static str {
         SmaaPreset::High => "high",
         SmaaPreset::Ultra => "ultra",
     }
+}
+
+/// Whether any step draws with occlusion culling. The rest run on any device.
+fn needs_culling(steps: &[Step]) -> bool {
+    steps.iter().any(|step| match *step {
+        Step::Time { cost, .. } => COSTS[cost].2 == Passes::Culled,
+        Step::Scene { passes, .. } => passes == Passes::Culled,
+        _ => false,
+    })
 }
 
 fn plan(part: Option<Part>) -> Vec<Step> {
@@ -699,7 +711,11 @@ impl Run {
     }
 
     /// Checks that need more than one step, then the report.
-    fn finish(&mut self, adapter: &RenderAdapterInfo, tick: u64) -> Result<(), Error> {
+    fn finish(&mut self, adapter: &RenderAdapterInfo, culls: bool, tick: u64) -> Result<(), Error> {
+        if !culls && needs_culling(&self.steps) {
+            self.failures
+                .push("this device cannot cull on the GPU".into());
+        }
         // Without this, a slider or blink that did nothing would pass.
         let mut effects = BTreeMap::new();
         if self.poses.len() == BODIES.len() * BLINKS.len() * 2 {
@@ -738,7 +754,7 @@ impl Run {
             "part": self.part.map(|part| format!("{part:?}")), "optimized": OPTIMIZED,
             "avatar_sha256": self.avatar_sha256,
             "backend": format!("{:?}", adapter.backend), "adapter": adapter.name,
-            "driver_info": adapter.driver_info, "tick": tick,
+            "driver_info": adapter.driver_info, "gpu_culling": culls, "tick": tick,
             "target_p95_ms": TARGET_P95_MS, "min_shade_drop_pct": MIN_SHADE_DROP_PCT,
             "max_face_step": MAX_FACE_STEP, "avatar_px_per_tie": PIXELS_PER_TIE,
             "max_scene_px": MAX_SCENE_PX,
@@ -951,6 +967,9 @@ struct AssetCost {
     ns: Arc<[AtomicU64; 2]>,
     /// Meshes sent to the GPU, and their bytes.
     sent: Arc<[AtomicU64; 2]>,
+    /// Whether this device can cull on the GPU at all. Bevy drops to drawing
+    /// everything without a word when it cannot.
+    culls: Arc<AtomicBool>,
 }
 
 impl AssetCost {
@@ -967,7 +986,13 @@ impl AssetCost {
     }
 
     /// Counts what the renderer is about to send, whoever changed it.
-    fn count(cost: Res<Self>, meshes: Res<ExtractedAssets<RenderMesh>>) {
+    fn count(
+        cost: Res<Self>,
+        meshes: Res<ExtractedAssets<RenderMesh>>,
+        support: Res<GpuPreprocessingSupport>,
+    ) {
+        cost.culls
+            .store(support.is_culling_supported(), Ordering::Relaxed);
         let bytes = meshes.extracted.iter().map(|(_, mesh)| upload_bytes(mesh));
         cost.sent[1].store(bytes.sum(), Ordering::Relaxed);
         cost.sent[0].store(meshes.extracted.len() as u64, Ordering::Relaxed);
@@ -979,6 +1004,7 @@ pub(crate) fn register(app: &mut App) {
         began: Instant::now(),
         ns: default(),
         sent: default(),
+        culls: default(),
     };
     app.insert_resource(cost.clone())
         .add_plugins(RenderDiagnosticsPlugin)
@@ -1133,7 +1159,11 @@ fn drive(
         Ok(true) => {}
         Err(err) => run.failures.push(err.to_string()),
     }
-    if let Err(err) = run.finish(&stage.adapter, stage.journal.sim().tick()) {
+    if let Err(err) = run.finish(
+        &stage.adapter,
+        stage.cost.culls.load(Ordering::Relaxed),
+        stage.journal.sim().tick(),
+    ) {
         run.failures.push(format!("report: {err}"));
     }
     for failure in &run.failures {
@@ -1662,7 +1692,7 @@ mod tests {
             detail::Detail,
             live::tests::{client, frame},
         };
-        let [low, smaa, prepass, shading, full, culled] = COSTS;
+        let [low, smaa, prepass, shading, full, culled, live] = COSTS;
         assert_eq!(
             COSTS.map(|(case, .., preset)| (case, smaa_name(preset))),
             [
@@ -1672,6 +1702,7 @@ mod tests {
                 ("shading", "ultra"),
                 ("full", "ultra"),
                 ("culled", "ultra"),
+                ("live", "ultra"),
             ]
         );
         // The ends are what a player gets from F9.
@@ -1685,6 +1716,7 @@ mod tests {
         assert_eq!(prepass.2, shading.2);
         assert_eq!((shading.1, shading.2), (NO_GLOW, full.2));
         assert_eq!(prepass.1, culled.1);
+        assert_eq!((full.1, culled.2), (live.1, live.2));
 
         // The camera holds each preset whatever `--detail` chose.
         for detail in [Detail::Full, Detail::Low] {
@@ -1709,7 +1741,7 @@ mod tests {
         std::fs::create_dir(&model).unwrap();
         std::fs::write(model.join("avatar"), b"avatar").unwrap();
         let mut run = Run::new(&model.join("avatar"), &model.join("out"), None).unwrap();
-        for (cost, ms) in [1., 1.5, 2., 3., 3.25, 2.].into_iter().enumerate() {
+        for (cost, ms) in [1., 1.5, 2., 3., 3.25, 2., 3.].into_iter().enumerate() {
             run.samples.insert("frame".into(), vec![ms; 4]);
             run.record_time(0, cost, &[]);
         }
@@ -1723,11 +1755,31 @@ mod tests {
             .iter()
             .map(|t| t["added_p95_ms"].as_f64())
             .collect();
-        assert_eq!(added, [None, Some(0.5), None, Some(1.5), Some(0.25), None]);
+        assert_eq!(
+            added,
+            [None, Some(0.5), None, Some(1.5), Some(0.25), None, None]
+        );
     }
 
     fn frame(paint: impl Fn(u32, u32) -> u8) -> RgbImage {
         RgbImage::from_fn(200, 200, |x, y| image::Rgb([paint(x, y); 3]))
+    }
+
+    #[test]
+    fn only_plans_that_cull_need_a_device_that_can() {
+        for (part, needs) in [
+            (None, true),
+            (Some(Part::Timing), true),
+            (Some(Part::Fit), true),
+            (Some(Part::Look), false),
+            (Some(Part::Shade), false),
+        ] {
+            assert_eq!(needs_culling(&plan(part)), needs, "{part:?}");
+        }
+        for (cost, (name, ..)) in COSTS.iter().enumerate() {
+            let timed = needs_culling(&[Step::Time { light: 0, cost }]);
+            assert_eq!(timed, ["culled", "live"].contains(name), "{name}");
+        }
     }
 
     #[test]

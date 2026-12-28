@@ -4,6 +4,7 @@ use crate::{
     cone::{self, GaslampCone, GaslampConeUniform},
     detail::Effects,
     facade::{EAVE_M, PORCH_HOOD_BASE_Y_M},
+    fade::{Pane, pane},
     room::{self, Glazing, RoomMaterial},
     scenery::{self, Shade},
     silk::RenderStyleMode,
@@ -890,7 +891,7 @@ pub(crate) struct Palette {
     rain: Handle<StandardMaterial>,
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
-    paper: Handle<StandardMaterial>,
+    paper: Handle<Pane>,
     room: Option<Handle<RoomMaterial>>,
     cone_mesh: Handle<Mesh>,
     cube: Handle<Mesh>,
@@ -914,7 +915,7 @@ fn clear_pool(mut commands: Commands, particles: Query<Entity, With<Particle>>) 
 fn spawn_pool(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    (materials, panes): (&mut Assets<StandardMaterial>, &mut Assets<Pane>),
 ) -> Palette {
     let mut pigment = |color: LinearRgba| {
         materials.add(StandardMaterial {
@@ -929,10 +930,10 @@ fn spawn_pool(
         rain: pigment(RAIN),
         gold: pigment(GOLD),
         rose: pigment(ROSE),
-        paper: materials.add(StandardMaterial {
+        paper: panes.add(pane(StandardMaterial {
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
-        }),
+        })),
         room: None,
         cone_mesh,
         cube: meshes.add(Cuboid::default()),
@@ -965,8 +966,9 @@ fn spawn_pool(
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    (materials, rooms): (
+    (materials, panes, rooms): (
         &mut Assets<StandardMaterial>,
+        &mut Assets<Pane>,
         Option<&mut Assets<RoomMaterial>>,
     ),
     mut cones: Option<&mut Assets<GaslampConeUniform>>,
@@ -976,11 +978,13 @@ pub fn spawn(
 ) -> Glazing {
     let mut palette = pool
         .cloned()
-        .unwrap_or_else(|| spawn_pool(commands, meshes, materials));
+        .unwrap_or_else(|| spawn_pool(commands, meshes, (materials, panes)));
     let room = rooms.map(|assets| {
         palette
             .room
-            .get_or_insert_with(|| assets.add(room::window(materials.get(&palette.paper).unwrap())))
+            .get_or_insert_with(|| {
+                assets.add(room::window(&panes.get(&palette.paper).unwrap().base))
+            })
             .clone()
     });
     let roofs = valley
@@ -1024,18 +1028,17 @@ pub fn spawn(
         }
         for LampPart { pose, paper, hangs } in lamp_parts() {
             let pose = foot * pose;
-            let material = if paper {
-                &palette.paper
-            } else {
-                &palette.frame
-            };
             let mut entity = commands.spawn((
                 RegionVisual,
                 NotShadowCaster,
                 Mesh3d(palette.cube.clone()),
-                MeshMaterial3d(material.clone()),
                 pose,
             ));
+            if paper {
+                entity.insert(MeshMaterial3d(palette.paper.clone()));
+            } else {
+                entity.insert(MeshMaterial3d(palette.frame.clone()));
+            }
             if hangs {
                 entity.insert(hung(pose));
             }
@@ -1071,10 +1074,7 @@ fn illuminate(
     mut state: Local<Option<(f32, f32)>>,
     mut lights: Query<(Ref<Lantern>, &mut PointLight)>,
     palette: Res<Palette>,
-    (mut materials, mut rooms): (
-        ResMut<Assets<StandardMaterial>>,
-        Option<ResMut<Assets<RoomMaterial>>>,
-    ),
+    (mut panes, mut rooms): (ResMut<Assets<Pane>>, Option<ResMut<Assets<RoomMaterial>>>),
 ) {
     let snap = suite.is_some();
     let level = fade(
@@ -1104,8 +1104,8 @@ fn illuminate(
             light.intensity = lamp.0 * gain;
         }
     }
-    if refresh && let Some(mut paper) = materials.get_mut(&palette.paper) {
-        paper.emissive = crate::exposure::paper_emissive_rgba(LinearRgba::rgb(
+    if refresh && let Some(mut paper) = panes.get_mut(&palette.paper) {
+        paper.base.emissive = crate::exposure::paper_emissive_rgba(LinearRgba::rgb(
             4.6 * gain,
             1.55 * gain,
             0.22 * gain,
@@ -1115,7 +1115,7 @@ fn illuminate(
                 .as_deref_mut()
                 .and_then(|assets| assets.get_mut(handle))
         {
-            window.base.emissive = paper.emissive;
+            window.base.emissive = paper.base.emissive;
         }
     }
 }
@@ -2158,6 +2158,7 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Pane>>()
             .init_resource::<Assets<GaslampConeUniform>>()
             .init_resource::<Assets<Masonry>>()
             .add_systems(
@@ -2165,6 +2166,7 @@ mod tests {
                 move |mut commands: Commands,
                       mut meshes: ResMut<Assets<Mesh>>,
                       mut materials: ResMut<Assets<StandardMaterial>>,
+                      mut panes: ResMut<Assets<Pane>>,
                       mut rooms: Option<ResMut<Assets<RoomMaterial>>>,
                       mut cones: ResMut<Assets<GaslampConeUniform>>| {
                     let valley = Valley {
@@ -2176,7 +2178,7 @@ mod tests {
                     spawn(
                         &mut commands,
                         &mut meshes,
-                        (&mut materials, rooms.as_deref_mut()),
+                        (&mut materials, &mut panes, rooms.as_deref_mut()),
                         Some(&mut cones),
                         &valley,
                         at,
@@ -2580,19 +2582,21 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Pane>>()
             .init_resource::<Assets<GaslampConeUniform>>()
             .add_systems(Update, animate);
         {
             let world = app.world_mut();
             let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
             let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut panes = world.remove_resource::<Assets<Pane>>().unwrap();
             let mut cones = world
                 .remove_resource::<Assets<GaslampConeUniform>>()
                 .unwrap();
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                (&mut materials, None),
+                (&mut materials, &mut panes, None),
                 Some(&mut cones),
                 &valley,
                 anchor,
@@ -2610,6 +2614,7 @@ mod tests {
             ));
             world.insert_resource(meshes);
             world.insert_resource(materials);
+            world.insert_resource(panes);
             world.insert_resource(cones);
             world.flush();
         }
@@ -3052,9 +3057,10 @@ mod tests {
             let world = app.world();
             let palette = world.resource::<Palette>();
             let paper = world
-                .resource::<Assets<StandardMaterial>>()
+                .resource::<Assets<Pane>>()
                 .get(&palette.paper)
                 .unwrap();
+            let paper = &paper.base;
             let rooms = world.resource_ref::<Assets<RoomMaterial>>();
             assert_eq!(rooms.len(), 1);
             let window = rooms.get(palette.room.as_ref().unwrap()).unwrap();
@@ -3091,9 +3097,10 @@ mod tests {
         let paper = &app.world().resource::<Palette>().paper;
         let emission = app
             .world()
-            .resource::<Assets<StandardMaterial>>()
+            .resource::<Assets<Pane>>()
             .get(paper)
             .unwrap()
+            .base
             .emissive;
         assert!(emission.red > crate::exposure::PAPER_EMISSIVE_KNEE);
         assert!(emission.red <= crate::exposure::PAPER_EMISSIVE_CAP);
@@ -3142,10 +3149,7 @@ mod tests {
                 .add_systems(Update, (attach_missing_cones, illuminate, glow).chain());
             app.update();
             app.update();
-            let paper_tick = app
-                .world()
-                .resource_ref::<Assets<StandardMaterial>>()
-                .last_changed();
+            let paper_tick = app.world().resource_ref::<Assets<Pane>>().last_changed();
             let late = app.world_mut().spawn(lantern(STREET_LUMENS)).id();
             let twin = app.world_mut().spawn(lantern(STREET_LUMENS)).id();
             let forge = app.world_mut().spawn(lantern(FORGE_LUMENS)).id();
@@ -3155,9 +3159,7 @@ mod tests {
                 lumens
             );
             assert_eq!(
-                app.world()
-                    .resource_ref::<Assets<StandardMaterial>>()
-                    .last_changed(),
+                app.world().resource_ref::<Assets<Pane>>().last_changed(),
                 paper_tick
             );
             let cone = |app: &mut App, lamp| {
@@ -3275,6 +3277,7 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Pane>>()
             .init_resource::<Assets<GaslampConeUniform>>()
             .insert_resource(Effects::FULL)
             .insert_resource(crate::qa::Suite::new("unused.vrm".into()))
@@ -3284,13 +3287,14 @@ mod tests {
             let world = app.world_mut();
             let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
             let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut panes = world.remove_resource::<Assets<Pane>>().unwrap();
             let mut cones = world
                 .remove_resource::<Assets<GaslampConeUniform>>()
                 .unwrap();
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                (&mut materials, None),
+                (&mut materials, &mut panes, None),
                 Some(&mut cones),
                 &valley,
                 centre,
@@ -3298,6 +3302,7 @@ mod tests {
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);
+            world.insert_resource(panes);
             world.insert_resource(cones);
             world.insert_resource(valley);
             world.flush();
@@ -3534,6 +3539,7 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Pane>>()
             .init_resource::<Assets<GaslampConeUniform>>()
             .insert_resource(Effects::FULL)
             .add_systems(Update, attach_missing_cones);
@@ -3542,13 +3548,14 @@ mod tests {
             let world = app.world_mut();
             let mut meshes = world.remove_resource::<Assets<Mesh>>().unwrap();
             let mut materials = world.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut panes = world.remove_resource::<Assets<Pane>>().unwrap();
             let mut cones = world
                 .remove_resource::<Assets<GaslampConeUniform>>()
                 .unwrap();
             spawn(
                 &mut world.commands(),
                 &mut meshes,
-                (&mut materials, None),
+                (&mut materials, &mut panes, None),
                 Some(&mut cones),
                 &valley,
                 centre,
@@ -3556,6 +3563,7 @@ mod tests {
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);
+            world.insert_resource(panes);
             world.insert_resource(cones);
             world.insert_resource(valley);
             world.flush();

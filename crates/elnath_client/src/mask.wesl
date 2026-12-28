@@ -11,6 +11,11 @@ fn cut(in: VertexOutput) {
             discard;
         }
     }
+    @if(VISIBILITY_RANGE_DITHER) {
+        if faded(in.position.xy, in.visibility_range_dither) {
+            discard;
+        }
+    }
 }
 
 // Depth and shadow maps have no color target.

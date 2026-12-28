@@ -5,6 +5,7 @@
 use crate::{
     RegionJournal, Valley,
     atmosphere::{self, Air},
+    fade::crossfade,
     garden,
     impostor::{self, Impostor},
     masonry::Masonry,
@@ -38,8 +39,11 @@ const MAX_TILES: usize = ((2 * RINGS + 1) * (2 * RINGS + 1)) as usize;
 const MAX_IN_FLIGHT: usize = 2 * CLIENT_PREFETCH_WORKERS;
 const LOD_SPACING_M: f32 = LOD_SPACING_MM as f32 / 1000.;
 const REGION_M: f32 = LOD_CELLS as f32 * LOD_SPACING_M;
-/// Camera distance where a real tree and its card swap.
+/// Camera distance where a real tree has fully turned into its card.
 const REAL_TREE_M: f32 = 40.;
+/// A tree turns into its card over the last metres before [`REAL_TREE_M`].
+/// Matches impostor.wesl.
+pub(crate) const TREE_FADE_M: f32 = 4.;
 /// How far outside the active region trees can come within [`REAL_TREE_M`]. The
 /// camera trails the traveler by up to 12 m or so.
 const REAL_TREE_MARGIN_M: f32 = 52.;
@@ -516,7 +520,7 @@ impl DrawnTile {
                                 child(),
                                 Mesh3d(mesh.clone()),
                                 MeshMaterial3d(paint.clone()),
-                                VisibilityRange::abrupt(0., REAL_TREE_M),
+                                tree_range(),
                                 site.pose(),
                             ))
                             .id()
@@ -544,6 +548,11 @@ impl DrawnTile {
                 .insert((Mesh3d(meshes.add(cards)), bounds));
         }
     }
+}
+
+fn tree_range() -> VisibilityRange {
+    let [real, _card] = crossfade(REAL_TREE_M - TREE_FADE_M, REAL_TREE_M);
+    real
 }
 
 /// Metres from `xz` to the active region, zero inside it.
@@ -908,7 +917,7 @@ mod tests {
                 .collect();
             assert_eq!(real.len(), 2 * swapped);
             for (at, range) in real {
-                assert!(*range == VisibilityRange::abrupt(0., REAL_TREE_M));
+                assert!(*range == tree_range());
                 let home = at.translation;
                 assert!(home.x <= REAL_TREE_MARGIN_M + 1e-3);
                 assert!(

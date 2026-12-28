@@ -6,7 +6,10 @@ use crate::{
 };
 use bevy::prelude::*;
 use elnath_core::{Building, BuildingKind, LotId};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Finish {
@@ -102,6 +105,85 @@ fn pane_span(part: &Part, w: f32, d: f32, ceiling: f32) -> [f32; 2] {
         [floor, top]
     } else {
         [0.; 2]
+    }
+}
+
+/// Side of the square ground cells whose houses draw as one.
+pub(crate) const CELL_M: f32 = 16.;
+
+/// The houses whose bases share one ground cell, merged by finish except glass.
+pub(crate) struct Block {
+    /// Origin of both versions, amid the bases. A lone house keeps its own.
+    pub anchor: Vec3,
+    /// From the anchor to the farthest base, in metres.
+    pub reach_m: f32,
+    /// Every finish but glass.
+    pub facade: Facade,
+    /// The glass of each house, in the order the houses came.
+    pub windows: Vec<Windows>,
+}
+
+/// One house's glass around its own base. room.wesl reads the house's origin and
+/// footprint per instance, so glass from two houses cannot share a mesh.
+pub(crate) struct Windows {
+    pub base: Vec3,
+    pub size_mm: [u32; 3],
+    pub glass: Facade,
+}
+
+fn cell(base: Vec3) -> [i32; 2] {
+    (base.xz() / CELL_M).floor().as_ivec2().to_array()
+}
+
+pub(crate) fn blocks(houses: &[Building]) -> Vec<Block> {
+    let mut cells = BTreeMap::<_, Vec<_>>::new();
+    for house in houses {
+        let base = Vec3::from_array(house.base.metres());
+        cells.entry(cell(base)).or_default().push((base, house));
+    }
+    cells.into_values().map(|homes| block(&homes)).collect()
+}
+
+fn block(homes: &[(Vec3, &Building)]) -> Block {
+    let bases = || homes.iter().map(|&(base, _)| base);
+    let low = bases().fold(Vec3::INFINITY, Vec3::min);
+    let high = bases().fold(Vec3::NEG_INFINITY, Vec3::max);
+    let anchor = low.midpoint(high);
+    let mut near = Vec::new();
+    let mut far = Vec::new();
+    let mut windows = Vec::with_capacity(homes.len());
+    for &(base, house) in homes {
+        let shift = base - anchor;
+        let facade = Facade::build(house);
+        let [near_glass, far_glass] =
+            [(&mut near, facade.near), (&mut far, facade.far)].map(|(all, parts)| {
+                let (glass, solid): (Vec<_>, Vec<_>) = parts
+                    .into_iter()
+                    .partition(|part| part.finish == Finish::Glass);
+                all.extend(solid.into_iter().map(|mut part| {
+                    part.mesh.translate_by(shift);
+                    part.min_y_m += shift.y;
+                    part
+                }));
+                glass
+            });
+        windows.push(Windows {
+            base,
+            size_mm: house.size_mm,
+            glass: Facade {
+                near: near_glass,
+                far: far_glass,
+            },
+        });
+    }
+    Block {
+        anchor,
+        reach_m: bases().map(|base| base.distance(anchor)).fold(0., f32::max),
+        facade: Facade {
+            near: batch(near.iter()),
+            far: batch(far.iter()),
+        },
+        windows,
     }
 }
 
@@ -2163,6 +2245,179 @@ pub(crate) mod tests {
             }
         }
         Ok(volume)
+    }
+
+    fn at(house: &Building, x_mm: i32, y_mm: i32, z_mm: i32) -> Building {
+        let mut house = house.clone();
+        house.base.0 = [x_mm, y_mm, z_mm];
+        house
+    }
+
+    fn vertices(parts: &[Part]) -> usize {
+        parts.iter().map(|part| part.mesh.count_vertices()).sum()
+    }
+
+    #[test]
+    fn a_cell_edge_belongs_to_one_block_on_both_sides_of_zero() {
+        let house = houses().next().unwrap();
+        for (a, b, together) in [
+            (0, 15_999, true),
+            (15_999, 16_000, false),
+            (16_000, 31_999, true),
+            (-1, 0, false),
+            (-16_000, -1, true),
+            (-16_001, -16_000, false),
+        ] {
+            for swap in [false, true] {
+                let place = |mm| {
+                    if swap {
+                        at(house, 0, 0, mm)
+                    } else {
+                        at(house, mm, 0, 0)
+                    }
+                };
+                let count = blocks(&[place(a), place(b)]).len();
+                assert_eq!(count == 1, together, "{a} {b} {swap}");
+            }
+        }
+        assert!(blocks(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_lone_house_keeps_its_own_origin_and_mesh() {
+        let house = houses().next().unwrap();
+        let [block] = &blocks(std::slice::from_ref(house))[..] else {
+            panic!("one house, one block");
+        };
+        assert_eq!(block.anchor, Vec3::from_array(house.base.metres()));
+        assert_eq!(block.reach_m, 0.);
+        let [windows] = &block.windows[..] else {
+            panic!("one house, one set of windows");
+        };
+        let alone = Facade::build(house);
+        for (ours, glass, theirs) in [
+            (&block.facade.near, &windows.glass.near, &alone.near),
+            (&block.facade.far, &windows.glass.far, &alone.far),
+        ] {
+            // Glass is the last finish, so the order holds.
+            let ours: Vec<_> = ours.iter().chain(glass).collect();
+            assert_eq!(ours.len(), theirs.len());
+            for (a, b) in ours.into_iter().zip(theirs) {
+                assert_eq!((a.finish, a.min_y_m), (b.finish, b.min_y_m));
+                let points = |part: &Part| vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION);
+                assert_eq!(points(a), points(b));
+            }
+        }
+    }
+
+    #[test]
+    fn neighbours_in_one_cell_draw_once_per_finish_and_stay_put() {
+        let mut all = houses();
+        let a = at(all.next().unwrap(), -14_000, 500, -15_000);
+        let b = at(all.next().unwrap(), -2_000, 2_500, -1_000);
+        let pair = [a, b];
+        let [block] = &blocks(&pair)[..] else {
+            panic!("both bases share the cell from -16 m to 0");
+        };
+        assert_eq!(block.anchor, Vec3::new(-8., 1.5, -8.));
+        for house in &pair {
+            let base = Vec3::from_array(house.base.metres());
+            assert!(base.distance(block.anchor) <= block.reach_m + 1e-4);
+        }
+        let apart = pair.each_ref().map(Facade::build);
+        for (merged, parts) in [
+            (&block.facade.near, apart.each_ref().map(|f| &f.near)),
+            (&block.facade.far, apart.each_ref().map(|f| &f.far)),
+        ] {
+            let mut finishes: Vec<_> = merged.iter().map(|part| part.name).collect();
+            finishes.dedup();
+            assert_eq!(finishes.len(), merged.len());
+            assert!(merged.len() < parts[0].len() + parts[1].len());
+            assert!(merged.iter().all(|part| part.finish != Finish::Glass));
+            for part in merged {
+                // Every vertex lies where its own house put it, in order.
+                let mut expected = Vec::new();
+                for (house, parts) in pair.iter().zip(parts) {
+                    let base = Vec3::from_array(house.base.metres());
+                    for own in parts.iter().filter(|own| own.finish == part.finish) {
+                        let points = vectors(&own.mesh, Mesh::ATTRIBUTE_POSITION);
+                        expected.extend(points.into_iter().map(|p| base + p));
+                    }
+                }
+                let drawn = vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION);
+                assert_eq!(drawn.len(), expected.len());
+                for (p, q) in drawn.into_iter().zip(expected) {
+                    assert!((block.anchor + p).distance(q) < 1e-3);
+                }
+            }
+        }
+    }
+
+    /// room.wesl measures from the entity's origin and reads its footprint, and
+    /// glass keeps one origin at both levels so its own crossfade stays exact.
+    #[test]
+    fn windows_keep_their_own_house_when_its_walls_join_a_block() {
+        let mut all = houses();
+        let pair = [
+            at(all.next().unwrap(), -14_000, 500, -15_000),
+            at(all.next().unwrap(), -2_000, 2_500, -1_000),
+        ];
+        let [block] = &blocks(&pair)[..] else {
+            panic!("both bases share the cell from -16 m to 0");
+        };
+        assert_eq!(block.windows.len(), pair.len());
+        for (windows, house) in block.windows.iter().zip(&pair) {
+            assert_eq!(windows.base, Vec3::from_array(house.base.metres()));
+            assert_eq!(windows.size_mm, house.size_mm);
+            let own = Facade::build(house);
+            for (ours, theirs) in [
+                (&windows.glass.near, &own.near),
+                (&windows.glass.far, &own.far),
+            ] {
+                let [ours] = &ours[..] else {
+                    panic!("one glass mesh for each level");
+                };
+                let theirs = theirs.iter().find(|p| p.finish == Finish::Glass).unwrap();
+                assert_eq!(ours.finish, Finish::Glass);
+                let points = |part: &Part| vectors(&part.mesh, Mesh::ATTRIBUTE_POSITION);
+                assert_eq!(points(ours), points(theirs));
+            }
+            let rooms = |parts: &[Part]| parts[0].mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1);
+            assert!(rooms(&windows.glass.near) && !rooms(&windows.glass.far));
+        }
+    }
+
+    #[test]
+    fn blocks_cover_every_settlement_once_within_a_cell() {
+        let (mut homes, mut merged, mut before, mut after) = (0, 0, 0, 0);
+        for region in regions() {
+            let houses = &region.settlement.buildings;
+            let blocks = blocks(houses);
+            let alone: Vec<_> = houses.iter().map(Facade::build).collect();
+            let drawn = || {
+                blocks.iter().flat_map(|block| {
+                    let glass = block.windows.iter().map(|windows| &windows.glass);
+                    std::iter::once(&block.facade).chain(glass)
+                })
+            };
+            assert_eq!(
+                drawn().map(|f| vertices(&f.near)).sum::<usize>(),
+                alone.iter().map(|f| vertices(&f.near)).sum::<usize>(),
+            );
+            assert_eq!(
+                drawn().map(|f| vertices(&f.far)).sum::<usize>(),
+                alone.iter().map(|f| vertices(&f.far)).sum::<usize>(),
+            );
+            for block in &blocks {
+                assert!(block.reach_m <= CELL_M, "{}", block.reach_m);
+            }
+            homes += houses.len();
+            merged += houses.len() - blocks.len();
+            before += alone.iter().map(|f| f.near.len()).sum::<usize>();
+            after += drawn().map(|f| f.near.len()).sum::<usize>();
+        }
+        assert!(after <= before);
+        println!("{homes} houses, {merged} merged away, near draws {before} to {after}");
     }
 
     #[test]
