@@ -1118,6 +1118,41 @@ mod tests {
         assert!(!routine.valid(0, 2 * MAX_BONDS + 1, 1_000, 3));
     }
 
+    #[test]
+    fn gift_counts_outlive_same_day_episode_coalescing() {
+        let reed = Item::raw(ItemKind::Reed);
+        let mut routine = Routine::default();
+        for (actor, tick, expected) in [
+            (0, 60, (1, 2)),
+            (0, 120, (2, 2)),
+            (1, 180, (2, 4)),
+            (0, 14400, (3, 5)),
+        ] {
+            routine.receive(actor, reed, tick, &WorldClock::at(7, tick), None);
+            assert_eq!(
+                (routine.people[&0].gifts, routine.episodes.len()),
+                expected,
+                "actor {actor} tick {tick}"
+            );
+        }
+        assert_eq!(routine.people[&1].gifts, 1);
+        let gift = |from| Event::ReceivedGift { from, item: reed };
+        assert_eq!(
+            routine
+                .episodes
+                .iter()
+                .map(|e| (e.day, e.event))
+                .collect::<Vec<_>>(),
+            [
+                (0, Event::MetPlayer(0)),
+                (0, gift(0)),
+                (0, Event::MetPlayer(1)),
+                (0, gift(1)),
+                (1, gift(0)),
+            ]
+        );
+    }
+
     fn amid(local: Option<LocalEvent>, time: TimeOfDay, weather: Weather, supplies: u16) -> Goal {
         let mut routine = Routine {
             supplies,
