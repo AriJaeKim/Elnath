@@ -1123,6 +1123,115 @@ pub(in crate::live) mod tests {
         }
     }
 
+    #[test]
+    fn craft_press_pointer_isolation() {
+        use super::super::tests::panel_app;
+        use crate::live::tests::network_snapshot;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            Cancel,
+            Release,
+            Click,
+        }
+
+        fn from(id: PointerId) -> Pointer {
+            let mut pointer = pointer();
+            pointer.id = id;
+            pointer
+        }
+
+        fn click_from(app: &mut App, entity: Entity, id: PointerId) {
+            app.world_mut().trigger(PointerClick {
+                entity,
+                pointer: from(id),
+                button: PointerButton::Primary,
+                hit: hit(),
+                duration: Duration::from_millis(50),
+                count: 1,
+            });
+        }
+
+        // Count the queued intents, checking each one is the pressed step.
+        fn drain(app: &mut App, case: &str) -> u8 {
+            let Some(intent) = app.world_mut().resource_mut::<QueuedIntent>().0.take() else {
+                return 0;
+            };
+            assert_eq!(
+                intent,
+                RegionIntent::CraftAction {
+                    recipe: RECIPE_BLADE,
+                    step: CraftStep::Temper,
+                    option: StepOption::None,
+                    catalyst: Catalyst::None,
+                },
+                "{case}"
+            );
+            1
+        }
+
+        let touch = PointerId::Touch(1);
+        for (owner, foreign) in [(PointerId::Mouse, touch), (touch, PointerId::Mouse)] {
+            for sender in [owner, foreign] {
+                for event in [Event::Cancel, Event::Release, Event::Click] {
+                    let case = format!("owner {owner:?}, sender {sender:?}, {event:?}");
+                    let mut app = panel_app();
+                    let mut snapshot = network_snapshot();
+                    snapshot.owner.mastery.mastery = MasteryView {
+                        active_recipe: Some(RECIPE_BLADE),
+                        status: Some(SessionStatus::Active),
+                        temp_dc: 8_400,
+                        elapsed_ticks: 50,
+                        ..default()
+                    };
+                    app.add_plugins(ButtonPlugin).insert_resource(snapshot);
+                    register(&mut app);
+                    app.update();
+
+                    let entity = button(&mut app, StepButton::Step(CraftStep::Temper));
+                    assert_eq!(
+                        app.world().get::<Visibility>(entity),
+                        Some(&Visibility::Inherited),
+                        "{case}"
+                    );
+                    app.world_mut().trigger(PointerPress {
+                        entity,
+                        pointer: from(owner),
+                        button: PointerButton::Primary,
+                        hit: hit(),
+                        count: 1,
+                    });
+                    match event {
+                        Event::Cancel => app.world_mut().trigger(PointerCancel {
+                            entity,
+                            pointer: from(sender),
+                            hit: hit(),
+                        }),
+                        Event::Release => app.world_mut().trigger(PointerRelease {
+                            entity,
+                            pointer: from(sender),
+                            button: PointerButton::Primary,
+                            hit: hit(),
+                        }),
+                        Event::Click => click_from(&mut app, entity, sender),
+                    }
+                    let injected = drain(&mut app, &case);
+                    click_from(&mut app, entity, owner);
+                    let first = drain(&mut app, &case);
+                    click_from(&mut app, entity, owner);
+                    let second = drain(&mut app, &case);
+
+                    let expected = match (sender == owner, event) {
+                        (true, Event::Cancel | Event::Release) => (0, 0, 0),
+                        (true, Event::Click) => (1, 0, 0),
+                        (false, _) => (0, 1, 0),
+                    };
+                    assert_eq!((injected, first, second), expected, "{case}");
+                }
+            }
+        }
+    }
+
     fn craft_session(recipe_id: RecipeId) -> CraftSession {
         CraftSession::start(
             CraftSessionConfig {
