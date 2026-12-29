@@ -535,6 +535,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resident_stamps_require_whole_seconds_positive_streak_and_stall_wares() {
+        use ItemKind::{Blade, HerbalTonic, Pot, WayfarerRation};
+
+        let resident = Maker::Resident(LotId {
+            region: crate::RegionId {
+                seed: 42,
+                x: 0,
+                z: 0,
+            },
+            slot: 1,
+        });
+        let ticks = [0, 59, 60, 61, 119, 120, 180];
+        for maker in [Maker::Actor(0), resident] {
+            for kind in [Pot, Blade, HerbalTonic, WayfarerRation] {
+                for streak in [0, 1] {
+                    let expected = match (maker, kind, streak) {
+                        (Maker::Actor(_), _, _) => [true, true, true, true, true, true, false],
+                        (Maker::Resident(_), Pot | Blade, 1) => {
+                            [false, false, true, false, false, true, false]
+                        }
+                        _ => [false; 7],
+                    };
+                    for (tick, valid) in ticks.into_iter().zip(expected) {
+                        let item = Item::crafted(kind, maker, tick, 2, streak);
+                        assert_eq!(
+                            item.valid(1, 120),
+                            valid,
+                            "{maker:?} {kind:?} streak={streak} tick={tick}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tea_leaf_is_an_appended_raw_kind_that_the_ground_never_yields() {
         use ItemKind::*;
         let kinds = [

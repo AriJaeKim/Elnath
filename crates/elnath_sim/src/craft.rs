@@ -698,6 +698,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reversing_barter_slots_restarts_progress_but_preserves_settlement() {
+        use ItemKind::{Clay, Ore, Reed};
+
+        let a = Task::Barter {
+            wanted: Ore,
+            payment: [0, 2],
+        };
+        let b = Task::Barter {
+            wanted: Ore,
+            payment: [2, 0],
+        };
+        let initial = [Reed, Ore, Clay, Reed];
+        for (prefix, finishing) in [(None, a), (None, b), (Some(a), b), (Some(b), a)] {
+            let mut crafter = Crafter::default();
+            for kind in initial {
+                assert_eq!(crafter.inventory_mut().add(Item::raw(kind)), Ok(()));
+            }
+            assert_eq!(crafter.check_barter([0, 2], Ore), Ok(()));
+            assert_eq!(crafter.check_barter([2, 0], Ore), Ok(()));
+
+            let mut tick = 1;
+            for task in prefix.into_iter().chain([finishing]) {
+                for progress in 1..=59 {
+                    assert_eq!(crafter.work(task, 0, tick, Ore), None);
+                    assert_eq!(crafter.task(), Some((task, progress)));
+                    assert_eq!(crafter.inventory().items(), initial.map(Item::raw));
+                    tick += 1;
+                }
+            }
+            assert_eq!(
+                crafter.work(finishing, 0, tick, Ore),
+                Some(Completed::Bartered(Ore))
+            );
+            assert_eq!(crafter.task(), None);
+            assert_eq!(crafter.inventory().items(), [Ore, Reed, Ore].map(Item::raw));
+        }
+    }
+
+    #[test]
     fn a_task_finishes_only_after_uninterrupted_work() {
         let mut crafter = Crafter::default();
         for _ in 0..GATHER_TICKS - 1 {

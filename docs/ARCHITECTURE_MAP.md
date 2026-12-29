@@ -191,8 +191,8 @@ graph TD
 | `crates/elnath_core/src/character.rs` | elnath_core | lib | 781 | 38 | 7 |
 | `crates/elnath_core/src/chronicle.rs` | elnath_core | lib | 1536 | 138 | 6 |
 | `crates/elnath_core/src/content.rs` | elnath_core | lib | 685 | 16 | 10 |
-| `crates/elnath_core/src/craft.rs` | elnath_core | lib | 808 | 37 | 11 |
-| `crates/elnath_core/src/craft_session.rs` | elnath_core | lib | 4529 | 211 | 18 |
+| `crates/elnath_core/src/craft.rs` | elnath_core | lib | 844 | 37 | 12 |
+| `crates/elnath_core/src/craft_session.rs` | elnath_core | lib | 4570 | 211 | 19 |
 | `crates/elnath_core/src/dialogue.rs` | elnath_core | lib | 41 | 0 | 0 |
 | `crates/elnath_core/src/lib.rs` | elnath_core | lib | 303 | 11 | 3 |
 | `crates/elnath_core/src/notice.rs` | elnath_core | lib | 868 | 28 | 5 |
@@ -274,7 +274,7 @@ graph TD
 | `crates/elnath_sim/src/clock.rs` | elnath_sim | lib | 197 | 3 | 3 |
 | `crates/elnath_sim/src/combat.rs` | elnath_sim | lib | 3265 | 46 | 20 |
 | `crates/elnath_sim/src/content_ir.rs` | elnath_sim | lib | 312 | 6 | 9 |
-| `crates/elnath_sim/src/craft.rs` | elnath_sim | lib | 971 | 58 | 8 |
+| `crates/elnath_sim/src/craft.rs` | elnath_sim | lib | 1010 | 58 | 9 |
 | `crates/elnath_sim/src/decisions.rs` | elnath_sim | lib | 675 | 35 | 2 |
 | `crates/elnath_sim/src/dialogue.rs` | elnath_sim | lib | 488 | 7 | 4 |
 | `crates/elnath_sim/src/dodge.rs` | elnath_sim | lib | 225 | 10 | 4 |
@@ -7989,15 +7989,15 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::CraftedProvenance::tier` | pub | `crates/elnath_core/src/craft.rs:284` | - | `crates/elnath_core/src/craft_session.rs` (1) |
 | `elnath_core::CraftedProvenance::serialize` | private | `crates/elnath_core/src/craft.rs:295` | - | - |
 | `elnath_core::Item::serialize` | private | `crates/elnath_core/src/craft.rs:330` | - | - |
-| `elnath_core::Item::crafted` | pub | `crates/elnath_core/src/craft.rs:350` | `elnath_core::Inventory::craft_in_streak`, `elnath_core::Item::crafted_stamped`, `elnath_sim::WorkshopRound::stock` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (8), `crates/elnath_core/src/craft.rs` (1), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/market.rs` (3), `crates/elnath_sim/src/routine.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2), `crates/elnath_sim/tests/progression.rs` (1) |
+| `elnath_core::Item::crafted` | pub | `crates/elnath_core/src/craft.rs:350` | `elnath_core::Inventory::craft_in_streak`, `elnath_core::Item::crafted_stamped`, `elnath_sim::WorkshopRound::stock` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/live.rs` (8), `crates/elnath_core/src/craft.rs` (2), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/market.rs` (3), `crates/elnath_sim/src/routine.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2), `crates/elnath_sim/tests/progression.rs` (1) |
 | `elnath_core::Item::crafted_stamped` | pub | `crates/elnath_core/src/craft.rs:373` | `elnath_core::CraftSession::finish_unchecked`, `elnath_core::quick_craft` | `crates/elnath_core/src/craft.rs` (1), `crates/elnath_core/src/craft_session.rs` (1), `crates/elnath_net/tests/net_perf.rs` (1) |
-| `elnath_core::Item::raw` | pub | `crates/elnath_core/src/craft.rs:388` | `elnath_sim::Crafter::forage_harvest`, `elnath_sim::Crafter::work`, `elnath_sim::OrderBook::place_sell_order_into` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/live.rs` (6), `crates/elnath_core/src/craft.rs` (4), `crates/elnath_sim/src/atlas.rs` (2), `crates/elnath_sim/src/craft.rs` (5), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/src/routine.rs` (6), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/src/social.rs` (2), `crates/elnath_sim/tests/crafting.rs` (5), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (5) |
+| `elnath_core::Item::raw` | pub | `crates/elnath_core/src/craft.rs:388` | `elnath_sim::Crafter::forage_harvest`, `elnath_sim::Crafter::work`, `elnath_sim::OrderBook::place_sell_order_into` | `crates/elnath_client/src/carried_props_tests.rs` (1), `crates/elnath_client/src/live.rs` (6), `crates/elnath_core/src/craft.rs` (4), `crates/elnath_sim/src/atlas.rs` (2), `crates/elnath_sim/src/craft.rs` (6), `crates/elnath_sim/src/dialogue.rs` (1), `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/src/routine.rs` (6), `crates/elnath_sim/src/simulation/tests.rs` (2), `crates/elnath_sim/src/social.rs` (2), `crates/elnath_sim/tests/crafting.rs` (5), `crates/elnath_sim/tests/economy_stress.rs` (1), `crates/elnath_sim/tests/living.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (5) |
 | `elnath_core::Item::raw_with_purity` | pub | `crates/elnath_core/src/craft.rs:399` | `elnath_sim::Crafter::harvest_tea` | `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_core/src/craft.rs` (2), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_sim/tests/civics.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/progression.rs` (1) |
 | `elnath_core::Item::valid` | pub | `crates/elnath_core/src/craft.rs:410` | - | - |
 | `elnath_core::Item::valid_with_rules` | pub | `crates/elnath_core/src/craft.rs:415` | `elnath_core::Item::valid` | - |
 | `elnath_core::Inventory::items` | pub | `crates/elnath_core/src/craft.rs:454` | - | `crates/elnath_core/src/craft.rs` (3) |
 | `elnath_core::Inventory::is_full` | pub | `crates/elnath_core/src/craft.rs:458` | `elnath_core::Inventory::add`, `elnath_sim::Crafter::valid_with_rules`, `elnath_sim::Simulation::check`, `elnath_sim::apply`, `elnath_sim::check` | `crates/elnath_core/src/craft.rs` (1), `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/plots.rs` (1), `crates/elnath_sim/tests/wilds.rs` (1) |
-| `elnath_core::Inventory::add` | pub | `crates/elnath_core/src/craft.rs:462` | `elnath_sim::Crafter::forage_harvest`, `elnath_sim::Crafter::harvest_tea`, `elnath_sim::Crafter::pay`, `elnath_sim::Crafter::work`, `elnath_sim::apply` | `crates/elnath_core/src/craft.rs` (5), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_sim/src/craft.rs` (4), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/progression.rs` (1) |
+| `elnath_core::Inventory::add` | pub | `crates/elnath_core/src/craft.rs:462` | `elnath_sim::Crafter::forage_harvest`, `elnath_sim::Crafter::harvest_tea`, `elnath_sim::Crafter::pay`, `elnath_sim::Crafter::work`, `elnath_sim::apply` | `crates/elnath_core/src/craft.rs` (5), `crates/elnath_net/src/server.rs` (2), `crates/elnath_net/tests/net_perf.rs` (1), `crates/elnath_sim/src/craft.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/progression.rs` (1) |
 | `elnath_core::Inventory::take` | pub | `crates/elnath_core/src/craft.rs:470` | - | - |
 | `elnath_core::Inventory::inputs` | private | `crates/elnath_core/src/craft.rs:475` | `elnath_core::Inventory::can_craft`, `elnath_core::Inventory::craft_in_streak` | - |
 | `elnath_core::Inventory::can_craft` | pub | `crates/elnath_core/src/craft.rs:481` | `elnath_sim::Crafter::valid_with_rules`, `elnath_sim::Simulation::check`, `elnath_sim::check` | `crates/elnath_core/src/craft.rs` (1), `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/tests/market.rs` (1) |
@@ -8045,7 +8045,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::SessionEventsVisitor::visit_seq` | private | `crates/elnath_core/src/craft_session.rs:730` | - | - |
 | `elnath_core::TerminalAction::serialize` | private | `crates/elnath_core/src/craft_session.rs:761` | - | - |
 | `elnath_core::CraftSessionReplay::serialize` | private | `crates/elnath_core/src/craft_session.rs:795` | - | - |
-| `elnath_core::SmithingState::default` | private | `crates/elnath_core/src/craft_session.rs:837` | `elnath_core::DisciplineProcess::for_discipline` | - |
+| `elnath_core::SmithingState::default` | private | `crates/elnath_core/src/craft_session.rs:837` | `elnath_core::DisciplineProcess::for_discipline` | `crates/elnath_core/src/craft_session.rs` (1) |
 | `elnath_core::SmithingState::phase_sum_bp` | pub | `crates/elnath_core/src/craft_session.rs:855` | `elnath_core::SmithingState::valid` | `crates/elnath_core/src/craft_session.rs` (1) |
 | `elnath_core::SmithingState::valid` | pub | `crates/elnath_core/src/craft_session.rs:862` | - | - |
 | `elnath_core::PotteryState::valid` | pub | `crates/elnath_core/src/craft_session.rs:886` | - | - |
@@ -8106,7 +8106,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::step_toward` | private | `crates/elnath_core/src/craft_session.rs:2237` | `elnath_core::CraftSession::apply_refine`, `elnath_core::CraftSession::apply_temper`, `elnath_core::CraftSession::apply_work` | - |
 | `elnath_core::cool_toward_ambient` | private | `crates/elnath_core/src/craft_session.rs:2249` | `elnath_core::tick_alchemy`, `elnath_core::tick_cooking_tea`, `elnath_core::tick_pottery`, `elnath_core::tick_smithing` | - |
 | `elnath_core::tick_smithing` | private | `crates/elnath_core/src/craft_session.rs:2264` | `elnath_core::CraftSession::tick_inner` | - |
-| `elnath_core::update_smithing_temper` | private | `crates/elnath_core/src/craft_session.rs:2365` | `elnath_core::CraftSession::apply_temper`, `elnath_core::tick_smithing` | - |
+| `elnath_core::update_smithing_temper` | private | `crates/elnath_core/src/craft_session.rs:2365` | `elnath_core::CraftSession::apply_temper`, `elnath_core::tick_smithing` | `crates/elnath_core/src/craft_session.rs` (1) |
 | `elnath_core::score_smithing` | private | `crates/elnath_core/src/craft_session.rs:2385` | `elnath_core::CraftSession::execution_score_bp` | - |
 | `elnath_core::tick_pottery` | private | `crates/elnath_core/src/craft_session.rs:2414` | `elnath_core::CraftSession::tick_inner` | - |
 | `elnath_core::expected_glaze` | private | `crates/elnath_core/src/craft_session.rs:2444` | `elnath_core::PotteryState::valid`, `elnath_core::update_pottery_derived` | - |
@@ -9081,7 +9081,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Boosts::charges` | private | `crates/elnath_sim/src/craft.rs:113` | `elnath_sim::Crafter::check_use`, `elnath_sim::Crafter::consume` | - |
 | `elnath_sim::Crafter::serialize` | private | `crates/elnath_sim/src/craft.rs:158` | - | - |
 | `elnath_sim::Crafter::inventory` | pub | `crates/elnath_sim/src/craft.rs:217` | - | - |
-| `elnath_sim::Crafter::inventory_mut` | pub(crate) | `crates/elnath_sim/src/craft.rs:220` | `elnath_sim::apply` | - |
+| `elnath_sim::Crafter::inventory_mut` | pub(crate) | `crates/elnath_sim/src/craft.rs:220` | `elnath_sim::apply` | `crates/elnath_sim/src/craft.rs` (1) |
 | `elnath_sim::Crafter::skills` | pub | `crates/elnath_sim/src/craft.rs:223` | - | - |
 | `elnath_sim::Crafter::disciplines` | pub | `crates/elnath_sim/src/craft.rs:226` | - | - |
 | `elnath_sim::Crafter::disciplines_mut` | pub(crate) | `crates/elnath_sim/src/craft.rs:229` | `elnath_sim::apply` | - |
@@ -9118,10 +9118,10 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::Crafter::commission_xp` | pub(crate) | `crates/elnath_sim/src/craft.rs:448` | `elnath_sim::Simulation::step_with_refund_policy` | - |
 | `elnath_sim::Crafter::duration` | pub | `crates/elnath_sim/src/craft.rs:454` | `elnath_sim::Crafter::valid_with_rules`, `elnath_sim::Crafter::work`, `elnath_sim::Simulation::task_ticks` | `crates/elnath_net/tests/race_model_check.rs` (1), `crates/elnath_sim/src/craft.rs` (1) |
 | `elnath_sim::Crafter::rest` | pub(crate) | `crates/elnath_sim/src/craft.rs:471` | `elnath_sim::Crafter::work`, `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/craft.rs` (3) |
-| `elnath_sim::Crafter::work` | pub(crate) | `crates/elnath_sim/src/craft.rs:479` | `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/craft.rs` (4) |
+| `elnath_sim::Crafter::work` | pub(crate) | `crates/elnath_sim/src/craft.rs:479` | `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/craft.rs` (5) |
 | `elnath_sim::Crafter::check_payment` | pub(crate) | `crates/elnath_sim/src/craft.rs:542` | `elnath_sim::Crafter::check_barter`, `elnath_sim::Simulation::check` | `crates/elnath_sim/src/craft.rs` (1) |
 | `elnath_sim::Crafter::spend` | private | `crates/elnath_sim/src/craft.rs:561` | `elnath_sim::Crafter::pay`, `elnath_sim::Crafter::work` | - |
-| `elnath_sim::Crafter::check_barter` | pub(crate) | `crates/elnath_sim/src/craft.rs:570` | `elnath_sim::Crafter::valid_with_rules`, `elnath_sim::Simulation::check` | - |
+| `elnath_sim::Crafter::check_barter` | pub(crate) | `crates/elnath_sim/src/craft.rs:570` | `elnath_sim::Crafter::valid_with_rules`, `elnath_sim::Simulation::check` | `crates/elnath_sim/src/craft.rs` (1) |
 | `elnath_sim::Crafter::pay` | pub(crate) | `crates/elnath_sim/src/craft.rs:586` | `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/craft.rs` (1) |
 | `elnath_sim::Crafter::give` | pub(crate) | `crates/elnath_sim/src/craft.rs:595` | `elnath_sim::Simulation::step_with_refund_policy` | `crates/elnath_sim/src/craft.rs` (1), `crates/elnath_sim/src/simulation/tests/stall_turnover.rs` (2) |
 | `elnath_sim::Crafter::travel` | pub(crate) | `crates/elnath_sim/src/craft.rs:599` | - | - |
@@ -11692,8 +11692,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core` | `crates/elnath_core/src/character.rs` | unit | 7 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/chronicle.rs` | unit | 6 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/content.rs` | unit | 10 | `cargo test --locked -p elnath_core` |
-| `elnath_core` | `crates/elnath_core/src/craft.rs` | unit | 11 | `cargo test --locked -p elnath_core` |
-| `elnath_core` | `crates/elnath_core/src/craft_session.rs` | unit | 18 | `cargo test --locked -p elnath_core` |
+| `elnath_core` | `crates/elnath_core/src/craft.rs` | unit | 12 | `cargo test --locked -p elnath_core` |
+| `elnath_core` | `crates/elnath_core/src/craft_session.rs` | unit | 19 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/lib.rs` | unit | 3 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/notice.rs` | unit | 5 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/registry.rs` | unit | 8 | `cargo test --locked -p elnath_core` |
@@ -11763,7 +11763,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/src/clock.rs` | unit | 3 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/combat.rs` | unit | 20 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/content_ir.rs` | unit | 9 | `cargo test --locked -p elnath_sim` |
-| `elnath_sim` | `crates/elnath_sim/src/craft.rs` | unit | 8 | `cargo test --locked -p elnath_sim` |
+| `elnath_sim` | `crates/elnath_sim/src/craft.rs` | unit | 9 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/decisions.rs` | unit | 2 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/dialogue.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/dodge.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
@@ -11850,7 +11850,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 16 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 2489.
+Total test functions: 2492.
 
 Crates with no test functions: none.
 
@@ -13263,35 +13263,37 @@ Crates with no test functions: none.
 | `bounds_apply_during_json_decode_and_in_memory_validation` | `crates/elnath_core/src/content.rs:637` | - | `builtin_content_ir`, `validate_content_ir` |
 | `commission_wire_still_accepts_unknown_fields` | `crates/elnath_core/src/content.rs:656` | - | `Commission::daily` |
 | `cycle_needs_a_seed_and_dead_alternatives_are_reported` | `crates/elnath_core/src/content.rs:665` | - | `builtin_content_ir`, `validate_content_ir` |
-| `tea_leaf_is_an_appended_raw_kind_that_the_ground_never_yields` | `crates/elnath_core/src/craft.rs:538` | - | `ItemKind::consumable`, `ItemKind::gatherable`, `ItemKind::gathered` |
-| `practice_raises_levels_and_quality_to_a_cap` | `crates/elnath_core/src/craft.rs:570` | - | `quality` |
-| `athletics_counts_ground_covered` | `crates/elnath_core/src/craft.rs:587` | - | `Skills::travel` |
-| `crafting_consumes_materials_and_stamps_the_maker` | `crates/elnath_core/src/craft.rs:602` | - | `Inventory::add`, `Inventory::can_craft`, `Inventory::craft`, `Inventory::items`, `Item::raw` |
-| `a_full_inventory_refuses_more` | `crates/elnath_core/src/craft.rs:638` | - | `Inventory::add`, `Inventory::is_full`, `Item::raw` |
-| `full_pack_crafts_once_without_duplicating_or_losing_other_slots` | `crates/elnath_core/src/craft.rs:648` | - | `Inventory::add`, `Inventory::craft`, `Inventory::items`, `Item::raw` |
-| `taking_one_blade_preserves_ordered_provenance` | `crates/elnath_core/src/craft.rs:673` | - | `Inventory::add`, `Inventory::items`, `Item::crafted` |
-| `legacy_skills_keep_their_checkpoint_bytes_until_new_practice` | `crates/elnath_core/src/craft.rs:701` | - | - |
-| `items_have_a_stable_wire_form` | `crates/elnath_core/src/craft.rs:713` | - | `Inventory::add`, `Inventory::craft`, `Item::raw` |
-| `item_purity_and_versioned_craft_stamp_validate_and_preserve_raw_provenance` | `crates/elnath_core/src/craft.rs:724` | - | `CraftStamp::new`, `Item::crafted_stamped`, `Item::raw_with_purity`, `RulesRegistry::builtin` |
-| `proptest_raw_item_purity_stays_bounded_and_roundtrips` | `crates/elnath_core/src/craft.rs:792` | - | `Item::raw_with_purity` |
-| `quick_craft_produces_standard_valid_items_for_all_mvp_recipes` | `crates/elnath_core/src/craft_session.rs:3218` | - | `CraftedProvenance::tier`, `RulesRegistry::builtin`, `quick_craft` |
-| `smithing_scheil_ttt_quench_media_and_overtemper_recovery` | `crates/elnath_core/src/craft_session.rs:3239` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin`, `SmithingState::phase_sum_bp` |
-| `pottery_centering_orton_cone_heat_work_and_redox_celadon_oxblood` | `crates/elnath_core/src/craft_session.rs:3341` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
-| `alchemy_solvent_window_preserves_volatiles_and_scorching_penalizes_without_bricking` | `crates/elnath_core/src/craft_session.rs:3383` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
-| `cooking_water_plateau_deglaze_brake_and_oversteeped_astringent_mordant` | `crates/elnath_core/src/craft_session.rs:3449` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
-| `anti_laundering_blocks_zero_purity_inflation_without_refinement_or_catalyst` | `crates/elnath_core/src/craft_session.rs:3532` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
-| `canonical_serde_omits_defaults_in_json_and_encodes_all_fields_in_binary` | `crates/elnath_core/src/craft_session.rs:3597` | - | `CraftSession::apply_step`, `CraftSession::from_json`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
-| `cancel_closes_session_and_rejects_further_steps_without_panicking` | `crates/elnath_core/src/craft_session.rs:3693` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
-| `input_purities_validation_and_pottery_overfire_never_bricks` | `crates/elnath_core/src/craft_session.rs:3714` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin` |
-| `resident_makers_are_rejected_across_quick_craft_sessions_and_outcomes` | `crates/elnath_core/src/craft_session.rs:3745` | - | `CraftSession::apply_step`, `CraftSession::from_json`, `CraftSession::start`, `InputPurities::new`, `RulesRegistry::builtin`, `SessionEvents::default`, `quick_craft` |
-| `tampered_refinement_actions_cannot_launder_zero_purity_inputs` | `crates/elnath_core/src/craft_session.rs:3826` | - | `CraftSession::anti_laundering_cap`, `CraftSession::apply_step`, `CraftSession::events`, `CraftSession::from_json`, `CraftSession::purity_preview`, `CraftSession::start`, `CraftSession::tick`, `CraftSession::verified_refinements`, `InputPurities::new`, `RulesRegistry::builtin` |
-| `malformed_restored_sessions_and_recipe_process_mismatches_are_rejected` | `crates/elnath_core/src/craft_session.rs:3915` | - | `CraftSession::apply_step`, `CraftSession::from_replay`, `CraftSession::purity_preview`, `CraftSession::quality_preview`, `CraftSession::start`, `RulesRegistry::builtin`, `SessionEvents::default` |
-| `outcome_validation_rejects_contradictory_metadata` | `crates/elnath_core/src/craft_session.rs:4029` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `CraftStamp::new`, `Item::crafted_stamped`, `RulesRegistry::builtin`, `quantized_skill_level`, `quick_craft`, `reachable_quality_bounds` |
-| `integer_extrema_never_overflow_panic_or_invalidate_items` | `crates/elnath_core/src/craft_session.rs:4240` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::from_clamped`, `RulesRegistry::builtin`, `quick_craft` |
-| `proptest_arbitrary_step_sequences_never_panic_overflow_or_break_validity` | `crates/elnath_core/src/craft_session.rs:4350` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin` |
-| `proptest_zero_bricking_every_finish_produces_valid_stamped_item` | `crates/elnath_core/src/craft_session.rs:4386` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
-| `proptest_canonical_serde_json_and_binary_roundtrip` | `crates/elnath_core/src/craft_session.rs:4426` | - | `CraftSession::apply_step`, `CraftSession::events`, `CraftSession::start`, `CraftSession::tick`, `CraftSession::trailing_ticks`, `InputPurities::new`, `RulesRegistry::builtin` |
-| `proptest_anti_laundering_zero_purity_inputs_never_exceed_cap` | `crates/elnath_core/src/craft_session.rs:4490` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
+| `resident_stamps_require_whole_seconds_positive_streak_and_stall_wares` | `crates/elnath_core/src/craft.rs:538` | - | `Item::crafted` |
+| `tea_leaf_is_an_appended_raw_kind_that_the_ground_never_yields` | `crates/elnath_core/src/craft.rs:574` | - | `ItemKind::consumable`, `ItemKind::gatherable`, `ItemKind::gathered` |
+| `practice_raises_levels_and_quality_to_a_cap` | `crates/elnath_core/src/craft.rs:606` | - | `quality` |
+| `athletics_counts_ground_covered` | `crates/elnath_core/src/craft.rs:623` | - | `Skills::travel` |
+| `crafting_consumes_materials_and_stamps_the_maker` | `crates/elnath_core/src/craft.rs:638` | - | `Inventory::add`, `Inventory::can_craft`, `Inventory::craft`, `Inventory::items`, `Item::raw` |
+| `a_full_inventory_refuses_more` | `crates/elnath_core/src/craft.rs:674` | - | `Inventory::add`, `Inventory::is_full`, `Item::raw` |
+| `full_pack_crafts_once_without_duplicating_or_losing_other_slots` | `crates/elnath_core/src/craft.rs:684` | - | `Inventory::add`, `Inventory::craft`, `Inventory::items`, `Item::raw` |
+| `taking_one_blade_preserves_ordered_provenance` | `crates/elnath_core/src/craft.rs:709` | - | `Inventory::add`, `Inventory::items`, `Item::crafted` |
+| `legacy_skills_keep_their_checkpoint_bytes_until_new_practice` | `crates/elnath_core/src/craft.rs:737` | - | - |
+| `items_have_a_stable_wire_form` | `crates/elnath_core/src/craft.rs:749` | - | `Inventory::add`, `Inventory::craft`, `Item::raw` |
+| `item_purity_and_versioned_craft_stamp_validate_and_preserve_raw_provenance` | `crates/elnath_core/src/craft.rs:760` | - | `CraftStamp::new`, `Item::crafted_stamped`, `Item::raw_with_purity`, `RulesRegistry::builtin` |
+| `proptest_raw_item_purity_stays_bounded_and_roundtrips` | `crates/elnath_core/src/craft.rs:828` | - | `Item::raw_with_purity` |
+| `temper_peak_survives_cooling_while_soak_and_softening_diverge` | `crates/elnath_core/src/craft_session.rs:2633` | - | `SmithingState::default`, `update_smithing_temper` |
+| `quick_craft_produces_standard_valid_items_for_all_mvp_recipes` | `crates/elnath_core/src/craft_session.rs:3259` | - | `CraftedProvenance::tier`, `RulesRegistry::builtin`, `quick_craft` |
+| `smithing_scheil_ttt_quench_media_and_overtemper_recovery` | `crates/elnath_core/src/craft_session.rs:3280` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin`, `SmithingState::phase_sum_bp` |
+| `pottery_centering_orton_cone_heat_work_and_redox_celadon_oxblood` | `crates/elnath_core/src/craft_session.rs:3382` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
+| `alchemy_solvent_window_preserves_volatiles_and_scorching_penalizes_without_bricking` | `crates/elnath_core/src/craft_session.rs:3424` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
+| `cooking_water_plateau_deglaze_brake_and_oversteeped_astringent_mordant` | `crates/elnath_core/src/craft_session.rs:3490` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
+| `anti_laundering_blocks_zero_purity_inflation_without_refinement_or_catalyst` | `crates/elnath_core/src/craft_session.rs:3573` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
+| `canonical_serde_omits_defaults_in_json_and_encodes_all_fields_in_binary` | `crates/elnath_core/src/craft_session.rs:3638` | - | `CraftSession::apply_step`, `CraftSession::from_json`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
+| `cancel_closes_session_and_rejects_further_steps_without_panicking` | `crates/elnath_core/src/craft_session.rs:3734` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `RulesRegistry::builtin` |
+| `input_purities_validation_and_pottery_overfire_never_bricks` | `crates/elnath_core/src/craft_session.rs:3755` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin` |
+| `resident_makers_are_rejected_across_quick_craft_sessions_and_outcomes` | `crates/elnath_core/src/craft_session.rs:3786` | - | `CraftSession::apply_step`, `CraftSession::from_json`, `CraftSession::start`, `InputPurities::new`, `RulesRegistry::builtin`, `SessionEvents::default`, `quick_craft` |
+| `tampered_refinement_actions_cannot_launder_zero_purity_inputs` | `crates/elnath_core/src/craft_session.rs:3867` | - | `CraftSession::anti_laundering_cap`, `CraftSession::apply_step`, `CraftSession::events`, `CraftSession::from_json`, `CraftSession::purity_preview`, `CraftSession::start`, `CraftSession::tick`, `CraftSession::verified_refinements`, `InputPurities::new`, `RulesRegistry::builtin` |
+| `malformed_restored_sessions_and_recipe_process_mismatches_are_rejected` | `crates/elnath_core/src/craft_session.rs:3956` | - | `CraftSession::apply_step`, `CraftSession::from_replay`, `CraftSession::purity_preview`, `CraftSession::quality_preview`, `CraftSession::start`, `RulesRegistry::builtin`, `SessionEvents::default` |
+| `outcome_validation_rejects_contradictory_metadata` | `crates/elnath_core/src/craft_session.rs:4070` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `CraftStamp::new`, `Item::crafted_stamped`, `RulesRegistry::builtin`, `quantized_skill_level`, `quick_craft`, `reachable_quality_bounds` |
+| `integer_extrema_never_overflow_panic_or_invalidate_items` | `crates/elnath_core/src/craft_session.rs:4281` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::from_clamped`, `RulesRegistry::builtin`, `quick_craft` |
+| `proptest_arbitrary_step_sequences_never_panic_overflow_or_break_validity` | `crates/elnath_core/src/craft_session.rs:4391` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin` |
+| `proptest_zero_bricking_every_finish_produces_valid_stamped_item` | `crates/elnath_core/src/craft_session.rs:4427` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
+| `proptest_canonical_serde_json_and_binary_roundtrip` | `crates/elnath_core/src/craft_session.rs:4467` | - | `CraftSession::apply_step`, `CraftSession::events`, `CraftSession::start`, `CraftSession::tick`, `CraftSession::trailing_ticks`, `InputPurities::new`, `RulesRegistry::builtin` |
+| `proptest_anti_laundering_zero_purity_inputs_never_exceed_cap` | `crates/elnath_core/src/craft_session.rs:4531` | - | `CraftSession::apply_step`, `CraftSession::start`, `CraftSession::tick`, `InputPurities::new`, `RulesRegistry::builtin`, `quick_craft` |
 | `movement_is_a_stable_wire_command` | `crates/elnath_core/src/lib.rs:252` | - | `digest` |
 | `streamed_digests_match_the_whole_encoding_around_block_edges` | `crates/elnath_core/src/lib.rs:282` | - | - |
 | `an_encoding_error_yields_no_digest` | `crates/elnath_core/src/lib.rs:298` | - | `digest`, `seal` |
@@ -13696,14 +13698,15 @@ Crates with no test functions: none.
 | `circular_recipes_without_a_seed_are_rejected` | `crates/elnath_sim/src/content_ir.rs:234` | - | `ContentPack::built_in` |
 | `dangling_and_unreachable_commission_targets_are_rejected` | `crates/elnath_sim/src/content_ir.rs:253` | - | `ContentPack::built_in` |
 | `durations_and_quantities_are_bounded` | `crates/elnath_sim/src/content_ir.rs:282` | - | `ContentPack::built_in` |
-| `a_task_finishes_only_after_uninterrupted_work` | `crates/elnath_sim/src/craft.rs:701` | - | `Crafter::rest`, `Crafter::work`, `Item::raw` |
-| `athletics_shortens_gathering` | `crates/elnath_sim/src/craft.rs:725` | - | `Crafter::duration` |
-| `maker_streak_awards_tiers_and_switching_recipes_resets_it` | `crates/elnath_sim/src/craft.rs:740` | - | `Crafter::give`, `Crafter::work`, `Inventory::add`, `Item::raw` |
-| `buying_a_piece_costs_more_raw_materials_than_crafting_it` | `crates/elnath_sim/src/craft.rs:774` | - | `Crafter::check_payment`, `Crafter::pay`, `Inventory::add`, `Item::crafted`, `Item::raw` |
-| `progress_without_a_task_is_invalid` | `crates/elnath_sim/src/craft.rs:816` | - | - |
-| `failed_and_cancelled_crafts_never_underflow_or_leak_stamina` | `crates/elnath_sim/src/craft.rs:829` | - | `Crafter::check_dodge`, `Crafter::exert`, `Crafter::rest`, `Crafter::try_spend_stamina`, `Crafter::work`, `Inventory::add`, `Item::raw` |
-| `crafter_omits_empty_disciplines_in_json_and_validates_entries` | `crates/elnath_sim/src/craft.rs:879` | - | `RulesRegistry::builtin` |
-| `proptest_crafter_stamina_accounting_never_leaks_or_underflows` | `crates/elnath_sim/src/craft.rs:913` | - | `Crafter::check_dodge`, `Crafter::exert`, `Crafter::rest`, `Crafter::try_spend_stamina`, `Crafter::work`, `Inventory::add`, `Inventory::can_craft`, `Item::raw`, `Stamina::current`, `Stamina::regen_delay` |
+| `reversing_barter_slots_restarts_progress_but_preserves_settlement` | `crates/elnath_sim/src/craft.rs:701` | - | `Crafter::check_barter`, `Crafter::inventory_mut`, `Crafter::work`, `Inventory::add`, `Item::raw` |
+| `a_task_finishes_only_after_uninterrupted_work` | `crates/elnath_sim/src/craft.rs:740` | - | `Crafter::rest`, `Crafter::work`, `Item::raw` |
+| `athletics_shortens_gathering` | `crates/elnath_sim/src/craft.rs:764` | - | `Crafter::duration` |
+| `maker_streak_awards_tiers_and_switching_recipes_resets_it` | `crates/elnath_sim/src/craft.rs:779` | - | `Crafter::give`, `Crafter::work`, `Inventory::add`, `Item::raw` |
+| `buying_a_piece_costs_more_raw_materials_than_crafting_it` | `crates/elnath_sim/src/craft.rs:813` | - | `Crafter::check_payment`, `Crafter::pay`, `Inventory::add`, `Item::crafted`, `Item::raw` |
+| `progress_without_a_task_is_invalid` | `crates/elnath_sim/src/craft.rs:855` | - | - |
+| `failed_and_cancelled_crafts_never_underflow_or_leak_stamina` | `crates/elnath_sim/src/craft.rs:868` | - | `Crafter::check_dodge`, `Crafter::exert`, `Crafter::rest`, `Crafter::try_spend_stamina`, `Crafter::work`, `Inventory::add`, `Item::raw` |
+| `crafter_omits_empty_disciplines_in_json_and_validates_entries` | `crates/elnath_sim/src/craft.rs:918` | - | `RulesRegistry::builtin` |
+| `proptest_crafter_stamina_accounting_never_leaks_or_underflows` | `crates/elnath_sim/src/craft.rs:952` | - | `Crafter::check_dodge`, `Crafter::exert`, `Crafter::rest`, `Crafter::try_spend_stamina`, `Crafter::work`, `Inventory::add`, `Inventory::can_craft`, `Item::raw`, `Stamina::current`, `Stamina::regen_delay` |
 | `decision_tape_record_v1_backward_compat_and_v2_provenance_roundtrip` | `crates/elnath_sim/src/decisions.rs:537` | - | `DecisionTapeRecord::as_v1`, `DecisionTapeRecord::from_v1`, `DecisionTapeRecord::new_v2`, `DecisionTapeRecord::observation_digest_hex` |
 | `decision_tape_record_v2_rejects_missing_provenance_and_bad_schema_versions` | `crates/elnath_sim/src/decisions.rs:616` | - | - |
 | `gift_reply_requires_the_same_giver_and_exact_piece` | `crates/elnath_sim/src/dialogue.rs:138` | - | `Item::crafted`, `Item::raw`, `LowestOutputs::collect`, `Resident::gift_reply`, `Simulation::new`, `Simulation::residents` |

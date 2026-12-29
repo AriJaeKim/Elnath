@@ -706,6 +706,14 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### [Wave 28: Pass 35 barter slot reversal, smithing temper during cooling and resident stamps](evidence/2026-12-30-rollup-184-wave28.md)
+
+- Barter progress (`W28-1`, Pass 35 `F78`). In `crates/elnath_sim/src/craft.rs`, `reversing_barter_slots_restarts_progress_but_preserves_settlement` checks both payment orders with `Crafter::check_barter` and `Crafter::work`. Reversing the slots after 59 ticks restarts progress. All four sequences leave the inventory intact until the 60th uninterrupted tick and settle to the same ordered items.
+- Smithing temper (`W28-2`, Pass 35 `E69`). In `crates/elnath_core/src/craft_session.rs`, `temper_peak_survives_cooling_while_soak_and_softening_diverge` follows `update_smithing_temper` through 11 steps. Cooling preserves the highest color. Soak caps at 10,000 basis points while stress continues to fall. Only the two steps above 320 °C convert martensite to pearlite.
+- Resident stamps (`W28-3`, Pass 35 `E70`). In `crates/elnath_core/src/craft.rs`, `resident_stamps_require_whole_seconds_positive_streak_and_stall_wares` checks `Item::valid` at a tick limit of 120. Only pots and blades with a positive streak at ticks 60 and 120 pass for the resident. The actor control accepts all four kinds and both streak values through tick 120. Both makers fail at tick 180.
+
+All three changes are tests only.
+
 ### [Wave 27: Pass 34 D8 slope margins, shore seam maxima and tea plot moisture rounding](evidence/2026-12-30-rollup-182-wave27.md)
 
 - D8 flow direction (`W27-1`, Pass 34 `F77`). In `crates/elnath_worldgen/src/hydrology.rs`, `d8_one_unit_squared_slope_margins_survive_rotation` checks all nine outputs of `compute_d8_flow_dirs` for eight adjacent cardinal and diagonal pairs. The center chooses the cardinal when twice its squared drop exceeds the squared diagonal drop by one and the diagonal when it falls short by one.
