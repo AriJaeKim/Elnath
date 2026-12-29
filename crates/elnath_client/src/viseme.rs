@@ -626,4 +626,33 @@ mod tests {
             assert_eq!(syllable(text, 0.35), second_expected, "{text}");
         }
     }
+
+    #[test]
+    fn first_and_fifth_share_a_mouth_trace() {
+        let a = "open after the first bell";
+        let b = "open after the fifth bell";
+        let close = |x: Weights, y: Weights| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6);
+
+        for line in [a, b] {
+            assert!((duration(line) - 1.935).abs() <= 1e-5, "{line}");
+        }
+        for i in 0..=200 {
+            let t = i as f32 * 0.01;
+            assert!(close(syllable(a, t), syllable(b, t)), "t={t}");
+        }
+
+        let ih = [0.0, 0.88, 0.0, 0.0, 0.0];
+        let ee = [0.0, 0.0, 0.0, 0.88, 0.0];
+        for line in [a, b] {
+            for (t, expected) in [
+                (1.24, SILENT),
+                (1.34, ih),
+                (1.50, SILENT),
+                (1.75, ee),
+                (1.95, SILENT),
+            ] {
+                assert!(close(syllable(line, t), expected), "{line} t={t}");
+            }
+        }
+    }
 }
