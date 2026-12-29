@@ -2,7 +2,7 @@
 
 - Tested commit: fc339e4495318d256fbecbf79b7e8f8ba53fe30b
 - Base: origin/main at 12ac981459481b65319095be66012167e9332379
-- Host: ARIELS-PC, Windows, PowerShell 5.1
+- Host: Windows 11 x86_64 workstation, PowerShell 5.1
 
 ## Change
 

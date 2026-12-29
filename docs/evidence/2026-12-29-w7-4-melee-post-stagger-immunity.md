@@ -3,7 +3,7 @@
 - Date: 2026-12-29 JST
 - Tested commit: d76f5fc137e4a8e3d6e3e5b434cb28f470d6e12d
 - Base: origin/main at 12ac981459481b65319095be66012167e9332379
-- Host: Windows 11, DESKTOP-5PR6M9A, debug profile, no GPU run
+- Host: Windows 11 x86_64 CPU workstation, debug profile, no GPU run
 
 ## Change
 

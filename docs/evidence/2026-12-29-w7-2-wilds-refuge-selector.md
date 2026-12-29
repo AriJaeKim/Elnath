@@ -3,7 +3,7 @@
 - Date: 2026-12-29 JST
 - Tested commit: 553760bbaa3889e35090446c347989de979a4a09
 - Base: origin/main at 12ac981459481b65319095be66012167e9332379
-- Host: DESKTOP-5PR6M9A, Windows 11, Intel Core i7-11370H, debug build, no GPU used
+- Host: Windows 11 x86_64 CPU workstation (Intel Core i7-11370H), debug build, no GPU used
 
 `compute_spawn_table` now checks the path from home to refuge with `open_walk`, which samples at most 250 mm apart. The former check sampled five interior points and could step over a 400 mm trough. `segment_clear_for_wildlife` and `REFUGE_PATH_SAMPLES` are removed.
 
