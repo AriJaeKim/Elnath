@@ -1258,6 +1258,10 @@ Limits: a dry run does not run the configured commands, so it cannot predict a f
 | Run the client on `[profile.dev-fast]` | `python -I -B tools/dev_fast.py run` |
 | Audit shaders on each save | `python -I -B tools/dev_fast.py watch-shaders` (`--once` for one audit) |
 | Test the tool | `python -I -B -m unittest discover -s tools -p test_dev_fast.py` |
+| Preview worktree and cache cleanup | `python -I -B tools/build_hygiene.py self-heal --dry-run --json` |
+| Test cleanup in temporary repositories | `python -I -B -m unittest discover -s tools -p test_build_hygiene.py` |
+
+`dev_fast.py execute()` calls `build_hygiene.trigger_post_build` after Cargo test and run. A per-checkout worker lock serializes live sweeps. A timestamp and free-space check throttle launches. The worker preserves the caller's paths, checks Git state and local main ancestry, and holds Cargo locks during removal. Git removes eligible registered worktrees without a global prune. The Python cache sweep selects individual cold artifacts under size pressure and supports explicit age eviction. Sweeps share a 15-second Cargo lock budget across checkouts and repeat full cache lock scans every five seconds between evictions. The [cleanup guide](DEV_ITERATION.md#self-healing-build-hygiene) covers protection, eviction, the optional post-merge hook, periodic mode and opt-outs. No gameplay or replay caller.
 
 The profile and the `shader-watch` and `dev-fast` client features are opt-in. Default builds and CI do not use them.
 

@@ -24,6 +24,10 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))  # Also works under python -I.
+import build_hygiene  # noqa: E402
+
+
 SHADER_DIR = ROOT / "crates" / "elnath_client" / "src"
 SHADER_SUFFIXES = frozenset({".wgsl", ".wesl"})
 AUDIT = ROOT / "tools" / "audit_shaders.py"
@@ -103,7 +107,7 @@ def format_assignment(key: str, value: str, platform: str = sys.platform) -> str
     return f"export {key}={shlex.quote(value)}"
 
 
-def execute(command: list[str], overrides: dict[str, str], dry_run: bool) -> int:
+def execute(command: list[str], overrides: dict[str, str], dry_run: bool, no_hygiene=False) -> int:
     for key, value in overrides.items():
         print(format_assignment(key, value))
     print(subprocess.list2cmdline(command) if sys.platform == "win32" else shlex.join(command))
@@ -111,12 +115,19 @@ def execute(command: list[str], overrides: dict[str, str], dry_run: bool) -> int
         return 0
     sys.stdout.flush()
     try:
-        return subprocess.run(command, cwd=ROOT, env={**os.environ, **overrides}).returncode
+        status = subprocess.run(command, cwd=ROOT, env={**os.environ, **overrides}).returncode
     except FileNotFoundError:
         print(f"dev_fast: {command[0]} was not found on PATH", file=sys.stderr)
         return 127
     except KeyboardInterrupt:
         return 130
+    if not no_hygiene and os.environ.get("ELNATH_NO_BUILD_HYGIENE") != "1":
+        try:
+            build_hygiene.trigger_post_build(ROOT)
+        except Exception as error:
+            # Cleanup is best effort, even after a failed Cargo command.
+            print(f"dev_fast: hygiene skipped: {error}", file=sys.stderr)
+    return status
 
 
 def print_env() -> int:
@@ -195,6 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--shader-watch", action="store_true", help="watch disk assets")
     run.add_argument("--profile", default="dev-fast", help="Cargo profile (default: dev-fast)")
     run.add_argument("--dry-run", action="store_true", help="print the command only")
+    for build in (test, run):
+        build.add_argument("--no-hygiene", action="store_true", help="skip post-build cleanup")
 
     watch = commands.add_parser("watch-shaders", help="audit shaders whenever one changes")
     watch.add_argument("--once", action="store_true", help="audit once and exit")
@@ -217,12 +230,13 @@ def main(argv: list[str] | None = None) -> int:
         return print_env()
     if args.command == "test":
         command = test_command(args.crate, args.filter, args.all_targets, extra)
-        return execute(command, dict(DISPOSABLE_ENV) if args.disposable else {}, args.dry_run)
+        overrides = dict(DISPOSABLE_ENV) if args.disposable else {}
+        return execute(command, overrides, args.dry_run, args.no_hygiene)
     if args.command == "run":
         if args.dynamic or args.shader_watch:
             print(SHADER_NOTE, file=sys.stderr)
         command = run_command(args.profile, args.dynamic, args.shader_watch, extra)
-        return execute(command, linker_env(os.environ), args.dry_run)
+        return execute(command, linker_env(os.environ), args.dry_run, args.no_hygiene)
     if args.interval <= 0:
         parser.error("--interval must be positive")
     return watch_shaders(args.once, args.interval)
