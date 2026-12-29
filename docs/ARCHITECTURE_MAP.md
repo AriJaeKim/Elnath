@@ -112,7 +112,7 @@ graph TD
 | `crates/elnath_client/src/help_tests.rs` | elnath_client | bin | 373 | 4 | 8 |
 | `crates/elnath_client/src/holdout.rs` | elnath_client | bin | 710 | 24 | 11 |
 | `crates/elnath_client/src/horizon.rs` | elnath_client | bin | 1478 | 30 | 13 |
-| `crates/elnath_client/src/hud.rs` | elnath_client | bin | 3819 | 75 | 28 |
+| `crates/elnath_client/src/hud.rs` | elnath_client | bin | 3845 | 75 | 29 |
 | `crates/elnath_client/src/ik.rs` | elnath_client | bin | 1165 | 21 | 22 |
 | `crates/elnath_client/src/impostor.rs` | elnath_client | bin | 893 | 24 | 8 |
 | `crates/elnath_client/src/input.rs` | elnath_client | bin | 1343 | 49 | 13 |
@@ -172,7 +172,7 @@ graph TD
 | `crates/elnath_client/src/shake.rs` | elnath_client | bin | 232 | 6 | 5 |
 | `crates/elnath_client/src/silk.rs` | elnath_client | bin | 6031 | 93 | 83 |
 | `crates/elnath_client/src/smoke.rs` | elnath_client | bin | 785 | 15 | 3 |
-| `crates/elnath_client/src/sound.rs` | elnath_client | bin | 3293 | 80 | 32 |
+| `crates/elnath_client/src/sound.rs` | elnath_client | bin | 3315 | 80 | 33 |
 | `crates/elnath_client/src/stamina.rs` | elnath_client | bin | 299 | 7 | 2 |
 | `crates/elnath_client/src/stamina_tests.rs` | elnath_client | bin | 320 | 8 | 8 |
 | `crates/elnath_client/src/street.rs` | elnath_client | bin | 1289 | 26 | 10 |
@@ -181,7 +181,7 @@ graph TD
 | `crates/elnath_client/src/tea.rs` | elnath_client | bin | 1046 | 22 | 12 |
 | `crates/elnath_client/src/trails.rs` | elnath_client | bin | 1139 | 24 | 11 |
 | `crates/elnath_client/src/vfx.rs` | elnath_client | bin | 1621 | 40 | 17 |
-| `crates/elnath_client/src/viseme.rs` | elnath_client | bin | 629 | 13 | 6 |
+| `crates/elnath_client/src/viseme.rs` | elnath_client | bin | 658 | 13 | 7 |
 | `crates/elnath_client/src/voice.rs` | elnath_client | bin | 281 | 15 | 4 |
 | `crates/elnath_client/src/water.rs` | elnath_client | bin | 1850 | 61 | 22 |
 | `crates/elnath_client/tests/motion_qa.rs` | elnath_client | test | 433 | 7 | 11 |
@@ -6158,7 +6158,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::distant_mesh` | private | `crates/elnath_client/src/horizon.rs:611` | `elnath_client::CachedTile::surface` | `crates/elnath_client/src/horizon.rs` (2) |
 | `elnath_client::maker_label` | private | `crates/elnath_client/src/hud.rs:26` | `elnath_client::Feedback::product`, `elnath_client::describe` | `crates/elnath_client/src/hud.rs` (1) |
 | `elnath_client::Feedback::show` | pub | `crates/elnath_client/src/hud.rs:49` | `elnath_client::Conversation::rejection`, `elnath_client::Feedback::product`, `elnath_client::Feedback::speech`, `elnath_client::advance` | `crates/elnath_client/src/hud.rs` (5) |
-| `elnath_client::Feedback::speech` | pub | `crates/elnath_client/src/hud.rs:56` | `elnath_client::Conversation::present_reply` | `crates/elnath_client/src/hud.rs` (3) |
+| `elnath_client::Feedback::speech` | pub | `crates/elnath_client/src/hud.rs:56` | `elnath_client::Conversation::present_reply` | `crates/elnath_client/src/hud.rs` (4) |
 | `elnath_client::Feedback::product` | pub | `crates/elnath_client/src/hud.rs:63` | `elnath_client::advance`, `elnath_client::receive` | `crates/elnath_client/src/gesture_track.rs` (1), `crates/elnath_client/src/hud.rs` (1) |
 | `elnath_client::png_width` | private | `crates/elnath_client/src/hud.rs:144` | `elnath_client::spawn` | `crates/elnath_client/src/hud.rs` (1) |
 | `elnath_client::plate_with` | private | `crates/elnath_client/src/hud.rs:148` | `elnath_client::plate`, `elnath_client::spawn` | - |
@@ -7606,8 +7606,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::Cue::bus` | private | `crates/elnath_client/src/sound.rs:1197` | - | - |
 | `elnath_client::Feedback::bus` | private | `crates/elnath_client/src/sound.rs:1208` | - | - |
 | `elnath_client::BusControl::default` | private | `crates/elnath_client/src/sound.rs:1225` | `elnath_client::toggle` | - |
-| `elnath_client::Mix::bus_mut` | pub(crate) | `crates/elnath_client/src/sound.rs:1241` | `elnath_client::toggle` | `crates/elnath_client/src/sound.rs` (3) |
-| `elnath_client::Mix::gain` | pub(crate) | `crates/elnath_client/src/sound.rs:1246` | `elnath_client::Voices::limit`, `elnath_client::blend`, `elnath_client::playback` | `crates/elnath_client/src/sound.rs` (2) |
+| `elnath_client::Mix::bus_mut` | pub(crate) | `crates/elnath_client/src/sound.rs:1241` | `elnath_client::toggle` | `crates/elnath_client/src/sound.rs` (4) |
+| `elnath_client::Mix::gain` | pub(crate) | `crates/elnath_client/src/sound.rs:1246` | `elnath_client::Voices::limit`, `elnath_client::blend`, `elnath_client::playback` | `crates/elnath_client/src/sound.rs` (3) |
 | `elnath_client::controls` | pub | `crates/elnath_client/src/sound.rs:1259` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/sound.rs` (4) |
 | `elnath_client::register` | pub | `crates/elnath_client/src/sound.rs:1268` | `elnath_client::main` | `crates/elnath_client/src/sound.rs` (3) |
 | `elnath_client::score` | private | `crates/elnath_client/src/sound.rs:1283` | `elnath_client::cache_order`, `elnath_client::register` | `crates/elnath_client/src/sound.rs` (2) |
@@ -7795,8 +7795,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::spectrum` | pub | `crates/elnath_client/src/viseme.rs:252` | `elnath_client::Voice::at` | `crates/elnath_client/src/viseme.rs` (1) |
 | `elnath_client::damp` | pub | `crates/elnath_client/src/viseme.rs:292` | `elnath_client::Performance::advance` | `crates/elnath_client/src/viseme.rs` (1) |
 | `elnath_client::sounds` | private | `crates/elnath_client/src/viseme.rs:307` | `elnath_client::duration`, `elnath_client::syllable` | `crates/elnath_client/src/viseme.rs` (1) |
-| `elnath_client::duration` | pub | `crates/elnath_client/src/viseme.rs:375` | `elnath_client::Feedback::speech`, `elnath_client::Performance::say` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/viseme.rs` (3) |
-| `elnath_client::syllable` | pub | `crates/elnath_client/src/viseme.rs:379` | `elnath_client::Performance::advance` | `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/viseme.rs` (4) |
+| `elnath_client::duration` | pub | `crates/elnath_client/src/viseme.rs:375` | `elnath_client::Feedback::speech`, `elnath_client::Performance::say` | `crates/elnath_client/src/dialogue.rs` (2), `crates/elnath_client/src/hud.rs` (1), `crates/elnath_client/src/viseme.rs` (4) |
+| `elnath_client::syllable` | pub | `crates/elnath_client/src/viseme.rs:379` | `elnath_client::Performance::advance` | `crates/elnath_client/src/dialogue.rs` (1), `crates/elnath_client/src/viseme.rs` (5) |
 | `elnath_client::Voice::pcm` | pub(crate) | `crates/elnath_client/src/voice.rs:29` | `elnath_client::Clip::add`, `elnath_client::prepare` | `crates/elnath_client/src/sound.rs` (2) |
 | `elnath_client::Voice::read` | private | `crates/elnath_client/src/voice.rs:38` | `elnath_client::register` | `crates/elnath_client/src/voice.rs` (1) |
 | `elnath_client::Voice::clip_duration` | private | `crates/elnath_client/src/voice.rs:62` | `elnath_client::Voice::total_duration`, `elnath_client::register` | - |
@@ -11619,7 +11619,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/help_tests.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/holdout.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/horizon.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/hud.rs` | unit | 28 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/hud.rs` | unit | 29 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/ik.rs` | unit | 22 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/impostor.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/input.rs` | unit | 13 | `cargo test --locked -p elnath_client` |
@@ -11673,7 +11673,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/shake.rs` | unit | 5 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/silk.rs` | unit | 83 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/smoke.rs` | unit | 3 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/sound.rs` | unit | 32 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/sound.rs` | unit | 33 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/stamina.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/stamina_tests.rs` | unit | 8 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/street.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
@@ -11682,7 +11682,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/tea.rs` | unit | 12 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/trails.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/vfx.rs` | unit | 17 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/viseme.rs` | unit | 6 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/viseme.rs` | unit | 7 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/voice.rs` | unit | 4 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/water.rs` | unit | 22 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/tests/motion_qa.rs` | integration | 11 | `cargo test --locked -p elnath_client` |
@@ -11850,7 +11850,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 16 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 2462.
+Total test functions: 2465.
 
 Crates with no test functions: none.
 
@@ -12244,9 +12244,10 @@ Crates with no test functions: none.
 | `caption_returns_to_the_toast_without_its_speaker` | `crates/elnath_client/src/hud.rs:3452` | - | `Cells::despawn` |
 | `a_region_crossing_drops_the_anchor_for_good` | `crates/elnath_client/src/hud.rs:3464` | - | - |
 | `a_reply_names_its_speaker_until_another_message_replaces_it` | `crates/elnath_client/src/hud.rs:3506` | - | `Feedback::show`, `Feedback::speech` |
-| `steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites` | `crates/elnath_client/src/hud.rs:3515` | - | `Atlas::new`, `Feedback::show`, `Feedback::speech`, `LowestOutputs::collect`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `Valley::new`, `generate` |
-| `clock_row_fits_every_time_and_weather_in_all_locales_without_truncation` | `crates/elnath_client/src/hud.rs:3706` | - | `Bounds::width`, `Fit::ems`, `Speech::new`, `WorldClock::at`, `clock_label` |
-| `hud_palette_and_minimum_font_size_meet_wcag_aa` | `crates/elnath_client/src/hud.rs:3783` | - | `Fit::font_size` |
+| `readback_replaces_the_long_call_deadline` | `crates/elnath_client/src/hud.rs:3515` | - | `Feedback::speech`, `duration` |
+| `steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites` | `crates/elnath_client/src/hud.rs:3541` | - | `Atlas::new`, `Feedback::show`, `Feedback::speech`, `LowestOutputs::collect`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `Valley::new`, `generate` |
+| `clock_row_fits_every_time_and_weather_in_all_locales_without_truncation` | `crates/elnath_client/src/hud.rs:3732` | - | `Bounds::width`, `Fit::ems`, `Speech::new`, `WorldClock::at`, `clock_label` |
+| `hud_palette_and_minimum_font_size_meet_wcag_aa` | `crates/elnath_client/src/hud.rs:3809` | - | `Fit::font_size` |
 | `legs_and_arms_reach_every_target_in_range` | `crates/elnath_client/src/ik.rs:474` | - | `solve_two_bone_ik` |
 | `the_hinge_axis_turns_with_the_bone` | `crates/elnath_client/src/ik.rs:506` | - | `Atlas::cross`, `solve_two_bone_ik` |
 | `soft_extension_is_monotonic_smooth_and_never_reaches_full_length` | `crates/elnath_client/src/ik.rs:523` | - | `solve_two_bone_ik` |
@@ -13057,23 +13058,24 @@ Crates with no test functions: none.
 | `missing_output_drops_cues_and_bounds_pending_players` | `crates/elnath_client/src/sound.rs:2182` | - | `ReceiptLog::query`, `WorldClock::at` |
 | `each_bus_can_solo_its_cues_and_feedback_without_changing_priorities` | `crates/elnath_client/src/sound.rs:2318` | - | `Mix::bus_mut`, `Shape::world`, `VoiceGovernor::active_count`, `VoiceGovernor::active_slots`, `frame`, `priority` |
 | `split_controls_preserve_row_memory_and_master_override` | `crates/elnath_client/src/sound.rs:2380` | - | `LowestOutputs::collect`, `Mix::gain`, `Shape::world`, `edit`, `frame` |
-| `split_gains_reach_pending_and_running_effects_without_compounding` | `crates/elnath_client/src/sound.rs:2451` | - | `Mix::bus_mut`, `Shape::world`, `VoiceGovernor::active_count`, `VoiceGovernor::active_slots`, `frame`, `step_variation` |
-| `muted_flood_cannot_steal_or_age_slots_and_unmuted_edits_keep_the_budget` | `crates/elnath_client/src/sound.rs:2529` | - | `LowestOutputs::collect`, `Mix::bus_mut`, `RegionJournal::as_ref`, `Shape::world`, `VoiceGovernor::active_slots`, `frame`, `slots`, `step_variation` |
-| `craft_and_wildlife_cues_follow_resolved_steps_and_individual_edges` | `crates/elnath_client/src/sound.rs:2597` | - | `Feedback::craft`, `Feedback::wildlife`, `ShortCord3::is_finite`, `synth_feedback` |
-| `storm_combat_and_sanctuary_crossfade_back_to_dusk` | `crates/elnath_client/src/sound.rs:2633` | - | `MusicBusControls::all_targets`, `MusicBusControls::ramp_samples`, `MusicBusSource::controls`, `MusicBusSource::current_stem_gain`, `MusicBusSource::mix_frame`, `Shape::world`, `ShortCord3::is_finite`, `frame` |
-| `completed_and_lost_sinks_free_slots_before_admission_and_muted_edges_stay_discarded` | `crates/elnath_client/src/sound.rs:2705` | - | `LowestOutputs::collect`, `ReceiptLog::query`, `Shape::world`, `VoiceGovernor::active_count`, `frame` |
-| `forge_late_ring_is_damped_after_80_ms_without_a_step_or_a_louder_peak` | `crates/elnath_client/src/sound.rs:2783` | - | `LowestOutputs::collect`, `synth` |
-| `craft_finish_keeps_its_ring` | `crates/elnath_client/src/sound.rs:2830` | - | `one_shot_envelope`, `synth_feedback` |
-| `two_forge_strikes_close_together_are_both_admitted` | `crates/elnath_client/src/sound.rs:2843` | - | `LowestOutputs::collect`, `Shape::world`, `VoiceGovernor::active_slots`, `frame` |
-| `concurrent_effects_never_sum_past_full_scale` | `crates/elnath_client/src/sound.rs:2896` | - | `LowestOutputs::collect`, `frame` |
-| `mute_silences_music_and_effects` | `crates/elnath_client/src/sound.rs:2954` | - | `MaDirector::elapsed_samples`, `ReceiptLog::query`, `Shape::world`, `frame` |
-| `capture_mode_opens_no_music_sink` | `crates/elnath_client/src/sound.rs:3009` | - | `ReceiptLog::query`, `WorldClock::at`, `controls`, `register` |
-| `music_context_follows_world_clock_and_weather` | `crates/elnath_client/src/sound.rs:3062` | - | `Atlas::new`, `Shape::world`, `frame`, `generate`, `score` |
-| `music_leaves_replay_unchanged` | `crates/elnath_client/src/sound.rs:3116` | - | `MusicBusControls::all_targets`, `Shape::world`, `frame` |
-| `a_flood_of_cues_keeps_music_beds_and_combat_within_the_voice_cap` | `crates/elnath_client/src/sound.rs:3164` | - | `Cells::despawn`, `LowestOutputs::collect`, `ReceiptLog::query`, `Shape::world`, `VoiceGovernor::active_count`, `frame` |
-| `stems_are_repeatable_seamless_and_leave_headroom` | `crates/elnath_client/src/sound.rs:3216` | - | `ActorSave::by_ref`, `LowestOutputs::collect`, `MusicBusSource::controls`, `ShortCord3::is_finite`, `compose`, `step`, `synth_stem` |
-| `frame_times_add_up_to_exact_samples` | `crates/elnath_client/src/sound.rs:3252` | - | `whole_samples` |
-| `profile_mixer` | `crates/elnath_client/src/sound.rs:3265` | - | `frame` |
+| `warning_gain_recovers_the_capped_level` | `crates/elnath_client/src/sound.rs:2451` | - | `Mix::bus_mut`, `Mix::gain` |
+| `split_gains_reach_pending_and_running_effects_without_compounding` | `crates/elnath_client/src/sound.rs:2473` | - | `Mix::bus_mut`, `Shape::world`, `VoiceGovernor::active_count`, `VoiceGovernor::active_slots`, `frame`, `step_variation` |
+| `muted_flood_cannot_steal_or_age_slots_and_unmuted_edits_keep_the_budget` | `crates/elnath_client/src/sound.rs:2551` | - | `LowestOutputs::collect`, `Mix::bus_mut`, `RegionJournal::as_ref`, `Shape::world`, `VoiceGovernor::active_slots`, `frame`, `slots`, `step_variation` |
+| `craft_and_wildlife_cues_follow_resolved_steps_and_individual_edges` | `crates/elnath_client/src/sound.rs:2619` | - | `Feedback::craft`, `Feedback::wildlife`, `ShortCord3::is_finite`, `synth_feedback` |
+| `storm_combat_and_sanctuary_crossfade_back_to_dusk` | `crates/elnath_client/src/sound.rs:2655` | - | `MusicBusControls::all_targets`, `MusicBusControls::ramp_samples`, `MusicBusSource::controls`, `MusicBusSource::current_stem_gain`, `MusicBusSource::mix_frame`, `Shape::world`, `ShortCord3::is_finite`, `frame` |
+| `completed_and_lost_sinks_free_slots_before_admission_and_muted_edges_stay_discarded` | `crates/elnath_client/src/sound.rs:2727` | - | `LowestOutputs::collect`, `ReceiptLog::query`, `Shape::world`, `VoiceGovernor::active_count`, `frame` |
+| `forge_late_ring_is_damped_after_80_ms_without_a_step_or_a_louder_peak` | `crates/elnath_client/src/sound.rs:2805` | - | `LowestOutputs::collect`, `synth` |
+| `craft_finish_keeps_its_ring` | `crates/elnath_client/src/sound.rs:2852` | - | `one_shot_envelope`, `synth_feedback` |
+| `two_forge_strikes_close_together_are_both_admitted` | `crates/elnath_client/src/sound.rs:2865` | - | `LowestOutputs::collect`, `Shape::world`, `VoiceGovernor::active_slots`, `frame` |
+| `concurrent_effects_never_sum_past_full_scale` | `crates/elnath_client/src/sound.rs:2918` | - | `LowestOutputs::collect`, `frame` |
+| `mute_silences_music_and_effects` | `crates/elnath_client/src/sound.rs:2976` | - | `MaDirector::elapsed_samples`, `ReceiptLog::query`, `Shape::world`, `frame` |
+| `capture_mode_opens_no_music_sink` | `crates/elnath_client/src/sound.rs:3031` | - | `ReceiptLog::query`, `WorldClock::at`, `controls`, `register` |
+| `music_context_follows_world_clock_and_weather` | `crates/elnath_client/src/sound.rs:3084` | - | `Atlas::new`, `Shape::world`, `frame`, `generate`, `score` |
+| `music_leaves_replay_unchanged` | `crates/elnath_client/src/sound.rs:3138` | - | `MusicBusControls::all_targets`, `Shape::world`, `frame` |
+| `a_flood_of_cues_keeps_music_beds_and_combat_within_the_voice_cap` | `crates/elnath_client/src/sound.rs:3186` | - | `Cells::despawn`, `LowestOutputs::collect`, `ReceiptLog::query`, `Shape::world`, `VoiceGovernor::active_count`, `frame` |
+| `stems_are_repeatable_seamless_and_leave_headroom` | `crates/elnath_client/src/sound.rs:3238` | - | `ActorSave::by_ref`, `LowestOutputs::collect`, `MusicBusSource::controls`, `ShortCord3::is_finite`, `compose`, `step`, `synth_stem` |
+| `frame_times_add_up_to_exact_samples` | `crates/elnath_client/src/sound.rs:3274` | - | `whole_samples` |
+| `profile_mixer` | `crates/elnath_client/src/sound.rs:3287` | - | `frame` |
 | `steady_state_and_updating_stamina_refresh_allocate_zero_heap` | `crates/elnath_client/src/stamina.rs:180` | - | `Atlas::new`, `Meter::default`, `PgStore::run`, `RegionJournal::new`, `Speech::new`, `generate` |
 | `stamina_palette_meets_wcag_aa_contrast` | `crates/elnath_client/src/stamina.rs:272` | - | - |
 | `either_shift_dodges_along_the_walk_or_the_facing` | `crates/elnath_client/src/stamina_tests.rs:65` | - | `client` |
@@ -13164,6 +13166,7 @@ Crates with no test functions: none.
 | `kana_prolonged_sound_mark_and_yoon_drive_syllables_without_panics` | `crates/elnath_client/src/viseme.rs:500` | - | `duration`, `kana_to_viseme_with_prev`, `syllable` |
 | `decomposed_dakuten_and_handakuten_match_composed_timing_and_vowels` | `crates/elnath_client/src/viseme.rs:542` | - | `LowestOutputs::collect`, `duration`, `sounds`, `syllable` |
 | `clause_break_splits_latin_pairs` | `crates/elnath_client/src/viseme.rs:600` | - | `duration`, `syllable` |
+| `first_and_fifth_share_a_mouth_trace` | `crates/elnath_client/src/viseme.rs:631` | - | `duration`, `syllable` |
 | `cue_track_overrides_pcm_only_during_the_clip` | `crates/elnath_client/src/voice.rs:217` | - | - |
 | `unavailable_invalid_and_empty_cues_keep_pcm` | `crates/elnath_client/src/voice.rs:239` | - | - |
 | `cue_duration_tolerance_is_inclusive_in_both_directions` | `crates/elnath_client/src/voice.rs:253` | - | - |

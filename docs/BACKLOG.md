@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 19: Pass 26 HUD readback deadline, warning gain mute recovery and ordinal mouth trace rollup](evidence/2026-12-30-rollup-174-wave19.md)
+
+- [x] W19-1 (Pass 26 F62): verify `readback_replaces_the_long_call_deadline` (3 sequential `Feedback::speech` calls with `viseme::duration` and deadline replacement) in `crates/elnath_client/src/hud.rs`.
+- [x] W19-2 (Pass 26 E58): verify `warning_gain_recovers_the_capped_level` (6 `u8` warning levels × 3 mute states = 36 gain checks + stored level invariance) in `crates/elnath_client/src/sound.rs`.
+- [x] W19-3 (Pass 26 A61): verify `first_and_fifth_share_a_mouth_trace` (201 paired `syllable` samples + 10 viseme anchors across `"open after the first bell"` and `"open after the fifth bell"`) in `crates/elnath_client/src/viseme.rs`.
+
 ### [Wave 18: Pass 25 span clearance, threadfit wrap support and cord bearing rollup](evidence/2026-12-30-rollup-173-wave18.md)
 
 - [x] W18-1 (Pass 25 F60): verify `clear_tips_do_not_certify_the_span` (3 clearances × 2 endpoint directions on `capsule()`) in `crates/elnath_client/src/secondary/contact.rs`.

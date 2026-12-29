@@ -2448,6 +2448,28 @@ mod tests {
     }
 
     #[test]
+    fn warning_gain_recovers_the_capped_level() {
+        let mut m = Mix::default();
+        m.bus_mut(AudioBus::Environmental).level = 37;
+        for (level, g) in [
+            (0u8, 0.0f32),
+            (1, 0.01),
+            (99, 0.99),
+            (100, 1.0),
+            (101, 1.0),
+            (255, 1.0),
+        ] {
+            m.bus_mut(AudioBus::Warning).level = level;
+            for (muted, want_warn) in [(false, g), (true, 0.0), (false, g)] {
+                m.bus_mut(AudioBus::Warning).muted = muted;
+                assert!((m.gain(AudioBus::Warning) - want_warn).abs() <= 1e-6);
+                assert!((m.gain(AudioBus::Environmental) - 0.37).abs() <= 1e-6);
+            }
+            assert_eq!(m.bus_mut(AudioBus::Warning).level, level);
+        }
+    }
+
+    #[test]
     fn split_gains_reach_pending_and_running_effects_without_compounding() {
         use AudioBus::*;
         let mut app = fake_mixer();
