@@ -2903,4 +2903,41 @@ mod tests {
             sim(&baseline).digest().unwrap()
         );
     }
+
+    #[test]
+    fn opposed_shots_keep_local_side() {
+        let valley = Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        };
+        for yaw in [0., PI] {
+            for side in [-0.5, 0.5] {
+                let shot = Shot {
+                    yaw,
+                    reach: 1.,
+                    eye: 2.,
+                    look: 2.,
+                    side,
+                };
+                let pose = shot.place_at_reach(Vec3::ZERO, &valley, 1.);
+                let (eye, aim) = if yaw == 0. {
+                    (Vec3::new(0., 2., 1.), Vec3::new(side, 0., -1.))
+                } else {
+                    (Vec3::new(0., 2., -1.), Vec3::new(-side, 0., 1.))
+                };
+                let forward = pose.rotation * Vec3::NEG_Z;
+                assert!(
+                    pose.translation.distance(eye) <= 1e-5,
+                    "yaw={yaw} side={side}: translation {} expected {eye}",
+                    pose.translation
+                );
+                assert!(
+                    forward.distance(aim.normalize()) <= 1e-5,
+                    "yaw={yaw} side={side}: forward {forward} expected {}",
+                    aim.normalize()
+                );
+            }
+        }
+    }
 }
