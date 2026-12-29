@@ -710,7 +710,7 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 
 - Capsule span clearance (`W18-1`, Pass 25 `F60`): `crates/elnath_client/src/secondary/contact.rs` (`clear_tips_do_not_certify_the_span`) tests `capsule()` (`hit = 0.0625`) with endpoints `(-1, 0, z)` and `(1, 0, z)` in both directions across `z = [0.25, 0.3125, 0.375]`, checking endpoint gaps `> 0.68` m, `axis_gap` `== z`, `span_gap` `== [-0.0625, 0.0, 0.0625]` m within `1e-6` m, and `span_clear` `== [false, false, true]`. Test code only.
 - Threadfit wrap support (`W18-2`, Pass 25 `E57`): `crates/elnath_client/src/secondary/threadfit.rs` (`shifted_support_keeps_the_parent_wrap_rule`) calls `support(&body, i, Vec3::NEG_Y, Vec3::new(0.6, 0.0, 0.8), true, wrap)` for `wrap = false, true` across 12 body indices (`[2, 6, 14, 15, 16, 17]`, `[8, 12, 13]`, `[9, 10, 11]`), checking all 24 returned vectors within `1e-6` per component. Test code only.
-- Short-cord swing bearing (`W18-3`, Pass 25 `A59`): `crates/elnath_client/src/sway.rs` (`cord_limit_preserves_the_horizontal_bearing`) calls `ShortCord3::clamp_link(p, p + d, 0.5, 1.0471976)` across 6 directions and checks all 6 clamped offsets and `0.5` m lengths within `1e-6` m. Test code only (`ShortCord3` is currently constructed only in tests).
+- Short-cord swing bearing (`W18-3`, Pass 25 `A59`): `crates/elnath_client/src/sway.rs` (`cord_limit_preserves_the_horizontal_bearing`) calls `ShortCord3::clamp_link(p, p + d, 0.5, std::f32::consts::FRAC_PI_3)` across 6 directions and checks all 6 clamped offsets and `0.5` m lengths within `1e-6` m. Test code only (`ShortCord3` is currently constructed only in tests).
 
 ### Wave 17: Pass 24 mixed-weather trails, ridge clip order and morning exposure
 
