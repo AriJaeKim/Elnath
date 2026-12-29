@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 17: Pass 24 mixed-weather trails, ridge clip order and morning exposure rollup](evidence/2026-12-30-rollup-172-wave17.md)
+
+- [x] W17-1 (Pass 24 F58): verify `mixed_weather_spends_one_footprint_budget` (4 sequential weather intervals on one wet-cobble footprint) in `crates/elnath_client/src/trails.rs`.
+- [x] W17-2 (Pass 24 E56): verify `highest_ridge_clips_first_in_either_order` (4 roof vectors: `[low]`, `[high]`, `[low, high]`, `[high, low]`) in `crates/elnath_client/src/atmosphere.rs`.
+- [x] W17-3 (Pass 24 A57): verify `morning_snap_separates_shelter_from_weather` (4 weathers × 3 shelter factors = 12 morning EV100 readings) in `crates/elnath_client/src/exposure.rs`.
+
 ### [Wave 16: Pass 23 gift counts, craft provenance and bow depth rollup](evidence/2026-12-30-rollup-171-wave16.md)
 
 - [x] W16-1 (Pass 23 F56): verify `gift_counts_outlive_same_day_episode_coalescing` (4 receives: 3 gifts for one actor, 5 remembered episodes) in `crates/elnath_sim/src/routine.rs`.
