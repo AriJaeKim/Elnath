@@ -976,6 +976,28 @@ mod tests {
         assert!(moved.sweep(c, Vec3::X, &mut end, 0., &mut Vec3::default()));
         assert!(end.x >= 2.25);
     }
+
+    #[test]
+    fn clear_tips_do_not_certify_the_span() {
+        let s = capsule();
+        let hit = 0.0625;
+        for (z, expected, clear) in [
+            (0.25, -0.0625, false),
+            (0.3125, 0.0, false),
+            (0.375, 0.0625, true),
+        ] {
+            let a = Vec3::new(-1.0, 0.0, z);
+            let b = Vec3::new(1.0, 0.0, z);
+            for (head, tail) in [(a, b), (b, a)] {
+                assert!(s.gap(head, hit) > 0.68);
+                assert!(s.gap(tail, hit) > 0.68);
+                assert!((s.axis_gap(head, tail) - z).abs() <= 1e-6);
+                assert!((s.span_gap(head, tail, hit) - expected).abs() <= 1e-6);
+                assert!((span_gap(&[s], head, tail, hit) - expected).abs() <= 1e-6);
+                assert_eq!(span_clear(&[s], head, tail, hit), clear);
+            }
+        }
+    }
 }
 
 // Regional surface samples are actual skinned peak vertices. They use the same
