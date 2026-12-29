@@ -25,4 +25,4 @@ plots-leaves = { $item } { $count }
 plots-leaves-grade = { $item } { $count }  TSUMU { $purity }%
 plots-shade-purity = Jundo    Shako nashi { $bare }%    Shako 80% { $covered }%
 plots-actions-select = [1-4] KUKAKU   [Q] HINSHU   [5] UERU
-plots-actions-tend = [6] MIZU  [7] SHIKIKUSA  [8] SHAKO  [9] SENTEI  [0] SHUKAKU
+plots-actions-tend = [6] MIZU [7] SHIKIKUSA [8] SHAKO NETTO [9] SENTEI [0] SHUKAKU
