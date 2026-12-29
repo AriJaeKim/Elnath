@@ -384,6 +384,200 @@ fn keys_strike_and_guard_in_the_live_client_and_leave_replay_unchanged() {
     assert_replay(&app);
 }
 
+type Contact = (usize, Cue);
+const CONTACTS: [Contact; 4] = [
+    (1, Cue::LightStrike),
+    (2, Cue::HeavyStrike),
+    (3, Cue::Guard),
+    (4, Cue::Guard),
+];
+
+#[test]
+fn only_position_distinguishes_the_two_guard_notices() {
+    // Count perfect matchings by consuming one compatible right vertex per row.
+    fn count(right: &mut [Contact], by_position: bool) -> usize {
+        let Some(&(position, kind)) = CONTACTS.get(CONTACTS.len() - right.len()) else {
+            return 1;
+        };
+        let mut total = 0;
+        for i in 0..right.len() {
+            if right[i].1 == kind && (!by_position || right[i].0 == position) {
+                right.swap(0, i);
+                total += count(&mut right[1..], by_position);
+                right.swap(0, i);
+            }
+        }
+        total
+    }
+    let mut notices = CONTACTS;
+    assert_eq!(count(&mut notices, false), 2);
+    assert_eq!(count(&mut notices, true), 1);
+    notices[2] = notices[3];
+    assert_eq!(notices.map(|c| c.1), CONTACTS.map(|c| c.1));
+    assert_eq!(count(&mut notices, false), 2);
+    assert_eq!(count(&mut notices, true), 0);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    Omit,
+    Double,
+    LatePair,
+}
+
+#[derive(Resource, Default)]
+struct Delivery {
+    fault: Option<(usize, Fault)>,
+    saved: Messages<Cue>,
+    originals: Vec<Contact>,
+    positions: Vec<(usize, usize)>,
+    heard: Vec<Contact>,
+}
+
+impl Delivery {
+    fn send(&mut self, messages: &mut Messages<Cue>, (position, cue): Contact) {
+        self.positions.push((messages.write(cue).id, position));
+    }
+}
+
+// Isolate this fixed tick's writes so old messages keep their IDs and a second
+// fixed tick in the same frame cannot intercept an already forwarded contact.
+fn isolate(mut messages: ResMut<Messages<Cue>>, mut delivery: ResMut<Delivery>) {
+    std::mem::swap(&mut *messages, &mut delivery.saved);
+}
+
+fn intercept(mut messages: ResMut<Messages<Cue>>, mut delivery: ResMut<Delivery>) {
+    let delivery = &mut *delivery;
+    std::mem::swap(&mut *messages, &mut delivery.saved);
+    let mut batch = std::mem::take(&mut delivery.saved);
+    for cue in batch.drain() {
+        if !matches!(cue, Cue::LightStrike | Cue::HeavyStrike | Cue::Guard) {
+            messages.write(cue);
+            continue;
+        }
+        let position = delivery.originals.len() + 1;
+        let contact = (position, cue);
+        delivery.originals.push(contact);
+        match delivery.fault {
+            Some((target, mode)) if position == target => {
+                if mode == Fault::Double {
+                    delivery.send(&mut messages, contact);
+                    delivery.send(&mut messages, contact);
+                }
+            }
+            _ => delivery.send(&mut messages, contact),
+        }
+    }
+    delivery.saved = batch;
+}
+
+fn listen(mut messages: MessageReader<Cue>, mut delivery: ResMut<Delivery>) {
+    for (&cue, id) in messages.read_with_id() {
+        if matches!(cue, Cue::LightStrike | Cue::HeavyStrike | Cue::Guard) {
+            let position = if delivery.fault.is_some() {
+                delivery.positions.iter().find(|p| p.0 == id.id).unwrap().1
+            } else {
+                delivery.heard.len() + 1
+            };
+            delivery.heard.push((position, cue));
+        }
+    }
+}
+
+fn contact_run(fault: Option<(usize, Fault)>) -> App {
+    use KeyCode::*;
+    let mut app = client();
+    app.insert_resource(Delivery { fault, ..default() })
+        .add_systems(Last, listen);
+    if fault.is_some() {
+        app.add_systems(FixedUpdate, (isolate.before(fight), intercept.after(fight)));
+    }
+    approach(&mut [&mut app]);
+    let mut expected = Vec::new();
+    for (index, (key, hp, result)) in [
+        (KeyJ, 50, "Hit   -10"),
+        (KeyN, 35, "Hit   -15"),
+        (KeyJ, 33, "Guarded   -2"),
+        (KeyN, 30, "Guarded   -3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 2 {
+            press(&mut app, KeyH);
+            frame(&mut app, TICK_MS);
+            release(&mut app, KeyH);
+        }
+        press(&mut app, key);
+        let mut resolved = false;
+        for _ in 0..60 {
+            let before = bout(&app).dummy.health();
+            frame(&mut app, TICK_MS);
+            if bout(&app).dummy.health() != before {
+                assert!(!resolved);
+                resolved = true;
+                assert_eq!(bout(&app).dummy.health(), hp);
+                let world = app.world_mut();
+                let (_, text) = world
+                    .query::<(&Row, &Text)>()
+                    .iter(world)
+                    .find(|(row, _)| row.0 == 1)
+                    .unwrap();
+                assert_eq!(text.0, result, "{fault:?}");
+                let contact = CONTACTS[index];
+                if fault.is_none_or(|(target, _)| target != contact.0) {
+                    expected.push(contact);
+                } else if fault == Some((contact.0, Fault::Double)) {
+                    expected.extend([contact; 2]);
+                }
+            }
+            assert_eq!(
+                app.world().resource::<Delivery>().heard,
+                expected,
+                "{fault:?}"
+            );
+        }
+        release(&mut app, key);
+        assert!(resolved, "{fault:?} {key:?}");
+    }
+    if fault.is_some() {
+        assert_eq!(app.world().resource::<Delivery>().originals, CONTACTS);
+    }
+    if let Some((target, Fault::LatePair)) = fault {
+        app.world_mut()
+            .resource_scope(|world, mut delivery: Mut<Delivery>| {
+                let delayed = delivery.originals[target - 1];
+                let mut messages = world.resource_mut::<Messages<Cue>>();
+                delivery.send(&mut messages, delayed);
+                delivery.send(&mut messages, delayed);
+            });
+        expected.extend([CONTACTS[target - 1]; 2]);
+    }
+    frame(&mut app, TICK_MS);
+    assert_eq!(
+        app.world().resource::<Delivery>().heard,
+        expected,
+        "{fault:?}"
+    );
+    assert_eq!(bout(&app).dummy.health(), 30);
+    assert_replay(&app);
+    app
+}
+
+#[test]
+fn practice_results_and_replay_survive_each_contact_delivery_fault() {
+    let clean = contact_run(None);
+    let digest = sim(&clean).digest().unwrap();
+    for (target, _) in CONTACTS {
+        for (mode, count) in [(Fault::Omit, 3), (Fault::Double, 5), (Fault::LatePair, 5)] {
+            let app = contact_run(Some((target, mode)));
+            assert_eq!(app.world().resource::<Delivery>().heard.len(), count);
+            assert_eq!(sim(&app).tick(), sim(&clean).tick());
+            assert_eq!(sim(&app).digest().unwrap(), digest);
+        }
+    }
+}
+
 #[test]
 fn a_landed_strike_moves_the_arm_and_the_dummy_mesh() {
     let mut app = client();
