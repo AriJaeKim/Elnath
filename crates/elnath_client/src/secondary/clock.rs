@@ -413,4 +413,55 @@ mod tests {
         assert!(c.advance(1., None, pose(f32::NAN)).is_none());
         assert_eq!(c.advance(2., None, pose(1.)).unwrap().reset, Some("seed"));
     }
+
+    #[test]
+    fn equal_endpoints_can_hide_a_midstep_lift() {
+        let mut held = Clock::default();
+        let mut lifted = Clock::default();
+        for clock in [&mut held, &mut lifted] {
+            let mut calls = 0;
+            let batch = clock
+                .advance_with(0., None, pose(0.), |_| calls += 1)
+                .unwrap();
+            assert_eq!((batch.reset, batch.steps, calls), (Some("seed"), 0, 0));
+        }
+
+        let mut held_samples = Vec::new();
+        let batch = held
+            .advance_with(2. / 60., None, pose(0.), |samples| {
+                held_samples.push((samples[0].pose.translation.x, samples[0].velocity.x));
+            })
+            .unwrap();
+        assert_eq!((batch.reset, batch.steps), (None, 4));
+        assert_eq!(batch.spring_fractions.len(), 2);
+        for (actual, expected) in batch.spring_fractions.iter().zip([0.5, 1.]) {
+            assert!((actual - expected).abs() <= 1e-6);
+        }
+        assert!(batch.display.abs() <= 1e-6);
+        assert_eq!(held_samples, [(0., 0.); 4]);
+
+        let mut lifted_samples = Vec::new();
+        for (now, x) in [(1. / 60., 0.02), (2. / 60., 0.)] {
+            let batch = lifted
+                .advance_with(now, None, pose(x), |samples| {
+                    lifted_samples.push((samples[0].pose.translation.x, samples[0].velocity.x));
+                })
+                .unwrap();
+            assert_eq!((batch.reset, batch.steps), (None, 2));
+            assert_eq!(batch.spring_fractions.len(), 1);
+            assert!((batch.spring_fractions[0] - 1.).abs() <= 1e-6);
+            assert!(batch.display.abs() <= 1e-6);
+        }
+        assert_eq!(lifted_samples.len(), 4);
+        let expected = [(0.01, 1.2), (0.02, 1.2), (0.01, -1.2), (0., -1.2)];
+        for ((x, velocity), (expected_x, expected_velocity)) in
+            lifted_samples.into_iter().zip(expected)
+        {
+            assert!((x - expected_x).abs() <= 1e-6, "{x} {expected_x}");
+            assert!(
+                (velocity - expected_velocity).abs() <= 1e-5,
+                "{velocity} {expected_velocity}"
+            );
+        }
+    }
 }
