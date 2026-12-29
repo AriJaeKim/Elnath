@@ -182,7 +182,11 @@ fn main() -> io::Result<()> {
     let path = env::args_os()
         .nth(1)
         .unwrap_or_else(|| "valley.save".into());
-    let mut session = Journal::open(Path::new(&path))?;
+    run(Path::new(&path), io::stdin().lock(), io::stdout())
+}
+
+fn run(path: &Path, mut commands: impl io::BufRead, mut feedback: impl Write) -> io::Result<()> {
+    let mut session = Journal::open(path)?;
     let mut actor = Actor::A;
     println!(
         "ELNATH  /  The flooded road\nThe flood took the footbridge. The potter needs a crate from the depot."
@@ -194,7 +198,7 @@ fn main() -> io::Result<()> {
         print!("> ");
         io::stdout().flush()?;
         let mut input = String::new();
-        if io::stdin().read_line(&mut input)? == 0 {
+        if commands.read_line(&mut input)? == 0 {
             break;
         }
         let action = match input.trim() {
@@ -245,19 +249,118 @@ fn main() -> io::Result<()> {
                 }
             },
         };
+        let from = game.valley().player(actor).place;
         match session.play(actor, action)? {
-            Ok(Effect::SweptBack) => {
-                println!("The river sweeps you back to the bank. Your seal is intact.")
+            Ok(Effect::SweptBack) => writeln!(
+                feedback,
+                "The river sweeps you back to the bank. Your seal is intact."
+            )?,
+            Ok(Effect::Released) => writeln!(
+                feedback,
+                "Crate returned to the depot. Your trip has ended."
+            )?,
+            Ok(Effect::Repaired(_)) => writeln!(
+                feedback,
+                "Potter   {}",
+                session.game().valley().memory(actor)
+            )?,
+            Ok(Effect::Filed) => writeln!(feedback, "The town can use the crossing again.")?,
+            Ok(Effect::Progress) if action == Intent::Cross => {
+                let to = session.game().valley().player(actor).place;
+                if matches!(
+                    (from, to),
+                    (Place::Town, Place::FarSign) | (Place::FarSign, Place::Town)
+                ) {
+                    writeln!(
+                        feedback,
+                        "{actor:?} left {from:?}.\n{actor:?} reached {to:?}."
+                    )?;
+                }
             }
-            Ok(Effect::Released) => println!("Crate returned to the depot. Your trip has ended."),
-            Ok(Effect::Repaired(_)) => {
-                println!("Potter   {}", session.game().valley().memory(actor))
-            }
-            Ok(Effect::Filed) => println!("The town can use the crossing again."),
             Ok(Effect::Progress) => (),
-            Err(reason) => println!("{reason}"),
+            Err(reason) => writeln!(feedback, "{reason}")?,
         }
     }
     println!("Replay digest   {}", session.digest());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn save(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("elnath-cross-{}-{name}.save", std::process::id()));
+        assert!(!path.exists());
+        path
+    }
+
+    fn play(path: &Path, commands: &str) -> String {
+        let mut feedback = Vec::new();
+        run(path, commands.as_bytes(), &mut feedback).unwrap();
+        String::from_utf8(feedback).unwrap()
+    }
+
+    const REPAIR: &str = "join\nridge\npickup\nhome\ndeliver\n";
+
+    #[test]
+    fn each_actor_gets_one_pair_per_direction() {
+        let path = save("both");
+        play(&path, REPAIR);
+        assert_eq!(
+            play(&path, "cross\ninspect\ncheck\ncross\n"),
+            "A left Town.\nA reached FarSign.\nA left FarSign.\nA reached Town.\n"
+        );
+        play(&path, "file\n");
+        // Same ridge round trip as the terminal integration fixture.
+        assert_eq!(
+            Journal::open(&path).unwrap().digest(),
+            "f8223a28e02305a284c0b6a0dfb5d5e7099d217617225baf994f22e6f089bf23"
+        );
+        assert_eq!(
+            play(&path, "switch\ncross\ncross\n"),
+            "B left Town.\nB reached FarSign.\nB left FarSign.\nB reached Town.\n"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn refusal_and_other_progress_do_not_announce_crossing() {
+        let path = save("closed");
+        let refusal = play(&path, "cross\n");
+        assert!(!refusal.is_empty());
+        assert!(!refusal.contains(" left ") && !refusal.contains(" reached "));
+        assert_eq!(play(&path, "join\nridge\n"), "");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replay_redraw_and_switch_do_not_repeat_a_crossing() {
+        let path = save("replay");
+        play(&path, REPAIR);
+        play(&path, "cross\n");
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(play(&path, "board\nswitch\nboard\nswitch\n"), "");
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_save_does_not_announce_evaluated_crossing() {
+        let path = save("full");
+        play(&path, REPAIR);
+        // Trailing JSON whitespace keeps replay valid but leaves no room for the next turn.
+        let mut saved = fs::read(&path).unwrap();
+        saved.pop();
+        saved.resize(512 * 1024 - 1, b' ');
+        saved.push(b'\n');
+        fs::write(&path, &saved).unwrap();
+        let mut feedback = Vec::new();
+        let error = run(&path, &b"cross\n"[..], &mut feedback).unwrap_err();
+        assert_eq!(error.to_string(), "Journal full");
+        assert!(feedback.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::remove_file(path).unwrap();
+    }
 }
