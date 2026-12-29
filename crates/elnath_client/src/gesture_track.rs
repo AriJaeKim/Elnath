@@ -427,4 +427,43 @@ mod tests {
         });
         assert_eq!(count, 0);
     }
+
+    #[test]
+    fn staggered_waves_preserve_entry_gaps() {
+        let (mut idle, mut live, mut entries) = (0, 0, 0);
+        for starts in [
+            [0, 6, 12, 18, 24],
+            [0, 18, 36, 54, 72],
+            [0, 6, 18, 18, 24],
+            [0, 18, 54, 54, 72],
+        ] {
+            let mut tracks: [Gestures; 5] = std::array::from_fn(|_| Gestures::default());
+            for tick in 0..=72_i32 {
+                for (track, start) in tracks.iter_mut().zip(starts) {
+                    if tick == start {
+                        track.ask(Take::Wave);
+                    }
+                    assert_eq!(track.advance(true, None), None);
+                    if tick < start {
+                        assert_eq!(track.playing(), None, "{starts:?} tick {tick}");
+                        idle += 1;
+                        continue;
+                    }
+                    let (take, phase) = track.playing().unwrap();
+                    assert_eq!(take, Take::Wave);
+                    let expected = (tick - start) as f32 / 132.0;
+                    assert!(
+                        (phase - expected).abs() <= 1e-6,
+                        "{starts:?} start {start} tick {tick}: {phase} != {expected}"
+                    );
+                    live += 1;
+                    if tick == start {
+                        assert!(phase.abs() <= 1e-6);
+                        entries += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((idle, live, entries), (504, 956, 20));
+    }
 }
