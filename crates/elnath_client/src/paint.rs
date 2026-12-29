@@ -470,7 +470,8 @@ mod tests {
         fn hash(x: f32, y: f32) -> f32 {
             let [a, b, c] = [x * 0.1031, y * 0.1030, x * 0.0973].map(|v| v - v.floor());
             let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
-            let v = (a + b + 2. * d) * (c + d);
+            let [qx, qy, qz] = [a + d, b + d, c + d];
+            let v = (qx + qy) * qz;
             v - v.floor()
         }
         let (i, j) = (p.x.floor(), p.y.floor());
@@ -631,6 +632,7 @@ mod tests {
         let world = include_str!("world.wgsl");
         assert!(world.contains("var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));"));
         assert!(world.contains("q += dot(q, q.yzx + 33.33);"));
+        assert!(world.contains("return fract((q.x + q.y) * q.z);"));
         assert!(world.contains("let t = f * f * (3.0 - 2.0 * f);"));
 
         let forward = include_str!("forward.wesl");
