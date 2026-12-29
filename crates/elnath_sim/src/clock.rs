@@ -104,6 +104,36 @@ mod tests {
     const PERIOD_TICKS: u64 = WEATHER_PERIOD_SECONDS * TICKS_PER_SECOND as u64;
 
     #[test]
+    fn pear_tree_front_diverges_after_matching_lulls() {
+        use TimeOfDay::{Dawn, Morning};
+        use Weather::{Breeze, Clear, Rain};
+        let ticks: [u64; 5] = [1799, 1800, 3599, 3600, 5399];
+        let seconds: [u32; 5] = [29, 30, 59, 60, 89];
+        let phases = [Dawn, Dawn, Dawn, Morning, Morning];
+        for (seed, weather) in [
+            (35_u64, [Rain, Breeze, Breeze, Clear, Clear]),
+            (517, [Rain, Breeze, Breeze, Rain, Rain]),
+        ] {
+            for (((tick, s), phase), expected) in
+                ticks.into_iter().zip(seconds).zip(phases).zip(weather)
+            {
+                let clock = WorldClock::at(seed, tick);
+                assert_eq!(
+                    (clock.day, clock.second_of_day, clock.time),
+                    (0, s, phase),
+                    "seed {seed} tick {tick}"
+                );
+                assert_eq!(clock.weather, expected, "seed {seed} tick {tick}");
+                assert_eq!(
+                    clock,
+                    WorldClock::at_second(seed, u64::from(s)),
+                    "seed {seed} tick {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn day_phases_follow_the_tick_and_repeat_each_day() {
         use TimeOfDay::*;
         let phase = |second: u64| WorldClock::at(7, second * u64::from(TICKS_PER_SECOND)).time;
