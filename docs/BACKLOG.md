@@ -128,6 +128,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 11: Pass 18 tea stick exit ordering, paired visitor invariance and F1 tea hint rollup](evidence/2026-12-29-rollup-166-wave11.md)
+
+- [x] W11-1 (Pass 18 E48): check nonzero filtered `PadState::stick()` in `tea.rs::drink` before starting or advancing tea (32 matrix cases across both system orders, 0 allocations).
+- [x] W11-2 (Pass 18 F46): verify 18 paired visitor tea histories against equal-time solo controls in `live.rs` (144 visitor-control comparisons, unchanged saves/digests/replay).
+- [x] W11-3 (Pass 18 C44): update `help-tea` in `assets/locales/{en-US,ja-JP}.ftl` so F1 solo help states walking also stops tea (37/36 bytes).
+- [ ] Verify live gamepad stick tea exit on hardware and review the updated `help-tea` wording with fluent readers.
+
 ### [Wave 10: Pass 17 practice 4-swing history, cue-fault matrix and reduced-motion recoil rollup](evidence/2026-12-29-rollup-165-wave10.md)
 
 - [x] W10-1 (Pass 17 A44): display the last four resolved swings in order on the solo practice board in `crates/elnath_client/src/practice.rs` with fixed capacity and zero warm refresh allocations.
