@@ -1580,4 +1580,44 @@ mod tests {
         assert!(curl(precision, 2) > curl(precision, 3));
         assert!(curl(precision, 3) < curl(Preset::Grip, 3) - 100.);
     }
+
+    #[test]
+    fn craft_pinch_repeats_without_wrist_kick() {
+        use elnath_core::ItemKind::{Blade, TeaLeaf};
+        let layer = Layer::default();
+        for (item, expected) in [(TeaLeaf, Preset::Precision), (Blade, Preset::Grip)] {
+            let craft = |work_s| Action {
+                work: Some(Task::Craft(item)),
+                work_s,
+                ..default()
+            };
+            let presets = layer.presets(&craft(0.));
+            assert_eq!(presets, [expected; 2], "{item:?}");
+            let preset = presets[0];
+            let wrist = preset.pose().wrist;
+            for k in 0..16_u8 {
+                let t = f32::from(k) / 32.;
+                let first = layer.target(preset, &craft(t));
+                let second = layer.target(preset, &craft(t + 0.5));
+                assert_eq!(first.wrist, wrist, "{item:?} t={t}");
+                assert_eq!(second.wrist, wrist, "{item:?} t={}", t + 0.5);
+                let angles = first.digits.as_flattened().iter();
+                for (i, (a, b)) in angles.zip(second.digits.as_flattened()).enumerate() {
+                    assert!(
+                        (a - b).abs() <= 1e-4,
+                        "{item:?} t={t} digit={} angle={}: {a} != {b}",
+                        i / 4,
+                        i % 4
+                    );
+                }
+            }
+            let index_curl = |t| {
+                layer.target(preset, &craft(t)).digits[0][..3]
+                    .iter()
+                    .sum::<f32>()
+            };
+            let (open, closed) = (index_curl(0.), index_curl(0.25));
+            assert!(closed > open, "{item:?} frozen pinch: {open} -> {closed}");
+        }
+    }
 }
