@@ -132,6 +132,40 @@ impl CueTrack {
 mod tests {
     use super::*;
 
+    #[test]
+    fn zero_length_rest_cannot_extend_cue_control() {
+        let zero = CueTrack::read(
+            &br#"{"metadata":{"duration":1},"mouthCues":[{"start":0.5,"end":0.5625,"value":"D"},{"start":0.875,"end":0.875,"value":"X"}]}"#[..],
+        )
+        .unwrap();
+        let sustained = CueTrack::read(
+            &br#"{"metadata":{"duration":1},"mouthCues":[{"start":0.5,"end":0.5625,"value":"D"},{"start":0.875,"end":0.9375,"value":"X"}]}"#[..],
+        )
+        .unwrap();
+
+        for (t, zero_remaining, sustained_remaining, aa) in [
+            (0.5, true, true, 0.),
+            (0.515625, true, true, 0.5),
+            (0.53125, true, true, 1.),
+            (0.546875, true, true, 0.5),
+            (0.5625, false, true, 0.),
+            (0.75, false, true, 0.),
+            (0.875, false, true, 0.),
+            (0.90625, false, true, 0.),
+            (0.9375, false, false, 0.),
+        ] {
+            let expected = [aa, 0., 0., 0., 0.];
+            assert_eq!(zero.has_remaining(t), zero_remaining, "zero at {t}");
+            assert_eq!(
+                sustained.has_remaining(t),
+                sustained_remaining,
+                "sustained at {t}"
+            );
+            assert_eq!(zero.at(t), expected, "zero at {t}");
+            assert_eq!(sustained.at(t), expected, "sustained at {t}");
+        }
+    }
+
     fn parse(cues: &str) -> io::Result<CueTrack> {
         CueTrack::read(
             format!(r#"{{"metadata":{{"duration":1}},"mouthCues":[{cues}]}}"#).as_bytes(),
