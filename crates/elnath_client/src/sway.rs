@@ -1164,4 +1164,31 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn cord_limit_preserves_the_horizontal_bearing() {
+        let p = Vec3::new(1.0, 2.0, -1.0);
+        for (d, want) in [
+            (Vec3::X, Vec3::new(0.4330127, -0.25, 0.0)),
+            (Vec3::NEG_X, Vec3::new(-0.4330127, -0.25, 0.0)),
+            (Vec3::Z, Vec3::new(0.0, -0.25, 0.4330127)),
+            (Vec3::NEG_Z, Vec3::new(0.0, -0.25, -0.4330127)),
+            (
+                Vec3::new(3.0, 0.0, 4.0),
+                Vec3::new(0.25980762, -0.25, 0.34641016),
+            ),
+            (Vec3::NEG_Y, Vec3::new(0.0, -0.5, 0.0)),
+        ] {
+            let got = ShortCord3::clamp_link(p, p + d, 0.5, 1.0471976) - p;
+            assert!(
+                (got - want).abs().max_element() <= 1e-6,
+                "d={d}: {got} vs {want}"
+            );
+            assert!(
+                (got.length() - 0.5).abs() <= 1e-6,
+                "d={d}: length {}",
+                got.length()
+            );
+        }
+    }
 }
