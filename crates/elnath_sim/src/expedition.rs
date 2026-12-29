@@ -358,6 +358,81 @@ mod tests {
     }
 
     #[test]
+    fn three_crossings_hide_the_last_departure_even_with_final_places() {
+        use Place::{FarSign, Town};
+
+        let mut prefix = at_depot(2);
+        prefix
+            .submit(Command {
+                actor: B,
+                id: 0,
+                action: Join,
+            })
+            .unwrap();
+        for (id, action) in [(2, Pickup), (3, Home), (4, Deliver)] {
+            prefix.submit(turn(id, action)).unwrap();
+        }
+        let places = |road: &Expedition| [A, B].map(|actor| road.pack(actor).place);
+        assert!(matches!(prefix.board().repair, Repair::Open(_)));
+        assert_eq!(places(&prefix), [Town, Town]);
+
+        let mut common_board = None;
+        let mut departures = [0; 2];
+        // Places are in seat order. AAB and ABA end alike, but B leaves Town
+        // last in AAB while A leaves FarSign last in ABA.
+        for (history, expected_before, expected_after) in [
+            ([A, A, A], [Town, Town], [FarSign, Town]),
+            ([A, A, B], [Town, Town], [Town, FarSign]),
+            ([A, B, A], [FarSign, FarSign], [Town, FarSign]),
+            ([A, B, B], [FarSign, FarSign], [FarSign, Town]),
+            ([B, A, A], [FarSign, FarSign], [Town, FarSign]),
+            ([B, A, B], [FarSign, FarSign], [FarSign, Town]),
+            ([B, B, A], [Town, Town], [FarSign, Town]),
+            ([B, B, B], [Town, Town], [Town, FarSign]),
+        ] {
+            let mut road = restart(&prefix);
+            let cross = |road: &mut Expedition, actor| {
+                let id = road.pack(actor).next_id().unwrap();
+                assert_eq!(
+                    road.submit(Command {
+                        actor,
+                        id,
+                        action: Cross
+                    }),
+                    Ok(Effect::Progress),
+                    "{history:?}"
+                );
+            };
+            let [first, second, last] = history;
+            cross(&mut road, first);
+            cross(&mut road, second);
+            let before = places(&road);
+            cross(&mut road, last);
+            let after = places(&road);
+            assert_eq!(before, expected_before, "{history:?}");
+            assert_eq!(after, expected_after, "{history:?}");
+            match before[last as usize] {
+                Town => departures[0] += 1,
+                FarSign => departures[1] += 1,
+                place => panic!("unexpected departure from {place:?} in {history:?}"),
+            }
+
+            let board = road.board();
+            assert_eq!(board, *common_board.get_or_insert(board), "{history:?}");
+            let restored = restart(&road);
+            assert_eq!(restored.board(), board, "{history:?}");
+            for actor in [A, B] {
+                assert_eq!(
+                    restored.pack(actor),
+                    road.pack(actor),
+                    "{history:?} {actor:?}"
+                );
+            }
+        }
+        assert_eq!(departures, [4, 4]);
+    }
+
+    #[test]
     fn final_slots_cannot_start_a_claim_that_would_strand_the_crate() {
         let mut road = at_depot(COMMANDS_PER_SEAT - 2);
         for remaining in [2, 1] {
