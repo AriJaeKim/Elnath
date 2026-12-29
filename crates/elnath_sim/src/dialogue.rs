@@ -134,6 +134,57 @@ mod tests {
         WEATHER_PERIOD_SECONDS, Weather, WorldBundle, WorldClock,
     };
 
+    #[test]
+    fn gift_reply_requires_the_same_giver_and_exact_piece() {
+        let bundle = two_resident_bundle(fair_seed());
+        let mut r = Simulation::new(&bundle, 2).unwrap().residents()[0].clone();
+        let p = Item::crafted(
+            elnath_core::ItemKind::Pot,
+            elnath_core::Maker::Actor(0),
+            10,
+            2,
+            0,
+        );
+        let q = Item::crafted(
+            elnath_core::ItemKind::Pot,
+            elnath_core::Maker::Actor(0),
+            11,
+            2,
+            0,
+        );
+        let raw = Item::raw(elnath_core::ItemKind::Reed);
+        let filled = Event::FilledCommission { from: 0, item: p };
+        let gifted = Event::ReceivedGift { from: 0, item: p };
+        let gift = Dialogue::Gift {
+            quality: 58,
+            skill_level: 2,
+        };
+        let order_filled = Dialogue::OrderFilled { quality: 58 };
+
+        let cases = [
+            (vec![], 0, p, gift),
+            (vec![gifted], 0, p, gift),
+            (vec![filled], 0, p, order_filled),
+            (vec![filled], 1, p, gift),
+            (vec![filled], 0, q, gift),
+            (vec![filled], 1, q, gift),
+            (vec![filled, gifted], 0, p, order_filled),
+            (vec![filled, gifted], 0, raw, Dialogue::Thanks),
+        ];
+        for (row, (events, actor, item, expected)) in cases.into_iter().enumerate() {
+            r.routine.episodes = events
+                .into_iter()
+                .map(|event| crate::Episode {
+                    day: 1,
+                    time: crate::TimeOfDay::Dawn,
+                    weather: Weather::Breeze,
+                    event,
+                })
+                .collect();
+            assert_eq!(r.gift_reply(actor, item), expected, "row {}", row + 1);
+        }
+    }
+
     fn fair_seed() -> u64 {
         (0..10_000)
             .find(|&seed| {
