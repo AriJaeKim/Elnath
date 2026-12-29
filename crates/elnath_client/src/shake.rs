@@ -184,6 +184,48 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_cancels_active_recoil_and_accepts_the_next_contact() {
+        let mut control = stage();
+        control.world_mut().write_message(Cue::LightStrike);
+        let light = frame(&mut control);
+        assert_ne!(light.rotation, REST.rotation);
+
+        let contacts = [Cue::LightStrike, Cue::HeavyStrike, Cue::Guard, Cue::Guard];
+        for target in 0..contacts.len() {
+            for copies in [0, 2] {
+                for hold in [1, 5] {
+                    let case = (target, copies, hold);
+                    let mut app = stage();
+                    app.init_resource::<PhotoCameraRig>();
+                    app.world_mut().write_message(Cue::HeavyStrike);
+                    assert_ne!(frame(&mut app).rotation, REST.rotation, "prime {case:?}");
+
+                    let mut rig = app.world_mut().resource_mut::<PhotoCameraRig>();
+                    rig.reduce_motion = true;
+                    for tick in 1..=hold {
+                        // Keep the altered batch in message history across release.
+                        if tick == hold {
+                            for (index, cue) in contacts.into_iter().enumerate() {
+                                let count = if index == target { copies } else { 1 };
+                                for _ in 0..count {
+                                    app.world_mut().write_message(cue);
+                                }
+                            }
+                        }
+                        assert_eq!(frame(&mut app), REST, "held {tick} {case:?}");
+                    }
+
+                    let mut rig = app.world_mut().resource_mut::<PhotoCameraRig>();
+                    rig.reduce_motion = false;
+                    assert_eq!(frame(&mut app), REST, "release {case:?}");
+                    app.world_mut().write_message(Cue::LightStrike);
+                    assert_eq!(frame(&mut app), light, "fresh contact {case:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn other_cues_do_not_shake() {
         assert_eq!(trauma(Cue::Step), 0.);
     }
