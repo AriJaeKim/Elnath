@@ -1062,6 +1062,126 @@ fn pediment_trim(kit: &mut Kit, walls: Vec2, [h, peak]: [f32; 2], stone: u32, pr
     }
 }
 
+/// Each end of the sign board's iron strip stops this far short of the board.
+const SIGN_STRIP_INSET_M: f32 = 0.04;
+/// Half-width and half-height of the lozenge in the middle of each sign.
+const SIGN_LOZENGE_M: Vec2 = Vec2::new(0.055, 0.034);
+/// Bare board between a lozenge tip and the strip on each side of it.
+const SIGN_LOZENGE_GAP_M: f32 = 0.008;
+/// Length and half-height of the repair at the outer end of each sign.
+const SIGN_REPAIR_M: f32 = 0.16;
+const SIGN_REPAIR_HALF_M: f32 = 0.033;
+/// Width of the wire repair's U and of the cut repair's web.
+const SIGN_WIRE_M: f32 = 0.008;
+const SIGN_WEB_M: f32 = 0.018;
+/// How far the strip runs into a repair, so their ends never share a face.
+const SIGN_JOINT_M: f32 = 0.004;
+
+/// The iron on one sign board, `end` metres to each side of the bay centre.
+/// The lozenge is the same on both bays. The outer end of the left sign is
+/// repaired with a proud wire around a coloured field, and that of the right
+/// sign with a broad web around a field cut below its face.
+fn sign_ironwork(kit: &mut Kit, bay: Transform, side: f32, end: f32) {
+    const NAME: &str = "shopfront trim";
+    const Y_M: f32 = 2.282;
+    let face = bay * Transform::from_xyz(0., Y_M, 0.);
+    // Distances from the bay centre, positive toward the outer end.
+    let tip = SIGN_LOZENGE_M.x + SIGN_LOZENGE_GAP_M;
+    let repair = end - SIGN_REPAIR_M;
+    let run = |kit: &mut Kit, rgb, [a, b]: [f32; 2], half_y: f32, [back, front]: [f32; 2]| {
+        kit.solid(
+            (NAME, Finish::Iron, rgb),
+            face,
+            [side * (a + b) / 2., 0., (back + front) / 2.],
+            [b - a, 2. * half_y, front - back],
+        );
+    };
+    for x in [[-end, -tip], [tip, repair + SIGN_JOINT_M]] {
+        run(kit, TRIM, x, 0.015, [0.095, 0.125]);
+    }
+    let Vec2 { x, y } = SIGN_LOZENGE_M;
+    let lozenge = [(-x, 0.), (0., -y), (x, 0.), (0., y)].map(Vec2::from);
+    kit.shape(NAME, Finish::Iron, |brush| {
+        extrude(brush, &lozenge, &fan(4), [0.1, 0.125], face, |_| TRIM);
+    });
+
+    let h = SIGN_REPAIR_HALF_M;
+    if side < 0. {
+        // Cloisonné: a U-shaped wire, open at the outer end.
+        let w = SIGN_WIRE_M;
+        let (open, closed) = (-end, -repair);
+        let wire = [
+            (open, -h),
+            (closed, -h),
+            (closed, h),
+            (open, h),
+            (open, h - w),
+            (closed - w, h - w),
+            (closed - w, w - h),
+            (open, w - h),
+        ]
+        .map(Vec2::from);
+        let caps = [
+            [0, 1, 6],
+            [0, 6, 7],
+            [1, 2, 5],
+            [1, 5, 6],
+            [2, 3, 4],
+            [2, 4, 5],
+        ];
+        kit.shape(NAME, Finish::Iron, |brush| {
+            extrude(brush, &wire, &caps, [0.104, 0.124], face, |_| TRIM);
+        });
+        // The field stops short of the wire's two free ends.
+        let field = [repair + 0.006, end - 0.016];
+        run(kit, IRON, field, h - w + 0.002, [0.1, 0.117]);
+    } else {
+        // Champlevé: one web all round, with the field set back inside it.
+        let [a, b] = [repair, end];
+        let outer = [(a, -h), (b, -h), (b, h), (a, h)].map(Vec2::from);
+        let (a, b, h_in) = (a + SIGN_WEB_M, b - SIGN_WEB_M, h - SIGN_WEB_M);
+        let inner = [(a, -h_in), (b, -h_in), (b, h_in), (a, h_in)].map(Vec2::from);
+        kit.shape(NAME, Finish::Iron, |brush| {
+            rect_ring(brush, outer, inner, [0.097, 0.124], face, TRIM);
+        });
+        // The field closes the back, its edges buried in the web.
+        let field = [a - 0.003, b + 0.003];
+        run(kit, IRON, field, h_in + 0.003, [0.099, 0.112]);
+    }
+}
+
+/// A closed rectangular ring between counter-clockwise XY corners, as one solid
+/// with no seams across its faces.
+fn rect_ring(
+    brush: &mut Brush,
+    outer: [Vec2; 4],
+    inner: [Vec2; 4],
+    [back, front]: [f32; 2],
+    pose: Transform,
+    rgb: u32,
+) {
+    let mut quad = |points: [Vec3; 4]| {
+        let [a, b, c, d] = points.map(|p| pose.transform_point(p));
+        brush.triangle([a, b, c], rgb);
+        brush.triangle([a, c, d], rgb);
+    };
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let [o0, o1, i0, i1] = [outer[i], outer[j], inner[i], inner[j]];
+        quad([o0, o1, i1, i0].map(|p| p.extend(front)));
+        quad([i0, i1, o1, o0].map(|p| p.extend(back)));
+        // Walls face away from the web: the inner ones run the other way round.
+        for (a, b) in [(o0, o1), (i1, i0)] {
+            quad([
+                a.extend(back),
+                b.extend(back),
+                b.extend(front),
+                a.extend(front),
+            ]);
+        }
+    }
+}
+
 /// A sign board over each street window and a panelled riser under it, on the
 /// window's centre line. The width stops short of the porch hood.
 fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32) {
@@ -1081,12 +1201,7 @@ fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32) {
             [0., 2.282, 0.045],
             [2. * half, 0.094, 0.13],
         );
-        kit.solid(
-            (IRONWORK, Iron, TRIM),
-            bay,
-            [0., 2.282, 0.11],
-            [2. * half - 0.08, 0.03, 0.03],
-        );
+        sign_ironwork(kit, bay, side, half - SIGN_STRIP_INSET_M);
         kit.solid(
             (NAME, Timber, SHUTTER),
             bay,
@@ -3072,6 +3187,221 @@ pub(crate) mod tests {
                 assert!(near.len() <= most);
                 assert!(far.iter().all(|part| part.finish != Finish::Iron));
             }
+        }
+    }
+
+    /// Far vertices and batches of all generated houses on 190cb363, before the
+    /// sign ironwork was split.
+    const BASE_FAR: [usize; 2] = [3_954_912, 2_415];
+
+    /// One cottage and one forge: the narrowest and widest window spacing.
+    fn spacings() -> [(&'static Building, f32); 2] {
+        let windows = |house: &Building| {
+            let w = house.size_mm[0] as f32 / 1000.;
+            (w * 0.31).min(w / 2. - 1.045)
+        };
+        let ordered = |a: &&Building, b: &&Building| windows(a).total_cmp(&windows(b));
+        [
+            houses().min_by(ordered).unwrap(),
+            houses().max_by(ordered).unwrap(),
+        ]
+        .map(|house| (house, windows(house)))
+    }
+
+    /// The iron of one bay's sign, moved so the bay centre is at x = 0.
+    fn sign(house: &Building, window_x: f32, side: f32) -> Vec<Vec<[Vec3; 3]>> {
+        let shift = Vec3::new(side * window_x, 0., house.size_mm[2] as f32 / 2000.);
+        pieces(house)
+            .iter()
+            .filter(|part| part.name == "shopfront trim" && part.min_y_m > 2.)
+            .filter(|part| (bounds(part)[0].x + bounds(part)[1].x) * side > 0.)
+            .map(|part| {
+                let solid = triangles(&part.mesh).into_iter();
+                solid.map(|t| t.map(|p| p - shift)).collect()
+            })
+            .collect()
+    }
+
+    /// Frontmost z of the solids on the line through `at`, if any covers it.
+    fn front_z(solids: &[Vec<[Vec3; 3]>], at: Vec2) -> Option<f32> {
+        solids
+            .iter()
+            .flatten()
+            .filter_map(|&[a, b, c]| {
+                let (ab, ac, p) = ((b - a).xy(), (c - a).xy(), at - a.xy());
+                let area = ab.perp_dot(ac);
+                if area <= 1e-9 {
+                    return None;
+                }
+                let (u, v) = (p.perp_dot(ac) / area, ab.perp_dot(p) / area);
+                (u >= 0. && v >= 0. && u + v <= 1.)
+                    .then_some(a.z + u * (b.z - a.z) + v * (c.z - a.z))
+            })
+            .max_by(f32::total_cmp)
+    }
+
+    /// Whether two triangles lie in one plane and share some of its area.
+    fn coplanar_overlap(a: [Vec3; 3], b: [Vec3; 3]) -> bool {
+        let normal = (a[1] - a[0]).cross(a[2] - a[0]).normalize();
+        if b.iter()
+            .any(|&p| normal.dot(p - a[0]).abs() > TOLERANCE_M / 2.)
+        {
+            return false;
+        }
+        let (u, v) = normal.any_orthonormal_pair();
+        let [a, b] = [a, b].map(|t| t.map(|p| Vec2::new(p.dot(u), p.dot(v))));
+        // Separating axes: any edge normal with no shared extent.
+        ![a, b].iter().any(|t| {
+            (0..3).any(|i| {
+                let axis = (t[(i + 1) % 3] - t[i]).perp().normalize();
+                let [p, q] = [a, b].map(|t| {
+                    let d = t.map(|p| p.dot(axis));
+                    [d[0].min(d[1]).min(d[2]), d[0].max(d[1]).max(d[2])]
+                });
+                p[1].min(q[1]) - p[0].max(q[0]) <= TOLERANCE_M / 2.
+            })
+        })
+    }
+
+    #[test]
+    fn facade_sign_repairs_leave_the_far_mesh_and_batches_alone() {
+        let mut far = [0, 0];
+        for house in houses() {
+            let parts = pieces(house);
+            let facade = Facade::build(house);
+            let plain = || parts.iter().filter(|part| part.name != "shopfront trim");
+            let expected = batch(plain().filter(|part| DISTANT.contains(&part.name)));
+            assert_eq!(facade.far.len(), expected.len());
+            for (a, b) in facade.far.iter().zip(&expected) {
+                assert_eq!(a.finish, b.finish);
+                assert_eq!(a.mesh.indices(), b.mesh.indices());
+                assert_eq!(
+                    a.mesh.create_packed_vertex_buffer_data(),
+                    b.mesh.create_packed_vertex_buffer_data()
+                );
+            }
+            far[0] += vertices(&facade.far);
+            far[1] += facade.far.len();
+            let finishes = |parts: &[Part]| parts.iter().map(|p| p.finish).collect::<Vec<_>>();
+            assert_eq!(finishes(&facade.near), finishes(&batch(plain())));
+        }
+        assert_eq!(far, BASE_FAR);
+    }
+
+    #[test]
+    fn facade_signs_share_a_closed_clear_lozenge() {
+        for (house, window_x) in spacings() {
+            let front = house.size_mm[2] as f32 / 2000.;
+            let parts = pieces(house);
+            let trim: Vec<_> = parts
+                .iter()
+                .filter(|part| part.name == "shopfront trim" && part.min_y_m > 2.)
+                .collect();
+            assert_eq!(trim.len(), 10);
+            let half = (window_x - PORCH_HOOD_HALF_WIDTH_M - 0.03).min(0.791);
+            for part in &trim {
+                assert!(volume(&part.mesh).unwrap() > 0.);
+                let [lo, hi] = bounds(part);
+                let reach = [lo.x.abs(), hi.x.abs()];
+                // Clear of the hood, and inside the board and the old strip.
+                assert!(reach[0].min(reach[1]) >= PORCH_HOOD_HALF_WIDTH_M + 0.03);
+                assert!(reach[0].max(reach[1]) <= window_x + half - 0.04 + TOLERANCE_M);
+                assert!(lo.y >= 2.235 && hi.y <= 2.329);
+                assert!(lo.z >= front + 0.095 - TOLERANCE_M);
+                assert!(hi.z <= front + 0.125 + TOLERANCE_M);
+            }
+
+            let board = parts
+                .iter()
+                .filter(|part| part.name == "shopfronts" && part.min_y_m > 2.);
+            let solids: Vec<_> = trim.iter().copied().chain(board).collect();
+            for (i, a) in solids.iter().enumerate() {
+                for b in &solids[i + 1..] {
+                    for s in triangles(&a.mesh) {
+                        for t in triangles(&b.mesh) {
+                            assert!(!coplanar_overlap(s, t), "coplanar faces at {}", s[0]);
+                        }
+                    }
+                }
+            }
+
+            let lozenge = [-1., 1.].map(|side| {
+                let solids = sign(house, window_x, side);
+                let reach = |solid: &[[Vec3; 3]]| {
+                    let points = solid.as_flattened().iter();
+                    points.map(|p| p.x.abs()).fold(0., f32::max)
+                };
+                let central: Vec<_> = solids
+                    .iter()
+                    .filter(|solid| reach(solid) <= SIGN_LOZENGE_M.x + TOLERANCE_M)
+                    .collect();
+                let [lozenge] = central[..] else {
+                    panic!("one lozenge on each bay")
+                };
+                // Nothing else crosses the device to catch a second highlight.
+                for solid in solids.iter().filter(|&solid| solid != lozenge) {
+                    let points = solid.as_flattened();
+                    assert!(
+                        points.iter().all(|p| p.x > SIGN_LOZENGE_M.x + 0.005)
+                            || points.iter().all(|p| p.x < -SIGN_LOZENGE_M.x - 0.005)
+                    );
+                }
+                lozenge.clone()
+            });
+            assert_eq!(lozenge[0].len(), 12);
+            assert_eq!(lozenge[0].len(), lozenge[1].len());
+            for (a, b) in lozenge[0]
+                .as_flattened()
+                .iter()
+                .zip(lozenge[1].as_flattened())
+            {
+                assert!(a.distance(*b) <= TOLERANCE_M, "{a} {b}");
+            }
+        }
+        // The overlap check does find shared area, and ignores a shared edge.
+        let t = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        assert!(coplanar_overlap(t, t.map(|p| p + Vec3::X * 0.5)));
+        assert!(!coplanar_overlap(t, [Vec3::X, Vec3::X + Vec3::Y, Vec3::Y]));
+    }
+
+    #[test]
+    fn facade_sign_ends_draw_a_wire_fork_and_a_cut_recess() {
+        const STEP_M: f32 = 0.001;
+        for (house, window_x) in spacings() {
+            let half = (window_x - PORCH_HOOD_HALF_WIDTH_M - 0.03).min(0.791);
+            let end = half - 0.04;
+            let [wire, cut] = [-1., 1.].map(|side| sign(house, window_x, side));
+            let column = |solids: &[Vec<[Vec3; 3]>], x: f32| -> Vec<Option<f32>> {
+                (-32..=32)
+                    .map(|i| front_z(solids, Vec2::new(x, 2.282 + i as f32 * STEP_M + 0.0001)))
+                    .collect()
+            };
+            let covered = |line: &[Option<f32>]| line.iter().filter(|z| z.is_some()).count();
+
+            // Outline at the outer end: two thin prongs against a solid bar.
+            let fork = column(&wire, -end + 0.006);
+            let bar = column(&cut, end - 0.006);
+            assert!((14..=18).contains(&covered(&fork)), "{}", covered(&fork));
+            assert!(covered(&bar) >= 64, "{}", covered(&bar));
+            assert!(fork[32].is_none() && fork[0].is_some() && fork[64].is_some());
+
+            // Relief across the middle of each repair.
+            let front = |solids: &[Vec<[Vec3; 3]>], x: f32, y: f32| {
+                front_z(solids, Vec2::new(x, 2.282 + y)).unwrap()
+            };
+            let mid = end - SIGN_REPAIR_M / 2.;
+            let wire_step = front(&wire, -mid, 0.029) - front(&wire, -mid, 0.);
+            let cut_step = front(&cut, mid, 0.024) - front(&cut, mid, 0.);
+            assert!((wire_step - 0.007).abs() < TOLERANCE_M, "{wire_step}");
+            assert!((cut_step - 0.012).abs() < TOLERANCE_M, "{cut_step}");
+            // The web is over twice as wide as the wire.
+            let proud = |line: Vec<Option<f32>>, z: f32| {
+                let near = |p: &&Option<f32>| p.is_some_and(|p| (p - z).abs() < TOLERANCE_M);
+                line.iter().filter(near).count()
+            };
+            let wire_width = proud(column(&wire, -mid), front(&wire, -mid, 0.029));
+            let web_width = proud(column(&cut, mid), front(&cut, mid, 0.024));
+            assert!(web_width >= 2 * wire_width, "{web_width} {wire_width}");
         }
     }
 
