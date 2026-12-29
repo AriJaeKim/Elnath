@@ -336,4 +336,29 @@ mod tests {
         let fixed = through.map(|p| p + axis * (end - p.dot(axis)).max(0.));
         assert!(gap(fixed).is_none_or(|(g, _)| g > 0.0039));
     }
+
+    #[test]
+    fn shifted_support_keeps_the_parent_wrap_rule() {
+        let body = Body {
+            hips: Transform::IDENTITY,
+            shapes: [Shape::segment(Vec3::ZERO, Vec3::X, 0.125); 18],
+            active: 18,
+        };
+        let n = Vec3::NEG_Y;
+        let o = Vec3::new(0.6, 0.0, 0.8);
+        let check = |indices: &[usize], unwrapped: Vec3, wrapped: Vec3| {
+            for &i in indices {
+                for (wrap, expected) in [(false, unwrapped), (true, wrapped)] {
+                    let got = support(&body, i, n, o, true, wrap);
+                    assert!(
+                        got.abs_diff_eq(expected, 1e-6),
+                        "index {i}, wrap {wrap}: {got}"
+                    );
+                }
+            }
+        };
+        check(&[2, 6, 14, 15, 16, 17], Vec3::Y, Vec3::Y);
+        check(&[8, 12, 13], Vec3::NEG_Y, o);
+        check(&[9, 10, 11], Vec3::NEG_Y, Vec3::Z);
+    }
 }
