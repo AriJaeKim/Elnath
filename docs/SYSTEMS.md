@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 10: Pass 17 practice 4-swing history, cue-fault matrix and reduced-motion recoil transitions
+
+- Practice 4-swing ordered history (`W10-1`, Pass 17 `A44`): `crates/elnath_client/src/practice.rs` stores a fixed 4-entry swing ring in `Bout` and displays up to 3 preceding localized outcomes above the current line (`1..4`, oldest first, 5th swing evicts oldest, zero warm refresh allocations, cleared on dummy restore or bout replacement, zero entries from guard toggles/buffered presses/redraws/incoming `Cue`s).
+- Practice cue-fault matrix (`W10-2`, Pass 17 `F45`): `crates/elnath_client/src/practice_tests.rs` verifies kind-only ambiguity vs position+kind identity on `LightStrike, HeavyStrike, Guard, Guard` and exercises 12 fault runs (omit, double, omit+2-late across all 4 positions) confirming unchanged stock rows, final HP 30, tick/digest parity, and `assert_replay`. Test code only.
+- Reduced-motion recoil transitions (`W10-3`, Pass 17 `E46`): `crates/elnath_client/src/shake.rs` verifies all 16 transitions (4 cue positions × 0/2 copies × 1/5 frame holds) when enabling `reduce_motion` mid-recoil, confirming zero motion while suppressed, zero stale recoil on release, and normal fresh-strike response. Test code only.
+
 ### Wave 9: Pass 16 terminal crossing calls, public board ambiguity and trip-log handoff parity
 
 - Terminal departure/arrival call (`W9-1`, Pass 16 `A43`): `crates/elnath_sim/src/main.rs` captures the active actor's place before `session.play(...)` and prints two short lines (`<Actor> left <Origin>.` / `<Actor> reached <Dest>.`) only after durable successful `Progress` on a `Cross` between `Town` and `FarSign` (zero lines on refusal, non-`Cross` progress, redraw, switch, replay, or failed save; journal digest and save bytes unchanged).
