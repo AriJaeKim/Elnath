@@ -1135,7 +1135,7 @@ pub(in crate::live) mod tests {
             Click,
         }
 
-        fn from(id: PointerId) -> Pointer {
+        fn pointer_with_id(id: PointerId) -> Pointer {
             let mut pointer = pointer();
             pointer.id = id;
             pointer
@@ -1144,7 +1144,7 @@ pub(in crate::live) mod tests {
         fn click_from(app: &mut App, entity: Entity, id: PointerId) {
             app.world_mut().trigger(PointerClick {
                 entity,
-                pointer: from(id),
+                pointer: pointer_with_id(id),
                 button: PointerButton::Primary,
                 hit: hit(),
                 duration: Duration::from_millis(50),
@@ -1196,7 +1196,7 @@ pub(in crate::live) mod tests {
                     );
                     app.world_mut().trigger(PointerPress {
                         entity,
-                        pointer: from(owner),
+                        pointer: pointer_with_id(owner),
                         button: PointerButton::Primary,
                         hit: hit(),
                         count: 1,
@@ -1204,12 +1204,12 @@ pub(in crate::live) mod tests {
                     match event {
                         Event::Cancel => app.world_mut().trigger(PointerCancel {
                             entity,
-                            pointer: from(sender),
+                            pointer: pointer_with_id(sender),
                             hit: hit(),
                         }),
                         Event::Release => app.world_mut().trigger(PointerRelease {
                             entity,
-                            pointer: from(sender),
+                            pointer: pointer_with_id(sender),
                             button: PointerButton::Primary,
                             hit: hit(),
                         }),

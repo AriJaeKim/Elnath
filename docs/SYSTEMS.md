@@ -706,11 +706,17 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 14: Pass 21 offer wording binding, retold-news age and viseme clause-break
+
+- Offer wording binding (`W14-1`, Pass 21 `F53`): `crates/elnath_client/src/dialogue.rs` (`offer_binds_item_and_floor`) checks `Speech::resolve` for `Dialogue::Offer` against 8 exact sentences (`Blade`/`Pot` × quality `17`/`71` × `en-US`/`ja-JP`), so a swapped item noun or dropped lower bound fails. Test code only.
+- Retold news age (`W14-2`, Pass 21 `E53`): `crates/elnath_sim/src/dialogue.rs` (`retelling_does_not_restart_news_age`) evaluates `is_fresh_wordable_news` for a direct (1 hop, heard day 10) and relayed (3 hops, heard day 11) copy of one day-10 episode, confirming both are fresh on day 11 and stale on days 12 and 13. Test code only.
+- Viseme clause break (`W14-3`, Pass 21 `A51`): `crates/elnath_client/src/viseme.rs` (`clause_break_splits_latin_pairs`) verifies `oo`, `ou`, `ee` and `ea` each last `0.135 s` as one vowel, while `o,o`, `o,u`, `e,e` and `e,a` last `0.430 s` with two vowels separated by silence. Test code only.
+
 ### Wave 13: Pass 20 cloth fold-scale covariance, craft pointer isolation and hand-pose pinch continuity
 
-- Cloth signed-fold uniform-scale covariance (`W13-1`, Pass 20 `F50`): `crates/elnath_client/src/secondary/cloth.rs` verifies `signed_fold` across 5 angles × 4 uniform scales (`0.125`, `0.5`, `2.0`, `8.0`), confirming all 20 angle comparisons within `1e-6` rad and all 80 scaled gradient comparisons within `1e-5`. Test code only.
+- Cloth signed-fold uniform-scale covariance (`W13-1`, Pass 20 `F50`): `crates/elnath_client/src/secondary/cloth.rs` verifies `dihedral` / `fold_error` signed-fold results across 5 angles × 4 uniform scales (`0.125`, `0.5`, `2.0`, `8.0`), confirming all 20 angle comparisons within `1e-6` rad and all 80 scaled gradient comparisons within `1e-5`. Test code only.
 - Craft pointer cancellation isolation (`W13-2`, Pass 20 `E52`): `crates/elnath_client/src/live/panels/craft.rs` exercises 12 fresh two-pointer (`Mouse` / `Touch(1)`) owner vs foreign `Cancel`/`Release`/`Click` trials on `Temper` (`StepOption::None`), confirming zero stolen presses, duplicates, or missing actions. Test code only.
-- Craft pinch loop continuity (`W13-3`, Pass 20 `A49`): `crates/elnath_client/src/hand_pose.rs` verifies `TeaLeaf` and `Blade` `Layer::target` samples across `t` and `t + 0.5` (`32` digit-angle pairs within `1e-4°`, all `64` wrists locked to preset, non-frozen index curl at `0.25 s`). Test code only.
+- Craft pinch loop continuity (`W13-3`, Pass 20 `A49`): `crates/elnath_client/src/hand_pose.rs` verifies `TeaLeaf` and `Blade` `Layer::target` samples across `t` and `t + 0.5` (`32` pose pairs (`640` angle comparisons) within `1e-4°`, all `64` wrists locked to preset, non-frozen index curl at `0.25 s`). Test code only.
 
 ### Wave 12: Pass 19 dawn weather-fade convergence, street posy honey blooms and plots shade-cloth label
 
