@@ -99,6 +99,32 @@ class CommandTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(dev_fast.build_hygiene, "trigger_post_build")
+        self.hygiene = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_hygiene_after_build_and_opt_out(self):
+        for command in ("run", "test"):
+            invoke([command])
+            self.hygiene.assert_called_once_with(dev_fast.ROOT)
+            self.hygiene.reset_mock()
+            invoke([command, "--dry-run"])
+            invoke([command, "--no-hygiene"])
+            invoke([command], {"ELNATH_NO_BUILD_HYGIENE": "1"})
+            self.hygiene.assert_not_called()
+
+    def test_failed_cleanup_keeps_cargo_status(self):
+        self.hygiene.side_effect = OSError("disk full")
+        with mock.patch.dict(os.environ, {"ELNATH_NO_BUILD_HYGIENE": "0"}), \
+                mock.patch.object(dev_fast.subprocess, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for code in (0, 101):
+                run.return_value.returncode = code
+                self.assertEqual(dev_fast.main(["test"]), code)
+        self.assertEqual(self.hygiene.call_count, 2)
+
     def test_test_dry_run_starts_nothing(self):
         code, out, run = invoke(["test", "--filter", "silk", "--dry-run"])
         self.assertEqual(code, 0)

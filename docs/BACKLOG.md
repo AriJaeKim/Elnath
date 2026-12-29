@@ -121,6 +121,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Silver Palace Rank 9: wind-swept rain that ends at roofs, a per-region rain mask, rings only under falling rain, and splashes. Hidden GPU run passes.
 - [x] BL-0539: 60 Hz strike, dodge and stamina windows, `InputRing<16>` and camera shake in practice, coyote ticks, per-actor hitstop and Protocol 14 ([evidence](evidence/2026-12-27-bl0539-combat-60hz.md)).
 - [x] `tools/dev_fast.py` and `[profile.dev-fast]` for focused tests, client runs and shader audits ([guide](DEV_ITERATION.md)).
+- [x] [Self-healing build hygiene](DEV_ITERATION.md#self-healing-build-hygiene) with `tools/build_hygiene.py`, serialized `dev_fast.py` post-build cleanup, ancestry and Cargo lock checks, pressure-based eviction, an optional post-merge hook and periodic sweeps.
 - [x] Capture Rank 7 and Rank 9 on the RTX 2080 Ti in a release build. GPU p95 is at most 10.77 ms at 1080p ([evidence](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)).
 - [ ] Compare Rank 7 and Rank 9 images and frame cost with the previous build.
 - [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
