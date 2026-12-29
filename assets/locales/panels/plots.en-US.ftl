@@ -24,4 +24,4 @@ plots-leaves = { $item } { $count }
 plots-leaves-grade = { $item } { $count }  PICK { $purity }%
 plots-shade-purity = Pick purity    No cloth { $bare }%    80% cloth { $covered }%
 plots-actions-select = [1-4] SLOT   [Q] SEED   [5] PLANT
-plots-actions-tend = [6] WATER  [7] MULCH  [8] SHADE  [9] PRUNE  [0] HARVEST
+plots-actions-tend = [6] WATER [7] MULCH [8] SHADE CLOTH [9] PRUNE [0] HARVEST

@@ -128,6 +128,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 12: Pass 19 dawn weather-fade convergence, street posy honey blooms and plots shade-cloth label rollup](evidence/2026-12-29-rollup-167-wave12.md)
+
+- [x] W12-1 (Pass 19 F48): test 512 seeded dawn boundaries covering all 16 ordered weather pairs in `crates/elnath_client/src/atmosphere.rs` (exact convergence by step 36, zero drift on step 37).
+- [x] W12-2 (Pass 19 A47): recolour three cream blooms per street planter posy to `#FFA353` honey in `crates/elnath_client/src/garden.rs` (`posy()`; bit-identical geometry, window `flower_box()` unchanged).
+- [x] W12-3 (Pass 19 C45): clarify the key 8 shade-cloth action in `assets/locales/panels/plots.{en-US,ja-JP}.ftl` (`[8] SHADE CLOTH` / `[8] SHAKO NETTO`).
+- [ ] Review street posy honey bloom contrast against frost and plots key 8 label legibility on a live GPU display with a human player.
+
 ### [Wave 11: Pass 18 tea stick exit ordering, paired visitor invariance and F1 tea hint rollup](evidence/2026-12-29-rollup-166-wave11.md)
 
 - [x] W11-1 (Pass 18 E48): check nonzero filtered `PadState::stick()` in `tea.rs::drink` before starting or advancing tea (32 matrix cases across both system orders, 0 allocations).
