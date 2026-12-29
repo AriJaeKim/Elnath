@@ -3108,6 +3108,36 @@ mod tests {
     }
 
     #[test]
+    fn highest_ridge_clips_first_in_either_order() {
+        let low = RoofFootprint {
+            center_xz: Vec2::ZERO,
+            half_xz: Vec2::splat(3.0),
+            base_y: 0.0,
+            eave_y: 2.0,
+            peak_y: 4.0,
+            front_wall_z: 2.5,
+        };
+        let high = RoofFootprint { peak_y: 6.0, ..low };
+        for (roofs, centre_y, expected_length) in [
+            (vec![low], 6.1255, 3.749),
+            (vec![high], 7.1255, 1.749),
+            (vec![low, high], 7.1255, 1.749),
+            (vec![high, low], 7.1255, 1.749),
+        ] {
+            let clipped = ShelterGrid::bake(roofs).clip(Vec3::new(0.0, 4.0, 0.0), Vec3::NEG_Y, 8.0);
+            let (centre, length) = clipped.expect("the streak starts above both ridges");
+            for (actual, expected) in [
+                (centre.x, 0.0),
+                (centre.y, centre_y),
+                (centre.z, 0.0),
+                (length, expected_length),
+            ] {
+                assert!((actual - expected).abs() <= 2e-6, "{actual} != {expected}");
+            }
+        }
+    }
+
+    #[test]
     fn shared_room_tracks_capped_paper_without_steady_state_writes() {
         let mut app = pool_app();
         app.init_resource::<Assets<RoomMaterial>>()
