@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 15: Pass 22 opposed-shot side, opposite IK poles and gesture arm masks rollup](evidence/2026-12-29-rollup-170-wave15.md)
+
+- [x] W15-1 (Pass 22 F55): verify `opposed_shots_keep_local_side` (4 shots: yaw 0/π × side ±0.5) in `crates/elnath_client/src/framing.rs`.
+- [x] W15-2 (Pass 22 E54): verify `opposite_poles_keep_one_tip` (2 opposite poles, one tip, unchanged segment lengths) in `crates/elnath_client/src/ik.rs`.
+- [x] W15-3 (Pass 22 A53): verify `cue_arm_masks_survive_shoulder_layout` (6 cues × 2 shoulder layouts) in `crates/elnath_client/src/gesture_track.rs`.
+
 ### [Wave 14: Pass 21 offer wording binding, retold-news age and viseme clause-break rollup](evidence/2026-12-29-rollup-169-wave14.md)
 
 - [x] W14-1 (Pass 21 F53): verify `offer_binds_item_and_floor` (8 exact sentences: Blade/Pot × quality 17/71 × `en-US`/`ja-JP`) in `crates/elnath_client/src/dialogue.rs`.

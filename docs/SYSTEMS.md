@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 15: Pass 22 opposed-shot side, opposite IK poles and gesture arm masks
+
+- Opposed-shot side (`W15-1`, Pass 22 `F55`): `crates/elnath_client/src/framing.rs` (`opposed_shots_keep_local_side`) places `Shot::place_at_reach` at yaw `0` and `π` with side `±0.5` and checks all 4 camera positions and forward directions within `1e-5`, so the lateral offset stays in the shot's local frame. Test code only.
+- Opposite IK poles (`W15-2`, Pass 22 `E54`): `crates/elnath_client/src/ik.rs` (`opposite_poles_keep_one_tip`) solves one limb with poles `+Y` and `-Y` through `solve_two_bone_ik`, confirming mirrored middle joints, one shared tip and both `0.5` segment lengths within `1e-5`. Test code only.
+- Gesture arm masks (`W15-3`, Pass 22 `A53`): `crates/elnath_client/src/gesture_track.rs` (`cue_arm_masks_survive_shoulder_layout`) checks `Overlay::arm` for 6 cues with and without a shoulder bone: `Wave` owns the right arm, `Bow` and `Offer` own both, `Gather`, `Craft` and `Tea` own neither, and `Gestures::owns_arms` is true only for takes. Test code only.
+
 ### Wave 14: Pass 21 offer wording binding, retold-news age and viseme clause-break
 
 - Offer wording binding (`W14-1`, Pass 21 `F53`): `crates/elnath_client/src/dialogue.rs` (`offer_binds_item_and_floor`) checks `Speech::resolve` for `Dialogue::Offer` against 8 exact sentences (`Blade`/`Pot` × quality `17`/`71` × `en-US`/`ja-JP`), so a swapped item noun or dropped lower bound fails. Test code only.
