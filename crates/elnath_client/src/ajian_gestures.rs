@@ -62,6 +62,12 @@ const CROUCH_CHEST_DEG: f32 = 26.;
 const CROUCH_HEAD_DEG: f32 = 12.;
 const OFFER_LEAN_DEG: f32 = -4.;
 const OFFER_BACK_LEGS: f32 = 0.025;
+/// Share of the way each palm turns toward its held orientation late in the
+/// offer lift, then the phase and length of that correction's rise and fall.
+/// It is gone before the hold, which starts at 0.66.
+const OFFER_STEADY: f32 = 0.4;
+const OFFER_STEADY_IN: [f32; 2] = [0.46, 0.1];
+const OFFER_STEADY_OUT: [f32; 2] = [0.62, 0.04];
 
 /// Seconds to raise or lower the waving arm, and its longest share.
 const WAVE_RAISE_S: f32 = 0.8;
@@ -368,6 +374,21 @@ impl Reach {
 }
 
 impl Arm {
+    /// Model-space orientation of the palm. The shoulder and the trunk drop
+    /// out because `upper` is already in model space.
+    fn palm(self, side: usize) -> Quat {
+        self.upper * elbow(sign(side), self.flex) * Quat::from_rotation_x(self.twist) * self.wrist
+    }
+
+    /// Turns the wrist alone by `share` of the way to the palm of `held`.
+    fn steady(self, side: usize, held: Self, share: f32) -> Self {
+        let wrist = self.wrist * self.palm(side).inverse() * held.palm(side);
+        Self {
+            wrist: self.wrist.slerp(wrist, share),
+            ..self
+        }
+    }
+
     /// The raised arm of upstream `wave`. `beat` and `palm_beat` are the
     /// forearm and palm swings from -1 to 1.
     fn wave(side: usize, yaw_deg: f32, size: f32, beat: f32, palm_beat: f32) -> Self {
@@ -546,16 +567,27 @@ fn weight_shift_look(state: &GestureState) -> Body {
     }
 }
 
+/// Share of the offer lift at `u`, held until the release.
+fn offer_raise(u: f32) -> f32 {
+    ease((u - 0.36) / 0.3) - ease((u - 0.7) / 0.3)
+}
+
+/// Arm angles of the offer at `u`, before the palms are steadied.
+fn offer_reach(u: f32) -> Reach {
+    HANG.mix(LOW_REACH, ease((u - 0.03) / 0.31) - ease((u - 0.7) / 0.3))
+        .mix(OFFER, offer_raise(u))
+}
+
 fn two_hand_offer(state: &GestureState) -> Body {
     let u = state.phase;
     let leg = state.legs.thigh_m + state.legs.shin_m;
     let crouch = state.amount * (ease(u / 0.32) - ease((u - 0.34) / 0.3));
     let trunk = state.amount * (ease((u - 0.02) / 0.32) - ease((u - 0.37) / 0.3));
-    let raise = ease((u - 0.36) / 0.3) - ease((u - 0.7) / 0.3);
+    let raise = offer_raise(u);
     let lean = OFFER_LEAN_DEG * raise * state.amount;
-    let arms = HANG
-        .mix(LOW_REACH, ease((u - 0.03) / 0.31) - ease((u - 0.7) / 0.3))
-        .mix(OFFER, raise);
+    let arms = offer_reach(u);
+    let [rise, fall] = [OFFER_STEADY_IN, OFFER_STEADY_OUT].map(|[at, len]| ease((u - at) / len));
+    let steady = OFFER_STEADY * (rise - fall);
     Body {
         root_m: Vec3::new(
             0.,
@@ -566,7 +598,14 @@ fn two_hand_offer(state: &GestureState) -> Body {
         chest_deg: Vec3::X * (CROUCH_CHEST_DEG * trunk + lean),
         head_deg: Vec3::X * (CROUCH_HEAD_DEG * trunk + 4. * raise),
         shrug: [0.4 * raise; 2],
-        arms: [0, 1].map(|side| arms.arm(side, 0.)),
+        arms: [0, 1].map(|side| {
+            let arm = arms.arm(side, 0.);
+            if steady > 0. {
+                arm.steady(side, OFFER.arm(side, 0.), steady)
+            } else {
+                arm
+            }
+        }),
         crouch,
     }
 }
@@ -932,6 +971,130 @@ mod tests {
         assert!(held.hands[0].z > 0.25, "{:?}", held.hands);
         for palm in held.palms {
             assert!((palm * Vec3::NEG_Y).y > 0.6, "palms up");
+        }
+    }
+
+    /// The offer as it was, without the palm correction.
+    fn unsteadied(state: GestureState, phase: f32) -> GesturePose {
+        let state = GestureState { phase, ..state }.sanitized();
+        let body = Body {
+            arms: [0, 1].map(|side| offer_reach(state.phase).arm(side, 0.)),
+            ..two_hand_offer(&state)
+        };
+        let end_s = state.phase.min(1. - state.phase) * state.duration_s;
+        solve(&body, &state.legs, ease(end_s / HANDOVER_S))
+    }
+
+    /// The default rig, a long one and a short one.
+    fn offer_fixtures() -> [GestureState; 3] {
+        let rest = GestureState::new(GestureKind::TwoHandOffer, 0);
+        let legs = |thigh_m, shin_m, hip_m| GestureState {
+            legs: Legs {
+                thigh_m,
+                shin_m,
+                hip_m,
+            },
+            ..rest
+        };
+        [
+            rest,
+            legs(0.52, 0.47, Vec3::new(0.1, -0.06, 0.01)),
+            legs(0.34, 0.33, Vec3::new(0.07, -0.04, 0.)),
+        ]
+    }
+
+    #[test]
+    fn the_offer_palms_settle_toward_their_hold_during_the_lift() {
+        let mut worst = [0_f32; 2];
+        let mut samples = 0;
+        for state in offer_fixtures() {
+            for (column, sample) in [unsteadied, at].into_iter().enumerate() {
+                let palms = |phase| figure(&sample(state, phase), &state.legs).palms;
+                let held = palms(0.68).map(|q| q * Vec3::NEG_Y);
+                for step in 56..=68 {
+                    let now = palms(step as f32 / 100.).map(|q| q * Vec3::NEG_Y);
+                    for side in [0, 1] {
+                        let off = now[side].angle_between(held[side]).to_degrees();
+                        worst[column] = worst[column].max(off);
+                        samples += 1;
+                    }
+                }
+            }
+        }
+        let [before, after] = worst;
+        println!("offer palm: worst {before:.3} deg before, {after:.3} deg after");
+        assert_eq!(samples, 2 * 13 * 2 * 3);
+        assert!(before > 8., "{before}");
+        assert!(after <= 0.7 * before, "{before} -> {after}");
+    }
+
+    #[test]
+    fn the_palm_correction_is_small_and_leaves_the_rest_of_the_offer_alone() {
+        for state in offer_fixtures() {
+            let mut most = 0_f32;
+            for step in 0..=1000 {
+                let phase = step as f32 / 1000.;
+                let [old, new] = [unsteadied(state, phase), at(state, phase)];
+                // Rise, hold and release outside the window are bit-equal.
+                if phase <= OFFER_STEADY_IN[0] || phase >= 0.66 {
+                    assert_eq!(old, new, "{phase}");
+                }
+                assert_eq!(old.root_m, new.root_m);
+                for (i, (a, b)) in old.turns.into_iter().zip(new.turns).enumerate() {
+                    if [0, 1].map(|side| Bone::Hand(side).index()).contains(&i) {
+                        most = most.max(between(a, b).length().to_degrees());
+                    } else {
+                        assert_eq!(a, b, "bone {i} at {phase}");
+                    }
+                }
+                // Hand centres stay on their own sides and a hand's width apart.
+                let [old, new] = [old, new].map(|pose| figure(&pose, &state.legs).hands);
+                let [gap_old, gap_new] = [old, new].map(|[l, r]| l.distance(r));
+                assert!(new[0].x > 0.05 && new[1].x < -0.05, "{phase}: {new:?}");
+                assert!(gap_new > gap_old - 0.01, "{phase}: {gap_old} -> {gap_new}");
+            }
+            println!("offer palm: largest wrist correction {most:.3} deg");
+            assert!(most > 1. && most < 8., "{most}");
+        }
+    }
+
+    #[test]
+    fn the_palm_correction_adds_no_faster_wrist_step() {
+        let hands = [0, 1].map(|side| Bone::Hand(side).index());
+        for state in offer_fixtures() {
+            for duration_s in [state.duration_s, DURATION_S[0]] {
+                let state = GestureState {
+                    duration_s,
+                    ..state
+                };
+                let frames = (duration_s * HZ).round() as usize;
+                // Peak step per frame: each hand bone, then each palm in model space.
+                let peaks = |sample: fn(GestureState, f32) -> GesturePose| {
+                    let turns = |frame: usize| {
+                        let pose = sample(state, frame as f32 / frames as f32);
+                        let palms = figure(&pose, &state.legs).palms;
+                        [
+                            pose.turns[hands[0]],
+                            pose.turns[hands[1]],
+                            palms[0],
+                            palms[1],
+                        ]
+                    };
+                    let mut peaks = [0_f32; 4];
+                    for frame in 1..=frames {
+                        let [a, b] = [turns(frame - 1), turns(frame)];
+                        for (i, peak) in peaks.iter_mut().enumerate() {
+                            *peak = peak.max(between(a[i], b[i]).length().to_degrees());
+                        }
+                    }
+                    peaks
+                };
+                let [old, new] = [peaks(unsteadied), peaks(at)];
+                println!("offer palm: {duration_s} s peak step deg {old:?} -> {new:?}");
+                for (old, new) in old.into_iter().zip(new) {
+                    assert!(new <= old + 1e-3, "{old} -> {new}");
+                }
+            }
         }
     }
 

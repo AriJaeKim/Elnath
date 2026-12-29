@@ -128,9 +128,18 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 8: Pass 15 shopfront repairs, offer lift, forge tail, civics requester class and Silk polish rollup](evidence/2026-12-29-rollup-163-wave8.md)
+
+- [x] W8-1 (Pass 15 A42): split the near shopfront iron strip in `facade.rs` to share a 68 mm central lozenge across both bays while contrasting a proud wire U on the left outer end with a closed web recess on the right (exact far-mesh parity across 453 houses, 0 extra material batches).
+- [x] W8-2 (Pass 15 N42): stabilize palm orientation through the offer lift (`0.46..=0.66`) in `ajian_gestures.rs`, cutting worst palm deviation `10.230° -> 6.138°` (`-40%`) with unchanged peak step, hold and release.
+- [x] W8-3 (Pass 15 E42): attenuate only the 784 Hz long Forge ring after 80 ms (`exp(-10 * (t - 0.08))`) in `sound.rs`, keeping the first 80 ms bit-identical, peak unchanged and all 22 other cues hash-identical.
+- [x] W8-4: give `eyelid` anatomy precedence over trailing garment/jewel tokens in `silk.rs` `part_paint` (`Eyelid.Ribbon`/`Eyelid.Pearl` -> `FACE`) and normalize CRLF in `mapless_custom_faces_keep_a_soft_terminator`.
+- [x] W8-5 (Pass 15 H40): display localized `player-posted` vs `desk-posted` notice requester headers in `live/panels/civics.rs` and `civics.{en-US,ja-JP}.ftl` (`<= 49/52` columns across 8 cases, identical 68-key sets).
+- [ ] Review shopfront repair readability at 2 m, offer-lift side view, consecutive forge strike audibility and civics headers with a human player.
+
 ### [Wave 7: external Silk presets, refuge selector, paint parity and immunity rollup](evidence/2026-12-29-rollup-162-wave7.md)
 
-- [x] W7-1: map 11 external VRM Silk material names (`boots`, `pewter`, `pearl`, `ribbon`, `bow`, `pique`, `lower`, `crease`, `baselayer`, `basetrim`, plus `|` separators) with anatomical-token precedence and zero allocations, and give mapless external faces a soft head-local cheek terminator (far cheek 1.00 → 0.81 at 45°; Yura, travelers and Aster unchanged).
+- [x] W7-1: map 11 external VRM Silk part tokens (`eyelid`, `boots`, `pewter`, `pearl`, `ribbon`, `bow`, `pique`, `lower`, `crease`, `baselayer`, `basetrim`, plus `|` separators) with anatomical-token precedence and zero allocations, and give mapless external faces a soft head-local cheek terminator (far cheek 1.00 → 0.81 at 45°; Yura, travelers and Aster unchanged).
 - [x] W7-2: switch `compute_spawn_table` in `simulation/wilds.rs` to `open_walk` (250 mm sampling), clearing all 20/48 narrow-trough misses (`0` misses, `0` false alarms, all 12 `PreferredClear` walks arrive cleanly) and repinning 5 sanctuary-clipping `spawn_cache.rs` digests.
 - [x] W7-3: match `paint.rs` CPU `wash::hash` float operation order to `world.wgsl:20` and assert the final hash line in `pasture_stipple_matches_the_shader`.
 - [x] W7-4: decrement `post_stagger_immunity_ticks` in `simulation/melee.rs` only on ticks free to act (not during hitstop or a stagger hidden behind a running dodge).

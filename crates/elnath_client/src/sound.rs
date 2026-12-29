@@ -489,6 +489,8 @@ fn synth_feedback(cue: Feedback) -> Vec<f32> {
         .collect()
 }
 
+const FORGE_KNEE_S: f32 = 0.08;
+
 fn synth(cue: Cue) -> Vec<f32> {
     if cue == Step {
         return synth_step(Surface::DryCobble);
@@ -553,7 +555,10 @@ fn synth(cue: Cue) -> Vec<f32> {
             Land => (0.23 * tone(112. - 164. * t) + 0.32 * mid) * (-19. * t).exp(),
             Gather => (mid - low) * (0.18 + 0.11 * tone(11.)) * (TAU * t / 0.68).sin(),
             Forge => {
-                0.19 * tone(784.) * (-5. * t).exp()
+                // After the knee the long ring dies faster, so that repeated
+                // strikes stay apart. The factor is exactly 1 up to the knee.
+                let damp = (-10. * (t - FORGE_KNEE_S).max(0.)).exp();
+                0.19 * tone(784.) * (-5. * t).exp() * damp
                     + (0.12 * tone(2121.) + 0.08 * tone(3263.)) * (-13. * t).exp()
             }
             Order => [523.25, 659.25, 784., 1046.5]
@@ -2757,6 +2762,108 @@ mod tests {
             app.world().resource::<Voices>().governor.active_count(),
             held
         );
+    }
+
+    /// The Forge strike before the late damping, as its long ring, its upper
+    /// partials and the shared envelope. The synth sums before enveloping.
+    fn undamped_forge() -> Vec<(f32, f32, f32)> {
+        let len = SFX_RATE_USIZE * 950 / 1000;
+        (0..len)
+            .map(|i| {
+                let t = i as f32 / SFX_RATE_F32;
+                let tone = |hz: f32| (TAU * hz * t).sin();
+                let long = 0.19 * tone(784.) * (-5. * t).exp();
+                let upper = (0.12 * tone(2121.) + 0.08 * tone(3263.)) * (-13. * t).exp();
+                (long, upper, one_shot_envelope(t, len - i - 1))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forge_late_ring_is_damped_after_80_ms_without_a_step_or_a_louder_peak() {
+        const KNEE: usize = SFX_RATE_USIZE * 80 / 1000;
+        let pcm = synth(Forge);
+        let parts = undamped_forge();
+        let before: Vec<_> = parts.iter().map(|&(l, u, e)| (l + u) * e).collect();
+        let ring: Vec<_> = parts.iter().map(|&(l, _, e)| l * e).collect();
+        assert_eq!(pcm.len(), before.len());
+        for (i, (&now, &old)) in pcm.iter().zip(&before).enumerate().take(KNEE + 1) {
+            assert_eq!(now.to_bits(), old.to_bits(), "sample {i}");
+        }
+        let peak = |pcm: &mut dyn Iterator<Item = f32>| pcm.fold(0_f32, |p, x| p.max(x.abs()));
+        let new_peak = peak(&mut pcm.iter().copied());
+        let old_peak = peak(&mut before.iter().copied());
+        assert_eq!(new_peak, old_peak, "the peak falls before the knee");
+
+        // What is left of the long ring is it less whatever the strike lost.
+        // Compare that with the old ring over one 784 Hz period.
+        let period = SFX_RATE_USIZE / 784 + 1;
+        for ms in [120, 180, 240] {
+            let at = SFX_RATE_USIZE * ms / 1000;
+            let (mut kept, mut had) = (0_f32, 0_f32);
+            for i in at - period / 2..=at + period / 2 {
+                kept += (ring[i] - (before[i] - pcm[i])) * ring[i];
+                had += ring[i] * ring[i];
+            }
+            let expected = (-10. * (ms as f32 / 1000. - 0.08)).exp();
+            let ratio = kept / had;
+            println!("Forge long ring at {ms} ms: {ratio:.4} of before, expected {expected:.4}");
+            assert!(
+                (ratio - expected).abs() < 0.01,
+                "{ms} ms: {ratio} vs {expected}"
+            );
+        }
+        // No jump at the knee: what the damping removes grows from nothing, no
+        // faster than the 10 per second slope of its factor allows.
+        for i in 0..pcm.len() {
+            let since = (i as f32 / SFX_RATE_F32 - FORGE_KNEE_S).max(0.);
+            let removed = (before[i] - pcm[i]).abs();
+            assert!(
+                removed <= 0.19 * 10. * since + 1e-6,
+                "sample {i}: {removed}"
+            );
+        }
+        println!("Forge peak {new_peak:.9}, before {old_peak:.9}");
+    }
+
+    #[test]
+    fn craft_finish_keeps_its_ring() {
+        let pcm = synth_feedback(CraftFinish);
+        let len = SFX_RATE_USIZE * 480 / 1000;
+        assert_eq!(pcm.len(), len);
+        for (i, &now) in pcm.iter().enumerate() {
+            let t = i as f32 / SFX_RATE_F32;
+            let tone = |hz: f32| (TAU * hz * t).sin();
+            let ring = (0.15 * tone(880.) + 0.08 * tone(2310.)) * (-9. * t).exp();
+            assert_eq!(now, ring * one_shot_envelope(t, len - i - 1), "sample {i}");
+        }
+    }
+
+    #[test]
+    fn two_forge_strikes_close_together_are_both_admitted() {
+        for gap_ms in [120, 180, 240] {
+            let mut app = fake_mixer();
+            live::frame(&mut app, 16);
+            app.world_mut().write_message(Forge);
+            live::frame(&mut app, 16);
+            app.world_mut().write_message(Forge);
+            live::frame(&mut app, gap_ms);
+            let governor = &app.world().resource::<Voices>().governor;
+            let mut started: Vec<_> = governor
+                .active_slots()
+                .filter(|slot| slot.tag == Forge as u32)
+                .map(|slot| slot.started_sample)
+                .collect();
+            started.sort_unstable();
+            assert_eq!(started.len(), 2, "{gap_ms} ms");
+            assert_eq!(
+                started[1] - started[0],
+                gap_ms * u64::from(SFX_RATE_HZ) / 1000
+            );
+            // Sinks open a frame after admission. The limiter lowers neither.
+            live::frame(&mut app, 16);
+            assert_eq!(heard::<OneShot>(&mut app), [1., 1.], "{gap_ms} ms");
+        }
     }
 
     /// The effects sounding now, as the gain and PCM of each.

@@ -612,6 +612,8 @@ impl Labels {
             "civics-unavailable",
             "civics-offline",
             "civics-detail",
+            "civics-detail-player",
+            "civics-detail-desk",
             "civics-section-broadsheet",
             "civics-broadsheet-empty",
             "civics-notices-empty",
@@ -787,7 +789,14 @@ impl DisplayState {
             Hint if p.focus == Focus::Notices => out.push_str(&text["civics-page"]),
             Hint if pad => out.push_str(&text["civics-pad-hint"]),
             Hint => out.push_str(&text["civics-hint"]),
-            BroadsheetHeader if detail.is_some() => out.push_str(&text["civics-detail"]),
+            BroadsheetHeader if let Some(c) = detail => {
+                let key = match c.author {
+                    NoticeAuthor::Player(_) => "civics-detail-player",
+                    NoticeAuthor::TownDesk => "civics-detail-desk",
+                    NoticeAuthor::Resident(_) => "civics-detail",
+                };
+                out.push_str(&text[key]);
+            }
             BroadsheetIssue if let Some(c) = detail => {
                 write!(out, "#{} {}", c.id, text[c.fluent_key()]).unwrap();
             }
@@ -1600,6 +1609,84 @@ mod tests {
                     labels.headline(&mut out, e);
                     assert_eq!(out, format_headline(&speech, &e));
                     assert!(out.len() <= 52, "{out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn civics_locale_keys_match() {
+        fn keys(source: &str) -> std::collections::BTreeSet<&str> {
+            source
+                .lines()
+                .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .filter_map(|line| line.split_once('=').map(|(key, _)| key.trim()))
+                .collect()
+        }
+        assert_eq!(
+            keys(include_str!(
+                "../../../../../assets/locales/panels/civics.en-US.ftl"
+            )),
+            keys(include_str!(
+                "../../../../../assets/locales/panels/civics.ja-JP.ftl"
+            ))
+        );
+    }
+
+    #[test]
+    fn civics_detail_names_only_the_poster_class_on_first_and_last_pages() {
+        use CivicsLine::*;
+        for (locale, player, desk, kind, reward, expiry) in [
+            (
+                "en-US",
+                "NOTICE DETAILS  /  Posted by a player",
+                "NOTICE DETAILS  /  Posted by the town desk",
+                "Commission",
+                "90c total",
+                "Until Day 5",
+            ),
+            (
+                "ja-JP",
+                "KEIJI NO SHOUSAI  /  Pureiyaa no toukou",
+                "KEIJI NO SHOUSAI  /  Machi no madoguchi no toukou",
+                "Irai",
+                "Goukei 90c",
+                "5 Nichime made",
+            ),
+        ] {
+            let labels = Labels::new(&Speech::new(locale));
+            for (author, header) in [
+                (NoticeAuthor::Player(12345), player),
+                (NoticeAuthor::TownDesk, desk),
+            ] {
+                for i in [0, MAX_NOTICES_PER_REGION - 1] {
+                    let mut board = board_with(MAX_NOTICES_PER_REGION, true);
+                    let card = board.cards[i].as_mut().unwrap();
+                    card.author = author;
+                    let issue = format!("#{} {kind}", card.id);
+                    let mut panel = CivicsPanel {
+                        focus: Focus::Notices,
+                        ..default()
+                    };
+                    panel.select(&board, i);
+                    panel.apply(Edge::Confirm, &board);
+                    let state = DisplayState {
+                        panel,
+                        board,
+                        family: default(),
+                        load: 0,
+                    };
+                    let mut out = String::with_capacity(ROW_BYTES);
+                    for (line, expected) in [
+                        (BroadsheetHeader, header),
+                        (BroadsheetIssue, issue.as_str()),
+                        (Headline(1), reward),
+                        (Headline(2), expiry),
+                    ] {
+                        state.render(line, &labels, &mut out);
+                        assert_eq!(out, expected);
+                        assert!(out.is_ascii() && out.len() <= ROW_CHARS, "{out}");
+                    }
                 }
             }
         }
