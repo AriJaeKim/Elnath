@@ -1620,4 +1620,41 @@ mod tests {
             assert!(closed > open, "{item:?} frozen pinch: {open} -> {closed}");
         }
     }
+
+    #[test]
+    fn offer_fingers_open_before_the_wrist_settles() {
+        let layer = Layer::default();
+        for (frame, wrist, index, thumb) in [
+            (112.0, -17.0, 55.0, 6.0),
+            (122.25, -16.21875, 45.78125, 2.25),
+            (132.5, -14.5, 25.5, -6.0),
+            (142.75, -12.78125, 5.21875, -14.25),
+            (153.0, -12.0, -4.0, -18.0),
+            (167.75, -10.125, -4.0, -18.0),
+        ] {
+            let action = Action {
+                social: Some(Social {
+                    offer: true,
+                    phase: frame / 212.0,
+                }),
+                ..Action::default()
+            };
+            let presets = layer.presets(&action);
+            assert_eq!(presets, [Preset::OpenWave; 2], "frame {frame}");
+            for (side, preset) in presets.into_iter().enumerate() {
+                let pose = layer.target(preset, &action);
+                for (name, actual, expected) in [
+                    ("wrist", pose.wrist, wrist),
+                    ("digits[0][0]", pose.digits[0][0], index),
+                    ("digits[4][3]", pose.digits[4][3], thumb),
+                ] {
+                    let actual: f32 = actual;
+                    assert!(
+                        (actual - expected).abs() <= 1e-4,
+                        "frame {frame} side {side} {name}: {actual} != {expected}"
+                    );
+                }
+            }
+        }
+    }
 }
