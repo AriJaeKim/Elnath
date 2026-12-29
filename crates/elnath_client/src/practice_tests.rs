@@ -495,10 +495,10 @@ fn contact_run(fault: Option<(usize, Fault)>) -> App {
     approach(&mut [&mut app]);
     let mut expected = Vec::new();
     for (index, (key, hp, result)) in [
-        (KeyJ, 50, "Hit   -10"),
-        (KeyN, 35, "Hit   -15"),
-        (KeyJ, 33, "Guarded   -2"),
-        (KeyN, 30, "Guarded   -3"),
+        (KeyJ, 50, "1 Hit   -10"),
+        (KeyN, 35, "2 Hit   -15"),
+        (KeyJ, 33, "3 Guarded   -2"),
+        (KeyN, 30, "4 Guarded   -3"),
     ]
     .into_iter()
     .enumerate()
@@ -521,7 +521,7 @@ fn contact_run(fault: Option<(usize, Fault)>) -> App {
                 let (_, text) = world
                     .query::<(&Row, &Text)>()
                     .iter(world)
-                    .find(|(row, _)| row.0 == 1)
+                    .find(|(row, _)| row.0 == CURRENT_ROW)
                     .unwrap();
                 assert_eq!(text.0, result, "{fault:?}");
                 let contact = CONTACTS[index];
