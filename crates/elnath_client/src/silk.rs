@@ -815,8 +815,15 @@ fn paint_token(word: &str) -> Option<Paint> {
 /// Garment part names that carry no paint. Consulted only when `paint_token`
 /// recognizes nothing in the name, so they never outrank anatomy or a fabric.
 fn part_paint(name: &str) -> Option<Paint> {
+    // Anatomy outranks the trim on it (`Eyelid.Ribbon`), in either order.
+    if material_tokens(name).any(|word| word.eq_ignore_ascii_case("eyelid")) {
+        return Some(Paint {
+            name: "eyelid",
+            kind: FACE,
+            outline: true,
+        });
+    }
     const PARTS: &[(&str, u32, bool)] = &[
-        ("eyelid", FACE, true),
         ("boots", LEATHER, true),
         ("pewter", METAL, true),
         ("pearl", JEWEL, false),
@@ -2224,6 +2231,11 @@ mod tests {
             ("CS", 0),
         ] {
             assert_eq!(custom_surface(name).0, kind, "{name}");
+        }
+        for name in ["Eyelid.Ribbon", "Eyelid.Pearl", "Ribbon.Eyelid"] {
+            assert_eq!(custom_surface(name), (FACE, true), "{name}");
+            assert_eq!(surface(name), (FACE, true), "{name}");
+            assert_eq!(paint_name(name), "eyelid", "{name}");
         }
 
         let allocations = crate::heap::allocs(|| {
@@ -4036,7 +4048,8 @@ mod tests {
 
     #[test]
     fn mapless_custom_faces_keep_a_soft_terminator() {
-        let shader = include_str!("silk.wesl");
+        // A Windows checkout may hand the shader over with CRLF endings.
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
         for line in [
             "let turned = 1.0 - smoothstep(-0.30, 0.60, dot(normal, light));",
             "return 1.0 - 0.22 * ramp * turned * (1.0 - underside);",
