@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 18: Pass 25 span clearance, threadfit wrap support and cord bearing rollup](evidence/2026-12-30-rollup-173-wave18.md)
+
+- [x] W18-1 (Pass 25 F60): verify `clear_tips_do_not_certify_the_span` (3 clearances × 2 endpoint directions on `capsule()`) in `crates/elnath_client/src/secondary/contact.rs`.
+- [x] W18-2 (Pass 25 E57): verify `shifted_support_keeps_the_parent_wrap_rule` (12 body indices × 2 wrap modes = 24 vectors) in `crates/elnath_client/src/secondary/threadfit.rs`.
+- [x] W18-3 (Pass 25 A59): verify `cord_limit_preserves_the_horizontal_bearing` (6 directions through `ShortCord3::clamp_link`) in `crates/elnath_client/src/sway.rs`.
+
 ### [Wave 17: Pass 24 mixed-weather trails, ridge clip order and morning exposure rollup](evidence/2026-12-30-rollup-172-wave17.md)
 
 - [x] W17-1 (Pass 24 F58): verify `mixed_weather_spends_one_footprint_budget` (4 sequential weather intervals on one wet-cobble footprint) in `crates/elnath_client/src/trails.rs`.
