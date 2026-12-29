@@ -943,13 +943,51 @@ mod tests {
         assert!(mark.age_s.abs() <= 1e-6);
 
         // Each weather's share of its own lifetime spends the same quarter of the mark.
-        let phases: [(Weather, f32, usize, usize, &[(f32, f32)]); 4] = [
-            (Weather::Rain, 5.0, 0, 1, &[(5.0, 0.6375)]),
-            (Weather::Breeze, 6.5, 0, 1, &[(11.5, 0.425)]),
-            (Weather::Storm, 2.0, 0, 1, &[(13.5, 0.2125)]),
-            (Weather::Clear, 7.5, 1, 0, &[]),
+        struct Phase {
+            weather: Weather,
+            dt_s: f32,
+            removed: usize,
+            active: usize,
+            expected: &'static [(f32, f32)],
+        }
+        let phases = [
+            Phase {
+                weather: Weather::Rain,
+                dt_s: 5.0,
+                removed: 0,
+                active: 1,
+                expected: &[(5.0, 0.6375)],
+            },
+            Phase {
+                weather: Weather::Breeze,
+                dt_s: 6.5,
+                removed: 0,
+                active: 1,
+                expected: &[(11.5, 0.425)],
+            },
+            Phase {
+                weather: Weather::Storm,
+                dt_s: 2.0,
+                removed: 0,
+                active: 1,
+                expected: &[(13.5, 0.2125)],
+            },
+            Phase {
+                weather: Weather::Clear,
+                dt_s: 7.5,
+                removed: 1,
+                active: 0,
+                expected: &[],
+            },
         ];
-        for (weather, dt_s, removed, active, expected) in phases {
+        for Phase {
+            weather,
+            dt_s,
+            removed,
+            active,
+            expected,
+        } in phases
+        {
             assert_eq!(
                 (
                     pool.advance_weather_erasure(weather, dt_s),

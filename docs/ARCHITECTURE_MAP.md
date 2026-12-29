@@ -179,7 +179,7 @@ graph TD
 | `crates/elnath_client/src/svf_gi.rs` | elnath_client | bin | 1210 | 40 | 12 |
 | `crates/elnath_client/src/sway.rs` | elnath_client | bin | 1167 | 30 | 11 |
 | `crates/elnath_client/src/tea.rs` | elnath_client | bin | 1046 | 22 | 12 |
-| `crates/elnath_client/src/trails.rs` | elnath_client | bin | 1101 | 24 | 11 |
+| `crates/elnath_client/src/trails.rs` | elnath_client | bin | 1139 | 24 | 11 |
 | `crates/elnath_client/src/vfx.rs` | elnath_client | bin | 1621 | 40 | 17 |
 | `crates/elnath_client/src/viseme.rs` | elnath_client | bin | 629 | 13 | 6 |
 | `crates/elnath_client/src/voice.rs` | elnath_client | bin | 281 | 15 | 4 |
@@ -13135,9 +13135,9 @@ Crates with no test functions: none.
 | `wet_cobble_carries_over_for_five_steps_with_clean_alpha_decay` | `crates/elnath_client/src/trails.rs:795` | - | `TrailPool::new`, `TrailPool::record_step`, `base_step_alpha` |
 | `weather_erasure_orders_storm_faster_than_rain_faster_than_clear` | `crates/elnath_client/src/trails.rs:878` | - | `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_step`, `erasure_lifetime_s` |
 | `mixed_weather_spends_one_footprint_budget` | `crates/elnath_client/src/trails.rs:931` | - | `LowestOutputs::collect`, `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_step` |
-| `dodge_skid_marks_record_across_surfaces_and_share_ring` | `crates/elnath_client/src/trails.rs:977` | - | `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step`, `base_step_alpha` |
-| `non_finite_positions_headings_and_dt_are_rejected_without_mutation` | `crates/elnath_client/src/trails.rs:1011` | - | `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step` |
-| `trail_pool_hot_paths_allocate_zero_heap` | `crates/elnath_client/src/trails.rs:1061` | - | `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step` |
+| `dodge_skid_marks_record_across_surfaces_and_share_ring` | `crates/elnath_client/src/trails.rs:1015` | - | `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step`, `base_step_alpha` |
+| `non_finite_positions_headings_and_dt_are_rejected_without_mutation` | `crates/elnath_client/src/trails.rs:1049` | - | `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step` |
+| `trail_pool_hot_paths_allocate_zero_heap` | `crates/elnath_client/src/trails.rs:1099` | - | `TrailPool::advance_weather_erasure`, `TrailPool::new`, `TrailPool::record_dodge_skid`, `TrailPool::record_step` |
 | `dust_dims_with_the_hour_and_sparks_do_not` | `crates/elnath_client/src/vfx.rs:993` | - | `SakugaPool::build_draw_batches`, `Shade::from`, `WorldClock::at`, `WorldInstanceId::truncate` |
 | `sheets_have_room_for_a_full_pool_and_64_rings` | `crates/elnath_client/src/vfx.rs:1024` | - | `SakugaPool::build_draw_batches`, `SakugaPool::new`, `SakugaPool::spawn_burst`, `blank_sheet`, `weave` |
 | `vfx_pool_never_exceeds_512_and_leaves_replay_unchanged` | `crates/elnath_client/src/vfx.rs:1072` | - | `SakugaPool::build_draw_batches`, `client`, `frame` |
