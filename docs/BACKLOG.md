@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 20: Pass 27 staggered gesture waves, secondary clock midstep lift and offer hand release rollup](evidence/2026-12-30-rollup-175-wave20.md)
+
+- [x] W20-1 (Pass 27 F64): verify `staggered_waves_preserve_entry_gaps` (4 staggered 5-track schedules × 73 ticks = 504 idle + 956 live readings + 20 zero-phase entries on `Gestures`) in `crates/elnath_client/src/gesture_track.rs`.
+- [x] W20-2 (Pass 27 E59): verify `equal_endpoints_can_hide_a_midstep_lift` (two `Clock` instances comparing `(2/60, 0)` vs `(1/60, 0.02)` then `(2/60, 0)` across steps, `spring_fractions`, `display`, and callback pose/velocity traces) in `crates/elnath_client/src/secondary/clock.rs`.
+- [x] W20-3 (Pass 27 A63): verify `offer_fingers_open_before_the_wrist_settles` (6 frames × 2 hands × 3 angles = 36 angle checks on `Layer::presets` / `Layer::target` during `Social { offer: true }`) in `crates/elnath_client/src/hand_pose.rs`.
+
 ### [Wave 19: Pass 26 HUD readback deadline, warning gain mute recovery and ordinal mouth trace rollup](evidence/2026-12-30-rollup-174-wave19.md)
 
 - [x] W19-1 (Pass 26 F62): verify `readback_replaces_the_long_call_deadline` (3 sequential `Feedback::speech` calls with `viseme::duration` and deadline replacement) in `crates/elnath_client/src/hud.rs`.
