@@ -117,13 +117,13 @@
     "author": "Ariel"
   },
   "assets/locales/panels/plots.en-US.ftl": {
-    "sha256": "df150335740419331afc645c8dba77533cced169f1a652673b1b72727e8f6ebe",
+    "sha256": "0adeffbff60917cd31a5471256aa0b255ec9872b227a71c3c3e2147d88bb6e1c",
     "license": "MIT",
     "origin": "Original Elnath en-US plots panel strings",
     "author": "Ariel"
   },
   "assets/locales/panels/plots.ja-JP.ftl": {
-    "sha256": "7d0f56c277348b4fec11a792e4386359ca85ba58e76874cdbb35449b57761686",
+    "sha256": "85f3308010a8d24e3ccf5c3fa727da8db90d71a24aa13c61339fe2350061face",
     "license": "MIT",
     "origin": "Original Elnath ja-JP plots panel strings",
     "author": "Ariel"
