@@ -298,13 +298,18 @@ pub(crate) fn flower_box() -> Mesh {
 
 /// A round clump of the flower box's sprigs, about 0.35 m across.
 pub(crate) fn posy() -> Mesh {
+    const POSY_BLOOMS: [u32; 3] = [BLOOMS[0], 0xffa353, BLOOMS[2]];
     let mut clump = Brush::default();
-    clump.sprig(Vec3::ZERO, Vec3::Y * 0.3, BLOOMS[1]);
+    clump.sprig(Vec3::ZERO, Vec3::Y * 0.3, POSY_BLOOMS[1]);
     for i in 0..6 {
         let (sin, cos) = (TAU * i as f32 / 6.).sin_cos();
         let out = Vec3::new(sin, 0., cos);
         let height = [0.17, 0.23][i % 2];
-        clump.sprig(out * 0.05, out * 0.06 + Vec3::Y * height, BLOOMS[i % 3]);
+        clump.sprig(
+            out * 0.05,
+            out * 0.06 + Vec3::Y * height,
+            POSY_BLOOMS[i % 3],
+        );
     }
     clump.finish()
 }
@@ -765,6 +770,67 @@ pub fn plant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_street_posies_replace_cream_with_honey() {
+        fn colors(mesh: &Mesh) -> &[[f32; 4]] {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("missing sprig colors");
+            };
+            colors
+        }
+
+        let mut stock = Brush::default();
+        stock.sprig(Vec3::ZERO, Vec3::Y * 0.3, 0xffedbb);
+        for i in 0..6 {
+            let (sin, cos) = (TAU * i as f32 / 6.).sin_cos();
+            let out = Vec3::new(sin, 0., cos);
+            let height = [0.17, 0.23][i % 2];
+            stock.sprig(out * 0.05, out * 0.06 + Vec3::Y * height, BLOOMS[i % 3]);
+        }
+        let mesh = posy();
+        assert_eq!(mesh.primitive_topology(), PrimitiveTopology::TriangleList);
+        assert!(mesh.indices().is_none());
+        assert_eq!(mesh.count_vertices(), 1_260);
+        assert_eq!(mesh.count_vertices() / 3, 420);
+        for (attribute, expected) in [
+            (Mesh::ATTRIBUTE_POSITION, stock.positions),
+            (Mesh::ATTRIBUTE_NORMAL, stock.normals),
+        ] {
+            let actual = mesh.attribute(attribute).unwrap().as_float3().unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+            }
+        }
+
+        let [green, pink, cream, rose, honey] = [
+            [0x39, 0x80, 0x58],
+            [0xff, 0x45, 0x71],
+            [0xff, 0xed, 0xbb],
+            [0xff, 0x82, 0xac],
+            [0xff, 0xa3, 0x53],
+        ]
+        .map(|[r, g, b]| Color::srgb_u8(r, g, b).to_linear().to_f32_array());
+        let painted = colors(&mesh);
+        assert_eq!(painted.len(), 1_260);
+        for (color, count) in [(green, 84), (pink, 336), (rose, 336), (honey, 504)] {
+            assert_eq!(painted.iter().filter(|&&c| c == color).count(), count);
+        }
+        for (&actual, original) in painted.iter().zip(stock.colors) {
+            assert_eq!(actual, if original == cream { honey } else { original });
+        }
+
+        let window = flower_box();
+        assert_eq!(colors(&window).len(), 15 * 180);
+        for (i, sprig) in colors(&window).as_chunks::<180>().0.iter().enumerate() {
+            assert_eq!(sprig[..12], [green; 12]);
+            assert_eq!(sprig[12..], [[pink, cream, rose][i % 3]; 168]);
+        }
+    }
+
     #[test]
     fn shared_meshes_have_finite_unit_normals_and_complete_colors() {
         let [blossom, fir] = [false, true].map(tree);
