@@ -902,4 +902,26 @@ mod tests {
         });
         assert_eq!(allocs, 0, "exposure adaptation must allocate 0 heap bytes");
     }
+
+    #[test]
+    fn morning_snap_separates_shelter_from_weather() {
+        let mut rig = ExposureRig::new();
+        for (weather, expected) in [
+            (Weather::Clear, [10.000_f32, 9.875, 9.750]),
+            (Weather::Breeze, [9.950, 9.825, 9.700]),
+            (Weather::Rain, [9.770, 9.645, 9.520]),
+            (Weather::Storm, [9.650, 9.525, 9.400]),
+        ] {
+            for (shelter, ev) in [0.0_f32, 0.5, 1.0].into_iter().zip(expected) {
+                let out = rig.snap(TimeOfDay::Morning, weather, shelter);
+                for actual in [out, rig.current_ev100(), rig.target_ev100()] {
+                    assert!(
+                        (actual - ev).abs() <= 2e-6,
+                        "{weather:?} shelter={shelter}: {actual} != {ev}"
+                    );
+                }
+                assert_eq!(rig.shelter_factor(), shelter);
+            }
+        }
+    }
 }
