@@ -605,6 +605,15 @@ fn custom_face_light(light: vec3<f32>, normal: vec3<f32>) -> f32 {
     return mix(0.42, 1.0, key) * (1.0 - 0.30 * jaw - 0.12 * underside);
 }
 
+// The head-plane ramp saturates until the sun is almost side-on. Without a
+// sweep map, let planes turned from the light (far cheek, side of the nose)
+// keep a soft terminator. Undersides already have their own cut above.
+fn mapless_face_relief(light: vec3<f32>, normal: vec3<f32>, ramp: f32) -> f32 {
+    let turned = 1.0 - smoothstep(-0.30, 0.60, dot(normal, light));
+    let underside = smoothstep(0.12, 0.48, -normal.y);
+    return 1.0 - 0.22 * ramp * turned * (1.0 - underside);
+}
+
 // Position across the angel ring, zero on its crest. Strands follow the bone
 // axis, tilted toward the normal so the ring sits on the crown. Locks offset
 // it in steps and fine strands fray its edge until they shrink below a pixel.
@@ -1408,6 +1417,9 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let ramp = custom_face_ramp(local * sun, local * n);
         scatter = 2.0 * ramp * (1.0 - ramp);
         warmth = ramp;
+        if silk.custom != 0u {
+            key *= mapless_face_relief(local * sun, local * n, ramp);
+        }
     } else if silk.custom != 0u && (silk.kind == IRIS || silk.kind == SCLERA) {
         // The upper lid stays on the surface even when the iris recedes.
         // Track live VRM blink weight so upper-lid shadow sweeps down and
