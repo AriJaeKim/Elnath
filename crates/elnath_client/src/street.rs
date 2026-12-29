@@ -1204,6 +1204,48 @@ mod tests {
     }
 
     #[test]
+    fn paired_crossings_limit_the_crown_in_both_orientations() {
+        let along_m = [0.0_f32, 0.2, 0.4, 0.6, 0.8];
+        let rows: [(f32, [u32; 5]); 3] = [
+            (
+                0.0,
+                [
+                    0x0000_0000,
+                    0x3b80_0000,
+                    0x3c4c_cccd,
+                    0x3b7f_ffff,
+                    0x0000_0000,
+                ],
+            ),
+            (
+                1.0,
+                [
+                    0x0000_0000,
+                    0x3b40_0000,
+                    0x3c19_999a,
+                    0x3b3f_ffff,
+                    0x0000_0000,
+                ],
+            ),
+            (2.0, [0x0000_0000; 5]),
+        ];
+        for spans in [[[-2.0_f32, 0.0], [0.8, 2.0]], [[0.8, 2.0], [-2.0, 0.0]]] {
+            for (across, expected) in rows {
+                let straight = along_m.map(|along| {
+                    let at = Vec2::new(across, along);
+                    crown_offset_m(Vec2::new(4.0, 12.0), at, &spans).to_bits()
+                });
+                assert_eq!(straight, expected, "straight {across} {spans:?}");
+                let turned = along_m.map(|along| {
+                    let at = Vec2::new(along, across);
+                    crown_offset_m(Vec2::new(12.0, 4.0), at, &spans).to_bits()
+                });
+                assert_eq!(turned, expected, "turned {across} {spans:?}");
+            }
+        }
+    }
+
+    #[test]
     fn curb_runs_are_watertight_grounded_and_clear_intersections() {
         let mut brush = Brush::default();
         let cross = Rect::from_center_size(Vec2::ZERO, Vec2::new(12., 3.));

@@ -513,6 +513,26 @@ mod tests {
     use std::hint::black_box;
 
     #[test]
+    fn parked_lamp_rebuilds_scatter_from_current_rain() {
+        for (intensity, rain, sigma_bits) in [
+            (2.0_f32, 1.0_f32, 0x3ed7_0a3d),
+            (0.0, 0.0, 0x3e23_d70a),
+            (2.0, 0.25, 0x3e66_6666),
+            (0.0, 0.0, 0x3e23_d70a),
+            (2.0, 0.75, 0x3eb5_c28f),
+            (2.0, 0.0, 0x3e23_d70a),
+        ] {
+            let uniform = GaslampConeUniform::instanced(intensity, rain);
+            assert_eq!(uniform.center_radius_m, Vec4::new(0.0, 0.0, 0.0, 1.1));
+            assert_eq!(uniform.color_intensity.w, intensity);
+            assert_eq!(
+                uniform.scatter_params,
+                Vec4::new(f32::from_bits(sigma_bits), 0.35, rain, 0.16)
+            );
+        }
+    }
+
+    #[test]
     fn uniform_alignment_size_and_material_flags() {
         assert_eq!(std::mem::align_of::<GaslampConeUniform>(), 16);
         assert_eq!(std::mem::size_of::<GaslampConeUniform>(), 48);

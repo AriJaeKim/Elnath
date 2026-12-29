@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 22: Pass 29 pear-tree weather lull divergence, paired crossing crown limits and parked lamp scatter rebuild rollup](evidence/2026-12-30-rollup-177-wave22.md)
+
+- [x] W22-1 (Pass 29 F68): verify `pear_tree_front_diverges_after_matching_lulls` (`WorldClock::at` vs `WorldClock::at_second` across seeds `35` and `517` at 5 boundary ticks each = 10 exact samples, matching `Rain -> Breeze -> Breeze` lulls before diverging to `Clear` vs `Rain`) in `crates/elnath_sim/src/clock.rs`.
+- [x] W22-2 (Pass 29 E61): verify `paired_crossings_limit_the_crown_in_both_orientations` (`crown_offset_m` across 2 span orders × 2 orientations × 3 lateral offsets × 5 longitudinal offsets = 60 exact `f32::to_bits` readings) in `crates/elnath_client/src/street.rs`.
+- [x] W22-3 (Pass 29 A67): verify `parked_lamp_rebuilds_scatter_from_current_rain` (`GaslampConeUniform::instanced` across 6 `(intensity, rain)` pairs verifying exact `center_radius_m`, `color_intensity.w`, and `scatter_params` with `f32::from_bits` `sigma`) in `crates/elnath_client/src/cone.rs`.
+
 ### [Wave 21: Pass 28 refused greeting speaker handoff, arcade screen sightlines and missing-gaze blink deferral rollup](evidence/2026-12-30-rollup-176-wave21.md)
 
 - [x] W21-1 (Pass 28 F66): verify `unanswered_greeting_leaves_the_other_speaker_in_place` (4 `Routine::default()` traces × 6 ticks = 24 `responding_to` readings + 8 social state tuples across refused greetings and speaker switches) in `crates/elnath_sim/src/social.rs`.
