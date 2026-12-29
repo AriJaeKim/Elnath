@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 16: Pass 23 gift counts, craft provenance and bow depth rollup](evidence/2026-12-30-rollup-171-wave16.md)
+
+- [x] W16-1 (Pass 23 F56): verify `gift_counts_outlive_same_day_episode_coalescing` (4 receives: 3 gifts for one actor, 5 remembered episodes) in `crates/elnath_sim/src/routine.rs`.
+- [x] W16-2 (Pass 23 E55): verify `taking_one_blade_preserves_ordered_provenance` (3 slots of 3 lookalike blades) in `crates/elnath_core/src/craft.rs`.
+- [x] W16-3 (Pass 23 A55): verify `bow_depth_scales_with_leg_length_on_either_side` (2 sides × 2 leg lengths × 2 amounts) in `crates/elnath_client/src/ajian_gestures.rs`.
+
 ### [Wave 15: Pass 22 opposed-shot side, opposite IK poles and gesture arm masks rollup](evidence/2026-12-29-rollup-170-wave15.md)
 
 - [x] W15-1 (Pass 22 F55): verify `opposed_shots_keep_local_side` (4 shots: yaw 0/π × side ±0.5) in `crates/elnath_client/src/framing.rs`.

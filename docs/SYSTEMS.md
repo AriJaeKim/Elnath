@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 16: Pass 23 gift counts, craft provenance and bow depth
+
+- Gift counts (`W16-1`, Pass 23 `F56`): `crates/elnath_sim/src/routine.rs` (`gift_counts_outlive_same_day_episode_coalescing`) sends 4 gifts through `Routine::receive` and checks that the first actor's count reaches 3 while their two same-day identical gift episodes are remembered once. The full `(day, event)` episode list is compared in order. Test code only.
+- Craft provenance (`W16-2`, Pass 23 `E55`): `crates/elnath_core/src/craft.rs` (`taking_one_blade_preserves_ordered_provenance`) takes each of 3 slots from 3 lookalike blades with `Inventory::take` and compares the removed and surviving `(kind, maker, tick)` rows in order. Test code only.
+- Bow depth (`W16-3`, Pass 23 `A55`): `crates/elnath_client/src/ajian_gestures.rs` (`bow_depth_scales_with_leg_length_on_either_side`) checks the authored hips offset of `bow` for both sides, leg segments `0.4` and `0.5` m and amounts `0.5` and `1.0` within `1e-6` m, then checks that `sample_gesture` keeps `x` and `z`, records the authored drop in `drop_m` and never raises the hips above it. Test code only.
+
 ### Wave 15: Pass 22 opposed-shot side, opposite IK poles and gesture arm masks
 
 - Opposed-shot side (`W15-1`, Pass 22 `F55`): `crates/elnath_client/src/framing.rs` (`opposed_shots_keep_local_side`) places `Shot::place_at_reach` at yaw `0` and `π` with side `±0.5` and checks all 4 camera positions and forward directions within `1e-5`, so the lateral offset stays in the shot's local frame. Test code only.
