@@ -128,12 +128,19 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 9: Pass 16 terminal crossing calls, board ambiguity and trip-log handoff parity rollup](evidence/2026-12-29-rollup-164-wave9.md)
+
+- [x] W9-1 (Pass 16 A43): print a two-part departure and arrival call once per durable completed terminal `Cross` between `Town` and `FarSign` in `crates/elnath_sim/src/main.rs` (zero output on 6 negative cases, unchanged journal digest).
+- [x] W9-2 (Pass 16 F43): test all 8 three-crossing histories in `crates/elnath_sim/src/expedition.rs` against public `BridgeState` and private endpoints (`AAB`/`ABA` ambiguity + exact replay parity).
+- [x] W9-3 (Pass 16 H42): reconcile ordered trip records across `AABB`/`BBAA` and bidirectional `terminal <-> Journal` handoffs in `crates/elnath_sim/tests/expedition.rs`.
+- [ ] Run the Pass 16 silent/spoken text comprehension pilot with human readers.
+
 ### [Wave 8: Pass 15 shopfront repairs, offer lift, forge tail, civics requester class and Silk polish rollup](evidence/2026-12-29-rollup-163-wave8.md)
 
 - [x] W8-1 (Pass 15 A42): split the near shopfront iron strip in `facade.rs` to share a 68 mm central lozenge across both bays while contrasting a proud wire U on the left outer end with a closed web recess on the right (exact far-mesh parity across 453 houses, 0 extra material batches).
 - [x] W8-2 (Pass 15 N42): stabilize palm orientation through the offer lift (`0.46..=0.66`) in `ajian_gestures.rs`, cutting worst palm deviation `10.230° -> 6.138°` (`-40%`) with unchanged peak step, hold and release.
 - [x] W8-3 (Pass 15 E42): attenuate only the 784 Hz long Forge ring after 80 ms (`exp(-10 * (t - 0.08))`) in `sound.rs`, keeping the first 80 ms bit-identical, peak unchanged and all 22 other cues hash-identical.
-- [x] W8-4: give `eyelid` anatomy precedence over trailing garment/jewel tokens in `silk.rs` `part_paint` (`Eyelid.Ribbon`/`Eyelid.Pearl` -> `FACE`) and normalize CRLF in `mapless_custom_faces_keep_a_soft_terminator`.
+- [x] W8-4: give `eyelid` precedence over trailing `PARTS` words (`ribbon`, `bow`, `pearl`, etc.) in `silk.rs` `part_paint` (`Eyelid.Ribbon`/`Eyelid.Pearl` -> `FACE`) and normalize CRLF in `mapless_custom_faces_keep_a_soft_terminator`.
 - [x] W8-5 (Pass 15 H40): display localized `player-posted` vs `desk-posted` notice requester headers in `live/panels/civics.rs` and `civics.{en-US,ja-JP}.ftl` (`<= 49/52` columns across 8 cases, identical 68-key sets).
 - [ ] Review shopfront repair readability at 2 m, offer-lift side view, consecutive forge strike audibility and civics headers with a human player.
 
