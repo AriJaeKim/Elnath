@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### [Wave 27: Pass 34 D8 slope margins, shore seam maxima and tea plot moisture rounding](evidence/2026-12-30-rollup-182-wave27.md)
+
+- D8 flow direction (`W27-1`, Pass 34 `F77`). In `crates/elnath_worldgen/src/hydrology.rs`, `d8_one_unit_squared_slope_margins_survive_rotation` checks all nine outputs of `compute_d8_flow_dirs` for eight adjacent cardinal and diagonal pairs. The center chooses the cardinal when twice its squared drop exceeds the squared diagonal drop by one and the diagonal when it falls short by one.
+- Shore seams (`W27-2`, Pass 34 `E67`). In `crates/elnath_sim/src/shore.rs`, `shore_seams_select_the_positive_cell_before_taking_maximum` checks `Shore::water_depth_mm` and `Shore::submerged` at and around the 10 mm seams on both axes. Each seam selects the positive-side cell before taking the maximum water level over its four corners. Adding water at the central sample changes the depth at the intersection from 0 to 15 mm.
+- Tea plot moisture (`W27-3`, Pass 34 `E68`). In `crates/elnath_core/src/agronomy.rs`, `moisture_rounds_rain_and_shade_separately_before_gap_closure` checks ten one-day calls to `TeaPlot::advance_days`. The target uses separately truncated rain and shade contributions (`4 × rain / 5` and `shade / 5`). The test checks the day, moisture and shade, including the clamp for maximum `u16` inputs. All three changes are tests only.
+
 ### Wave 25: Pass 32 crossed hits, transform stillness and the two-hand offer hold
 
 - Crossed hits (`W25-1`, Pass 32 `F74`). In `crates/elnath_sim/src/action_fsm.rs`, `crossed_hits_keep_remaining_freeze_and_longer_flinch` applies strikes with (hitstop, flinch) lengths of (5, 2) and (2, 6) ticks in both orders, with or without an intervening tick. It checks event acceptance, state and flinch after each event through idle. The longer remaining freeze and longer flinch survive independently.

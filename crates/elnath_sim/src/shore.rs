@@ -145,6 +145,50 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn shore_seams_select_the_positive_cell_before_taking_maximum() {
+        for (center, rows) in [
+            (
+                None,
+                [
+                    [(30, true), (20, true), (20, true)],
+                    [(10, true), (0, false), (0, false)],
+                    [(10, true), (0, false), (0, false)],
+                ],
+            ),
+            (
+                Some(115),
+                [
+                    [(30, true), (20, true), (20, true)],
+                    [(15, true), (15, true), (15, true)],
+                    [(15, true), (15, true), (15, true)],
+                ],
+            ),
+        ] {
+            let mut water_mm = vec![None; 9];
+            water_mm[0] = Some(130);
+            water_mm[2] = Some(120);
+            water_mm[4] = center;
+            water_mm[6] = Some(110);
+            let shore = Shore {
+                side: 3,
+                spacing_mm: 10,
+                heights_mm: vec![100; 9],
+                water_mm,
+            };
+            for (z, row) in (9..=11).zip(rows) {
+                for (x, expected) in (9..=11).zip(row) {
+                    let at = [x, z];
+                    assert_eq!(
+                        (shore.water_depth_mm(at), shore.submerged(at)),
+                        expected,
+                        "center={center:?}, at={at:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Two by two cells of one metre. The middle sample is a flooded pit.
     fn pit() -> Shore {
         let mut shore = Shore {

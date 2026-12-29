@@ -954,6 +954,34 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn moisture_rounds_rain_and_shade_separately_before_gap_closure() {
+        for (rain, shade, expected) in [
+            (4993, 4, (1, 5498, 4)),
+            (4994, 0, (1, 5499, 0)),
+            (4999, 4, (1, 5499, 4)),
+            (4999, 5, (1, 5500, 5)),
+            (5000, 0, (1, 5500, 0)),
+            (5001, 4, (1, 5500, 4)),
+            (5002, 0, (1, 5501, 0)),
+            (5007, 4, (1, 5501, 4)),
+            (5008, 0, (1, 5502, 0)),
+            (65535, 65535, (1, 6400, 10000)),
+        ] {
+            let mut plot = TeaPlot::new(Cultivar::Yabukita, 0);
+            assert_eq!(
+                (plot.last_updated_day(), plot.moisture_bp(), plot.shade_bp()),
+                (0, 5500, 0)
+            );
+            plot.advance_days(1, 0, rain, shade);
+            assert_eq!(
+                (plot.last_updated_day(), plot.moisture_bp(), plot.shade_bp()),
+                expected,
+                "rain={rain}, shade={shade}"
+            );
+        }
+    }
+
     fn assert_plot_invariants(plot: TeaPlot) {
         assert!(plot.is_alive());
         assert!(plot.moisture_bp() <= BPS_MAX);
