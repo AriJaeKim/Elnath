@@ -947,6 +947,37 @@ mod tests {
     use elnath_core::RegionId;
     use proptest::prelude::*;
 
+    #[test]
+    fn d8_one_unit_squared_slope_margins_survive_rotation() {
+        use FlowDir::Pit;
+
+        let dist = [0_u32, 0, 0, 0, 1, 0, 0, 0, 0];
+        for (cardinal_idx, diagonal_idx, a_center, b_center) in [
+            (5, 8, FlowDir::East, FlowDir::SouthEast),
+            (5, 2, FlowDir::East, FlowDir::NorthEast),
+            (7, 8, FlowDir::South, FlowDir::SouthEast),
+            (7, 6, FlowDir::South, FlowDir::SouthWest),
+            (3, 6, FlowDir::West, FlowDir::SouthWest),
+            (3, 0, FlowDir::West, FlowDir::NorthWest),
+            (1, 0, FlowDir::North, FlowDir::NorthWest),
+            (1, 2, FlowDir::North, FlowDir::NorthEast),
+        ] {
+            // Twice the cardinal drop squared minus the diagonal drop squared is +1, then -1.
+            for (cardinal_drop, diagonal_drop, expected_center) in
+                [(5_741, 8_119, a_center), (13_860, 19_601, b_center)]
+            {
+                let mut filled = [0_i32; 9];
+                filled[cardinal_idx] = -cardinal_drop;
+                filled[diagonal_idx] = -diagonal_drop;
+                assert_eq!(
+                    compute_d8_flow_dirs(3, 3, &filled, &dist),
+                    [Pit, Pit, Pit, Pit, expected_center, Pit, Pit, Pit, Pit],
+                    "cardinal {cardinal_idx}, diagonal {diagonal_idx}, drops {cardinal_drop}/{diagonal_drop}"
+                );
+            }
+        }
+    }
+
     fn assert_hydrology_invariants(bake: &HydrologyBake, raw: &[i32]) {
         let n = bake.width * bake.height;
         assert_eq!(bake.filled_mm.len(), n);

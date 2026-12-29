@@ -187,7 +187,7 @@ graph TD
 | `crates/elnath_client/tests/motion_qa.rs` | elnath_client | test | 433 | 7 | 11 |
 | `crates/elnath_client/tests/qa_suite.rs` | elnath_client | test | 138 | 2 | 3 |
 | `crates/elnath_client/tests/render_qa.rs` | elnath_client | test | 98 | 1 | 4 |
-| `crates/elnath_core/src/agronomy.rs` | elnath_core | lib | 1530 | 43 | 14 |
+| `crates/elnath_core/src/agronomy.rs` | elnath_core | lib | 1558 | 43 | 15 |
 | `crates/elnath_core/src/character.rs` | elnath_core | lib | 781 | 38 | 7 |
 | `crates/elnath_core/src/chronicle.rs` | elnath_core | lib | 1536 | 138 | 6 |
 | `crates/elnath_core/src/content.rs` | elnath_core | lib | 685 | 16 | 10 |
@@ -299,7 +299,7 @@ graph TD
 | `crates/elnath_sim/src/route.rs` | elnath_sim | lib | 526 | 15 | 7 |
 | `crates/elnath_sim/src/routine.rs` | elnath_sim | lib | 1530 | 38 | 17 |
 | `crates/elnath_sim/src/session.rs` | elnath_sim | lib | 502 | 27 | 1 |
-| `crates/elnath_sim/src/shore.rs` | elnath_sim | lib | 353 | 6 | 7 |
+| `crates/elnath_sim/src/shore.rs` | elnath_sim | lib | 397 | 6 | 8 |
 | `crates/elnath_sim/src/simulation.rs` | elnath_sim | lib | 662 | 22 | 1 |
 | `crates/elnath_sim/src/simulation/check.rs` | elnath_sim | lib | 190 | 6 | 0 |
 | `crates/elnath_sim/src/simulation/civics.rs` | elnath_sim | lib | 1470 | 31 | 6 |
@@ -361,7 +361,7 @@ graph TD
 | `crates/elnath_sim/tests/xr_bridge.rs` | elnath_sim | test | 285 | 5 | 5 |
 | `crates/elnath_worldgen/src/biome.rs` | elnath_worldgen | lib | 451 | 10 | 2 |
 | `crates/elnath_worldgen/src/constraints.rs` | elnath_worldgen | lib | 1851 | 29 | 9 |
-| `crates/elnath_worldgen/src/hydrology.rs` | elnath_worldgen | lib | 1387 | 22 | 11 |
+| `crates/elnath_worldgen/src/hydrology.rs` | elnath_worldgen | lib | 1418 | 22 | 12 |
 | `crates/elnath_worldgen/src/lib.rs` | elnath_worldgen | lib | 267 | 13 | 0 |
 | `crates/elnath_worldgen/src/lod.rs` | elnath_worldgen | lib | 109 | 3 | 0 |
 | `crates/elnath_worldgen/src/main.rs` | elnath_worldgen | bin | 93 | 2 | 2 |
@@ -7845,11 +7845,11 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::unpack_stage` | private | `crates/elnath_core/src/agronomy.rs:316` | `elnath_core::TeaPlot::stage` | - |
 | `elnath_core::RawTeaPlot::from` | private | `crates/elnath_core/src/agronomy.rs:358` | - | - |
 | `elnath_core::TeaPlot::try_from` | private | `crates/elnath_core/src/agronomy.rs:377` | - | - |
-| `elnath_core::TeaPlot::new` | pub | `crates/elnath_core/src/agronomy.rs:395` | `elnath_sim::apply` | `crates/elnath_client/src/live/panels/plots.rs` (4), `crates/elnath_core/src/agronomy.rs` (11), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/plots.rs` (1) |
+| `elnath_core::TeaPlot::new` | pub | `crates/elnath_core/src/agronomy.rs:395` | `elnath_sim::apply` | `crates/elnath_client/src/live/panels/plots.rs` (4), `crates/elnath_core/src/agronomy.rs` (12), `crates/elnath_net/tests/mastery_wire.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/plots.rs` (1) |
 | `elnath_core::TeaPlot::from_parts` | pub | `crates/elnath_core/src/agronomy.rs:414` | `elnath_core::TeaPlot::try_from` | `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_core/src/agronomy.rs` (4) |
-| `elnath_core::TeaPlot::last_updated_day` | pub | `crates/elnath_core/src/agronomy.rs:490` | `elnath_sim::Plots::valid`, `elnath_sim::midnight` | `crates/elnath_core/src/agronomy.rs` (1) |
-| `elnath_core::TeaPlot::moisture_bp` | pub | `crates/elnath_core/src/agronomy.rs:494` | `elnath_client::spawn_panel` | `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_core/src/agronomy.rs` (1) |
-| `elnath_core::TeaPlot::shade_bp` | pub | `crates/elnath_core/src/agronomy.rs:498` | `elnath_client::handle_input`, `elnath_client::spawn_panel`, `elnath_sim::midnight` | `crates/elnath_core/src/agronomy.rs` (1), `crates/elnath_sim/tests/plots.rs` (1) |
+| `elnath_core::TeaPlot::last_updated_day` | pub | `crates/elnath_core/src/agronomy.rs:490` | `elnath_sim::Plots::valid`, `elnath_sim::midnight` | `crates/elnath_core/src/agronomy.rs` (2) |
+| `elnath_core::TeaPlot::moisture_bp` | pub | `crates/elnath_core/src/agronomy.rs:494` | `elnath_client::spawn_panel` | `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_core/src/agronomy.rs` (2) |
+| `elnath_core::TeaPlot::shade_bp` | pub | `crates/elnath_core/src/agronomy.rs:498` | `elnath_client::handle_input`, `elnath_client::spawn_panel`, `elnath_sim::midnight` | `crates/elnath_core/src/agronomy.rs` (2), `crates/elnath_sim/tests/plots.rs` (1) |
 | `elnath_core::TeaPlot::fertility_bp` | pub | `crates/elnath_core/src/agronomy.rs:502` | `elnath_client::spawn_panel` | `crates/elnath_client/src/live/panels/plots.rs` (1), `crates/elnath_core/src/agronomy.rs` (1) |
 | `elnath_core::TeaPlot::flush_readiness_bp` | pub | `crates/elnath_core/src/agronomy.rs:506` | `elnath_client::spawn_panel` | `crates/elnath_core/src/agronomy.rs` (3) |
 | `elnath_core::TeaPlot::cultivar` | pub | `crates/elnath_core/src/agronomy.rs:510` | `elnath_core::RawTeaPlot::from`, `elnath_core::TeaPlot::preview_harvest`, `elnath_core::TeaPlot::set_stage`, `elnath_core::TeaPlot::step_one_day`, `elnath_core::classify_style` | - |
@@ -7863,7 +7863,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::TeaPlot::same_state_ignoring_day` | private | `crates/elnath_core/src/agronomy.rs:547` | `elnath_core::TeaPlot::advance_days` | - |
 | `elnath_core::TeaPlot::only_neglect_advancing` | private | `crates/elnath_core/src/agronomy.rs:558` | `elnath_core::TeaPlot::advance_days` | - |
 | `elnath_core::TeaPlot::step_one_day` | private | `crates/elnath_core/src/agronomy.rs:575` | `elnath_core::TeaPlot::advance_days` | - |
-| `elnath_core::TeaPlot::advance_days` | pub | `crates/elnath_core/src/agronomy.rs:670` | - | `crates/elnath_core/src/agronomy.rs` (9) |
+| `elnath_core::TeaPlot::advance_days` | pub | `crates/elnath_core/src/agronomy.rs:670` | - | `crates/elnath_core/src/agronomy.rs` (10) |
 | `elnath_core::TeaPlot::water` | pub | `crates/elnath_core/src/agronomy.rs:720` | `elnath_sim::apply` | `crates/elnath_client/src/live/panels/plots.rs` (2), `crates/elnath_core/src/agronomy.rs` (2) |
 | `elnath_core::TeaPlot::mulch_chagusaba` | pub | `crates/elnath_core/src/agronomy.rs:732` | `elnath_sim::apply` | `crates/elnath_client/src/live/panels/plots.rs` (2) |
 | `elnath_core::TeaPlot::set_shade` | pub | `crates/elnath_core/src/agronomy.rs:741` | `elnath_client::harvest_purities`, `elnath_sim::apply` | `crates/elnath_client/src/live/panels/plots.rs` (4), `crates/elnath_core/src/agronomy.rs` (1) |
@@ -9752,8 +9752,8 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::SessionJournal::load_verified` | pub | `crates/elnath_sim/src/session.rs:415` | `elnath_sim::run` | `crates/elnath_sim/tests/crafting.rs` (1), `crates/elnath_sim/tests/flooded_border.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1), `crates/elnath_sim/tests/mastery_craft.rs` (1), `crates/elnath_sim/tests/melee.rs` (1), `crates/elnath_sim/tests/session.rs` (12) |
 | `elnath_sim::invalid_step` | private | `crates/elnath_sim/src/session.rs:482` | `elnath_sim::SessionJournal::load_verified` | - |
 | `elnath_sim::Shore::new` | pub | `crates/elnath_sim/src/shore.rs:18` | `elnath_sim::Simulation::build` | `crates/elnath_sim/src/simulation/wilds.rs` (1) |
-| `elnath_sim::Shore::water_depth_mm` | pub | `crates/elnath_sim/src/shore.rs:34` | `elnath_sim::Shore::submerged` | `crates/elnath_sim/src/shore.rs` (4) |
-| `elnath_sim::Shore::submerged` | pub | `crates/elnath_sim/src/shore.rs:70` | `elnath_sim::Shore::dry_near`, `elnath_sim::Simulation::arrival`, `elnath_sim::Simulation::is_submerged`, `elnath_sim::can_stand`, `elnath_sim::derive_hydrology_cache`, `elnath_sim::dry_terrace`, `elnath_sim::open_walk` | `crates/elnath_sim/src/shore.rs` (5), `crates/elnath_sim/src/simulation/wilds.rs` (2) |
+| `elnath_sim::Shore::water_depth_mm` | pub | `crates/elnath_sim/src/shore.rs:34` | `elnath_sim::Shore::submerged` | `crates/elnath_sim/src/shore.rs` (5) |
+| `elnath_sim::Shore::submerged` | pub | `crates/elnath_sim/src/shore.rs:70` | `elnath_sim::Shore::dry_near`, `elnath_sim::Simulation::arrival`, `elnath_sim::Simulation::is_submerged`, `elnath_sim::can_stand`, `elnath_sim::derive_hydrology_cache`, `elnath_sim::dry_terrace`, `elnath_sim::open_walk` | `crates/elnath_sim/src/shore.rs` (6), `crates/elnath_sim/src/simulation/wilds.rs` (2) |
 | `elnath_sim::Shore::dry_near` | pub | `crates/elnath_sim/src/shore.rs:81` | `elnath_sim::Simulation::arrival`, `elnath_sim::compute_spawn_table` | `crates/elnath_sim/src/shore.rs` (3) |
 | `elnath_sim::RegionIntent::cadence` | pub | `crates/elnath_sim/src/simulation.rs:223` | `elnath_sim::RegionIntent::is_one_shot` | `crates/elnath_sim/src/simulation/tests.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1) |
 | `elnath_sim::RegionIntent::is_one_shot` | pub | `crates/elnath_sim/src/simulation.rs:251` | `elnath_net::Seat::accept_submission` | `crates/elnath_sim/src/simulation/tests.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1) |
@@ -10138,7 +10138,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen::HydrologyBake::trace_outlet` | pub | `crates/elnath_worldgen/src/hydrology.rs:651` | - | `crates/elnath_worldgen/src/hydrology.rs` (3) |
 | `elnath_worldgen::HydrologyBake::top_watermill_sites` | pub | `crates/elnath_worldgen/src/hydrology.rs:669` | - | `crates/elnath_worldgen/src/hydrology.rs` (4) |
 | `elnath_worldgen::priority_flood` | private | `crates/elnath_worldgen/src/hydrology.rs:717` | `elnath_worldgen::HydrologyBake::bake_with_config` | - |
-| `elnath_worldgen::compute_d8_flow_dirs` | private | `crates/elnath_worldgen/src/hydrology.rs:780` | `elnath_worldgen::HydrologyBake::bake_with_config` | - |
+| `elnath_worldgen::compute_d8_flow_dirs` | private | `crates/elnath_worldgen/src/hydrology.rs:780` | `elnath_worldgen::HydrologyBake::bake_with_config` | `crates/elnath_worldgen/src/hydrology.rs` (1) |
 | `elnath_worldgen::accumulate_and_strahler` | private | `crates/elnath_worldgen/src/hydrology.rs:854` | `elnath_worldgen::HydrologyBake::bake_with_config`, `elnath_worldgen::HydrologyBake::try_from` | - |
 | `elnath_worldgen::compute_watermill_scores` | private | `crates/elnath_worldgen/src/hydrology.rs:923` | `elnath_worldgen::HydrologyBake::bake_with_config`, `elnath_worldgen::HydrologyBake::try_from` | - |
 | `elnath_worldgen::position` | private | `crates/elnath_worldgen/src/lib.rs:46` | `elnath_client::Skeleton::sole_positions`, `elnath_worldgen::generate_region`, `elnath_worldgen::place` | `crates/elnath_client/src/live.rs` (1), `crates/elnath_sim/tests/melee.rs` (1) |
@@ -11688,7 +11688,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/tests/motion_qa.rs` | integration | 11 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/tests/qa_suite.rs` | integration | 3 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/tests/render_qa.rs` | integration | 4 | `cargo test --locked -p elnath_client` |
-| `elnath_core` | `crates/elnath_core/src/agronomy.rs` | unit | 14 | `cargo test --locked -p elnath_core` |
+| `elnath_core` | `crates/elnath_core/src/agronomy.rs` | unit | 15 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/character.rs` | unit | 7 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/chronicle.rs` | unit | 6 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/content.rs` | unit | 10 | `cargo test --locked -p elnath_core` |
@@ -11786,7 +11786,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/src/route.rs` | unit | 7 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/routine.rs` | unit | 17 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/session.rs` | unit | 1 | `cargo test --locked -p elnath_sim` |
-| `elnath_sim` | `crates/elnath_sim/src/shore.rs` | unit | 7 | `cargo test --locked -p elnath_sim` |
+| `elnath_sim` | `crates/elnath_sim/src/shore.rs` | unit | 8 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/simulation.rs` | unit | 1 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/simulation/civics.rs` | unit | 6 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/simulation/melee.rs` | unit | 3 | `cargo test --locked -p elnath_sim` |
@@ -11834,7 +11834,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/tests/xr_bridge.rs` | integration | 5 | `cargo test --locked -p elnath_sim` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/biome.rs` | unit | 2 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/constraints.rs` | unit | 9 | `cargo test --locked -p elnath_worldgen` |
-| `elnath_worldgen` | `crates/elnath_worldgen/src/hydrology.rs` | unit | 11 | `cargo test --locked -p elnath_worldgen` |
+| `elnath_worldgen` | `crates/elnath_worldgen/src/hydrology.rs` | unit | 12 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/main.rs` | unit | 2 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/nav.rs` | unit | 3 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/src/prefetch.rs` | unit | 3 | `cargo test --locked -p elnath_worldgen` |
@@ -11850,7 +11850,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 16 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 2483.
+Total test functions: 2486.
 
 Crates with no test functions: none.
 
@@ -13224,20 +13224,21 @@ Crates with no test functions: none.
 | `hidden_walk_into_shade_dims_the_body_without_a_line_on_the_face` | `crates/elnath_client/tests/render_qa.rs:54` | `elnath_client` | `ResidentMemoryIter::next_back` |
 | `hidden_timing_reads_the_gpu_clock` | `crates/elnath_client/tests/render_qa.rs:72` | `elnath_client` | - |
 | `hidden_stills_hold_the_noir_look` | `crates/elnath_client/tests/render_qa.rs:87` | `elnath_client` | - |
-| `tea_plot_is_exact_16_bytes_repr_c_and_copy` | `crates/elnath_core/src/agronomy.rs:990` | - | `TeaPlot::new` |
-| `advance_days_u32_max_is_o1_overflow_free_and_recoverable` | `crates/elnath_core/src/agronomy.rs:999` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::last_updated_day`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::prune`, `TeaPlot::stage`, `TeaPlot::water` |
-| `shade_grown_tencha_and_gyokuro_outscore_sun_grown_sencha` | `crates/elnath_core/src/agronomy.rs:1037` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::new`, `TeaPlot::stage` |
-| `checked_deserialization_rejects_out_of_range_unknown_fields_and_invalid_enums` | `crates/elnath_core/src/agronomy.rs:1084` | - | `TeaPlot::new` |
-| `harvestable_stages_require_flush_readiness_in_from_parts_and_serde` | `crates/elnath_core/src/agronomy.rs:1135` | - | `TeaPlot::from_parts`, `TeaPlot::new`, `TeaPlot::preview_harvest` |
-| `zero_elapsed_days_is_strictly_idempotent` | `crates/elnath_core/src/agronomy.rs:1224` | - | `TeaPlot::advance_days`, `TeaPlot::new` |
-| `yabukita_12_day_jump_matches_twelve_single_day_steps_bit_for_bit` | `crates/elnath_core/src/agronomy.rs:1232` | - | `GrowthStage::is_harvestable`, `TeaPlot::advance_days`, `TeaPlot::flush_readiness_bp`, `TeaPlot::new`, `TeaPlot::stage` |
-| `dormancy_does_not_accumulate_neglect_on_immature_seedling` | `crates/elnath_core/src/agronomy.rs:1253` | - | `GrowthStage::is_harvestable`, `TeaPlot::advance_days`, `TeaPlot::flush_readiness_bp`, `TeaPlot::neglect_days`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::stage` |
-| `half_shade_exposure_plus_set_shade_does_not_qualify_for_heavy_shade_grading` | `crates/elnath_core/src/agronomy.rs:1299` | - | `Cultivar::honzu_style`, `TeaPlot::advance_days`, `TeaPlot::half_shade_days`, `TeaPlot::heavy_shade_days`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::set_shade`, `TeaPlot::stage` |
-| `prop_advance_days_partition_equivalence_exact` | `crates/elnath_core/src/agronomy.rs:1347` | - | `TeaPlot::advance_days`, `TeaPlot::from_parts` |
-| `prop_advance_days_matches_explicit_daily_stepping` | `crates/elnath_core/src/agronomy.rs:1390` | - | `TeaPlot::advance_days`, `TeaPlot::new` |
-| `prop_advance_days_preserves_bounds_and_never_kills_plot` | `crates/elnath_core/src/agronomy.rs:1410` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::new`, `TeaPlot::prune`, `TeaPlot::stage`, `TeaPlot::water` |
-| `prop_honzu_shade_always_beats_sun_sencha_under_matching_inputs` | `crates/elnath_core/src/agronomy.rs:1441` | - | `TeaPlot::from_parts`, `TeaPlot::preview_harvest` |
-| `prop_serde_roundtrip_and_out_of_range_rejection` | `crates/elnath_core/src/agronomy.rs:1488` | - | `TeaPlot::from_parts` |
+| `moisture_rounds_rain_and_shade_separately_before_gap_closure` | `crates/elnath_core/src/agronomy.rs:958` | - | `TeaPlot::advance_days`, `TeaPlot::last_updated_day`, `TeaPlot::moisture_bp`, `TeaPlot::new`, `TeaPlot::shade_bp` |
+| `tea_plot_is_exact_16_bytes_repr_c_and_copy` | `crates/elnath_core/src/agronomy.rs:1018` | - | `TeaPlot::new` |
+| `advance_days_u32_max_is_o1_overflow_free_and_recoverable` | `crates/elnath_core/src/agronomy.rs:1027` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::last_updated_day`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::prune`, `TeaPlot::stage`, `TeaPlot::water` |
+| `shade_grown_tencha_and_gyokuro_outscore_sun_grown_sencha` | `crates/elnath_core/src/agronomy.rs:1065` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::new`, `TeaPlot::stage` |
+| `checked_deserialization_rejects_out_of_range_unknown_fields_and_invalid_enums` | `crates/elnath_core/src/agronomy.rs:1112` | - | `TeaPlot::new` |
+| `harvestable_stages_require_flush_readiness_in_from_parts_and_serde` | `crates/elnath_core/src/agronomy.rs:1163` | - | `TeaPlot::from_parts`, `TeaPlot::new`, `TeaPlot::preview_harvest` |
+| `zero_elapsed_days_is_strictly_idempotent` | `crates/elnath_core/src/agronomy.rs:1252` | - | `TeaPlot::advance_days`, `TeaPlot::new` |
+| `yabukita_12_day_jump_matches_twelve_single_day_steps_bit_for_bit` | `crates/elnath_core/src/agronomy.rs:1260` | - | `GrowthStage::is_harvestable`, `TeaPlot::advance_days`, `TeaPlot::flush_readiness_bp`, `TeaPlot::new`, `TeaPlot::stage` |
+| `dormancy_does_not_accumulate_neglect_on_immature_seedling` | `crates/elnath_core/src/agronomy.rs:1281` | - | `GrowthStage::is_harvestable`, `TeaPlot::advance_days`, `TeaPlot::flush_readiness_bp`, `TeaPlot::neglect_days`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::stage` |
+| `half_shade_exposure_plus_set_shade_does_not_qualify_for_heavy_shade_grading` | `crates/elnath_core/src/agronomy.rs:1327` | - | `Cultivar::honzu_style`, `TeaPlot::advance_days`, `TeaPlot::half_shade_days`, `TeaPlot::heavy_shade_days`, `TeaPlot::new`, `TeaPlot::preview_harvest`, `TeaPlot::set_shade`, `TeaPlot::stage` |
+| `prop_advance_days_partition_equivalence_exact` | `crates/elnath_core/src/agronomy.rs:1375` | - | `TeaPlot::advance_days`, `TeaPlot::from_parts` |
+| `prop_advance_days_matches_explicit_daily_stepping` | `crates/elnath_core/src/agronomy.rs:1418` | - | `TeaPlot::advance_days`, `TeaPlot::new` |
+| `prop_advance_days_preserves_bounds_and_never_kills_plot` | `crates/elnath_core/src/agronomy.rs:1438` | - | `TeaPlot::advance_days`, `TeaPlot::harvest`, `TeaPlot::new`, `TeaPlot::prune`, `TeaPlot::stage`, `TeaPlot::water` |
+| `prop_honzu_shade_always_beats_sun_sencha_under_matching_inputs` | `crates/elnath_core/src/agronomy.rs:1469` | - | `TeaPlot::from_parts`, `TeaPlot::preview_harvest` |
+| `prop_serde_roundtrip_and_out_of_range_rejection` | `crates/elnath_core/src/agronomy.rs:1516` | - | `TeaPlot::from_parts` |
 | `validates_on_decode_and_edit` | `crates/elnath_core/src/character.rs:544` | - | `CharacterProfile::parse` |
 | `seed_varies_profiles_and_json_never_carries_local_assets` | `crates/elnath_core/src/character.rs:565` | - | `CharacterProfile::from_seed`, `CharacterProfile::parse` |
 | `legacy_v1_json_deserializes_with_neutral_cosmetics_and_plain_weave` | `crates/elnath_core/src/character.rs:586` | - | `CharacterProfile::parse`, `FaceCosmetics::default`, `IrisCosmetics::default`, `IrisCosmetics::is_heterochromia`, `WagaraWeave::is_patterned`, `WeaveProfile::default` |
@@ -13842,13 +13843,14 @@ Crates with no test functions: none.
 | `raw_reed_gift_cannot_clear_or_shorten_active_space_until` | `crates/elnath_sim/src/routine.rs:1421` | - | `Item::crafted`, `Item::raw`, `Routine::default`, `Routine::meet`, `Routine::receive` |
 | `known_players_are_bounded_with_deterministic_eviction_and_round_trip` | `crates/elnath_sim/src/routine.rs:1466` | - | `Item::crafted`, `ResidentMemoryRing::contains_key`, `Routine::default`, `Routine::meet`, `Routine::sell` |
 | `changed_frames_use_only_reserved_storage` | `crates/elnath_sim/src/session.rs:487` | - | - |
-| `the_waterline_follows_the_physics_triangles` | `crates/elnath_sim/src/shore.rs:183` | - | `Shore::submerged`, `Shore::water_depth_mm` |
-| `water_depth_matches_submerged_across_dense_10k_grid_and_shallow_slope` | `crates/elnath_sim/src/shore.rs:204` | - | `Shore::submerged`, `Shore::water_depth_mm` |
-| `extreme_coordinates_and_elevations_never_overflow` | `crates/elnath_sim/src/shore.rs:237` | - | `Shore::submerged`, `Shore::water_depth_mm` |
-| `dry_points_come_nearest_first_then_by_x_and_z` | `crates/elnath_sim/src/shore.rs:266` | - | `LowestOutputs::collect`, `Shore::dry_near` |
-| `a_region_under_water_has_no_dry_points` | `crates/elnath_sim/src/shore.rs:280` | - | `Shore::dry_near` |
-| `dry_points_match_a_full_sort_of_the_lattice` | `crates/elnath_sim/src/shore.rs:290` | - | `LowestOutputs::collect`, `Shore::dry_near`, `Shore::submerged` |
-| `water_depth_parity_on_random_cells_and_extreme_coords` | `crates/elnath_sim/src/shore.rs:325` | - | `Shore::submerged`, `Shore::water_depth_mm` |
+| `shore_seams_select_the_positive_cell_before_taking_maximum` | `crates/elnath_sim/src/shore.rs:149` | - | `Shore::submerged`, `Shore::water_depth_mm` |
+| `the_waterline_follows_the_physics_triangles` | `crates/elnath_sim/src/shore.rs:227` | - | `Shore::submerged`, `Shore::water_depth_mm` |
+| `water_depth_matches_submerged_across_dense_10k_grid_and_shallow_slope` | `crates/elnath_sim/src/shore.rs:248` | - | `Shore::submerged`, `Shore::water_depth_mm` |
+| `extreme_coordinates_and_elevations_never_overflow` | `crates/elnath_sim/src/shore.rs:281` | - | `Shore::submerged`, `Shore::water_depth_mm` |
+| `dry_points_come_nearest_first_then_by_x_and_z` | `crates/elnath_sim/src/shore.rs:310` | - | `LowestOutputs::collect`, `Shore::dry_near` |
+| `a_region_under_water_has_no_dry_points` | `crates/elnath_sim/src/shore.rs:324` | - | `Shore::dry_near` |
+| `dry_points_match_a_full_sort_of_the_lattice` | `crates/elnath_sim/src/shore.rs:334` | - | `LowestOutputs::collect`, `Shore::dry_near`, `Shore::submerged` |
+| `water_depth_parity_on_random_cells_and_extreme_coords` | `crates/elnath_sim/src/shore.rs:369` | - | `Shore::submerged`, `Shore::water_depth_mm` |
 | `resident_replay_matches_fresh_routes_across_64_seeds` | `crates/elnath_sim/src/simulation.rs:635` | - | `Simulation::new`, `Simulation::restore`, `digest`, `generate` |
 | `active_and_fast_forward_publish_identical_archives_and_gentle_arc_settle` | `crates/elnath_sim/src/simulation/civics.rs:1175` | - | `Simulation::living`, `Simulation::new`, `Simulation::restore`, `WorldClock::at_second` |
 | `unpaid_bounty_shares_sum_to_the_exact_price` | `crates/elnath_sim/src/simulation/civics.rs:1233` | - | `unpaid_bounty` |
@@ -14240,17 +14242,18 @@ Crates with no test functions: none.
 | `solver_repairs_flooded_and_steep_landmarks_and_restores_connectivity` | `crates/elnath_worldgen/src/constraints.rs:1721` | - | `LandmarkConstraints::default`, `NavBake::bake`, `WorldBundle::new`, `generate`, `solve_landmark_constraints`, `validate_landmarks` |
 | `solver_relocates_flooded_wilderness_spawn_deterministically` | `crates/elnath_worldgen/src/constraints.rs:1767` | - | `HashSink::fill`, `LandmarkConstraints::default`, `LandmarkConstraints::strict`, `NavBake::bake`, `WorldBundle::new`, `solve_dry_spawn`, `solve_landmark_constraints`, `validate_landmarks` |
 | `fully_submerged_region_reports_no_dry_spawn` | `crates/elnath_worldgen/src/constraints.rs:1822` | - | `LandmarkConstraints::default`, `NavBake::bake`, `WorldBundle::new`, `solve_dry_spawn`, `validate_landmarks` |
-| `degenerate_grids_and_validation_bounds` | `crates/elnath_worldgen/src/hydrology.rs:1007` | - | `HydrologyBake::bake`, `HydrologyBake::cell_count`, `HydrologyBake::top_watermill_sites`, `HydrologyBake::total_boundary_outflow`, `HydrologyBake::trace_outlet` |
-| `depression_filling_raises_closed_pit_to_lowest_spillway` | `crates/elnath_worldgen/src/hydrology.rs:1078` | - | `HydrologyBake::bake`, `HydrologyBake::trace_outlet` |
-| `flat_plain_tie_breaking_is_deterministic_and_cardinal_first` | `crates/elnath_worldgen/src/hydrology.rs:1103` | - | `HydrologyBake::bake` |
-| `strahler_stream_order_increments_only_on_equal_order_confluence` | `crates/elnath_worldgen/src/hydrology.rs:1124` | - | `HydrologyBake::bake` |
-| `watermill_siting_ranks_high_head_times_discharge_deterministically` | `crates/elnath_worldgen/src/hydrology.rs:1161` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
-| `is_boundary_is_overflow_safe_for_usize_max` | `crates/elnath_worldgen/src/hydrology.rs:1189` | - | `HydrologyBake::bake`, `HydrologyBake::is_boundary` |
-| `checked_deserialization_rejects_corrupt_hydrology_bakes` | `crates/elnath_worldgen/src/hydrology.rs:1203` | - | `HydrologyBake::bake` |
-| `bakes_real_generated_region_without_altering_worldgen` | `crates/elnath_worldgen/src/hydrology.rs:1314` | - | `HydrologyBake::bake_region`, `HydrologyBake::total_boundary_outflow`, `generate` |
-| `prop_priority_flood_and_d8_conservation_hold_on_arbitrary_grids` | `crates/elnath_worldgen/src/hydrology.rs:1330` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
-| `prop_extreme_i32_values_never_overflow_or_panic` | `crates/elnath_worldgen/src/hydrology.rs:1347` | - | `HydrologyBake::bake` |
-| `prop_flat_plains_are_deterministic_and_conserve_flow` | `crates/elnath_worldgen/src/hydrology.rs:1370` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
+| `d8_one_unit_squared_slope_margins_survive_rotation` | `crates/elnath_worldgen/src/hydrology.rs:951` | - | `compute_d8_flow_dirs` |
+| `degenerate_grids_and_validation_bounds` | `crates/elnath_worldgen/src/hydrology.rs:1038` | - | `HydrologyBake::bake`, `HydrologyBake::cell_count`, `HydrologyBake::top_watermill_sites`, `HydrologyBake::total_boundary_outflow`, `HydrologyBake::trace_outlet` |
+| `depression_filling_raises_closed_pit_to_lowest_spillway` | `crates/elnath_worldgen/src/hydrology.rs:1109` | - | `HydrologyBake::bake`, `HydrologyBake::trace_outlet` |
+| `flat_plain_tie_breaking_is_deterministic_and_cardinal_first` | `crates/elnath_worldgen/src/hydrology.rs:1134` | - | `HydrologyBake::bake` |
+| `strahler_stream_order_increments_only_on_equal_order_confluence` | `crates/elnath_worldgen/src/hydrology.rs:1155` | - | `HydrologyBake::bake` |
+| `watermill_siting_ranks_high_head_times_discharge_deterministically` | `crates/elnath_worldgen/src/hydrology.rs:1192` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
+| `is_boundary_is_overflow_safe_for_usize_max` | `crates/elnath_worldgen/src/hydrology.rs:1220` | - | `HydrologyBake::bake`, `HydrologyBake::is_boundary` |
+| `checked_deserialization_rejects_corrupt_hydrology_bakes` | `crates/elnath_worldgen/src/hydrology.rs:1234` | - | `HydrologyBake::bake` |
+| `bakes_real_generated_region_without_altering_worldgen` | `crates/elnath_worldgen/src/hydrology.rs:1345` | - | `HydrologyBake::bake_region`, `HydrologyBake::total_boundary_outflow`, `generate` |
+| `prop_priority_flood_and_d8_conservation_hold_on_arbitrary_grids` | `crates/elnath_worldgen/src/hydrology.rs:1361` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
+| `prop_extreme_i32_values_never_overflow_or_panic` | `crates/elnath_worldgen/src/hydrology.rs:1378` | - | `HydrologyBake::bake` |
+| `prop_flat_plains_are_deterministic_and_conserve_flow` | `crates/elnath_worldgen/src/hydrology.rs:1401` | - | `HydrologyBake::bake`, `HydrologyBake::top_watermill_sites` |
 | `nav_and_legacy_coordinates` | `crates/elnath_worldgen/src/main.rs:56` | - | `parse_args` |
 | `rejects_invalid_arguments` | `crates/elnath_worldgen/src/main.rs:72` | - | `parse_args` |
 | `millimetre_overflow_clears_a_partially_reconstructed_path` | `crates/elnath_worldgen/src/nav.rs:697` | - | `NavBake::find_path_mm_into` |

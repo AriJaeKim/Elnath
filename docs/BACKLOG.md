@@ -129,6 +129,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 27: Pass 34 D8 slope margins, shore seam maxima and tea plot moisture rounding rollup](evidence/2026-12-30-rollup-182-wave27.md)
+
+- [x] W27-1 (Pass 34 F77) verified `d8_one_unit_squared_slope_margins_survive_rotation` in `crates/elnath_worldgen/src/hydrology.rs`. All eight direction pairs preserve the winner at squared margins of +1 and −1.
+- [x] W27-2 (Pass 34 E67) verified `shore_seams_select_the_positive_cell_before_taking_maximum` in `crates/elnath_sim/src/shore.rs`. Two water layouts cover depth and submersion at nine positions around intersecting seams.
+- [x] W27-3 (Pass 34 E68) verified `moisture_rounds_rain_and_shade_separately_before_gap_closure` in `crates/elnath_core/src/agronomy.rs`. Ten one-day cases cover independent rounding and input clamping.
+
 ### [Wave 25: Pass 32 crossed hits, transform stillness and the two-hand offer hold rollup](evidence/2026-12-30-rollup-181-wave25.md)
 
 - [x] W25-1 (Pass 32 F74) Verify `crossed_hits_keep_remaining_freeze_and_longer_flinch` in `crates/elnath_sim/src/action_fsm.rs` for both strike orders with zero or one tick between hits and a full countdown to idle.
