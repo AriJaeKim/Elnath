@@ -129,6 +129,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 25: Pass 32 crossed hits, transform stillness and the two-hand offer hold rollup](evidence/2026-12-30-rollup-181-wave25.md)
+
+- [x] W25-1 (Pass 32 F74) Verify `crossed_hits_keep_remaining_freeze_and_longer_flinch` in `crates/elnath_sim/src/action_fsm.rs` for both strike orders with zero or one tick between hits and a full countdown to idle.
+- [x] W25-2 (Pass 32 E64) Verify `still_limits_translation_and_each_basis_column_separately` in `crates/elnath_client/src/secondary/kawaii.rs` for nine transforms in both comparison directions.
+- [x] W25-3 (Pass 32 A73) Verify `offer_holds_the_whole_pose_between_lift_and_release` in `crates/elnath_client/src/ajian_gestures.rs` for three matching held poses and four distinct phases outside the hold.
+
 ### [Wave 24: Pass 31 gift reply provenance, localized craft hearsay and zero-length cue rests rollup](evidence/2026-12-30-rollup-180-wave24.md)
 
 - [x] W24-1 (Pass 31 F72) verified `gift_reply_requires_the_same_giver_and_exact_piece` in `crates/elnath_sim/src/dialogue.rs`. Eight cases cover commission history, giver and piece identity, and raw gifts.

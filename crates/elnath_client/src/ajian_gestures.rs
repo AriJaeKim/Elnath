@@ -680,6 +680,74 @@ mod tests {
     use crate::heap;
     use std::{hint::black_box, time::Instant};
 
+    #[test]
+    fn offer_holds_the_whole_pose_between_lift_and_release() {
+        let mut state = GestureState::new(GestureKind::TwoHandOffer, 0);
+        state.duration_s = 2.6;
+        state.legs.thigh_m = 0.5;
+        state.legs.shin_m = 0.5;
+        state.phase = 0.671875;
+        let p = sample_gesture(&state);
+
+        state.phase = 0.0;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 0.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert_eq!(pose.root_m.z, 0.0);
+        assert!(pose.root_m.z > -0.025);
+        assert_ne!(pose, p);
+
+        state.phase = 0.625;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 1.0);
+        assert!(pose.drop_m > 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert!(pose.root_m.z > -0.025);
+        assert_ne!(pose, p);
+
+        state.phase = 0.671875;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 1.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert_eq!(pose.root_m.z, -0.025);
+        assert_eq!(pose, p);
+
+        state.phase = 0.6875;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 1.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert_eq!(pose.root_m.z, -0.025);
+        assert_eq!(pose, p);
+
+        state.phase = 0.6953125;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 1.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert_eq!(pose.root_m.z, -0.025);
+        assert_eq!(pose, p);
+
+        state.phase = 0.75;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 1.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert!(pose.root_m.z > -0.025);
+        assert_ne!(pose, p);
+
+        state.phase = 1.0;
+        let pose = sample_gesture(&state);
+        assert_eq!(pose.weight, 0.0);
+        assert_eq!(pose.drop_m, 0.0);
+        assert_eq!(pose.root_m.x, 0.0);
+        assert_eq!(pose.root_m.z, 0.0);
+        assert!(pose.root_m.z > -0.025);
+        assert_ne!(pose, p);
+    }
+
     const HZ: f32 = 60.;
     /// Joint speed, and its change between two 60 Hz frames, in rad/s.
     const SPEED_LIMIT: f32 = 6.5;

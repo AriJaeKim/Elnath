@@ -404,6 +404,58 @@ mod tests {
     use super::{ActionEvent as E, ActionState as S, *};
     use crate::{HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS};
 
+    #[test]
+    fn crossed_hits_keep_remaining_freeze_and_longer_flinch() {
+        let a = E::Struck {
+            hitstop_ticks: 5,
+            flinch_ticks: 2,
+        };
+        let b = E::Struck {
+            hitstop_ticks: 2,
+            flinch_ticks: 6,
+        };
+        let frozen = |remaining, ticks| (held(remaining, SuspendedKind::Flinch { ticks }), ticks);
+        let flinch = |remaining_ticks| (S::Flinch { remaining_ticks }, remaining_ticks);
+        let tail = [
+            frozen(4, 6),
+            frozen(3, 6),
+            frozen(2, 6),
+            frozen(1, 6),
+            flinch(6),
+            flinch(5),
+            flinch(4),
+            flinch(3),
+            flinch(2),
+            flinch(1),
+            (S::Idle, 0),
+        ];
+        let ab = [(a, frozen(5, 2)), (b, frozen(5, 6))];
+        let ba = [(b, frozen(2, 6)), (a, frozen(5, 6))];
+        let atb = [
+            (a, frozen(5, 2)),
+            (E::Tick, frozen(4, 2)),
+            (b, frozen(4, 6)),
+        ];
+        let bta = [
+            (b, frozen(2, 6)),
+            (E::Tick, frozen(1, 6)),
+            (a, frozen(5, 6)),
+        ];
+        for (prefix, ticks) in [
+            (&ab[..], &tail[..]),
+            (&ba[..], &tail[..]),
+            (&atb[..], &tail[1..]),
+            (&bta[..], &tail[..]),
+        ] {
+            let mut fsm = ActionFsm::default();
+            let countdown = ticks.iter().map(|&expected| (E::Tick, expected));
+            for (event, expected) in prefix.iter().copied().chain(countdown) {
+                assert!(fsm.apply(event), "{prefix:?} rejected {event:?}");
+                assert_eq!((fsm.state(), fsm.flinch_ticks()), expected, "{prefix:?}");
+            }
+        }
+    }
+
     const EVADE: E = E::Dodge {
         tick: 1,
         duration: DODGE_TOTAL_TICKS,
