@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 19: Pass 26 HUD readback deadline, warning gain mute recovery and ordinal mouth trace
+
+- HUD readback deadline (`W19-1`, Pass 26 `F62`): `crates/elnath_client/src/hud.rs` (`readback_replaces_the_long_call_deadline`) sends 3 sequential `Feedback::speech` lines (`"open after the second bell"`, doubled line, `"open at the bell"`) and checks `viseme::duration` (`[2.070, 4.195, 1.280]` s within `1e-5` s), `until_tick` (`[280, 362, 300]`), `generation` (`[1, 2, 3]`), `speaker`, and formatted `message`. Test code only.
+- Warning bus mute recovery (`W19-2`, Pass 26 `E58`): `crates/elnath_client/src/sound.rs` (`warning_gain_recovers_the_capped_level`) sets `AudioBus::Environmental` to `37` and sweeps `AudioBus::Warning` levels `[0, 1, 99, 100, 101, 255]` across `muted = [false, true, false]`, checking all 36 gains within `1e-6` and exact stored `level` preservation. Test code only.
+- Shared ordinal mouth trace (`W19-3`, Pass 26 `A61`): `crates/elnath_client/src/viseme.rs` (`first_and_fifth_share_a_mouth_trace`) checks `"open after the first bell"` and `"open after the fifth bell"` both have `duration == 1.935` s (`<= 1e-5` s), match across all 201 `syllable` samples (`0.00..=2.00` s, `<= 1e-6` per channel), and hit `[SILENT, Ih, SILENT, Ee, SILENT]` at `[1.24, 1.34, 1.50, 1.75, 1.95]` s. Test code only.
+
 ### Wave 18: Pass 25 span clearance, threadfit wrap support and cord bearing
 
 - Capsule span clearance (`W18-1`, Pass 25 `F60`): `crates/elnath_client/src/secondary/contact.rs` (`clear_tips_do_not_certify_the_span`) tests `capsule()` (`hit = 0.0625`) with endpoints `(-1, 0, z)` and `(1, 0, z)` in both directions across `z = [0.25, 0.3125, 0.375]`, checking endpoint gaps `> 0.68` m, `axis_gap` `== z`, `span_gap` `== [-0.0625, 0.0, 0.0625]` m within `1e-6` m, and `span_clear` `== [false, false, true]`. Test code only.
