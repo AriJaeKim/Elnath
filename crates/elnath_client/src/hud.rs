@@ -3512,6 +3512,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn readback_replaces_the_long_call_deadline() {
+        let mut f = Feedback::default();
+        for (tick, slot, name, line, seconds, until_tick, generation) in [
+            (100, 1, "Aoi", "open after the second bell", 2.070, 280, 1),
+            (
+                110,
+                1,
+                "Aoi",
+                "open after the second bell open after the second bell",
+                4.195,
+                362,
+                2,
+            ),
+            (120, 3, "Ren", "open at the bell", 1.280, 300, 3),
+        ] {
+            f.speech(tick, REGION, slot, name, line);
+            let duration = crate::viseme::duration(line);
+            assert!((duration - seconds).abs() < 1e-5, "{line}: {duration}");
+            assert_eq!(f.until_tick, until_tick, "{line}");
+            assert_eq!(f.generation, generation, "{line}");
+            assert_eq!(f.speaker, Some((REGION, slot)), "{line}");
+            assert_eq!(f.message, format!("{name}   /   {line}"));
+        }
+    }
+
+    #[test]
     fn steady_state_hud_refresh_does_zero_allocations_and_zero_redundant_rewrites() {
         #[derive(Resource, Default)]
         struct Meter {
