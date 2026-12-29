@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -103,6 +104,23 @@ class Worktrees(Sandbox):
         self.assertFalse(path.exists())
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main\npersonal")
         self.assertTrue((self.root / "tracked").exists())
+
+    def test_refused_branch_does_not_stop_pruning(self):
+        for name in ("t3/first", "t3/second"):
+            self.git("branch", name)
+        original = hygiene.git
+
+        def refuse(root, *args):
+            if args == ("branch", "-d", "--", "t3/first"):
+                raise OSError("Git refused deletion")
+            return original(root, *args)
+
+        args = hygiene.parse_args(["clean-worktrees", "--include-empty-branches", "--prune-merged-branches"])
+        with mock.patch.object(hygiene, "git", side_effect=refuse):
+            result = hygiene.sweep(self.root, args)
+        self.assertEqual(result["errors"], ["t3/first: Git refused deletion"])
+        self.assertEqual(result["removed_branches"], ["t3/second"])
+        self.assertEqual(self.git("branch", "--list", "t3/*"), "t3/first")
 
     def test_unmerged_branch_and_old_detached(self):
         path = self.checkout("agent-pending")
@@ -231,6 +249,17 @@ class Worktrees(Sandbox):
             self.git("update-ref", hygiene.BASE, "HEAD")
         self.assertTrue(path.exists())
 
+    def test_fast_forward_alone_is_not_branch_work(self):
+        path = self.checkout("agent-follow")
+        self.git("commit", "--allow-empty", "-qm", "first advance")
+        self.git("update-ref", hygiene.BASE, "HEAD")
+        self.git("-C", str(path), "merge", "--ff-only", "origin/main")
+        self.assertIn(": Fast-forward", self.git("reflog", "show", "--format=%gs", path.name))
+        self.git("commit", "--allow-empty", "-qm", "second advance")
+        self.git("update-ref", hygiene.BASE, "HEAD")
+        self.assertFalse(self.sweep("clean-worktrees", "--min-age-minutes", "0")["removed_worktrees"])
+        self.assertTrue(path.exists())
+
     def test_default_accepts_inactive_merged_commit(self):
         path = self.checkout("agent-done")
         self.git("-C", str(path), "commit", "--allow-empty", "-qm", "work")
@@ -266,6 +295,14 @@ class Worktrees(Sandbox):
         self.assertIn("prunable", before)
         self.clean("--force-dirty")
         self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+
+    def test_smoke_and_online_captures_require_force_dirty(self):
+        paths = [self.checkout("agent-" + name) for name in ("smoke", "online")]
+        captures = [file(path / "target" / path.name.removeprefix("agent-") / "frame.png")
+                    for path in paths]
+        self.assertFalse(self.clean()["removed_worktrees"])
+        self.assertTrue(all(capture.exists() for capture in captures))
+        self.assertCountEqual(self.clean("--force-dirty")["removed_worktrees"], list(map(str, paths)))
 
     def test_qa_and_forwarded_caller(self):
         path = self.checkout("agent-captures")
@@ -337,6 +374,23 @@ class Worktrees(Sandbox):
         self.assertFalse(self.clean()["removed_worktrees"])
         self.assertTrue(old.exists())
 
+    def test_cargo_starts_during_final_eligibility_check(self):
+        path = self.checkout("agent-final")
+        original = hygiene.eligible
+        checks = []
+
+        def start_after_git(*args):
+            result = original(*args)
+            checks.append(bool(result))
+            if len(checks) == 2:
+                file(path / "target/new-profile/.cargo-lock")
+            return result
+
+        with mock.patch.object(hygiene, "eligible", side_effect=start_after_git):
+            self.assertFalse(self.clean()["removed_worktrees"])
+        self.assertEqual(checks, [True, True])
+        self.assertTrue(path.exists())
+
     def test_worktree_lock_held_through_git_remove(self):
         path = self.checkout("agent-remove")
         lock = file(path / "target/triple/qa/.cargo-build-lock", hours=72)
@@ -391,9 +445,24 @@ class Worktrees(Sandbox):
         self.assertEqual(disabled.read_bytes(), original)
 
     def test_install_executes_only_post_merge(self):
+        (self.root / "tools").mkdir()
+        (self.root / "tools/build_hygiene.py").write_text(
+            "from pathlib import Path\nimport sys\n"
+            "Path('invoked').write_text(' '.join(sys.argv[1:]))\n")
+        scripts = self.root / "bin"
+        scripts.mkdir()
+        for name, body in (("python3", 'echo "$*" > probe\nexit 1'),
+                           ("python", f'exec {shlex.quote(Path(sys.executable).as_posix())} "$@"')):
+            script = scripts / name
+            script.write_text("#!/bin/sh\n" + body + "\n", newline="\n")
+            script.chmod(0o755)
         with redirect_stdout(io.StringIO()):
             hygiene.install_hooks(self.root)
-        self.assertEqual(self.git("hook", "run", "post-merge"), "")
+        with mock.patch.dict(os.environ, {"PATH": str(scripts) + os.pathsep + os.environ["PATH"],
+                                          "ELNATH_NO_BUILD_HYGIENE": "0"}):
+            self.assertEqual(self.git("hook", "run", "post-merge"), "")
+        self.assertEqual((self.root / "probe").read_text().strip(), "-c import sys")
+        self.assertEqual((self.root / "invoked").read_text(), "post-build")
         self.assertFalse((self.root / ".git/hooks/post-checkout").exists())
 
     def test_refuses_non_shell_hook(self):
@@ -408,6 +477,76 @@ class Worktrees(Sandbox):
 
 
 class RustCache(Sandbox):
+    def test_full_scans_are_bounded_across_many_evictions(self):
+        for index in range(130):
+            file(self.target / "debug/deps" / str(index), hours=72)
+        with (mock.patch.object(time, "monotonic", return_value=0),
+              mock.patch.object(hygiene, "lock_snapshot", wraps=hygiene.lock_snapshot) as scans):
+            result = self.sweep("clean-rust-cache", "--force-age-evict")
+        self.assertEqual(result["removed_artifacts"], 130)
+        self.assertEqual(scans.call_count, 1)
+
+    def test_periodic_scan_detects_new_lock_in_unrelated_profile(self):
+        other = self.target / "triple/custom"
+        other.mkdir(parents=True)
+        first = file(self.target / "debug/deps/a", hours=80)
+        second = file(self.target / "debug/deps/b", hours=72)
+        evict = hygiene.evict
+
+        def concurrent(*args):
+            evict(*args)
+            file(other / ".cargo-lock")
+            clock.return_value += 5
+
+        with (mock.patch.object(time, "monotonic", return_value=0) as clock,
+              mock.patch.object(hygiene, "evict", side_effect=concurrent)):
+            result = self.sweep("clean-rust-cache", "--force-age-evict")
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertFalse(result["budget_exceeded"])
+
+    def test_budget_releases_locks_and_next_sweep_resumes(self):
+        lock = file(self.target / "debug/.cargo-lock", hours=72)
+        first = file(self.target / "debug/deps/a", hours=80)
+        second = file(self.target / "debug/deps/b", hours=72)
+        evict = hygiene.evict
+
+        def advance(*args):
+            evict(*args)
+            clock.return_value += 1
+
+        with (mock.patch.object(time, "monotonic", return_value=0) as clock,
+              mock.patch.object(hygiene, "evict", side_effect=advance)):
+            result = self.sweep("clean-rust-cache", "--force-age-evict", "--max-sweep-seconds", "1")
+        self.assertTrue(result["budget_exceeded"])
+        self.assertEqual(result["removed_artifacts"], 1)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertEqual(json.loads((self.target / ".build_hygiene.log").read_text()), result)
+        with ExitStack() as handles:
+            self.assertFalse(hygiene.lock_busy(lock, handles, time.time()))
+        self.assertFalse(self.sweep("clean-rust-cache", "--force-age-evict")["budget_exceeded"])
+        self.assertFalse(second.exists())
+
+    def test_build_markers_removed_before_partial_failure_in_out(self):
+        package = self.target / "debug/build/lib-a0123456789bcdef"
+        generated = file(package / "out/generated", hours=72)
+        markers = [file(package / name, hours=72) for name in ("output", "root-output")]
+        age(generated.parent)
+        age(package)
+        original = Path.unlink
+
+        def fail(path):
+            if path == generated:
+                raise OSError("busy generated file")
+            original(path)
+
+        with mock.patch.object(Path, "unlink", fail):
+            result = hygiene.sweep(self.root, hygiene.parse_args(["clean-rust-cache", "--force-age-evict"]))
+        self.assertEqual(result["errors"], ["busy generated file"])
+        self.assertTrue(generated.exists())
+        self.assertFalse(any(marker.exists() for marker in markers))
+
     def test_no_pressure_no_expiry_and_split_build_layout(self):
         build = self.target / "debug/build"
         classic = file(build / "lib-a0123456789bcdef/out/o", size=40, hours=90)

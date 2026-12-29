@@ -20,6 +20,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024**3
 LOCK_GRACE_SECONDS = 60
+MAX_SWEEP_SECONDS = 15.0
+LOCK_RESCAN_SECONDS = 5.0
 HOT_SECONDS = 600
 LOG_BYTES = 1024**2
 PROFILES = ("debug", "release", "dev-fast")
@@ -29,7 +31,7 @@ PRIVATE = {"ariex", "heavyplaytoys", "asdf", "other"}
 BASE = "refs/remotes/origin/main"
 CARGO_LOCKS = {".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"}
 PINNED = CARGO_LOCKS | {"cargo.toml", "cargo.lock", ".build_hygiene.lock"}
-QA_DIRS = {"qa", "holdout", "motion_qa", "render_qa"}
+QA_DIRS = {"qa", "holdout", "motion_qa", "render_qa", "smoke", "online"}
 GIT_STATE = ("index.lock", "locked", "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD",
              "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "REVERT_HEAD")
 LOW_DISK_SECONDS = 120
@@ -37,6 +39,29 @@ LOW_DISK_SECONDS = 120
 
 class Busy(Exception):
     """A protected path or concurrent change cancels this cleanup."""
+
+
+class BudgetExceeded(Exception):
+    """Resume cleanup with a fresh inventory on the next sweep."""
+
+
+class SweepBudget:
+    """Share one monotonic lock budget across all checkouts in a sweep."""
+
+    def __init__(self, seconds):
+        self.remaining = seconds
+
+    def start(self, handles):
+        self.deadline = time.monotonic() + self.remaining
+        handles.callback(self.finish)
+        self.check()
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            raise BudgetExceeded
+
+    def finish(self):
+        self.remaining = self.deadline - time.monotonic()
 
 
 def absolute(path):
@@ -146,7 +171,7 @@ def lock_busy(path, handles, now, grace=LOCK_GRACE_SECONDS):
         return True
 
 
-def cargo_locks(target, names):
+def cargo_locks(target, names, budget=None):
     if not safe_root(target, names):
         raise Busy
     if not target.exists():
@@ -158,6 +183,8 @@ def cargo_locks(target, names):
             raise Busy
         with os.scandir(folder) as items:
             for item in items:
+                if budget:
+                    budget.check()
                 if item.is_symlink() or (os.name == "nt" and linked(item.stat(follow_symlinks=False))):
                     raise Busy
                 if item.name.casefold() in CARGO_LOCKS:
@@ -166,14 +193,17 @@ def cargo_locks(target, names):
                     pending.append(Path(item.path))
 
 
-def lock_snapshot(roots, names):
-    return {p: stamp(p) for target in roots for p in cargo_locks(target, names)}
+def lock_snapshot(roots, names, budget=None):
+    return {p: stamp(p) for target in roots for p in cargo_locks(target, names, budget)}
 
 
-def hold_locks(roots, names, handles):
+def hold_locks(roots, names, handles, budget):
     locks = lock_snapshot(roots, names)
-    if any(lock_busy(p, handles, time.time()) for p in locks):
-        raise Busy
+    budget.start(handles)
+    for path in locks:
+        budget.check()
+        if lock_busy(path, handles, time.time()):
+            raise Busy
     return locks
 
 
@@ -196,8 +226,10 @@ def agent_path(path, extra_roots):
             or any(path != parent and path.is_relative_to(parent) for parent in extra_roots))
 
 
-def inspect_tree(path, names, snapshot):
+def inspect_tree(path, names, snapshot, budget=None):
     """Record every node without following links. Refuse special files."""
+    if budget:
+        budget.check()
     if protected(path, names):
         raise Busy
     info = path.lstat()
@@ -211,7 +243,7 @@ def inspect_tree(path, names, snapshot):
         raise Busy
     size, newest = 0, info.st_mtime_ns
     for child in path.iterdir():
-        length, modified, pinned = inspect_tree(child, names, snapshot)
+        length, modified, pinned = inspect_tree(child, names, snapshot, budget)
         size += length
         newest = max(newest, modified)
         keep |= pinned
@@ -259,7 +291,7 @@ def branch_has_work(root, ref, head, base):
     if head == base:
         return False
     history = git(root, "reflog", "show", "--format=%gs", ref)
-    return bool(re.search(r"^(?:commit(?: \([^)]+\))?|merge .+):", history, re.M))
+    return bool(re.search(r"^(?:commit(?: \([^)]+\))?:|merge .+:(?! Fast-forward$))", history, re.M))
 
 
 def eligible(root, path, fields, args, admin_root):
@@ -304,7 +336,7 @@ def eligible(root, path, fields, args, admin_root):
                      "--ignored=matching")
         if any(s not in ("", "!! target/") for s in status.split("\0")):
             return False
-    return True
+    return admin
 
 
 def owned_branch(name, prefixes):
@@ -329,11 +361,15 @@ def prune_branches(root, trees, args, report):
                 or git(root, "rev-parse", "--verify", ref).strip() != expected):
             continue
         if not args.dry_run:
-            git(root, "branch", "-d", "--", name)
+            try:
+                git(root, "branch", "-d", "--", name)
+            except (OSError, subprocess.CalledProcessError) as error:
+                report["errors"].append(f"{name}: {error}")
+                continue
         report["removed_branches"].append(name)
 
 
-def clean_worktrees(root, trees, args, report):
+def clean_worktrees(root, trees, args, report, budget):
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     admin_root = Path(common) / "worktrees"
     for path, fields in trees[1:]:
@@ -347,28 +383,35 @@ def clean_worktrees(root, trees, args, report):
                 continue
             with ExitStack() as handles:
                 roots = tuple(targets(path))
-                locks = hold_locks(roots, args.names, handles)
+                if not safe_root(path / "target", args.names):
+                    continue
                 worker = path / "target/.build_hygiene.lock"
                 if worker.exists() and lock_busy(worker, handles, time.time(), grace=0):
                     continue
                 snapshot = {}
                 size, _, _ = inspect_tree(path, args.names, snapshot)
-                if active_process(path):
+                if active_process(path) or not safe_root(path, args.names):
                     continue
+                if not args.dry_run:
+                    admin = eligible(root, path, fields, args, admin_root)
+                    if not admin:
+                        continue
+                locks = hold_locks(roots, args.names, handles, budget)
                 if not args.dry_run:
                     if not safe_root(path, args.names):
                         continue
                     current = {}
-                    inspect_tree(path, args.names, current)
-                    if (snapshot != current or locks != lock_snapshot(roots, args.names)
-                            or not safe_root(path, args.names)
-                            or not eligible(root, path, fields, args, admin_root)
+                    inspect_tree(path, args.names, current, budget)
+                    if (snapshot != current or locks != lock_snapshot(roots, args.names, budget)
+                            or not safe_root(path, args.names) or paused(admin)
                             or stamp(path) != snapshot[path]):
                         continue
                     force = ["--force"] if args.force_dirty else []
+                    budget.check()
                     git(root, "worktree", "remove", *force, "--", str(path))
                 report["removed_worktrees"].append(str(path))
                 report["reclaimed_bytes"] += size
+                budget.check()
         except Busy:
             continue
         except OSError as error:
@@ -418,8 +461,9 @@ def cache_inventory(target, names):
     return total, entries
 
 
-def evict(path, snapshot, parents):
+def evict(path, snapshot, parents, budget):
     # Refuse replacements and never recurse into an unrecorded child.
+    budget.check()
     for parent in reversed(path.parents):
         if parent in parents and stamp(parent)[:3] != parents[parent]:
             raise Busy
@@ -430,16 +474,21 @@ def evict(path, snapshot, parents):
     if not stat.S_ISDIR(snapshot[path][2]):
         path.unlink()
         return
+    if path.parent.name == "build" and re.search(r"-[0-9a-fA-F]{6,64}$", path.name):
+        # Invalidate Cargo's freshness markers before touching generated files.
+        for marker in (path / "output", path / "root-output"):
+            if marker in snapshot:
+                evict(marker, snapshot, parents, budget)
     for child in path.iterdir():
         if stamp(path)[:3] != snapshot[path][:3]:
             raise Busy
-        evict(child, snapshot, parents)
+        evict(child, snapshot, parents, budget)
     if stamp(path)[:3] != snapshot[path][:3]:
         raise Busy
     path.rmdir()
 
 
-def clean_cache(root, args, report, *, linked_checkout=False):
+def clean_cache(root, args, report, budget, *, linked_checkout=False):
     target = root / "target"
     if not safe_root(target, args.names) or not target.is_dir() or guarded(target, args):
         return
@@ -453,7 +502,6 @@ def clean_cache(root, args, report, *, linked_checkout=False):
         if linked_checkout and not args.dry_run and not acquire_worker(target, handles):
             return
         roots = tuple(targets(root))
-        locks = hold_locks(roots, args.names, handles)
         total, entries = cache_inventory(target, args.names)
         cap = args.cache_max_gb * GIB
         pressure = total > cap
@@ -465,7 +513,12 @@ def clean_cache(root, args, report, *, linked_checkout=False):
         newest = {}
         for modified, _, _, profile, _, _ in entries:
             newest[profile] = max(newest.get(profile, 0), modified)
-        for modified, path, size, profile, snapshot, parents in sorted(entries):
+        entries.sort()
+        locks = hold_locks(roots, args.names, handles, budget)
+        root_stamps = {p: stamp(p) for p in roots if p.exists()}
+        next_scan = time.monotonic() + LOCK_RESCAN_SECONDS
+        for modified, path, size, profile, snapshot, parents in entries:
+            budget.check()
             forced = args.force_age_evict and modified < cutoff
             if not forced:
                 if not pressure or total <= cap * 0.75:
@@ -476,14 +529,24 @@ def clean_cache(root, args, report, *, linked_checkout=False):
             if not args.dry_run:
                 if not safe_root(path, args.names):
                     raise Busy
+                if time.monotonic() >= next_scan:
+                    if locks != lock_snapshot(roots, args.names, budget):
+                        raise Busy
+                    next_scan = time.monotonic() + LOCK_RESCAN_SECONDS
                 current = {}
-                inspect_tree(path, args.names, current)
-                if current != snapshot or locks != lock_snapshot(roots, args.names):
+                inspect_tree(path, args.names, current, budget)
+                if current != snapshot or any(stamp(p) != s for p, s in root_stamps.items()):
                     raise Busy
-                evict(path, snapshot, parents)
+                if any(stamp(p) != s for p, s in locks.items()):
+                    raise Busy
+                if any(parent / name not in locks and os.path.lexists(parent / name)
+                       for parent in parents for name in CARGO_LOCKS):
+                    raise Busy
+                evict(path, snapshot, parents, budget)
             report["removed_artifacts"] += 1
             report["reclaimed_bytes"] += size
             total -= size
+            budget.check()
 
 
 def atomic_write(path, data, mode=None):
@@ -510,18 +573,29 @@ def log_report(target, report):
 
 
 def empty_report(args):
-    return dict(timestamp=time.time(), dry_run=args.dry_run, reclaimed_bytes=0,
+    return dict(timestamp=time.time(), dry_run=args.dry_run, reclaimed_bytes=0, budget_exceeded=False,
                 removed_worktrees=[], removed_branches=[], removed_artifacts=0, errors=[])
 
 
 def run_sweep(root, args):
     report = empty_report(args)
+    budget = SweepBudget(args.max_sweep_seconds)
+    try:
+        clean_checkouts(root, args, report, budget)
+    except BudgetExceeded:
+        report["budget_exceeded"] = True
+    if not args.dry_run and plain(root / "target"):
+        log_report(root / "target", report)
+    return report
+
+
+def clean_checkouts(root, args, report, budget):
     trees = []
     if args.command != "clean-rust-cache" or args.all_worktrees:
         try:
             trees = list(worktrees(root))
             if args.command != "clean-rust-cache":
-                clean_worktrees(root, trees, args, report)
+                clean_worktrees(root, trees, args, report, budget)
         except OSError as error:
             report["errors"].append(str(error))
     if args.command != "clean-worktrees":
@@ -531,14 +605,11 @@ def run_sweep(root, args):
                          and "prunable" not in f and str(p) not in report["removed_worktrees"])
         for checkout in roots:
             try:
-                clean_cache(checkout, args, report, linked_checkout=checkout != root)
+                clean_cache(checkout, args, report, budget, linked_checkout=checkout != root)
             except Busy:
                 continue
             except OSError as error:
                 report["errors"].append(str(error))
-    if not args.dry_run and plain(root / "target"):
-        log_report(root / "target", report)
-    return report
 
 
 def acquire_worker(target, handles):
@@ -623,7 +694,7 @@ BEGIN = b"# BEGIN ELNATH BUILD HYGIENE"
 END = b"# END ELNATH BUILD HYGIENE"
 HOOK = b"""
 if test -f tools/build_hygiene.py && test "${ELNATH_NO_BUILD_HYGIENE:-}" != 1; then
-    if command -v python3 >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
         python3 -I -B tools/build_hygiene.py post-build || :
     elif command -v python >/dev/null 2>&1; then
         python -I -B tools/build_hygiene.py post-build || :
@@ -690,6 +761,8 @@ def parse_args(argv):
         sub = commands.add_parser(command)
         sub.add_argument("--dry-run", action="store_true")
         sub.add_argument("--json", action="store_true")
+        sub.add_argument("--max-sweep-seconds", type=nonnegative, default=MAX_SWEEP_SECONDS,
+                         help="shared Cargo lock budget per sweep (default: 15 seconds)")
         sub.add_argument("--protect", action="extend", nargs="+", default=[], metavar="NAME")
         sub.add_argument("--protect-path", action="append", type=lambda v: absolute(Path(v)), default=[])
         if command != "clean-rust-cache":
