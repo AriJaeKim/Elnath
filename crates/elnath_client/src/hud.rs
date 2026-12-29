@@ -2577,8 +2577,11 @@ pub(crate) mod tests {
                 .collect();
             let area = boxes.iter().find(|part| part.0 == card).unwrap().2;
             assert_eq!(area.min.y, 20.);
-            // The practice readout starts at 527 px and the toast below it.
-            assert!(area.max.y < 527., "{tag} {area:?}");
+            // The practice readout starts at BOARD_TOP_720_PX and the toast below it.
+            assert!(
+                area.max.y < crate::practice::BOARD_TOP_720_PX,
+                "{tag} {area:?}"
+            );
             for (id, own, other, shown) in &boxes {
                 let shared = area.intersect(*other);
                 assert!(

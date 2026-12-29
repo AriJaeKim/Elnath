@@ -622,22 +622,37 @@ struct Board;
 #[derive(Component)]
 struct Row(usize);
 
+pub(crate) const BOARD_HEIGHT_PX: i32 = 118;
+pub(crate) const BOARD_BOTTOM_PX: i32 = 75;
+/// Top edge of the practice board at the 720 px layout height (527 px),
+/// clearing the F1 help card (max y = 526), Focus/Forge panels (max y = 480),
+/// and keeping its bottom edge (645 px) above the single-line toast (y = 660).
+#[cfg(test)]
+pub(crate) const BOARD_TOP_720_PX: f32 = (720 - BOARD_BOTTOM_PX - BOARD_HEIGHT_PX) as f32;
+
 fn board(mut commands: Commands) {
     // Clear of the traveler, left of the pack, wide enough for 13 px key hints.
     commands
         .spawn((
             Board,
-            hud::panel(324, 146, 113, Val::Auto, px(616), hud::AQUA),
+            hud::panel(
+                324,
+                BOARD_HEIGHT_PX,
+                BOARD_BOTTOM_PX,
+                Val::Auto,
+                px(616),
+                hud::AQUA,
+            ),
             Visibility::Hidden,
         ))
         .with_children(|p| {
             for (i, (size, color, y)) in [
-                (15., hud::LIME, 7),
-                (15., Color::WHITE, 29),
-                (15., Color::WHITE, 51),
-                (15., Color::WHITE, 73),
-                (15., Color::WHITE, 95),
-                (13., hud::AQUA, 120),
+                (14., hud::LIME, 6),
+                (13., Color::WHITE, 24),
+                (13., Color::WHITE, 42),
+                (13., Color::WHITE, 60),
+                (14., Color::WHITE, 78),
+                (13., hud::AQUA, 97),
             ]
             .into_iter()
             .enumerate()
