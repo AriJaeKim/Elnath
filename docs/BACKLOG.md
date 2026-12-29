@@ -128,6 +128,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 7: external Silk presets, refuge selector, paint parity and immunity rollup](evidence/2026-12-29-rollup-162-wave7.md)
+
+- [x] W7-1: map 11 external VRM Silk material names (`boots`, `pewter`, `pearl`, `ribbon`, `bow`, `pique`, `lower`, `crease`, `baselayer`, `basetrim`, plus `|` separators) with anatomical-token precedence and zero allocations, and give mapless external faces a soft head-local cheek terminator (far cheek 1.00 → 0.81 at 45°; Yura, travelers and Aster unchanged).
+- [x] W7-2: switch `compute_spawn_table` in `simulation/wilds.rs` to `open_walk` (250 mm sampling), clearing all 20/48 narrow-trough misses (`0` misses, `0` false alarms, all 12 `PreferredClear` walks arrive cleanly) and repinning 5 sanctuary-clipping `spawn_cache.rs` digests.
+- [x] W7-3: match `paint.rs` CPU `wash::hash` float operation order to `world.wgsl:20` and assert the final hash line in `pasture_stipple_matches_the_shader`.
+- [x] W7-4: decrement `post_stagger_immunity_ticks` in `simulation/melee.rs` only on ticks free to act (not during hitstop or a stagger hidden behind a running dodge).
+- [ ] Confirm `CS / Lower` and `CS / Crease` on the real external Seraphina VRM in hidden Vulkan QA and review external face contrast with a human player. Water narrower than ~250 mm can still be missed by `open_walk`.
+
 ### [Wave 6: commission prices, flora marks and meadow patches rollup](evidence/2026-12-29-rollup-161-wave6.md)
 
 - [x] C38: show the price per item and the total on a player's commission for several items, in English and Japanese, solo and connected.
@@ -137,8 +145,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] N41: group meadow tufts into short and tall patches without new sites or entities. The 24 test seeds together draw no more triangles.
 - [x] F40: list matched pasture edge and core cells for visual QA over 64 seeds (test only).
 - [x] E41: audit the wildlife refuge route check against a 1 mm scan (test only).
-- [ ] Decide whether the refuge selector should use the finer `open_walk` check. In 20 of 48 audited cases the selector calls a route clear although a narrow trough blocks it. The animal stops at the water instead of reaching its refuge.
-- [ ] Run hidden Vulkan QA on the combined head, and review the bar marks, prices and meadow with a human player.
+- [x] Switched the refuge selector to `open_walk` in Wave 7 (W7-2), eliminating all 20 of 48 narrow-trough misses.
+- [x] Hidden Vulkan QA (`qa_suite` 3/3 and `render_qa` 4/4) passed on the Wave 6 combined head (`2bc79d62`).
+- [ ] Review the bar marks, prices and meadow with a human player.
 
 ### [Silver Palace Wave 5: material identity, occlusion culling and cloth stability rollup](evidence/2026-12-29-rollup-160-silver-palace-rank8-bl0506-bl0508.md)
 

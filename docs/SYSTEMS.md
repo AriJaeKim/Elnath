@@ -706,16 +706,23 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 7: external Silk presets, refuge selector, paint parity and immunity
+
+- External Silk presets and mapless face light (`W7-1`): `silk.rs` splits `'|'` separators in `material_tokens`, maps 11 external garment/accessory tokens (`boots` → `LEATHER`, `pewter` → `METAL`, `pearl` → `JEWEL`, `ribbon`/`bow` → `SATIN`, `pique`/`lower`/`crease`/`baselayer`/`basetrim` → `CLOTH`) while preserving anatomical-token precedence and zero allocations, and `silk.wesl` adds a soft head-local cheek terminator on mapless external faces (far cheek 1.00 → 0.81 at 45°; Yura, travelers and Aster unchanged).
+- Refuge selector (`W7-2`): `compute_spawn_table` in `simulation/wilds.rs` now calls `open_walk` (250 mm `PATH_SAMPLE_MM` sampling) instead of the 6-sample check, reducing narrow-trough misses from 20/48 to 0/48 (0 false alarms; all 12 `PreferredClear` walks arrive cleanly). 63 of 1,944 homes across 55 of 243 generated regions choose a different refuge (older living-world session journals where one of those animals fled may fail digest checks), and troughs narrower than ~250 mm can still be missed.
+- Paint CPU hash parity (`W7-3`): `paint.rs` test `wash::hash` now matches `world.wgsl:20` float operation order (`(qx + qy) * qz`) and `pasture_stipple_matches_the_shader` asserts that line. Test code only.
+- Post-stagger immunity (`W7-4`): `simulation/melee.rs` decrements `post_stagger_immunity_ticks` on `Fighter` and `TrainingSpirit` only on active non-hitstop ticks free of stagger (including a stagger hidden behind a running dodge).
+
 ### Civics prices, flora marks and meadow patches
 
-CPU tests check these six slices on the combined head ([evidence](evidence/2026-12-29-rollup-161-wave6.md)). GPU and human review are open. None of them changes the simulation, saves, replay or the protocol.
+CPU tests and hidden Vulkan QA (`qa_suite` 3/3 and `render_qa` 4/4 on RTX 2080 Ti) passed on the combined head ([evidence](evidence/2026-12-29-rollup-161-wave6.md)). Human review stays open. None of them changes the simulation, saves, replay or the protocol.
 
 - Commission prices: `civics::unit_price_coins` returns whole coins per item only for a player's commission with more than one item and an even split. `DisplayState::render` formats the result. The reward, escrow and `PostNotice` are unchanged.
 - Flora marks: `wilds::tier_start` places three `TierMark` nodes at 20, 50 and 80% of `BiomeEcologyParams::flora_cap_bp`, mirroring `AbundanceTier::from_bp`. The track still spans `0..=CAPACITY_BP`. `refresh` writes a mark only when its place changes.
 - Meadow flecks: `forward.wesl` `gold_cover` averages four threshold tests at quarter-pixel offsets instead of one at the center. `fragment` takes the ground derivatives before any branch. The CPU copies in `paint.rs` are tied to the shader text by `pasture_stipple_matches_the_shader`. Each ground pixel now evaluates the fleck field four more times. The GPU cost is unmeasured, with a limit of 0.15 ms.
 - Meadow patches: `garden::Sward` draws value noise on an 11.3 m lattice from world millimetres, so a shared region edge matches on both sides. It picks the shared `tuft` or `cropped_tuft` mesh and the height stretch. It adds one mesh per planted region and no entity.
 - Pasture finder: `PastureGrid` in `elnath_worldgen/tests/regions.rs` marks dry grass outside roads and buildings, erodes each four-connected patch once and matches an edge cell with a core cell by slope and grass weight. Ties and the region boundary count as unknown. Test code only.
-- Refuge route audit: `segment_clear_for_wildlife` samples five points between home and refuge, so it can step over a trough narrower than their spacing. The audit in `simulation/wilds.rs` records 20 misses and 0 false alarms in 48 cases. `open_walk` and the stepper agree with the 1 mm scan in all 48, and no replay touches water. Test code only.
+- Refuge route audit: originally recorded 20 misses in 48 cases under the 6-sample check; superseded in Wave 7 (`W7-2`) by `open_walk` (`0` misses, `0` false alarms).
 
 ### Material identity, occlusion culling and cloth stability
 
