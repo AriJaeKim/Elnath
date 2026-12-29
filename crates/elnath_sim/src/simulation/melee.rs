@@ -796,6 +796,11 @@ pub(super) fn resolve(
             return;
         };
 
+        // Post-stagger immunity is time spent free to act. The resolver counts it
+        // down for every snapshot not shown as staggered, so a combatant held by
+        // hitstop keeps the count here.
+        let held = |id: ActorId| snapshots.iter().any(|s| s.actor_id == id && s.held);
+
         // Apply resolved outcomes to actors and Training Spirits.
         for outcome in view.outcomes {
             if outcome.actor_id.0 < actor_count as u64 {
@@ -805,7 +810,14 @@ pub(super) fn resolve(
                 fighter.hp = outcome.hp;
                 fighter.poise_damage = outcome.poise_damage_taken;
                 fighter.combo_hits = outcome.combo_hits_received;
-                fighter.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
+                // A dodge hides a stagger from the resolver, so ask the fighter.
+                // No new stagger can land while the count is above zero.
+                if fighter.post_stagger_immunity_ticks == 0
+                    || !(matches!(fighter.action, CombatActionState::Staggered { .. })
+                        || held(outcome.actor_id))
+                {
+                    fighter.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
+                }
                 Fighter::hold(&mut fighter.hitstop_ticks, outcome.hitstop_ticks);
                 if fighter.action == CombatActionState::Active
                     && outcome.active_contacts.attack_id.is_some()
@@ -840,7 +852,9 @@ pub(super) fn resolve(
                     spirit.hp = outcome.hp;
                     spirit.poise_damage = outcome.poise_damage_taken;
                     spirit.combo_hits = outcome.combo_hits_received;
-                    spirit.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
+                    if spirit.post_stagger_immunity_ticks == 0 || !held(outcome.actor_id) {
+                        spirit.post_stagger_immunity_ticks = outcome.post_stagger_immunity_ticks;
+                    }
                     if matches!(spirit.phase, SpiritPhase::Active { .. })
                         && outcome.active_contacts.attack_id.is_some()
                     {
@@ -970,5 +984,164 @@ impl Simulation {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::POST_STAGGER_IMMUNITY_TICKS as WINDOW;
+    use elnath_core::RegionId;
+
+    const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+    const STAGGERED: CombatActionState = CombatActionState::Staggered {
+        remaining_ticks: STAGGER_DURATION_TICKS,
+    };
+
+    /// One actor in open ground with a Training Spirit 1.2 m to the east.
+    fn arena() -> Simulation {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 7,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        sim.enable_living();
+        let clearing = sim.training_clearing().unwrap();
+        let body = sim.terrain.spawn(clearing).unwrap();
+        sim.state.actors[0] = body;
+        let mut spirit = TrainingSpirit::awake(body, body);
+        spirit.body.position.0[0] += 1_200;
+        spirit.phase = SpiritPhase::Recovery {
+            remaining_ticks: SPIRIT_RECOVERY_TICKS,
+        };
+        sim.state.crafters[0].fighter_mut().training_spirit = Some(spirit);
+        sim
+    }
+
+    fn fighter(sim: &mut Simulation) -> &mut Fighter {
+        sim.state.crafters[0].fighter_mut()
+    }
+
+    fn spirit(sim: &mut Simulation) -> &mut TrainingSpirit {
+        fighter(sim).training_spirit.as_mut().unwrap()
+    }
+
+    /// Land a spirit blow that would break the fighter's poise on this tick.
+    fn blow_on_fighter(sim: &mut Simulation) {
+        let [x, y, z] = sim.state.actors[0].position.0;
+        let fighter = fighter(sim);
+        fighter.hp = fighter.max_hp;
+        fighter.poise_damage = fighter.poise_threshold - 1;
+        fighter.spirit_hitstop_ticks = 0;
+        let spirit = fighter.training_spirit.as_mut().unwrap();
+        spirit.body.position = PositionMm([x + 1_200, y, z]);
+        spirit.phase = SpiritPhase::Telegraph {
+            remaining_ticks: 1,
+            facing: [-1_000, 0],
+        };
+        sim.step(&[IDLE]).unwrap();
+    }
+
+    /// Land a fighter blow that would break the spirit's poise on this tick.
+    fn blow_on_spirit(sim: &mut Simulation) {
+        let [x, y, z] = sim.state.actors[0].position.0;
+        let fighter = fighter(sim);
+        fighter.hitstop_ticks = 0;
+        fighter.next_attack_id += 1;
+        let id = fighter.next_attack_id;
+        fighter.action = CombatActionState::Active;
+        fighter.phase_ticks = 2;
+        fighter.active_strike = Some(fighter.strike_spec(StrikeWeight::Heavy, id, [1_000, 0]));
+        fighter.active_contacts = ActiveAttackContacts::for_attack(id);
+        let spirit = fighter.training_spirit.as_mut().unwrap();
+        spirit.hp = spirit.max_hp;
+        spirit.poise_damage = spirit.poise_threshold - 1;
+        spirit.body.position = PositionMm([x + 1_200, y, z]);
+        sim.step(&[IDLE]).unwrap();
+    }
+
+    #[test]
+    fn a_fighter_keeps_the_whole_window_for_free_ticks_then_staggers_again() {
+        let mut sim = arena();
+        blow_on_fighter(&mut sim);
+        assert_eq!(fighter(&mut sim).action, STAGGERED);
+        assert!(fighter(&mut sim).hitstop_ticks > 0);
+        while matches!(
+            fighter(&mut sim).action,
+            CombatActionState::Staggered { .. }
+        ) {
+            assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW);
+            sim.step(&[IDLE]).unwrap();
+        }
+        // The tick that ends the stagger is the first of the window.
+        assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW - 1);
+
+        blow_on_fighter(&mut sim);
+        assert_eq!(fighter(&mut sim).action, CombatActionState::Neutral);
+        assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW - 2);
+        let hold = fighter(&mut sim).hitstop_ticks;
+        assert!(hold > 0, "the blow must still connect");
+        for _ in 0..hold {
+            sim.step(&[IDLE]).unwrap();
+            assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW - 2);
+        }
+        for left in (0..WINDOW - 2).rev() {
+            sim.step(&[IDLE]).unwrap();
+            assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, left);
+        }
+        sim.step(&[IDLE]).unwrap();
+        assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, 0);
+
+        blow_on_fighter(&mut sim);
+        assert_eq!(fighter(&mut sim).action, STAGGERED);
+        assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW);
+    }
+
+    #[test]
+    fn a_dodge_under_way_does_not_spend_the_window_during_a_stagger() {
+        let mut sim = arena();
+        sim.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
+        fighter(&mut sim).action = STAGGERED;
+        fighter(&mut sim).post_stagger_immunity_ticks = WINDOW;
+        for _ in 1..STAGGER_DURATION_TICKS {
+            sim.step(&[IDLE]).unwrap();
+            assert!(sim.dodge(0).is_some());
+            assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW);
+        }
+        sim.step(&[IDLE]).unwrap();
+        assert_eq!(fighter(&mut sim).action, CombatActionState::Neutral);
+        assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW - 1);
+    }
+
+    #[test]
+    fn a_spirit_keeps_the_whole_window_for_free_ticks_then_staggers_again() {
+        let mut sim = arena();
+        blow_on_spirit(&mut sim);
+        assert_eq!(spirit(&mut sim).staggered_ticks, STAGGER_DURATION_TICKS);
+        while spirit(&mut sim).staggered_ticks > 0 {
+            assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW);
+            sim.step(&[IDLE]).unwrap();
+        }
+        assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW - 1);
+
+        blow_on_spirit(&mut sim);
+        assert_eq!(spirit(&mut sim).staggered_ticks, 0);
+        assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW - 2);
+        let hold = fighter(&mut sim).spirit_hitstop_ticks;
+        assert!(hold > 0, "the blow must still connect");
+        for _ in 0..hold {
+            sim.step(&[IDLE]).unwrap();
+            assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW - 2);
+        }
+        for left in (0..WINDOW - 2).rev() {
+            sim.step(&[IDLE]).unwrap();
+            assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, left);
+        }
+
+        blow_on_spirit(&mut sim);
+        assert_eq!(spirit(&mut sim).staggered_ticks, STAGGER_DURATION_TICKS);
+        assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW);
     }
 }
