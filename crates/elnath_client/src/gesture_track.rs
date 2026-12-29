@@ -372,6 +372,39 @@ mod tests {
     }
 
     #[test]
+    fn cue_arm_masks_survive_shoulder_layout() {
+        for (cue, arms) in [
+            (Cue::Take(Take::Wave), [false, true]),
+            (Cue::Take(Take::Bow), [true, true]),
+            (Cue::Take(Take::Offer), [true, true]),
+            (Cue::Hold(Hold::Gather), [false, false]),
+            (Cue::Hold(Hold::Craft), [false, false]),
+            (Cue::Hold(Hold::Tea), [false, false]),
+        ] {
+            let mut track = Gestures::default();
+            let hold = match cue {
+                Cue::Take(take) => {
+                    track.ask(take);
+                    None
+                }
+                Cue::Hold(hold) => Some(hold),
+            };
+            for _ in 0..60 {
+                track.advance(true, hold);
+            }
+            let overlay = track.sample(Legs::default()).unwrap();
+            for shoulder in [false, true] {
+                let owned = [
+                    overlay.arm(0, shoulder).is_some(),
+                    overlay.arm(1, shoulder).is_some(),
+                ];
+                assert_eq!(owned, arms, "{cue:?} shoulder {shoulder}");
+            }
+            assert_eq!(track.owns_arms(), matches!(cue, Cue::Take(_)), "{cue:?}");
+        }
+    }
+
+    #[test]
     fn work_and_tea_choose_a_stance_and_barter_does_not() {
         use elnath_core::ItemKind::Pot;
         assert_eq!(Hold::of(Some(Task::Gather), true), Some(Hold::Gather));

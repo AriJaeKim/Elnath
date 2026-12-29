@@ -604,7 +604,7 @@ mod tests {
             ("ee", Vowel::Ee),
             ("ea", Vowel::Ee),
         ] {
-            let mut expected = SILENT;
+            let mut expected = [0.0; 5];
             expected[vowel.index()] = 0.88;
             assert!((duration(text) - 0.135).abs() < 0.00001, "{text}");
             assert_eq!(syllable(text, 0.06), expected, "{text}");
@@ -616,13 +616,13 @@ mod tests {
             ("e,e", Vowel::Ee, Vowel::Ee),
             ("e,a", Vowel::Ee, Vowel::Aa),
         ] {
-            let mut first_expected = SILENT;
+            let mut first_expected = [0.0; 5];
             first_expected[first.index()] = 0.88;
-            let mut second_expected = SILENT;
+            let mut second_expected = [0.0; 5];
             second_expected[second.index()] = 0.88;
             assert!((duration(text) - 0.430).abs() < 0.00001, "{text}");
             assert_eq!(syllable(text, 0.06), first_expected, "{text}");
-            assert_eq!(syllable(text, 0.20), SILENT, "{text}");
+            assert_eq!(syllable(text, 0.20), [0.0; 5], "{text}");
             assert_eq!(syllable(text, 0.35), second_expected, "{text}");
         }
     }
