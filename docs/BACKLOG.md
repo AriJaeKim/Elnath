@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 23: Pass 30 weave edit boundary preservation, fitted cloth link thresholds and Silk trim-vs-paint precedence rollup](evidence/2026-12-30-rollup-178-wave23.md)
+
+- [x] W23-1 (Pass 30 F70): verify `weave_edits_keep_the_other_limit_and_the_pattern` (`WeaveProfile::validate` and two `WeaveProfile::clamp` passes across 8 `f32::from_bits` rows with `WagaraWeave::Herringbone` checking exact `.to_bits()` outputs and pattern preservation) in `crates/elnath_core/src/character.rs`.
+- [x] W23-2 (Pass 30 E62): verify `fitted_link_tightens_before_the_tear_check_trips` (`Cloth::overlong(1.0)` before `Cloth::hold_links(1.0)` across 5 `f32::from_bits` distances checking return bool, both `display` x `.to_bits()` coordinates, `moves`, and `moved`) in `crates/elnath_client/src/secondary/cloth.rs`.
+- [x] W23-3 (Pass 30 A69): verify `workbench_trim_yields_to_paint_in_either_order` (`paint_name` and `custom_surface` across 8 mixed trim/paint surface names checking exact paint name, `u32` kind, and outline flag) in `crates/elnath_client/src/silk.rs`.
+
 ### [Wave 22: Pass 29 pear-tree weather lull divergence, paired crossing crown limits and parked lamp scatter rebuild rollup](evidence/2026-12-30-rollup-177-wave22.md)
 
 - [x] W22-1 (Pass 29 F68): verify `pear_tree_front_diverges_after_matching_lulls` (`WorldClock::at` vs `WorldClock::at_second` across seeds `35` and `517` at 5 boundary ticks each = 10 exact samples, matching `Rain -> Breeze -> Breeze` lulls before diverging to `Clear` vs `Rain`) in `crates/elnath_sim/src/clock.rs`.

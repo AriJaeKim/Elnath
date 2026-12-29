@@ -1251,6 +1251,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workbench_trim_yields_to_paint_in_either_order() {
+        for (input, paint, kind, outline) in [
+            ("Fork.Ribbon.SILVER.003", "silver", 14, true),
+            ("Fork.SILVER.Ribbon.003", "silver", 14, true),
+            ("Fork.Pearl_Silk.003", "silk", 12, true),
+            ("Fork.Silk_Pearl.003", "silk", 12, true),
+            ("Fork.Pearl-Ribbon.003", "ribbon", 12, true),
+            ("Fork.Ribbon-Pearl.003", "pearl", 5, false),
+            ("Fork.Silk/Silver.003", "silver", 14, true),
+            ("Fork.Silver/Silk.003", "silk", 12, true),
+        ] {
+            assert_eq!(paint_name(input), paint, "{input}");
+            assert_eq!(custom_surface(input), (kind, outline), "{input}");
+        }
+    }
+
+    #[test]
     fn clear_midday_sun_leaves_the_painted_colors_unchanged() {
         let declared = include_str!("silk.wesl")
             .lines()

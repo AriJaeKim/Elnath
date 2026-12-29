@@ -2102,6 +2102,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fitted_link_tightens_before_the_tear_check_trips() {
+        for (d, long, changed, first, second, moves) in [
+            (0x3fa66666, false, false, 0x00000000, 0x3fa66666_u32, 1),
+            (0x3fa66667, false, true, 0x33a66667, 0x3fa66666, 2),
+            (0x3fb33333, false, true, 0x3d4cccd1, 0x3faccccc, 2),
+            (0x3fb33334, true, true, 0x3d4cccde, 0x3faccccd, 2),
+            (0x40000000, true, true, 0x3eb33334, 0x3fd33333, 2),
+        ] {
+            let mut c = Cloth {
+                display: vec![Vec3::ZERO, Vec3::new(f32::from_bits(d), 0.0, 0.0)],
+                links: vec![Link {
+                    a: 0,
+                    b: 1,
+                    length: 1.0,
+                    in_plane: true,
+                    alpha: 0.0,
+                    lambda: 0.0,
+                }],
+                moves: 1,
+                moved: vec![1, 1],
+                ..Cloth::default()
+            };
+            assert_eq!(c.overlong(1.0), long, "{d:#010x}");
+            assert_eq!(c.hold_links(1.0), changed, "{d:#010x}");
+            assert_eq!(c.display[0].x.to_bits(), first, "{d:#010x}");
+            assert_eq!(c.display[1].x.to_bits(), second, "{d:#010x}");
+            assert_eq!(c.moves, moves, "{d:#010x}");
+            assert_eq!(c.moved, vec![moves, moves], "{d:#010x}");
+        }
+    }
+
+    #[test]
     fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
         let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let body = threadfit::envelope(&a, &default());
