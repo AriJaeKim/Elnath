@@ -706,10 +706,16 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 13: Pass 20 cloth fold-scale covariance, craft pointer isolation and hand-pose pinch continuity
+
+- Cloth signed-fold uniform-scale covariance (`W13-1`, Pass 20 `F50`): `crates/elnath_client/src/secondary/cloth.rs` verifies `signed_fold` across 5 angles × 4 uniform scales (`0.125`, `0.5`, `2.0`, `8.0`), confirming all 20 angle comparisons within `1e-6` rad and all 80 scaled gradient comparisons within `1e-5`. Test code only.
+- Craft pointer cancellation isolation (`W13-2`, Pass 20 `E52`): `crates/elnath_client/src/live/panels/craft.rs` exercises 12 fresh two-pointer (`Mouse` / `Touch(1)`) owner vs foreign `Cancel`/`Release`/`Click` trials on `Temper` (`StepOption::None`), confirming zero stolen presses, duplicates, or missing actions. Test code only.
+- Craft pinch loop continuity (`W13-3`, Pass 20 `A49`): `crates/elnath_client/src/hand_pose.rs` verifies `TeaLeaf` and `Blade` `Layer::target` samples across `t` and `t + 0.5` (`32` digit-angle pairs within `1e-4°`, all `64` wrists locked to preset, non-frozen index curl at `0.25 s`). Test code only.
+
 ### Wave 12: Pass 19 dawn weather-fade convergence, street posy honey blooms and plots shade-cloth label
 
 - Dawn weather-fade convergence (`W12-1`, Pass 19 `F48`): `crates/elnath_client/src/atmosphere.rs` verifies 512 seeded dawn boundaries covering all 16 ordered weather pairs (including seed 1 day 7→8 Storm-to-Clear), confirming exact convergence by step 36 and zero movement on step 37. Test code only.
-- Street posy honey blooms (`W12-2`, Pass 19 `A47`): `crates/elnath_client/src/garden.rs` (`posy()`) recolours the centre and outer sprigs 1 and 4 from cream to `#FFA353` honey (504 honey vertices, 420 triangles / 1,260 vertices unchanged, bit-identical positions and normals, zero allocations; `flower_box()` window boxes unchanged).
+- Street posy honey blooms (`W12-2`, Pass 19 `A47`): `crates/elnath_client/src/garden.rs` (`posy()`) recolours the centre and outer sprigs 1 and 4 from cream to `#FFA353` honey (504 honey vertices, 420 triangles / 1,260 vertices unchanged, bit-identical positions and normals, zero additional allocations; `flower_box()` window boxes unchanged).
 - Tea plots shade-cloth key 8 label (`W12-3`, Pass 19 `C45`): `assets/locales/panels/plots.{en-US,ja-JP}.ftl` clarify the key 8 action as `[8] SHADE CLOTH` (57 bytes) and `[8] SHAKO NETTO` (61 bytes), verified by `plots` unit tests and locale audits.
 
 ### Wave 11: Pass 18 gamepad tea-exit ordering, paired visitor invariance and F1 tea hint

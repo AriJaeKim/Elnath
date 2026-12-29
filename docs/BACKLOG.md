@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 13: Pass 20 cloth fold-scale covariance, craft pointer isolation and hand-pose pinch continuity rollup](evidence/2026-12-29-rollup-168-wave13.md)
+
+- [x] W13-1 (Pass 20 F50): verify `signed_fold` uniform-scale covariance (20 angle + 80 gradient comparisons across scales `0.125..8.0`) in `crates/elnath_client/src/secondary/cloth.rs`.
+- [x] W13-2 (Pass 20 E52): verify 12 two-pointer (`Mouse` / `Touch(1)`) owner vs foreign `Cancel`/`Release`/`Click` isolation trials in `crates/elnath_client/src/live/panels/craft.rs`.
+- [x] W13-3 (Pass 20 A49): verify `TeaLeaf` and `Blade` half-second craft pinch loop continuity and locked preset wrists in `crates/elnath_client/src/hand_pose.rs`.
+
 ### [Wave 12: Pass 19 dawn weather-fade convergence, street posy honey blooms and plots shade-cloth label rollup](evidence/2026-12-29-rollup-167-wave12.md)
 
 - [x] W12-1 (Pass 19 F48): test 512 seeded dawn boundaries covering all 16 ordered weather pairs in `crates/elnath_client/src/atmosphere.rs` (exact convergence by step 36, zero drift on step 37).
