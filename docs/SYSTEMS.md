@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### [Wave 24: Pass 31 gift reply provenance, localized craft hearsay and zero-length cue rests](evidence/2026-12-30-rollup-180-wave24.md)
+
+- Gift reply provenance (`W24-1`, Pass 31 `F72`). In `crates/elnath_sim/src/dialogue.rs`, `gift_reply_requires_the_same_giver_and_exact_piece` exercises `Resident::gift_reply` across eight cases. Only a matching giver and crafted piece in a `FilledCommission` episode produce `OrderFilled`. A later `ReceivedGift` preserves the match. Raw reed receives `Thanks`.
+- Localized craft hearsay (`W24-2`, Pass 31 `E63`). In `crates/elnath_client/src/dialogue.rs`, `craft_hearsay_stays_distinct_from_thanks_and_fulfilment` checks the exact `Speech::resolve` output for `Thanks`, `Gift`, `OrderFilled` and `NewsCraft` in `en-US` and `ja-JP`. Only hearsay names the witness and maker.
+- Cue control (`W24-3`, Pass 31 `A71`). In `crates/elnath_client/src/lipsync_cues.rs`, `zero_length_rest_cannot_extend_cue_control` reads two tracks with the same `D` cue. A zero-length `X` leaves control ending at 0.5625 s, while a sustained `X` extends it to 0.9375 s. Both tracks yield identical five-channel weights at all nine sample times. All three changes are tests only.
+
 ### Wave 23: Pass 30 weave edit boundary preservation, fitted cloth link thresholds and Silk trim-vs-paint precedence
 
 - Weave edit boundary preservation (`W23-1`, Pass 30 `F70`): `crates/elnath_core/src/character.rs` (`weave_edits_keep_the_other_limit_and_the_pattern`) evaluates `WeaveProfile::validate` and two `WeaveProfile::clamp` calls on `WagaraWeave::Herringbone` across 8 `f32::from_bits` `(scale, contrast)` rows, verifying scale-first error reporting, exact `.to_bits()` clamped outputs, and preserved pattern on both passes. Test code only.

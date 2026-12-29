@@ -645,6 +645,56 @@ mod tests {
     use Dialogue::*;
 
     #[test]
+    fn craft_hearsay_stays_distinct_from_thanks_and_fulfilment() {
+        let gift = Gift {
+            quality: 58,
+            skill_level: 2,
+        };
+        let filled = OrderFilled { quality: 58 };
+        let news = NewsCraft {
+            witness: "Mio",
+            maker: 17,
+            quality: 58,
+        };
+        for (tag, line, expected) in [
+            ("en-US", Thanks, "Thank you!"),
+            ("ja-JP", Thanks, "Arigatou!"),
+            (
+                "en-US",
+                gift,
+                "Thank you! Quality 58 from a level 2 artisan.",
+            ),
+            (
+                "ja-JP",
+                gift,
+                "Arigatou! Reberu 2 no shokunin no waza da ne. Hinshitsu wa 58!",
+            ),
+            (
+                "en-US",
+                filled,
+                "Thank you! Quality 58 fills my order perfectly.",
+            ),
+            (
+                "ja-JP",
+                filled,
+                "Arigatou! Hinshitsu 58 nara chuumon doori da.",
+            ),
+            (
+                "en-US",
+                news,
+                "I hear Mio got a quality 58 piece by maker #17.",
+            ),
+            (
+                "ja-JP",
+                news,
+                "Mio ga shokunin #17 no hinshitsu 58 no shina o moratta sou da.",
+            ),
+        ] {
+            assert_eq!(Speech::new(tag).resolve(line), expected, "{tag} {line:?}");
+        }
+    }
+
+    #[test]
     fn bundles_match_and_every_message_renders() {
         use std::collections::BTreeSet;
         let keys = |sources: &[&'static str]| {

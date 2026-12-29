@@ -129,6 +129,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 24: Pass 31 gift reply provenance, localized craft hearsay and zero-length cue rests rollup](evidence/2026-12-30-rollup-180-wave24.md)
+
+- [x] W24-1 (Pass 31 F72) verified `gift_reply_requires_the_same_giver_and_exact_piece` in `crates/elnath_sim/src/dialogue.rs`. Eight cases cover commission history, giver and piece identity, and raw gifts.
+- [x] W24-2 (Pass 31 E63) verified `craft_hearsay_stays_distinct_from_thanks_and_fulfilment` in `crates/elnath_client/src/dialogue.rs`. Four dialogue variants have distinct expected lines in both `en-US` and `ja-JP`.
+- [x] W24-3 (Pass 31 A71) verified `zero_length_rest_cannot_extend_cue_control` in `crates/elnath_client/src/lipsync_cues.rs`. Nine timestamps cover both cue control and vowel weights for zero-length and sustained rests.
+
 ### [Wave 23: Pass 30 weave edit boundary preservation, fitted cloth link thresholds and Silk trim-vs-paint precedence rollup](evidence/2026-12-30-rollup-178-wave23.md)
 
 - [x] W23-1 (Pass 30 F70): verify `weave_edits_keep_the_other_limit_and_the_pattern` (`WeaveProfile::validate` and two `WeaveProfile::clamp` passes across 8 `f32::from_bits` rows with `WagaraWeave::Herringbone` checking exact `.to_bits()` outputs and pattern preservation) in `crates/elnath_core/src/character.rs`.
