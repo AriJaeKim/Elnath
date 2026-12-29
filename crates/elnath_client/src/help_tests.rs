@@ -183,7 +183,7 @@ fn the_card_follows_the_controller_and_the_onboarding_prompt() {
         let greet = format!("[E] {}", speech.label("scaffold-interact"));
         assert_eq!(rows.last(), Some(&greet));
         assert!(rows.iter().any(|row| row == "WASD"));
-        // Card and prompt together end above the practice readout at 527 px.
+        // Card and prompt together end above the practice readout.
         let world = app.world_mut();
         let node = world
             .query_filtered::<&Node, With<Card>>()
@@ -192,7 +192,7 @@ fn the_card_follows_the_controller_and_the_onboarding_prompt() {
         let Val::Px(height) = node.height else {
             panic!("{:?}", node.height)
         };
-        assert!(20. + height < 527., "{height}");
+        assert!(20. + height < crate::practice::BOARD_TOP_720_PX, "{height}");
     }
 }
 

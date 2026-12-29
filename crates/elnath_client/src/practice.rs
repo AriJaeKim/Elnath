@@ -26,6 +26,9 @@ const FALL_RAD: f32 = 1.4;
 const LEAN_RAD_PER_TICK: f32 = 0.016;
 /// The readout stays up this long after the last input or landed strike.
 const READOUT_TICKS: u16 = 300;
+/// Rows 1 through 4 hold swings, between health and key hints.
+const CURRENT_ROW: usize = 4;
+const PRIOR_SWINGS: usize = CURRENT_ROW - 1;
 /// It also shows, with the keys, within this range.
 const NEAR_M: f32 = 4.;
 
@@ -99,6 +102,8 @@ pub(crate) struct Bout {
     /// Swings asked for before the arm was free, by `clock`.
     presses: InputRing<16>,
     clock: u32,
+    // Right-aligned, oldest first. The current swing stays in last.
+    prior: [Option<StrikeOutcome>; PRIOR_SWINGS],
     last: Option<StrikeOutcome>,
     /// Away from the attacker who last landed a strike.
     push: Vec3,
@@ -135,6 +140,7 @@ impl Bout {
             settle_ticks: 0,
             presses: InputRing::default(),
             clock: 0,
+            prior: [None; PRIOR_SWINGS],
             last: None,
             push: -front,
             flinch_ticks: 0,
@@ -163,6 +169,8 @@ impl Bout {
                 self.down_ticks = 0;
                 self.dummy = PracticeDummy::new(self.centre);
                 self.dummy_action = ActionFsm::default();
+                self.prior = [None; PRIOR_SWINGS];
+                self.last = None;
                 self.set_guard(self.guard);
             }
         }
@@ -237,7 +245,8 @@ impl Bout {
         } else if tick + 1 < ACTIVE_TICKS {
             return None;
         }
-        self.last = Some(outcome);
+        self.prior.rotate_left(1);
+        self.prior[PRIOR_SWINGS - 1] = self.last.replace(outcome);
         self.idle_ticks = 0;
         self.arm = self.blow();
         self.settle_ticks = STRIKE_RECOVERY_TICKS;
@@ -335,15 +344,13 @@ impl Bout {
             match self.last {
                 None if self.guard => LastLine::Guard,
                 None => LastLine::Open,
-                Some(StrikeOutcome::Hit { damage, .. }) => LastLine::Hit(damage),
-                Some(StrikeOutcome::Blocked { damage, .. }) => LastLine::Blocked(damage),
-                Some(StrikeOutcome::Missed) => LastLine::Missed,
-                Some(StrikeOutcome::Evaded) => LastLine::Evaded,
+                Some(outcome) => LastLine::from(outcome),
             }
         };
         Some(ReadoutKey {
             health,
             guard: self.guard,
+            prior: self.prior.map(|entry| entry.map(LastLine::from)),
             last,
         })
     }
@@ -360,10 +367,22 @@ enum LastLine {
     Evaded,
 }
 
+impl From<StrikeOutcome> for LastLine {
+    fn from(outcome: StrikeOutcome) -> Self {
+        match outcome {
+            StrikeOutcome::Hit { damage, .. } => Self::Hit(damage),
+            StrikeOutcome::Blocked { damage, .. } => Self::Blocked(damage),
+            StrikeOutcome::Missed => Self::Missed,
+            StrikeOutcome::Evaded => Self::Evaded,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ReadoutKey {
     health: u16,
     guard: bool,
+    prior: [Option<LastLine>; PRIOR_SWINGS],
     last: LastLine,
 }
 
@@ -603,19 +622,37 @@ struct Board;
 #[derive(Component)]
 struct Row(usize);
 
+pub(crate) const BOARD_HEIGHT_PX: i32 = 118;
+pub(crate) const BOARD_BOTTOM_PX: i32 = 75;
+/// Top edge of the practice board at the 720 px layout height (527 px),
+/// clearing the F1 help card (max y = 526), Focus/Forge panels (max y = 480),
+/// and keeping its bottom edge (645 px) above the single-line toast (y = 660).
+#[cfg(test)]
+pub(crate) const BOARD_TOP_720_PX: f32 = (720 - BOARD_BOTTOM_PX - BOARD_HEIGHT_PX) as f32;
+
 fn board(mut commands: Commands) {
     // Clear of the traveler, left of the pack, wide enough for 13 px key hints.
     commands
         .spawn((
             Board,
-            hud::panel(324, 80, 113, Val::Auto, px(616), hud::AQUA),
+            hud::panel(
+                324,
+                BOARD_HEIGHT_PX,
+                BOARD_BOTTOM_PX,
+                Val::Auto,
+                px(616),
+                hud::AQUA,
+            ),
             Visibility::Hidden,
         ))
         .with_children(|p| {
             for (i, (size, color, y)) in [
-                (15., hud::LIME, 7),
-                (15., Color::WHITE, 29),
-                (13., hud::AQUA, 54),
+                (14., hud::LIME, 6),
+                (13., Color::WHITE, 24),
+                (13., Color::WHITE, 42),
+                (13., Color::WHITE, 60),
+                (14., Color::WHITE, 78),
+                (13., hud::AQUA, 97),
             ]
             .into_iter()
             .enumerate()
@@ -674,22 +711,24 @@ impl ReadoutCache {
                 .dummy_parts
                 .as_ref()
                 .map_or(32, |(pre, suf)| pre.len() + 5 + suf.len()),
-            1 => [
-                self.down.len(),
-                self.guard.len(),
-                self.open.len(),
-                self.missed.len(),
-                self.evaded.len(),
-                self.hit_parts
-                    .as_ref()
-                    .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
-                self.guarded_parts
-                    .as_ref()
-                    .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
-            ]
-            .into_iter()
-            .max()
-            .unwrap_or(32),
+            1..=CURRENT_ROW => {
+                2 + [
+                    self.down.len(),
+                    self.guard.len(),
+                    self.open.len(),
+                    self.missed.len(),
+                    self.evaded.len(),
+                    self.hit_parts
+                        .as_ref()
+                        .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
+                    self.guarded_parts
+                        .as_ref()
+                        .map_or(16, |(pre, suf)| pre.len() + 5 + suf.len()),
+                ]
+                .into_iter()
+                .max()
+                .unwrap_or(32)
+            }
             _ => self.keys_guard.len().max(self.keys_open.len()),
         }
     }
@@ -713,27 +752,41 @@ impl ReadoutCache {
                     ));
                 }
             }
-            1 => match key.last {
-                LastLine::Down => out.push_str(&self.down),
-                LastLine::Guard => out.push_str(&self.guard),
-                LastLine::Open => out.push_str(&self.open),
-                LastLine::Missed => out.push_str(&self.missed),
-                LastLine::Evaded => out.push_str(&self.evaded),
-                LastLine::Hit(damage) => {
-                    if let Some((pre, suf)) = &self.hit_parts {
-                        let _ = write!(out, "{pre}{damage}{suf}");
-                    } else {
-                        out.push_str(&tr!(speech, "strike-hit", damage = damage));
+            1..=CURRENT_ROW => {
+                let line = if row == CURRENT_ROW {
+                    key.last
+                } else if let Some(line) = key.prior[row - 1] {
+                    line
+                } else {
+                    return;
+                };
+                if !matches!(line, LastLine::Open | LastLine::Guard) {
+                    let position =
+                        row - key.prior.iter().take_while(|entry| entry.is_none()).count();
+                    let _ = write!(out, "{position} ");
+                }
+                match line {
+                    LastLine::Down => out.push_str(&self.down),
+                    LastLine::Guard => out.push_str(&self.guard),
+                    LastLine::Open => out.push_str(&self.open),
+                    LastLine::Missed => out.push_str(&self.missed),
+                    LastLine::Evaded => out.push_str(&self.evaded),
+                    LastLine::Hit(damage) => {
+                        if let Some((pre, suf)) = &self.hit_parts {
+                            let _ = write!(out, "{pre}{damage}{suf}");
+                        } else {
+                            out.push_str(&tr!(speech, "strike-hit", damage = damage));
+                        }
+                    }
+                    LastLine::Blocked(damage) => {
+                        if let Some((pre, suf)) = &self.guarded_parts {
+                            let _ = write!(out, "{pre}{damage}{suf}");
+                        } else {
+                            out.push_str(&tr!(speech, "strike-guarded", damage = damage));
+                        }
                     }
                 }
-                LastLine::Blocked(damage) => {
-                    if let Some((pre, suf)) = &self.guarded_parts {
-                        let _ = write!(out, "{pre}{damage}{suf}");
-                    } else {
-                        out.push_str(&tr!(speech, "strike-guarded", damage = damage));
-                    }
-                }
-            },
+            }
             _ => out.push_str(if key.guard {
                 &self.keys_guard
             } else {
@@ -788,7 +841,9 @@ fn refresh(
                     || match (row.0, prev_key) {
                         (_, None) => true,
                         (0, Some(old)) => old.health != current.health,
-                        (1, Some(old)) => old.last != current.last,
+                        (1..=CURRENT_ROW, Some(old)) => {
+                            old.prior != current.prior || old.last != current.last
+                        }
                         (_, Some(old)) => old.guard != current.guard,
                     };
                 if dirty {
@@ -910,6 +965,117 @@ mod tests;
 mod wave_q1b_tests {
     use super::*;
 
+    fn attacker(bout: &Bout) -> Attacker {
+        Attacker {
+            at: PositionMm([0, bout.centre.0[1], 1500]),
+            facing: Vec3::NEG_Z,
+            sight: true,
+            busy: false,
+            moving: false,
+            dodge_ticks: None,
+            tea: false,
+        }
+    }
+
+    fn swing(bout: &mut Bout, weight: StrikeWeight, guard: bool) {
+        let actor = attacker(bout);
+        bout.tick(
+            Input {
+                strike: Some(weight),
+                guard: guard != bout.guard,
+            },
+            &actor,
+        );
+        for _ in 0..100 {
+            bout.tick(Input::default(), &actor);
+            if bout.action.phase() == ActionPhase::Neutral {
+                return;
+            }
+        }
+        panic!("strike did not finish");
+    }
+
+    #[test]
+    fn incoming_cues_do_not_record_swings() {
+        use crate::live::tests::{client, frame};
+        let mut app = client();
+        for cue in [Cue::Guard, Cue::LightStrike, Cue::HeavyStrike] {
+            app.world_mut().write_message(cue);
+            frame(&mut app, 17);
+            let bout = app.world().resource::<Bout>();
+            assert_eq!(bout.last, None);
+            assert_eq!(bout.prior, [None; PRIOR_SWINGS]);
+        }
+    }
+
+    #[test]
+    fn guard_order_and_equal_blocks_survive_until_evicted() {
+        use StrikeWeight::{Heavy, Light};
+        for (first, second, damages) in [(Light, Heavy, [2, 3]), (Heavy, Light, [3, 2])] {
+            let mut bout = Bout::new(crate::REGION, Vec3::ZERO, Vec3::Z);
+            swing(&mut bout, Light, false);
+            swing(&mut bout, Heavy, false);
+            swing(&mut bout, first, true);
+            swing(&mut bout, second, true);
+            let [a, b] = damages.map(LastLine::Blocked);
+            let key = bout.readout_key().unwrap();
+            assert_eq!(
+                key.prior,
+                [Some(LastLine::Hit(10)), Some(LastLine::Hit(15)), Some(a)]
+            );
+            assert_eq!(key.last, b);
+            swing(&mut bout, second, true);
+            let key = bout.readout_key().unwrap();
+            assert_eq!(key.prior, [Some(LastLine::Hit(15)), Some(a), Some(b)]);
+            assert_eq!(key.last, b);
+        }
+    }
+
+    #[test]
+    fn guard_buffer_and_early_misses_leave_history_empty_until_final_tick() {
+        let mut bout = Bout::new(crate::REGION, Vec3::ZERO, Vec3::Z);
+        let mut actor = attacker(&bout);
+        actor.sight = false;
+        bout.tick(
+            Input {
+                guard: true,
+                strike: None,
+            },
+            &actor,
+        );
+        let strike = || Input {
+            strike: Some(StrikeWeight::Light),
+            guard: false,
+        };
+        bout.tick(strike(), &actor);
+        bout.tick(strike(), &actor);
+        for _ in 2..STARTUP_TICKS + ACTIVE_TICKS - 1 {
+            bout.tick(Input::default(), &actor);
+        }
+        assert_eq!(bout.last, None);
+        assert_eq!(bout.tick(Input::default(), &actor), None);
+        assert_eq!(bout.last, Some(StrikeOutcome::Missed));
+        assert_eq!(bout.prior, [None; PRIOR_SWINGS]);
+    }
+
+    #[test]
+    fn down_overrides_current_until_dummy_restoration_clears_all_swings() {
+        let mut bout = Bout::new(crate::REGION, Vec3::ZERO, Vec3::Z);
+        for _ in 0..4 {
+            swing(&mut bout, StrikeWeight::Heavy, false);
+        }
+        let key = bout.readout_key().unwrap();
+        assert_eq!(key.last, LastLine::Down);
+        assert_eq!(key.prior, [Some(LastLine::Hit(15)); 3]);
+        let actor = attacker(&bout);
+        for _ in 0..=DOWN_TICKS {
+            bout.tick(Input::default(), &actor);
+        }
+        assert_eq!(bout.dummy.health(), DUMMY_HEALTH);
+        assert_eq!(bout.prior, [None; PRIOR_SWINGS]);
+        assert_eq!(bout.last, None);
+    }
+
     #[test]
     fn steady_state_and_updating_practice_refresh_allocate_zero_heap() {
         #[derive(Resource, Default)]
@@ -939,8 +1105,8 @@ mod wave_q1b_tests {
         update.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
         update.add_systems((meter_start, refresh, meter_stop).chain());
 
-        let read_rows = |world: &mut World| -> [String; 3] {
-            let mut out = [String::new(), String::new(), String::new()];
+        let read_rows = |world: &mut World| -> [String; 6] {
+            let mut out = std::array::from_fn(|_| String::new());
             for (row, text) in world.query::<(&Row, &Text)>().iter(world) {
                 out[row.0].clone_from(&text.0);
             }
@@ -962,39 +1128,46 @@ mod wave_q1b_tests {
             "steady-state practice::refresh must allocate 0 heap"
         );
 
-        // Updating states (hits, blocks, misses, evades, guard toggles, hide/show)
-        // must perform 0 heap allocations and match Bout::readout exactly.
+        // The fifth swing changes the history while repeating the current result.
+        use StrikeWeight::{Heavy, Light};
         world.resource_mut::<Meter>().allocs = 0;
-        let outcomes = [
-            Some(StrikeOutcome::Hit {
-                damage: 10,
-                hitstop_ticks: 4,
-            }),
-            Some(StrikeOutcome::Hit {
-                damage: 15,
-                hitstop_ticks: 6,
-            }),
-            Some(StrikeOutcome::Blocked {
-                damage: 2,
-                hitstop_ticks: 3,
-            }),
-            Some(StrikeOutcome::Missed),
-            Some(StrikeOutcome::Evaded),
-            None,
-        ];
-        for outcome in outcomes {
-            {
-                let mut b = world.resource_mut::<Bout>();
-                b.last = outcome;
-                b.guard = !b.guard;
-            }
+        for (weight, guard) in [(Light, false), (Heavy, false), (Light, true), (Heavy, true)] {
+            swing(&mut world.resource_mut::<Bout>(), weight, guard);
             update.run(&mut world);
-            let expected = world
-                .resource::<Bout>()
-                .readout(world.resource::<Speech>())
-                .unwrap();
-            assert_eq!(read_rows(&mut world), expected);
+            if weight == Light && !guard {
+                assert_eq!(read_rows(&mut world)[1..5], ["", "", "", "1 Hit   -10"]);
+            }
         }
+        let rows = read_rows(&mut world);
+        assert_eq!(
+            rows[1..5],
+            [
+                "1 Hit   -10",
+                "2 Hit   -15",
+                "3 Guarded   -2",
+                "4 Guarded   -3"
+            ]
+        );
+        swing(&mut world.resource_mut::<Bout>(), Heavy, true);
+        update.run(&mut world);
+        let full = read_rows(&mut world);
+        assert_eq!(
+            full[1..5],
+            [
+                "1 Hit   -15",
+                "2 Guarded   -2",
+                "3 Guarded   -3",
+                "4 Guarded   -3"
+            ]
+        );
+        let expected = world
+            .resource::<Bout>()
+            .readout(world.resource::<Speech>())
+            .unwrap();
+        assert_eq!(full[0], expected[0]);
+        assert_eq!(full[5], expected[2]);
+        update.run(&mut world);
+        assert_eq!(read_rows(&mut world), full);
 
         // Hide and re-show also allocate 0 heap.
         {
@@ -1003,9 +1176,23 @@ mod wave_q1b_tests {
             b.idle_ticks = READOUT_TICKS;
         }
         update.run(&mut world);
-        assert_eq!(read_rows(&mut world), ["", "", ""]);
+        assert_eq!(read_rows(&mut world), [""; 6]);
         world.resource_mut::<Bout>().near = true;
         update.run(&mut world);
+        assert_eq!(read_rows(&mut world), full);
+        for outcome in [
+            StrikeOutcome::Missed,
+            StrikeOutcome::Evaded,
+            world.resource::<Bout>().last.unwrap(),
+        ] {
+            world.resource_mut::<Bout>().last = Some(outcome);
+            update.run(&mut world);
+            let expected = world
+                .resource::<Bout>()
+                .readout(world.resource::<Speech>())
+                .unwrap();
+            assert_eq!(read_rows(&mut world)[4], format!("4 {}", expected[1]));
+        }
         assert_eq!(
             world.resource::<Meter>().allocs,
             0,
@@ -1019,7 +1206,33 @@ mod wave_q1b_tests {
             .resource::<Bout>()
             .readout(world.resource::<Speech>())
             .unwrap();
-        assert_eq!(read_rows(&mut world), expected_ja);
+        let rows = read_rows(&mut world);
+        assert_eq!(
+            rows[1..5],
+            [
+                "1 Meichuu   -15",
+                "2 Guard sareta   -2",
+                "3 Guard sareta   -3",
+                "4 Guard sareta   -3"
+            ]
+        );
+        assert_eq!(rows[0], expected_ja[0]);
+        assert_eq!(rows[5], expected_ja[2]);
+
+        let mut next = Bout::new(
+            RegionId {
+                x: 1,
+                ..crate::REGION
+            },
+            Vec3::ZERO,
+            Vec3::Z,
+        );
+        next.near = true;
+        world.insert_resource(next);
+        update.run(&mut world);
+        let rows = read_rows(&mut world);
+        assert_eq!(rows[1..4], [""; 3]);
+        assert_eq!(rows[4], world.resource::<Speech>().label("dummy-open"));
     }
 
     #[test]

@@ -128,6 +128,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 10: Pass 17 practice 4-swing history, cue-fault matrix and reduced-motion recoil rollup](evidence/2026-12-29-rollup-165-wave10.md)
+
+- [x] W10-1 (Pass 17 A44): display the last four resolved swings in order on the solo practice board in `crates/elnath_client/src/practice.rs` with fixed capacity and zero warm refresh allocations.
+- [x] W10-2 (Pass 17 F45): verify 12 contact-cue fault runs (omit, double, omit+late) against stock rows, HP 30, digest parity, and replay in `crates/elnath_client/src/practice_tests.rs`.
+- [x] W10-3 (Pass 17 E46): verify 16 reduced-motion mid-recoil transitions leave zero stale recoil and preserve fresh contacts in `crates/elnath_client/src/shake.rs`.
+- [ ] Run the Pass 17 silent/reduced-motion recall pilot and inspect the four-line practice board on a live GPU display with a human player.
+
 ### [Wave 9: Pass 16 terminal crossing calls, board ambiguity and trip-log handoff parity rollup](evidence/2026-12-29-rollup-164-wave9.md)
 
 - [x] W9-1 (Pass 16 A43): print a two-part departure and arrival call once per durable completed terminal `Cross` between `Town` and `FarSign` in `crates/elnath_sim/src/main.rs` (zero output on 6 negative cases, unchanged journal digest).
