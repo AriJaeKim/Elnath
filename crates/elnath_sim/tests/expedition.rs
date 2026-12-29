@@ -301,6 +301,124 @@ fn terminal_and_journal_resume_each_others_commits() {
 }
 
 #[test]
+fn ordered_crossings_reconcile_across_terminal_and_journal_handoffs() {
+    use Place::{FarSign, Town};
+
+    #[derive(Debug, PartialEq)]
+    struct Trips {
+        rows: Vec<(Actor, Place, Place)>,
+        totals: [[usize; 2]; 2],
+        tick: u64,
+        places: [Place; 2],
+        digest: String,
+    }
+
+    fn snapshot(journal: &Journal) -> (u64, [Place; 2]) {
+        let valley = journal.game().valley();
+        (valley.tick, [A, B].map(|actor| valley.player(actor).place))
+    }
+
+    fn run(order: [Actor; 4], terminal_first: bool) -> Trips {
+        const REPAIR: [Intent; 5] = [Join, Ridge, Pickup, Home, Deliver];
+        let save = path("crossings");
+        let mut journal = Journal::open(&save).unwrap();
+        let mut rows = Vec::new();
+        let mut totals = [[0; 2]; 2];
+        // Attempt zero is saved while the bridge is closed. Split only accepted trips.
+        for (attempt, actor) in [A].into_iter().chain(order).enumerate() {
+            if attempt == 1 {
+                for action in REPAIR {
+                    journal.play(A, action).unwrap().unwrap();
+                }
+                assert!(matches!(journal.game().valley().repair, Repair::Open(_)));
+            }
+            let before = snapshot(&journal);
+            let digest = if (attempt <= 2) == terminal_first {
+                drop(journal);
+                let script = match actor {
+                    A => "switch switch cross quit",
+                    B => "switch cross quit",
+                };
+                let output = terminal(&save, script);
+                output.split_whitespace().last().unwrap().to_owned()
+            } else {
+                let reply = journal.play(actor, Cross).unwrap();
+                assert_eq!(reply.is_ok(), attempt != 0);
+                let digest = journal.digest().to_owned();
+                drop(journal);
+                digest
+            };
+            journal = Journal::open(&save).unwrap();
+            assert_eq!(journal.digest(), digest);
+            let command = Command {
+                actor,
+                id: 1 + attempt as u64 + if attempt == 0 { 0 } else { REPAIR.len() as u64 },
+                action: Cross,
+            };
+            let reply = journal.game().retry(command).unwrap();
+            let after = snapshot(&journal);
+            if attempt == 0 {
+                assert!(reply.is_err());
+                assert_eq!(after, before);
+                continue;
+            }
+            assert_eq!(reply, Ok(Effect::Progress));
+            assert!(after.0 > before.0);
+            for traveler in [A, B] {
+                let i = traveler as usize;
+                match (before.1[i], after.1[i]) {
+                    (Town, FarSign) => totals[i][0] += 1,
+                    (FarSign, Town) => totals[i][1] += 1,
+                    (from, to) => {
+                        assert_eq!(from, to);
+                        continue;
+                    }
+                }
+                rows.push((traveler, before.1[i], after.1[i]));
+            }
+            assert_eq!(rows.len(), attempt);
+        }
+        let (tick, places) = snapshot(&journal);
+        let digest = journal.digest().to_owned();
+        drop(journal);
+        let reopened = Journal::open(&save).unwrap();
+        assert_eq!(snapshot(&reopened), (tick, places));
+        assert_eq!(reopened.digest(), digest);
+        drop(reopened);
+        fs::remove_file(save).unwrap();
+        Trips {
+            rows,
+            totals,
+            tick,
+            places,
+            digest,
+        }
+    }
+
+    let [aabb, bbaa] = [A, B].map(|first| {
+        let second = first.other();
+        let order = [first, first, second, second];
+        let trips = run(order, true);
+        assert_eq!(trips, run(order, false));
+        assert_eq!(
+            trips.rows,
+            [
+                (first, Town, FarSign),
+                (first, FarSign, Town),
+                (second, Town, FarSign),
+                (second, FarSign, Town),
+            ]
+        );
+        assert_eq!(trips.totals, [[1, 1]; 2]);
+        assert_eq!(trips.places, [Town; 2]);
+        trips
+    });
+    assert_eq!(aabb.tick, bbaa.tick);
+    assert_eq!(aabb.places, bbaa.places);
+    assert_eq!(aabb.totals, bbaa.totals);
+}
+
+#[test]
 fn terminal_ridge_round_trip() {
     let save = path("ridge");
     let output = terminal(
