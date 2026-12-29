@@ -235,6 +235,34 @@ fn plane(axis: Vec3, cone: f32, length: f32, normal: Vec3, distance: f32, offset
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_limits_translation_and_each_basis_column_separately() {
+        let a = Affine3A::IDENTITY;
+        let s: f32 = 0.0005;
+        let t: f32 = 0.002;
+        for (x, y, xy, yz, zx, expected) in [
+            (0., 0., 0., 0., 0., true),
+            (s, 0., 0., 0., 0., true),
+            (s, s, 0., 0., 0., false),
+            (s / 2., -s / 2., t, -t, t, true),
+            (-s, 0., -t, t, -t, true),
+            (2. * s, 0., 0., 0., 0., false),
+            (0., 0., 2. * t, 0., 0., false),
+            (0., 0., 0., -2. * t, 0., false),
+            (0., 0., 0., 0., 2. * t, false),
+        ] {
+            let mut b = Affine3A::IDENTITY;
+            b.translation.x = x;
+            b.translation.y = y;
+            b.matrix3.x_axis.y = xy;
+            b.matrix3.y_axis.z = yz;
+            b.matrix3.z_axis.x = zx;
+            assert_eq!(still(&a, &b), expected, "identity to {b:?}");
+            assert_eq!(still(&b, &a), expected, "{b:?} to identity");
+        }
+    }
+
     fn limits() -> Limits {
         Limits::sample([
             GlobalTransform::IDENTITY,

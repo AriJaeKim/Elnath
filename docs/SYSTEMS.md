@@ -706,6 +706,14 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 25: Pass 32 crossed hits, transform stillness and the two-hand offer hold
+
+- Crossed hits (`W25-1`, Pass 32 `F74`). In `crates/elnath_sim/src/action_fsm.rs`, `crossed_hits_keep_remaining_freeze_and_longer_flinch` applies strikes with (hitstop, flinch) lengths of (5, 2) and (2, 6) ticks in both orders, with or without an intervening tick. It checks event acceptance, state and flinch after each event through idle. The longer remaining freeze and longer flinch survive independently.
+- Transform stillness (`W25-2`, Pass 32 `E64`). In `crates/elnath_client/src/secondary/kawaii.rs`, `still_limits_translation_and_each_basis_column_separately` compares nine transforms with identity in both directions. It checks the inclusive 0.0005 m translation distance and 0.002 drift limit on each basis column, including diagonal translation and simultaneous column changes.
+- Two-hand offer (`W25-3`, Pass 32 `A73`). In `crates/elnath_client/src/ajian_gestures.rs`, `offer_holds_the_whole_pose_between_lift_and_release` samples `TwoHandOffer` at seven phases. The full pose matches at 0.671875, 0.6875 and 0.6953125 with full weight, zero drop and root z of -0.025 m. Lift, release and both endpoints differ from the hold.
+
+All three changes are test code only. [Wave 25 evidence](evidence/2026-12-30-rollup-181-wave25.md).
+
 ### [Wave 24: Pass 31 gift reply provenance, localized craft hearsay and zero-length cue rests](evidence/2026-12-30-rollup-180-wave24.md)
 
 - Gift reply provenance (`W24-1`, Pass 31 `F72`). In `crates/elnath_sim/src/dialogue.rs`, `gift_reply_requires_the_same_giver_and_exact_piece` exercises `Resident::gift_reply` across eight cases. Only a matching giver and crafted piece in a `FilledCommission` episode produce `OrderFilled`. A later `ReceivedGift` preserves the match. Raw reed receives `Thanks`.
