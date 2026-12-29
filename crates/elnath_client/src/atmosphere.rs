@@ -1973,6 +1973,68 @@ mod tests {
     }
 
     #[test]
+    fn seeded_night_fronts_converge_to_a_fresh_dawn() {
+        fn weather(s: Shade) -> [f32; 6] {
+            [s.cloud, s.rim.x, s.rim.y, s.rain, s.wet, s.drift_mps]
+        }
+
+        let mut pairs = std::collections::BTreeSet::new();
+        for seed in 0..64 {
+            for day in 0..8 {
+                let t = (day + 1) * elnath_sim::DAY_TICKS;
+                let night = WorldClock::at(seed, t - 1);
+                let dawn = WorldClock::at(seed, t);
+                assert_eq!((night.day, night.time), (day, TimeOfDay::Night));
+                assert_eq!((dawn.day, dawn.time), (day + 1, TimeOfDay::Dawn));
+                let pair = (night.weather, dawn.weather);
+                pairs.insert(pair);
+                if (seed, day) == (1, 7) {
+                    assert_eq!(pair, (Weather::Storm, Weather::Clear));
+                }
+
+                let mut continuing = Front::settled(night);
+                let mut fresh = Front::settled(dawn);
+                let start = weather(Shade::from(night));
+                let goal = Shade::from(dawn);
+                let end = weather(goal);
+                assert!(end.into_iter().all(f32::is_finite));
+                continuing.advance(dawn, Duration::ZERO);
+                assert_eq!(weather(continuing.now), start);
+
+                // Hold the simulation clock at dawn while presentation time advances.
+                for step in 0..=37 {
+                    if step > 0 {
+                        let elapsed = Duration::from_millis(50);
+                        continuing.advance(dawn, elapsed);
+                        fresh.advance(dawn, elapsed);
+                    }
+                    let case = (seed, day, step);
+                    assert_eq!(fresh.now.time, TimeOfDay::Dawn, "{case:?}");
+                    assert_eq!(fresh.now, goal, "{case:?}");
+                    assert_eq!(continuing.now.time, TimeOfDay::Dawn, "{case:?}");
+                    for (i, value) in weather(continuing.now).into_iter().enumerate() {
+                        let (a, b) = (start[i], end[i]);
+                        assert!(
+                            value.is_finite()
+                                && value >= a.min(b) - 1e-6
+                                && value <= a.max(b) + 1e-6,
+                            "{case:?} channel {i}: {value} outside {a} to {b}"
+                        );
+                    }
+                    if step == 18 && night.weather != dawn.weather {
+                        assert_ne!(weather(continuing.now), start, "{case:?}");
+                        assert_ne!(continuing.now, goal, "{case:?}");
+                    }
+                    if step >= 36 {
+                        assert_eq!(continuing.now, fresh.now, "{case:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(pairs.len(), SKIES.len() * SKIES.len());
+    }
+
+    #[test]
     fn weather_light_moves_one_way_between_every_pair_and_lands_exactly() {
         let ticks = |step: Duration| WEATHER_EASE.as_nanos().div_ceil(step.as_nanos());
         for (time, style) in TIMES.into_iter().flat_map(|t| STYLES.map(|s| (t, s))) {
