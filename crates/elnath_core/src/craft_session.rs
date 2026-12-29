@@ -2629,6 +2629,47 @@ mod tests {
     use crate::{LotId, MVP_RECIPES, RegionId};
     use proptest::prelude::*;
 
+    #[test]
+    fn temper_peak_survives_cooling_while_soak_and_softening_diverge() {
+        use TemperColor::{None, OverTemperedGrey, PaleStraw, Purple, SpringBlue};
+
+        let mut state = SmithingState {
+            martensite_bp: 85,
+            pearlite_bp: 9915,
+            quench_stress_bp: 1090,
+            temper_soak_bp: 9200,
+            ..SmithingState::default()
+        };
+        assert_eq!(state.temper_color, None);
+
+        for (temp_dc, soak_delta, expected) in [
+            (1999, 400, (None, 9200, 1090, 85, 9915)),
+            (2000, 400, (PaleStraw, 9600, 950, 85, 9915)),
+            (2399, 250, (PaleStraw, 9850, 810, 85, 9915)),
+            (2400, 400, (Purple, 10000, 670, 85, 9915)),
+            (2799, 250, (Purple, 10000, 530, 85, 9915)),
+            (2800, 400, (SpringBlue, 10000, 390, 85, 9915)),
+            (3200, 250, (SpringBlue, 10000, 250, 85, 9915)),
+            (2000, 400, (SpringBlue, 10000, 110, 85, 9915)),
+            (3201, 250, (OverTemperedGrey, 10000, 0, 25, 9975)),
+            (2399, 400, (OverTemperedGrey, 10000, 0, 25, 9975)),
+            (3201, 250, (OverTemperedGrey, 10000, 0, 0, 10000)),
+        ] {
+            update_smithing_temper(temp_dc, &mut state, soak_delta);
+            assert_eq!(
+                (
+                    state.temper_color,
+                    state.temper_soak_bp,
+                    state.quench_stress_bp,
+                    state.martensite_bp,
+                    state.pearlite_bp,
+                ),
+                expected,
+                "temp_dc={temp_dc}, soak_delta={soak_delta}"
+            );
+        }
+    }
+
     // Minimal positional binary serde codec (is_human_readable() == false) for
     // testing non-human-readable fixed-field round-trips inside elnath_core
     // without adding external crate dependencies.
