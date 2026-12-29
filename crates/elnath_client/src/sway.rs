@@ -1179,7 +1179,7 @@ mod tests {
             ),
             (Vec3::NEG_Y, Vec3::new(0.0, -0.5, 0.0)),
         ] {
-            let got = ShortCord3::clamp_link(p, p + d, 0.5, 1.0471976) - p;
+            let got = ShortCord3::clamp_link(p, p + d, 0.5, std::f32::consts::FRAC_PI_3) - p;
             assert!(
                 (got - want).abs().max_element() <= 1e-6,
                 "d={d}: {got} vs {want}"
