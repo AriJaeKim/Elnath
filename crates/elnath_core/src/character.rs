@@ -739,4 +739,43 @@ mod tests {
         };
         assert!(distinct_swapped.is_heterochromia());
     }
+
+    #[test]
+    fn weave_edits_keep_the_other_limit_and_the_pattern() {
+        const SCALE: Result<(), &str> = Err("weave.scale out of range [0.25, 4.0]");
+        const CONTRAST: Result<(), &str> = Err("weave.contrast out of range [0, 1]");
+        // (scale in, contrast in, first validate, scale out, contrast out) as f32 bits.
+        for (scale, contrast, first, scale_out, contrast_out) in [
+            (0x3e7fffff, 0x3f800001, SCALE, 0x3e800000, 0x3f800000),
+            (0x3e800000, 0x00000000, Ok(()), 0x3e800000, 0x00000000),
+            (0x3e800001, 0x3f7fffff, Ok(()), 0x3e800001, 0x3f7fffff),
+            (0x407fffff, 0x3f800000, Ok(()), 0x407fffff, 0x3f800000),
+            (0x40800000, 0x3f800001, CONTRAST, 0x40800000, 0x3f800000),
+            (0x40800001, 0x3f000000, SCALE, 0x40800000, 0x3f000000),
+            (0x3f800000, 0xbe800000, CONTRAST, 0x3f800000, 0x00000000),
+            (0x7f800000, 0x7fc00000, SCALE, 0x3f800000, 0x00000000),
+        ] {
+            let mut weave = WeaveProfile {
+                pattern: WagaraWeave::Herringbone,
+                scale: f32::from_bits(scale),
+                contrast: f32::from_bits(contrast),
+            };
+            let row = format!("scale {scale:#010x}, contrast {contrast:#010x}");
+            assert_eq!(weave.validate(), first, "{row}");
+            for pass in 1..=2 {
+                weave.clamp();
+                assert_eq!(weave.validate(), Ok(()), "{row}, pass {pass}");
+                assert_eq!(
+                    weave.pattern,
+                    WagaraWeave::Herringbone,
+                    "{row}, pass {pass}"
+                );
+                assert_eq!(
+                    (weave.scale.to_bits(), weave.contrast.to_bits()),
+                    (scale_out, contrast_out),
+                    "{row}, pass {pass}"
+                );
+            }
+        }
+    }
 }
