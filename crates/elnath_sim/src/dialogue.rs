@@ -327,6 +327,41 @@ mod tests {
     }
 
     #[test]
+    fn retelling_does_not_restart_news_age() {
+        let episode = crate::Episode {
+            day: 10,
+            time: crate::TimeOfDay::Dawn,
+            weather: Weather::Breeze,
+            event: Event::ShelteredFromStorm,
+        };
+        let direct = HeardFrom {
+            teller: 0,
+            witness: 0,
+            hops: 1,
+            heard: 10 * DAY_TICKS,
+            episode,
+        };
+        let relayed = HeardFrom {
+            teller: 1,
+            witness: 0,
+            hops: 3,
+            heard: 11 * DAY_TICKS,
+            episode,
+        };
+
+        for news in [direct, relayed] {
+            for (day, fresh) in [(11, true), (12, false), (13, false)] {
+                assert_eq!(
+                    is_fresh_wordable_news(&news, day),
+                    fresh,
+                    "hops {} evaluated on day {day}",
+                    news.hops
+                );
+            }
+        }
+    }
+
+    #[test]
     fn shared_news_stops_repeating_when_favours_saturate_at_u32_max() {
         let bundle = two_resident_bundle(fair_seed());
         let mut sim = Simulation::new(&bundle, 1).unwrap();
