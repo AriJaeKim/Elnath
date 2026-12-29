@@ -999,6 +999,32 @@ mod tests {
     }
 
     #[test]
+    fn opposite_poles_keep_one_tip() {
+        for (pole, mid) in [
+            (Vec3::Y, Vec3::new(0.3, 0.4, 0.)),
+            (Vec3::NEG_Y, Vec3::new(0.3, -0.4, 0.)),
+        ] {
+            let limb = TwoBone {
+                root: Vec3::ZERO,
+                mid: Vec3::new(0.3, 0.4, 0.),
+                tip: Vec3::new(0.6, 0., 0.),
+                target: Vec3::new(0.6, 0., 0.),
+                pole,
+                soften: 1.,
+                min_angle_rad: 0.,
+                max_angle_rad: PI,
+                weight: 1.,
+            };
+            let pose = solve_two_bone_ik(&limb).unwrap();
+            assert!(pose.mid.distance(mid) <= 1e-5, "{pole}: {pose:?}");
+            assert!(pose.tip.distance(limb.tip) <= 1e-5, "{pole}: {pose:?}");
+            for length in [pose.mid.distance(limb.root), pose.tip.distance(pose.mid)] {
+                assert!((length - 0.5).abs() <= 1e-5, "{pole}: {length}");
+            }
+        }
+    }
+
+    #[test]
     fn curb_45mm_and_slope_15deg_reach_target_without_nan_or_knee_lock() {
         const CURB_M: f32 = 0.045;
         let knee_flex = |root: Vec3, pose: &FootPose| {
