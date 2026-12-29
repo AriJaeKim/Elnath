@@ -755,6 +755,66 @@ mod tests {
     }
 
     #[test]
+    fn offer_binds_item_and_floor() {
+        for (tag, kind, minimum_quality, expected) in [
+            (
+                "en-US",
+                ItemKind::Blade,
+                17,
+                "Thanks! Could you bring me a blade of quality 17 or better?",
+            ),
+            (
+                "en-US",
+                ItemKind::Blade,
+                71,
+                "Thanks! Could you bring me a blade of quality 71 or better?",
+            ),
+            (
+                "en-US",
+                ItemKind::Pot,
+                17,
+                "Thanks! Could you bring me a pot of quality 17 or better?",
+            ),
+            (
+                "en-US",
+                ItemKind::Pot,
+                71,
+                "Thanks! Could you bring me a pot of quality 71 or better?",
+            ),
+            (
+                "ja-JP",
+                ItemKind::Blade,
+                17,
+                "Arigatou! Hinshitsu 17 ijou no ken o tanomeru?",
+            ),
+            (
+                "ja-JP",
+                ItemKind::Blade,
+                71,
+                "Arigatou! Hinshitsu 71 ijou no ken o tanomeru?",
+            ),
+            (
+                "ja-JP",
+                ItemKind::Pot,
+                17,
+                "Arigatou! Hinshitsu 17 ijou no tsubo o tanomeru?",
+            ),
+            (
+                "ja-JP",
+                ItemKind::Pot,
+                71,
+                "Arigatou! Hinshitsu 71 ijou no tsubo o tanomeru?",
+            ),
+        ] {
+            let line = Speech::new(tag).resolve(Offer {
+                kind,
+                minimum_quality,
+            });
+            assert_eq!(line, expected, "{tag} {kind:?} {minimum_quality}");
+        }
+    }
+
+    #[test]
     fn missing_or_damaged_dialogue_degrades_without_a_panic() {
         for (tag, _) in LOCALES {
             let speech = Speech::new(tag);

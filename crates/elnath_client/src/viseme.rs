@@ -595,4 +595,35 @@ mod tests {
         assert_eq!(duration("\u{3099}\u{309A}"), 0.0);
         assert_eq!(syllable("\u{3099}", 0.0), SILENT);
     }
+
+    #[test]
+    fn clause_break_splits_latin_pairs() {
+        for (text, vowel) in [
+            ("oo", Vowel::Ou),
+            ("ou", Vowel::Ou),
+            ("ee", Vowel::Ee),
+            ("ea", Vowel::Ee),
+        ] {
+            let mut expected = SILENT;
+            expected[vowel.index()] = 0.88;
+            assert!((duration(text) - 0.135).abs() < 0.00001, "{text}");
+            assert_eq!(syllable(text, 0.06), expected, "{text}");
+        }
+
+        for (text, first, second) in [
+            ("o,o", Vowel::Oh, Vowel::Oh),
+            ("o,u", Vowel::Oh, Vowel::Ou),
+            ("e,e", Vowel::Ee, Vowel::Ee),
+            ("e,a", Vowel::Ee, Vowel::Aa),
+        ] {
+            let mut first_expected = SILENT;
+            first_expected[first.index()] = 0.88;
+            let mut second_expected = SILENT;
+            second_expected[second.index()] = 0.88;
+            assert!((duration(text) - 0.430).abs() < 0.00001, "{text}");
+            assert_eq!(syllable(text, 0.06), first_expected, "{text}");
+            assert_eq!(syllable(text, 0.20), SILENT, "{text}");
+            assert_eq!(syllable(text, 0.35), second_expected, "{text}");
+        }
+    }
 }

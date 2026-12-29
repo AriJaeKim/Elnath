@@ -128,9 +128,15 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 14: Pass 21 offer wording binding, retold-news age and viseme clause-break rollup](evidence/2026-12-29-rollup-169-wave14.md)
+
+- [x] W14-1 (Pass 21 F53): verify `offer_binds_item_and_floor` (8 exact sentences: Blade/Pot × quality 17/71 × `en-US`/`ja-JP`) in `crates/elnath_client/src/dialogue.rs`.
+- [x] W14-2 (Pass 21 E53): verify `retelling_does_not_restart_news_age` (6 direct and relayed freshness checks) in `crates/elnath_sim/src/dialogue.rs`.
+- [x] W14-3 (Pass 21 A51): verify `clause_break_splits_latin_pairs` (4 joined pairs and 4 comma-split pairs) in `crates/elnath_client/src/viseme.rs`.
+
 ### [Wave 13: Pass 20 cloth fold-scale covariance, craft pointer isolation and hand-pose pinch continuity rollup](evidence/2026-12-29-rollup-168-wave13.md)
 
-- [x] W13-1 (Pass 20 F50): verify `signed_fold` uniform-scale covariance (20 angle + 80 gradient comparisons across scales `0.125..8.0`) in `crates/elnath_client/src/secondary/cloth.rs`.
+- [x] W13-1 (Pass 20 F50): verify signed-fold (`dihedral` / `fold_error`) uniform-scale covariance (20 angle + 80 gradient comparisons across scales `0.125..8.0`) in `crates/elnath_client/src/secondary/cloth.rs`.
 - [x] W13-2 (Pass 20 E52): verify 12 two-pointer (`Mouse` / `Touch(1)`) owner vs foreign `Cancel`/`Release`/`Click` isolation trials in `crates/elnath_client/src/live/panels/craft.rs`.
 - [x] W13-3 (Pass 20 A49): verify `TeaLeaf` and `Blade` half-second craft pinch loop continuity and locked preset wrists in `crates/elnath_client/src/hand_pose.rs`.
 
