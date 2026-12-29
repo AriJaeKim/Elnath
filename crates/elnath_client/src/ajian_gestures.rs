@@ -974,6 +974,46 @@ mod tests {
         }
     }
 
+    /// `bow` holds the authored hips offset. `solve` records its height as
+    /// `drop_m`, keeps x and z, and may only lower y to the legs' reach ceiling,
+    /// so both ends are checked.
+    #[test]
+    fn bow_depth_scales_with_leg_length_on_either_side() {
+        for side in [0, 1] {
+            for (segment, amount, expected_y, expected_z) in [
+                (0.4, 0.5, -0.0056, -0.052),
+                (0.4, 1.0, -0.0112, -0.104),
+                (0.5, 0.5, -0.007, -0.065),
+                (0.5, 1.0, -0.014, -0.130),
+            ] {
+                let mut state = GestureState::new(GestureKind::Bow, side);
+                state.legs.thigh_m = segment;
+                state.legs.shin_m = segment;
+                state.amount = amount;
+                state.phase = 0.45;
+                let case = format!("side {side}, segment {segment}, amount {amount}");
+
+                let authored = bow(&state).root_m;
+                let expected = Vec3::new(0.0, expected_y, expected_z);
+                assert!(authored.distance(expected) <= 1e-6, "{case}: {authored}");
+
+                let pose = at(state, 0.45);
+                assert!(pose.root_m.x.abs() <= 1e-6, "{case}: {}", pose.root_m);
+                assert!(
+                    (pose.root_m.z - expected_z).abs() <= 1e-6,
+                    "{case}: {}",
+                    pose.root_m
+                );
+                assert!(
+                    (pose.drop_m - (-expected_y)).abs() <= 1e-6,
+                    "{case}: {}",
+                    pose.drop_m
+                );
+                assert!(pose.root_m.y <= expected_y, "{case}: {}", pose.root_m);
+            }
+        }
+    }
+
     /// The offer as it was, without the palm correction.
     fn unsteadied(state: GestureState, phase: f32) -> GesturePose {
         let state = GestureState { phase, ..state }.sanitized();

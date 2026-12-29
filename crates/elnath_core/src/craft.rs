@@ -670,6 +670,34 @@ mod tests {
     }
 
     #[test]
+    fn taking_one_blade_preserves_ordered_provenance() {
+        let cases = [
+            (0, (0, 30), [(1, 60), (0, 90)]),
+            (1, (1, 60), [(0, 30), (0, 90)]),
+            (2, (0, 90), [(0, 30), (1, 60)]),
+        ];
+        for (slot, removed, surviving) in cases {
+            let mut bag = Inventory::default();
+            for (m, t) in [(0, 30), (1, 60), (0, 90)] {
+                bag.add(Item::crafted(ItemKind::Blade, Maker::Actor(m), t, 2, 0))
+                    .unwrap();
+            }
+            let taken = bag.take(slot).unwrap();
+            let row = |item: &Item| {
+                let made = item.provenance.unwrap();
+                (item.kind, made.maker_id, made.tick_crafted)
+            };
+            let expected = |(m, t)| (ItemKind::Blade, Maker::Actor(m), t);
+            assert_eq!(row(&taken), expected(removed), "slot {slot}");
+            assert_eq!(
+                bag.items().iter().map(row).collect::<Vec<_>>(),
+                surviving.map(expected),
+                "slot {slot}"
+            );
+        }
+    }
+
+    #[test]
     fn legacy_skills_keep_their_checkpoint_bytes_until_new_practice() {
         let old = r#"{"xp":[1,2,3,4],"stride_mm":12}"#;
         let mut skills: Skills = serde_json::from_str(old).unwrap();
