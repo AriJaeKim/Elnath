@@ -2525,6 +2525,41 @@ mod tests {
     }
 
     #[test]
+    fn signed_fold_uniform_scale_covariance() {
+        use std::f32::consts::PI;
+        for theta in [0., 0.8, -0.8, PI - 0.0001, -PI + 0.0001] {
+            let cut = [
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::new(0.4, 1.2, 0.),
+                Vec3::new(0.8, -theta.cos(), theta.sin()),
+            ];
+            let (angle, gradients) = dihedral(cut).unwrap();
+            assert!(angle.is_finite(), "theta {theta}: angle {angle}");
+            for scale in [0.125, 0.5, 2., 8.] {
+                let input = format!("theta {theta}, scale {scale}");
+                let (scaled, g) = dihedral(cut.map(|p| p * scale)).expect(&input);
+                assert!(
+                    scaled.is_finite() && fold_error(scaled, angle).abs() < 1e-6,
+                    "{input}: angle {scaled}, baseline {angle}"
+                );
+                assert!(
+                    theta == 0. || scaled.signum() == theta.signum(),
+                    "{input}: angle {scaled} reversed sign"
+                );
+                for i in 0..4 {
+                    assert!(
+                        (scale * g[i]).distance(gradients[i]) < 1e-5,
+                        "{input}, corner {i}: gradient {}, baseline {}",
+                        g[i],
+                        gradients[i]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bending_recovers_cut_curvature_after_twelve_steps() {
         const STEPS: usize = 12;
         const HEM_OFFSET_M: f32 = 0.012;
