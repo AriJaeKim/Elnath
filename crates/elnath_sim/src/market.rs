@@ -1486,6 +1486,66 @@ mod tests {
     use super::*;
     use crate::RegionId;
 
+    #[test]
+    fn same_slot_actor_and_resident_cancel_only_their_own_bids() {
+        let a = MarketParticipant::Actor(3);
+        let r = MarketParticipant::Resident(3);
+        let state = |book: &OrderBook| {
+            let actor = book.account(a).unwrap();
+            let resident = book.account(r).unwrap();
+            (
+                (actor.coins, actor.escrowed_coins),
+                (resident.coins, resident.escrowed_coins),
+                book.open_order_count(),
+                book.best_bid(ItemKind::Pot),
+            )
+        };
+        let funded = ((50, 0), (60, 0), 0, None);
+        let actor_only = ((29, 21), (60, 0), 1, Some(7));
+        let resident_only = ((50, 0), (38, 22), 1, Some(11));
+        let both = ((29, 21), (38, 22), 2, Some(11));
+        let actor_bid = (a, 1, 21);
+        let resident_bid = (r, 2, 22);
+
+        for (first, second, remaining) in [
+            (actor_bid, resident_bid, resident_only),
+            (resident_bid, actor_bid, actor_only),
+        ] {
+            let mut book = OrderBook::default();
+            assert_eq!(book.deposit_coins(a, 50), Ok(()));
+            assert_eq!(book.deposit_coins(r, 60), Ok(()));
+            assert_eq!(state(&book), funded);
+
+            for (owner, price, qty, order_id, expected) in
+                [(a, 7, 3, 1, actor_only), (r, 11, 2, 2, both)]
+            {
+                assert_eq!(
+                    book.place_buy_order(owner, ItemKind::Pot, price, qty, 10),
+                    Ok(OrderReceipt {
+                        order_id,
+                        resting: true,
+                        filled_qty: 0,
+                        remaining_qty: qty,
+                        fills: vec![],
+                    })
+                );
+                assert_eq!(state(&book), expected);
+            }
+
+            for (owner, id) in [(a, 2), (r, 1)] {
+                assert_eq!(book.cancel_order(owner, id), Err("Not order owner"));
+                assert_eq!(state(&book), both);
+            }
+
+            for ((owner, id, refund), expected) in [(first, remaining), (second, funded)] {
+                assert_eq!(book.cancel_order(owner, id), Ok((refund, 0)));
+                assert_eq!(state(&book), expected);
+                assert_eq!(book.cancel_order(owner, id), Err("Unknown order"));
+                assert_eq!(state(&book), expected);
+            }
+        }
+    }
+
     const TRADE: Skill = Skill::Pottery;
 
     /// A stall of `fresh` pots made at the end of the shelf life and `stale`

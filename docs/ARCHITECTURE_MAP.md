@@ -119,7 +119,7 @@ graph TD
 | `crates/elnath_client/src/introspect.rs` | elnath_client | bin | 1983 | 60 | 15 |
 | `crates/elnath_client/src/lipsync_cues.rs` | elnath_client | bin | 308 | 7 | 6 |
 | `crates/elnath_client/src/live.rs` | elnath_client | bin | 6033 | 98 | 75 |
-| `crates/elnath_client/src/live/input_owner.rs` | elnath_client | bin | 609 | 14 | 10 |
+| `crates/elnath_client/src/live/input_owner.rs` | elnath_client | bin | 661 | 14 | 11 |
 | `crates/elnath_client/src/live/panels.rs` | elnath_client | bin | 158 | 7 | 1 |
 | `crates/elnath_client/src/live/panels/civics.rs` | elnath_client | bin | 2229 | 32 | 17 |
 | `crates/elnath_client/src/live/panels/combat.rs` | elnath_client | bin | 714 | 17 | 2 |
@@ -195,7 +195,7 @@ graph TD
 | `crates/elnath_core/src/craft_session.rs` | elnath_core | lib | 4529 | 211 | 18 |
 | `crates/elnath_core/src/dialogue.rs` | elnath_core | lib | 41 | 0 | 0 |
 | `crates/elnath_core/src/lib.rs` | elnath_core | lib | 303 | 11 | 3 |
-| `crates/elnath_core/src/notice.rs` | elnath_core | lib | 810 | 28 | 4 |
+| `crates/elnath_core/src/notice.rs` | elnath_core | lib | 868 | 28 | 5 |
 | `crates/elnath_core/src/region.rs` | elnath_core | lib | 264 | 10 | 0 |
 | `crates/elnath_core/src/registry.rs` | elnath_core | lib | 1340 | 44 | 8 |
 | `crates/elnath_core/src/skill_forge.rs` | elnath_core | lib | 3107 | 81 | 11 |
@@ -292,7 +292,7 @@ graph TD
 | `crates/elnath_sim/src/journal.rs` | elnath_sim | lib | 128 | 7 | 0 |
 | `crates/elnath_sim/src/lib.rs` | elnath_sim | lib | 790 | 34 | 4 |
 | `crates/elnath_sim/src/main.rs` | elnath_sim | bin | 366 | 6 | 4 |
-| `crates/elnath_sim/src/market.rs` | elnath_sim | lib | 1942 | 60 | 7 |
+| `crates/elnath_sim/src/market.rs` | elnath_sim | lib | 2002 | 60 | 8 |
 | `crates/elnath_sim/src/npc_memory.rs` | elnath_sim | lib | 1225 | 57 | 6 |
 | `crates/elnath_sim/src/obstacle.rs` | elnath_sim | lib | 278 | 16 | 4 |
 | `crates/elnath_sim/src/pve.rs` | elnath_sim | lib | 1693 | 47 | 10 |
@@ -6281,7 +6281,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client::PadState::stick` | pub | `crates/elnath_client/src/input.rs:605` | `elnath_client::drink`, `elnath_client::sample` | `crates/elnath_client/src/input.rs` (2), `crates/elnath_client/src/live.rs` (1), `crates/elnath_client/src/tea.rs` (1) |
 | `elnath_client::PadState::hold_on` | private | `crates/elnath_client/src/input.rs:609` | `elnath_client::PadState::press`, `elnath_client::PadState::release` | - |
 | `elnath_client::PadState::overlay` | private | `crates/elnath_client/src/input.rs:616` | `elnath_client::read_pad` | - |
-| `elnath_client::PadState::press` | private | `crates/elnath_client/src/input.rs:627` | `elnath_client::PadState::overlay`, `elnath_client::drive`, `elnath_client::gather`, `elnath_client::read_pad`, `elnath_client::restore_arrows` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/src/live/input_owner.rs` (1), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/plots.rs` (2), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/sound.rs` (2), `crates/elnath_client/src/tea.rs` (1) |
+| `elnath_client::PadState::press` | private | `crates/elnath_client/src/input.rs:627` | `elnath_client::PadState::overlay`, `elnath_client::drive`, `elnath_client::gather`, `elnath_client::read_pad`, `elnath_client::restore_arrows` | `crates/elnath_client/src/atmosphere.rs` (1), `crates/elnath_client/src/customizer.rs` (3), `crates/elnath_client/src/detail.rs` (1), `crates/elnath_client/src/expression.rs` (1), `crates/elnath_client/src/help_tests.rs` (1), `crates/elnath_client/src/live.rs` (5), `crates/elnath_client/src/live/input_owner.rs` (2), `crates/elnath_client/src/live/panels.rs` (1), `crates/elnath_client/src/live/panels/civics.rs` (2), `crates/elnath_client/src/live/panels/plots.rs` (2), `crates/elnath_client/src/silk.rs` (1), `crates/elnath_client/src/sound.rs` (2), `crates/elnath_client/src/tea.rs` (1) |
 | `elnath_client::PadState::release` | private | `crates/elnath_client/src/input.rs:637` | - | - |
 | `elnath_client::lift_pad` | private | `crates/elnath_client/src/input.rs:649` | `elnath_client::register` | - |
 | `elnath_client::register` | pub(crate) | `crates/elnath_client/src/input.rs:657` | `elnath_client::RegionPlugin::build` | `crates/elnath_client/src/input.rs` (2), `crates/elnath_client/src/live/panels/civics.rs` (1) |
@@ -8141,13 +8141,13 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::NoticeCard::from_json` | pub | `crates/elnath_core/src/notice.rs:261` | - | `crates/elnath_core/src/notice.rs` (3) |
 | `elnath_core::NoticeBoard::try_from` | private | `crates/elnath_core/src/notice.rs:296` | - | - |
 | `elnath_core::NoticeBoard::serialize` | private | `crates/elnath_core/src/notice.rs:305` | - | - |
-| `elnath_core::NoticeBoard::new` | pub | `crates/elnath_core/src/notice.rs:316` | - | `crates/elnath_core/src/notice.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1) |
+| `elnath_core::NoticeBoard::new` | pub | `crates/elnath_core/src/notice.rs:316` | - | `crates/elnath_core/src/notice.rs` (2), `crates/elnath_sim/tests/living_seam.rs` (1) |
 | `elnath_core::NoticeBoard::is_empty` | pub | `crates/elnath_core/src/notice.rs:320` | serde attribute at `crates/elnath_core/src/notice.rs:278`, serde attribute at `crates/elnath_sim/src/simulation/civics.rs:61` | - |
 | `elnath_core::NoticeBoard::len` | pub | `crates/elnath_core/src/notice.rs:324` | - | - |
-| `elnath_core::NoticeBoard::cards` | pub | `crates/elnath_core/src/notice.rs:328` | `elnath_client::Board::read`, `elnath_sim::Civics::valid`, `elnath_sim::Simulation::adopt`, `elnath_sim::apply_post_notice`, `elnath_sim::check_post_notice`, `elnath_sim::on_gift_delivered`, `elnath_sim::prune_and_refund_expired`, `elnath_sim::view_into` | `crates/elnath_core/src/notice.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (1) |
+| `elnath_core::NoticeBoard::cards` | pub | `crates/elnath_core/src/notice.rs:328` | `elnath_client::Board::read`, `elnath_sim::Civics::valid`, `elnath_sim::Simulation::adopt`, `elnath_sim::apply_post_notice`, `elnath_sim::check_post_notice`, `elnath_sim::on_gift_delivered`, `elnath_sim::prune_and_refund_expired`, `elnath_sim::view_into` | `crates/elnath_core/src/notice.rs` (2), `crates/elnath_net/src/server/tests/drain_freeze.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (1) |
 | `elnath_core::NoticeBoard::prune_expired` | pub | `crates/elnath_core/src/notice.rs:333` | `elnath_core::NoticeBoard::post_inner` | `crates/elnath_core/src/notice.rs` (1) |
-| `elnath_core::NoticeBoard::post` | pub | `crates/elnath_core/src/notice.rs:340` | - | `crates/elnath_core/src/notice.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1) |
-| `elnath_core::NoticeBoard::post_preserving_expired` | pub | `crates/elnath_core/src/notice.rs:345` | `elnath_sim::apply_post_notice` | - |
+| `elnath_core::NoticeBoard::post` | pub | `crates/elnath_core/src/notice.rs:340` | - | `crates/elnath_core/src/notice.rs` (2), `crates/elnath_sim/tests/living_seam.rs` (1) |
+| `elnath_core::NoticeBoard::post_preserving_expired` | pub | `crates/elnath_core/src/notice.rs:345` | `elnath_sim::apply_post_notice` | `crates/elnath_core/src/notice.rs` (1) |
 | `elnath_core::NoticeBoard::post_inner` | private | `crates/elnath_core/src/notice.rs:353` | `elnath_core::NoticeBoard::post_preserving_expired`, `elnath_core::NoticeBoard::post` | - |
 | `elnath_core::NoticeBoard::remove` | pub | `crates/elnath_core/src/notice.rs:387` | - | - |
 | `elnath_core::NoticeBoard::validate` | pub | `crates/elnath_core/src/notice.rs:393` | - | - |
@@ -9534,7 +9534,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::MarketConfig::valid` | pub | `crates/elnath_sim/src/market.rs:323` | - | - |
 | `elnath_sim::LimitOrder::valid` | pub | `crates/elnath_sim/src/market.rs:362` | - | - |
 | `elnath_sim::fee_for_price` | pub | `crates/elnath_sim/src/market.rs:466` | `elnath_sim::OrderBook::place_buy_order_into`, `elnath_sim::OrderBook::place_sell_order_into` | `crates/elnath_sim/src/market.rs` (1) |
-| `elnath_sim::OrderBook::default` | private | `crates/elnath_sim/src/market.rs:538` | `elnath_sim::Simulation::build` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/simulation/civics.rs` (2) |
+| `elnath_sim::OrderBook::default` | private | `crates/elnath_sim/src/market.rs:538` | `elnath_sim::Simulation::build` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/src/simulation/civics.rs` (2) |
 | `elnath_sim::OrderBook::eq` | private | `crates/elnath_sim/src/market.rs:544` | - | - |
 | `elnath_sim::OrderBook::serialize` | private | `crates/elnath_sim/src/market.rs:556` | - | - |
 | `elnath_sim::OrderBook::deserialize` | private | `crates/elnath_sim/src/market.rs:577` | - | - |
@@ -9543,25 +9543,25 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::OrderBook::config` | pub | `crates/elnath_sim/src/market.rs:634` | - | - |
 | `elnath_sim::OrderBook::set_config` | pub | `crates/elnath_sim/src/market.rs:643` | `elnath_sim::Simulation::configure_order_book` | `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::fee_sink_coins` | pub | `crates/elnath_sim/src/market.rs:651` | - | `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
-| `elnath_sim::OrderBook::account` | pub | `crates/elnath_sim/src/market.rs:655` | `elnath_sim::check_post_notice` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/market.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (3), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
+| `elnath_sim::OrderBook::account` | pub | `crates/elnath_sim/src/market.rs:655` | `elnath_sim::check_post_notice` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/market.rs` (4), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (3), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
 | `elnath_sim::OrderBook::order` | pub | `crates/elnath_sim/src/market.rs:659` | - | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
-| `elnath_sim::OrderBook::open_order_count` | pub | `crates/elnath_sim/src/market.rs:663` | - | `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/market.rs` (1) |
-| `elnath_sim::OrderBook::best_bid` | pub | `crates/elnath_sim/src/market.rs:668` | `elnath_sim::OrderBook::check_invariants` | - |
+| `elnath_sim::OrderBook::open_order_count` | pub | `crates/elnath_sim/src/market.rs:663` | - | `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/market.rs` (2) |
+| `elnath_sim::OrderBook::best_bid` | pub | `crates/elnath_sim/src/market.rs:668` | `elnath_sim::OrderBook::check_invariants` | `crates/elnath_sim/src/market.rs` (1) |
 | `elnath_sim::OrderBook::best_ask` | pub | `crates/elnath_sim/src/market.rs:676` | `elnath_sim::OrderBook::check_invariants` | `crates/elnath_sim/src/market.rs` (1) |
 | `elnath_sim::OrderBook::all_items` | pub | `crates/elnath_sim/src/market.rs:684` | `elnath_sim::Simulation::adopt`, `elnath_sim::Simulation::deposit_market_item` | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::resident_committed_items` | pub | `crates/elnath_sim/src/market.rs:697` | `elnath_sim::OrderBook::deposit_item`, `elnath_sim::OrderBook::place_buy_order_into`, `elnath_sim::OrderBook::resident_remaining_capacity` | `crates/elnath_sim/src/market.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::resident_remaining_capacity` | pub | `crates/elnath_sim/src/market.rs:710` | - | `crates/elnath_sim/src/market.rs` (1) |
-| `elnath_sim::OrderBook::deposit_coins` | pub | `crates/elnath_sim/src/market.rs:718` | `elnath_sim::Simulation::deposit_market_coins`, `elnath_sim::apply_post_notice`, `elnath_sim::on_gift_delivered`, `elnath_sim::prune_and_refund_expired` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/market.rs` (4), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (4) |
+| `elnath_sim::OrderBook::deposit_coins` | pub | `crates/elnath_sim/src/market.rs:718` | `elnath_sim::Simulation::deposit_market_coins`, `elnath_sim::apply_post_notice`, `elnath_sim::on_gift_delivered`, `elnath_sim::prune_and_refund_expired` | `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_sim/src/market.rs` (5), `crates/elnath_sim/src/simulation/civics.rs` (1), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (4) |
 | `elnath_sim::OrderBook::balance_after_deposit` | pub(crate) | `crates/elnath_sim/src/market.rs:728` | `elnath_sim::OrderBook::deposit_coins`, `elnath_sim::check_post_notice` | - |
 | `elnath_sim::OrderBook::withdraw_coins` | pub | `crates/elnath_sim/src/market.rs:747` | `elnath_sim::apply_post_notice` | - |
 | `elnath_sim::OrderBook::deposit_item` | pub | `crates/elnath_sim/src/market.rs:765` | `elnath_sim::Simulation::deposit_market_item` | `crates/elnath_sim/src/atlas.rs` (1), `crates/elnath_sim/src/market.rs` (4), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (4) |
 | `elnath_sim::OrderBook::withdraw_item` | pub | `crates/elnath_sim/src/market.rs:785` | - | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::preallocate_scratch` | pub | `crates/elnath_sim/src/market.rs:791` | - | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
-| `elnath_sim::OrderBook::place_buy_order` | pub | `crates/elnath_sim/src/market.rs:800` | `elnath_sim::OrderBook::execute` | `crates/elnath_sim/src/market.rs` (4), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
+| `elnath_sim::OrderBook::place_buy_order` | pub | `crates/elnath_sim/src/market.rs:800` | `elnath_sim::OrderBook::execute` | `crates/elnath_sim/src/market.rs` (5), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::place_buy_order_into` | pub | `crates/elnath_sim/src/market.rs:822` | `elnath_sim::OrderBook::place_buy_order` | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (3) |
 | `elnath_sim::OrderBook::place_sell_order` | pub | `crates/elnath_sim/src/market.rs:1006` | `elnath_sim::OrderBook::execute` | `crates/elnath_sim/src/market.rs` (3), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
 | `elnath_sim::OrderBook::place_sell_order_into` | pub | `crates/elnath_sim/src/market.rs:1034` | `elnath_sim::OrderBook::place_sell_order` | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (3) |
-| `elnath_sim::OrderBook::cancel_order` | pub | `crates/elnath_sim/src/market.rs:1218` | `elnath_sim::OrderBook::execute` | `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
+| `elnath_sim::OrderBook::cancel_order` | pub | `crates/elnath_sim/src/market.rs:1218` | `elnath_sim::OrderBook::execute` | `crates/elnath_sim/src/market.rs` (3), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
 | `elnath_sim::OrderBook::execute` | pub | `crates/elnath_sim/src/market.rs:1274` | - | - |
 | `elnath_sim::OrderBook::ledger_totals` | pub | `crates/elnath_sim/src/market.rs:1308` | - | `crates/elnath_sim/src/market.rs` (2), `crates/elnath_sim/tests/npc_memory_and_markets.rs` (2) |
 | `elnath_sim::OrderBook::check_invariants` | pub | `crates/elnath_sim/src/market.rs:1337` | `elnath_sim::OrderBook::deserialize`, `elnath_sim::OrderBook::restore`, `elnath_sim::OrderBook::valid` | `crates/elnath_sim/tests/npc_memory_and_markets.rs` (1) |
@@ -10710,7 +10710,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 - `elnath_sim::OmiyageGiftTracker::new` `crates/elnath_sim/src/chronicle.rs:694` (tests only: `crates/elnath_sim/src/chronicle.rs`)
 - `elnath_sim::OmiyageGiftTracker::repeat_count` `crates/elnath_sim/src/chronicle.rs:712` (no resolved caller)
 - `elnath_sim::OrderBook::best_ask` `crates/elnath_sim/src/market.rs:676` (tests only: `crates/elnath_sim/src/market.rs`)
-- `elnath_sim::OrderBook::best_bid` `crates/elnath_sim/src/market.rs:668` (no resolved caller)
+- `elnath_sim::OrderBook::best_bid` `crates/elnath_sim/src/market.rs:668` (tests only: `crates/elnath_sim/src/market.rs`)
 - `elnath_sim::OrderBook::cancel_order` `crates/elnath_sim/src/market.rs:1218` (tests only: `crates/elnath_sim/src/market.rs`, `crates/elnath_sim/tests/npc_memory_and_markets.rs`)
 - `elnath_sim::OrderBook::check_invariants` `crates/elnath_sim/src/market.rs:1337` (tests only: `crates/elnath_sim/tests/npc_memory_and_markets.rs`)
 - `elnath_sim::OrderBook::config` `crates/elnath_sim/src/market.rs:634` (no resolved caller)
@@ -11626,7 +11626,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_client` | `crates/elnath_client/src/introspect.rs` | unit | 15 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/lipsync_cues.rs` | unit | 6 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live.rs` | unit | 75 | `cargo test --locked -p elnath_client` |
-| `elnath_client` | `crates/elnath_client/src/live/input_owner.rs` | unit | 10 | `cargo test --locked -p elnath_client` |
+| `elnath_client` | `crates/elnath_client/src/live/input_owner.rs` | unit | 11 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels.rs` | unit | 1 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels/civics.rs` | unit | 17 | `cargo test --locked -p elnath_client` |
 | `elnath_client` | `crates/elnath_client/src/live/panels/combat.rs` | unit | 2 | `cargo test --locked -p elnath_client` |
@@ -11695,7 +11695,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core` | `crates/elnath_core/src/craft.rs` | unit | 11 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/craft_session.rs` | unit | 18 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/lib.rs` | unit | 3 | `cargo test --locked -p elnath_core` |
-| `elnath_core` | `crates/elnath_core/src/notice.rs` | unit | 4 | `cargo test --locked -p elnath_core` |
+| `elnath_core` | `crates/elnath_core/src/notice.rs` | unit | 5 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/registry.rs` | unit | 8 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/skill_forge.rs` | unit | 11 | `cargo test --locked -p elnath_core` |
 | `elnath_core` | `crates/elnath_core/src/specialization.rs` | unit | 14 | `cargo test --locked -p elnath_core` |
@@ -11779,7 +11779,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim` | `crates/elnath_sim/src/inspect.rs` | unit | 5 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/lib.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/main.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
-| `elnath_sim` | `crates/elnath_sim/src/market.rs` | unit | 7 | `cargo test --locked -p elnath_sim` |
+| `elnath_sim` | `crates/elnath_sim/src/market.rs` | unit | 8 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/npc_memory.rs` | unit | 6 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/obstacle.rs` | unit | 4 | `cargo test --locked -p elnath_sim` |
 | `elnath_sim` | `crates/elnath_sim/src/pve.rs` | unit | 10 | `cargo test --locked -p elnath_sim` |
@@ -11850,7 +11850,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/regions.rs` | integration | 16 | `cargo test --locked -p elnath_worldgen` |
 | `elnath_worldgen` | `crates/elnath_worldgen/tests/zero_drift.rs` | integration | 4 | `cargo test --locked -p elnath_worldgen` |
 
-Total test functions: 2486.
+Total test functions: 2489.
 
 Crates with no test functions: none.
 
@@ -12393,16 +12393,17 @@ Crates with no test functions: none.
 | `a_connected_craft_blocks_g_until_the_server_settles_it` | `crates/elnath_client/src/live.rs:5846` | - | `Shape::world`, `play` |
 | `a_connected_press_is_spent_when_the_order_changes_under_it` | `crates/elnath_client/src/live.rs:5909` | - | `Shape::world` |
 | `paired_tea_histories_preserve_each_visitors_solo_play` | `crates/elnath_client/src/live.rs:5947` | - | - |
-| `photo_cancels_permanent_advancement_and_rejects_hidden_enter` | `crates/elnath_client/src/live/input_owner.rs:201` | - | `RegionJournal::new`, `Shape::world`, `Simulation::owner_mastery`, `frame` |
-| `studio_and_panel_switches_disarm_focus_and_drop_buffered_submissions` | `crates/elnath_client/src/live/input_owner.rs:245` | - | `Shape::world`, `client` |
-| `photo_blocks_plot_and_notice_actions_until_after_exit` | `crates/elnath_client/src/live/input_owner.rs:269` | - | `InputOwner::gameplay`, `Shape::world`, `frame` |
-| `shared_keys_move_only_the_exclusive_panel` | `crates/elnath_client/src/live/input_owner.rs:310` | - | `Shape::world`, `client` |
-| `forge_opens_alone_and_keeps_its_keys_out_of_studio_and_photo` | `crates/elnath_client/src/live/input_owner.rs:339` | - | `InputOwner::gameplay`, `InputOwner::owns`, `Shape::world`, `frame` |
-| `profile_capture_opens_studio_while_held_gather_completes` | `crates/elnath_client/src/live/input_owner.rs:394` | - | `Shape::world`, `client`, `frame` |
-| `studio_preempts_photo_and_generation_tracks_only_owner_changes` | `crates/elnath_client/src/live/input_owner.rs:417` | - | `Shape::world` |
-| `craft_requires_an_uninterrupted_gameplay_press` | `crates/elnath_client/src/live/input_owner.rs:478` | - | `Inertializer::trigger`, `InputOwner::gameplay`, `Shape::world`, `Simulation::owner_mastery`, `client`, `frame` |
-| `studio_and_photo_block_gameplay_and_craft_clicks_on_entry_active_and_exit` | `crates/elnath_client/src/live/input_owner.rs:527` | - | `Inertializer::trigger`, `Passes::before`, `Shape::world`, `frame` |
-| `routing_allocates_nothing` | `crates/elnath_client/src/live/input_owner.rs:598` | - | `PadState::press` |
+| `escape_preempts_panel_chords_only_from_civics` | `crates/elnath_client/src/live/input_owner.rs:167` | - | `PadState::press` |
+| `photo_cancels_permanent_advancement_and_rejects_hidden_enter` | `crates/elnath_client/src/live/input_owner.rs:253` | - | `RegionJournal::new`, `Shape::world`, `Simulation::owner_mastery`, `frame` |
+| `studio_and_panel_switches_disarm_focus_and_drop_buffered_submissions` | `crates/elnath_client/src/live/input_owner.rs:297` | - | `Shape::world`, `client` |
+| `photo_blocks_plot_and_notice_actions_until_after_exit` | `crates/elnath_client/src/live/input_owner.rs:321` | - | `InputOwner::gameplay`, `Shape::world`, `frame` |
+| `shared_keys_move_only_the_exclusive_panel` | `crates/elnath_client/src/live/input_owner.rs:362` | - | `Shape::world`, `client` |
+| `forge_opens_alone_and_keeps_its_keys_out_of_studio_and_photo` | `crates/elnath_client/src/live/input_owner.rs:391` | - | `InputOwner::gameplay`, `InputOwner::owns`, `Shape::world`, `frame` |
+| `profile_capture_opens_studio_while_held_gather_completes` | `crates/elnath_client/src/live/input_owner.rs:446` | - | `Shape::world`, `client`, `frame` |
+| `studio_preempts_photo_and_generation_tracks_only_owner_changes` | `crates/elnath_client/src/live/input_owner.rs:469` | - | `Shape::world` |
+| `craft_requires_an_uninterrupted_gameplay_press` | `crates/elnath_client/src/live/input_owner.rs:530` | - | `Inertializer::trigger`, `InputOwner::gameplay`, `Shape::world`, `Simulation::owner_mastery`, `client`, `frame` |
+| `studio_and_photo_block_gameplay_and_craft_clicks_on_entry_active_and_exit` | `crates/elnath_client/src/live/input_owner.rs:579` | - | `Inertializer::trigger`, `Passes::before`, `Shape::world`, `frame` |
+| `routing_allocates_nothing` | `crates/elnath_client/src/live/input_owner.rs:650` | - | `PadState::press` |
 | `connected_focus_reaches_the_server_once_with_other_panel_keys_held` | `crates/elnath_client/src/live/panels.rs:90` | - | `Shape::world`, `connect`, `frame` |
 | `civics_panel_submits_intents_only_through_queued_intent_when_open` | `crates/elnath_client/src/live/panels/civics.rs:1042` | - | `Atlas::new`, `RegionJournal::new`, `Shape::world`, `generate` |
 | `civics_panel_renders_every_kawaraban_template_and_civics_key_in_both_locales` | `crates/elnath_client/src/live/panels/civics.rs:1122` | - | `Labels::new`, `Labels::summary`, `NoticeKind::forbids_price`, `NoticeKind::uses_quantity`, `Speech::new` |
@@ -13294,10 +13295,11 @@ Crates with no test functions: none.
 | `movement_is_a_stable_wire_command` | `crates/elnath_core/src/lib.rs:252` | - | `digest` |
 | `streamed_digests_match_the_whole_encoding_around_block_edges` | `crates/elnath_core/src/lib.rs:282` | - | - |
 | `an_encoding_error_yields_no_digest` | `crates/elnath_core/src/lib.rs:298` | - | `digest`, `seal` |
-| `notice_card_is_copy_and_validates_all_constraints` | `crates/elnath_core/src/notice.rs:440` | - | `NoticeCard::from_json` |
-| `notice_board_enforces_cap_expiry_uniqueness_and_empty_json` | `crates/elnath_core/src/notice.rs:541` | - | `NoticeBoard::cards`, `NoticeBoard::new`, `NoticeBoard::post`, `NoticeBoard::prune_expired` |
-| `checked_deserialize_rejects_invalid_cards_boards_and_parent_containers` | `crates/elnath_core/src/notice.rs:610` | - | `NoticeCard::from_json` |
-| `valid_notice_cards_always_roundtrip_json_and_postcard` | `crates/elnath_core/src/notice.rs:768` | - | `NoticeCard::from_json`, `NoticeKind::forbids_price`, `NoticeKind::uses_quantity` |
+| `preserving_expired_notices_keeps_ids_and_capacity_reserved` | `crates/elnath_core/src/notice.rs:416` | - | `NoticeBoard::cards`, `NoticeBoard::new`, `NoticeBoard::post`, `NoticeBoard::post_preserving_expired` |
+| `notice_card_is_copy_and_validates_all_constraints` | `crates/elnath_core/src/notice.rs:498` | - | `NoticeCard::from_json` |
+| `notice_board_enforces_cap_expiry_uniqueness_and_empty_json` | `crates/elnath_core/src/notice.rs:599` | - | `NoticeBoard::cards`, `NoticeBoard::new`, `NoticeBoard::post`, `NoticeBoard::prune_expired` |
+| `checked_deserialize_rejects_invalid_cards_boards_and_parent_containers` | `crates/elnath_core/src/notice.rs:668` | - | `NoticeCard::from_json` |
+| `valid_notice_cards_always_roundtrip_json_and_postcard` | `crates/elnath_core/src/notice.rs:826` | - | `NoticeCard::from_json`, `NoticeKind::forbids_price`, `NoticeKind::uses_quantity` |
 | `concurrent_builtin_digest_matches_canonical` | `crates/elnath_core/src/registry.rs:1068` | - | `RulesRegistry::builtin`, `RulesRegistry::canonical_digest`, `RulesRegistry::mvp`, `RulesRegistry::rules_digest`, `builtin_rules_digest` |
 | `warm_scroll_validation_skips_only_builtin_rules_hashes` | `crates/elnath_core/src/registry.rs:1098` | - | `CraftStamp::new`, `RulesRegistry::builtin`, `RulesRegistry::canonical_digest`, `RulesRegistry::from_json`, `RulesRegistry::rules_digest`, `RulesRegistry::rules_digest_prefix`, `TechniqueScroll::inscribe`, `rules_digest_hex`, `rules_digest_prefix`, `signature_bladesmith_crescent` |
 | `builtin_registry_is_valid_deterministic_and_includes_mvp_entries` | `crates/elnath_core/src/registry.rs:1157` | - | `RulesRegistry::builtin`, `RulesRegistry::class`, `RulesRegistry::from_json`, `RulesRegistry::mvp`, `RulesRegistry::primitive`, `RulesRegistry::rules_digest`, `builtin_rules_digest`, `parse_rules_digest_hex`, `rules_digest_hex` |
@@ -13791,13 +13793,14 @@ Crates with no test functions: none.
 | `refusal_and_other_progress_do_not_announce_crossing` | `crates/elnath_sim/src/main.rs:329` | - | - |
 | `replay_redraw_and_switch_do_not_repeat_a_crossing` | `crates/elnath_sim/src/main.rs:339` | - | - |
 | `failed_save_does_not_announce_evaluated_crossing` | `crates/elnath_sim/src/main.rs:350` | - | `run` |
-| `open_slots_wait_for_makers_who_have_listed_less` | `crates/elnath_sim/src/market.rs:1514` | - | `Market::workshop_round`, `WorkshopRound::has_turn` |
-| `rankings_track_each_stocking_against_the_peer_scan` | `crates/elnath_sim/src/market.rs:1554` | - | `Market::count`, `Market::open_slots`, `Market::workshop_round`, `Simulation::residents`, `WorkshopRound::has_turn`, `WorkshopRound::stock` |
-| `tied_makers_share_one_scan_without_allocating` | `crates/elnath_sim/src/market.rs:1583` | - | `ListingId::of`, `Market::workshop_round`, `Simulation::residents`, `TechniqueBelt::set`, `WorkshopRound::has_turn`, `WorkshopRound::stock` |
-| `order_book_enforces_price_time_priority_escrow_and_conservation` | `crates/elnath_sim/src/market.rs:1647` | - | `Item::crafted`, `OrderBook::account`, `OrderBook::best_ask`, `OrderBook::cancel_order`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::fee_sink_coins`, `OrderBook::ledger_totals`, `OrderBook::new`, `OrderBook::open_order_count`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order` |
-| `order_book_enforces_resident_inventory_cap_and_snapshot_equality` | `crates/elnath_sim/src/market.rs:1728` | - | `Item::raw`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::resident_committed_items`, `OrderBook::resident_remaining_capacity`, `OrderBook::restore`, `OrderBook::set_config` |
-| `order_book_prevents_coin_overflow_on_deposit_fill_cancel_and_tampered_restore` | `crates/elnath_sim/src/market.rs:1775` | - | `Item::raw`, `MarketConfig::default`, `OrderBook::account`, `OrderBook::cancel_order`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order`, `OrderBook::restore`, `digest` |
-| `fee_for_price_uses_ceiling_division_prevents_small_trade_evasion_and_handles_u64_max` | `crates/elnath_sim/src/market.rs:1864` | - | `Item::crafted`, `OrderBook::account`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::fee_sink_coins`, `OrderBook::ledger_totals`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order`, `fee_for_price` |
+| `same_slot_actor_and_resident_cancel_only_their_own_bids` | `crates/elnath_sim/src/market.rs:1490` | - | `OrderBook::account`, `OrderBook::best_bid`, `OrderBook::cancel_order`, `OrderBook::default`, `OrderBook::deposit_coins`, `OrderBook::open_order_count`, `OrderBook::place_buy_order` |
+| `open_slots_wait_for_makers_who_have_listed_less` | `crates/elnath_sim/src/market.rs:1574` | - | `Market::workshop_round`, `WorkshopRound::has_turn` |
+| `rankings_track_each_stocking_against_the_peer_scan` | `crates/elnath_sim/src/market.rs:1614` | - | `Market::count`, `Market::open_slots`, `Market::workshop_round`, `Simulation::residents`, `WorkshopRound::has_turn`, `WorkshopRound::stock` |
+| `tied_makers_share_one_scan_without_allocating` | `crates/elnath_sim/src/market.rs:1643` | - | `ListingId::of`, `Market::workshop_round`, `Simulation::residents`, `TechniqueBelt::set`, `WorkshopRound::has_turn`, `WorkshopRound::stock` |
+| `order_book_enforces_price_time_priority_escrow_and_conservation` | `crates/elnath_sim/src/market.rs:1707` | - | `Item::crafted`, `OrderBook::account`, `OrderBook::best_ask`, `OrderBook::cancel_order`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::fee_sink_coins`, `OrderBook::ledger_totals`, `OrderBook::new`, `OrderBook::open_order_count`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order` |
+| `order_book_enforces_resident_inventory_cap_and_snapshot_equality` | `crates/elnath_sim/src/market.rs:1788` | - | `Item::raw`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::resident_committed_items`, `OrderBook::resident_remaining_capacity`, `OrderBook::restore`, `OrderBook::set_config` |
+| `order_book_prevents_coin_overflow_on_deposit_fill_cancel_and_tampered_restore` | `crates/elnath_sim/src/market.rs:1835` | - | `Item::raw`, `MarketConfig::default`, `OrderBook::account`, `OrderBook::cancel_order`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order`, `OrderBook::restore`, `digest` |
+| `fee_for_price_uses_ceiling_division_prevents_small_trade_evasion_and_handles_u64_max` | `crates/elnath_sim/src/market.rs:1924` | - | `Item::crafted`, `OrderBook::account`, `OrderBook::deposit_coins`, `OrderBook::deposit_item`, `OrderBook::fee_sink_coins`, `OrderBook::ledger_totals`, `OrderBook::new`, `OrderBook::place_buy_order`, `OrderBook::place_sell_order`, `fee_for_price` |
 | `buffered_gossip_matches_exhaustive_across_boundaries_and_restore` | `crates/elnath_sim/src/npc_memory.rs:949` | - | `GossipNeighborCache::listeners`, `LowestOutputs::collect`, `ResidentMemoryBank::new`, `ResidentMemoryBank::restore`, `ResidentMemoryBank::ring` |
 | `sparse_gossip_reduces_total_distance_checks` | `crates/elnath_sim/src/npc_memory.rs:1043` | - | `LowestOutputs::collect`, `ResidentMemoryBank::new` |
 | `ring_buffer_bounds_capacity_and_evicts_oldest_in_canonical_order` | `crates/elnath_sim/src/npc_memory.rs:1076` | - | `EpisodicMemory::firsthand`, `LowestOutputs::collect`, `ResidentMemoryRing::new`, `ResidentMemoryRing::newest`, `ResidentMemoryRing::oldest`, `digest` |

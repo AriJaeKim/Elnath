@@ -412,6 +412,64 @@ mod tests {
     use crate::chronicle::postcard_wire;
     use proptest::prelude::*;
 
+    #[test]
+    fn preserving_expired_notices_keeps_ids_and_capacity_reserved() {
+        let oldest = sample_commission(7, 1, 4);
+        let live: Vec<_> = (1..=16)
+            .filter(|&id| id != 7)
+            .map(|id| sample_commission(id, 2, 8))
+            .collect();
+        let mut initial = vec![oldest];
+        initial.extend_from_slice(&live);
+
+        let duplicate = Err(NoticeError::DuplicateNoticeId(8));
+        let expired = Err(NoticeError::AlreadyExpired {
+            current_day: 4,
+            expiry_day: 4,
+        });
+        for (candidate, preserving, ordinary) in [
+            (
+                sample_commission(7, 4, 9),
+                Err(NoticeError::DuplicateNoticeId(7)),
+                Ok(()),
+            ),
+            (
+                sample_commission(17, 4, 9),
+                Err(NoticeError::BoardFull),
+                Ok(()),
+            ),
+            (sample_commission(8, 4, 9), duplicate, duplicate),
+            (sample_commission(17, 3, 4), expired, expired),
+        ] {
+            for preserve in [true, false] {
+                let mut board = NoticeBoard::new();
+                assert_eq!(board.post(oldest, 2), Ok(()));
+                for &card in live.iter().rev() {
+                    assert_eq!(board.post(card, 2), Ok(()));
+                }
+                assert_eq!(board.cards(), initial.as_slice());
+
+                if preserve {
+                    assert_eq!(board.post_preserving_expired(candidate, 4), preserving);
+                    assert_eq!(board.cards(), initial.as_slice());
+                } else {
+                    assert_eq!(board.post(candidate, 4), ordinary);
+                    match ordinary {
+                        Ok(()) => {
+                            let mut posted = live.clone();
+                            posted.push(candidate);
+                            assert_eq!(board.cards(), posted.as_slice());
+                        }
+                        Err(NoticeError::AlreadyExpired { .. }) => {
+                            assert_eq!(board.cards(), initial.as_slice());
+                        }
+                        Err(_) => assert_eq!(board.cards(), live.as_slice()),
+                    }
+                }
+            }
+        }
+    }
+
     fn sample_region() -> RegionId {
         RegionId {
             seed: 42,
