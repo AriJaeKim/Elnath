@@ -5942,4 +5942,92 @@ pub(crate) mod tests {
             assert_eq!(seat_items(&server), usize::from(changes));
         }
     }
+
+    #[test]
+    fn paired_tea_histories_preserve_each_visitors_solo_play() {
+        use Checkpoint::*;
+        use History::*;
+        use KeyCode::{KeyT, KeyW};
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum History {
+            Stay,
+            Decline,
+            Leave,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Checkpoint {
+            Invite,
+            Toggle,
+            Walk,
+            Restart,
+        }
+
+        let histories = [Stay, Decline, Leave];
+        for first in histories {
+            for second in histories {
+                for order in [[0, 1], [1, 0]] {
+                    let pair = [first, second];
+                    let mut visitors = pair.map(|_| [client(), client()]);
+                    for (step, checkpoint) in
+                        [Invite, Toggle, Walk, Restart].into_iter().enumerate()
+                    {
+                        let before = visitors
+                            .each_ref()
+                            .map(|[app, _]| sim(app).actor(0).unwrap());
+                        for (i, [app, control]) in visitors.iter_mut().enumerate() {
+                            match checkpoint {
+                                Invite if pair[i] != Decline => press(app, KeyT),
+                                Toggle if pair[i] == Leave => press(app, KeyT),
+                                Walk => {
+                                    press(app, KeyW);
+                                    press(control, KeyW);
+                                }
+                                Restart => press(app, KeyT),
+                                _ => {}
+                            }
+                        }
+                        // Sample the edge without a tick, then advance one tick.
+                        // A new break only gains positive weight on its next frame.
+                        for ms in [0, 17] {
+                            for i in order {
+                                for app in &mut visitors[i] {
+                                    frame(app, ms);
+                                    if checkpoint == Walk && ms == 0 {
+                                        assert!(!sipping(app));
+                                        assert_eq!(sim(app).tick(), step as u64);
+                                        assert_eq!(sim(app).actor(0).unwrap(), before[i]);
+                                    }
+                                }
+                            }
+                        }
+                        for (i, [app, control]) in visitors.iter_mut().enumerate() {
+                            let active = match pair[i] {
+                                Stay => [true, true, false, true],
+                                Decline => [false, false, false, true],
+                                Leave => [true, false, false, true],
+                            };
+                            assert_eq!(
+                                sipping(app),
+                                active[step],
+                                "pair={pair:?} order={order:?} visitor={i} {checkpoint:?}"
+                            );
+                            assert!(!sipping(control));
+                            assert_eq!(sim(app).tick(), step as u64 + 1);
+                            assert_eq!(sim(app).tick(), sim(control).tick());
+                            assert_eq!(sim(app).inventory(0), sim(control).inventory(0));
+                            assert_eq!(sim(app).digest().unwrap(), sim(control).digest().unwrap());
+                            assert_same_play(app, control);
+                            if checkpoint == Walk {
+                                assert_ne!(sim(app).actor(0).unwrap(), before[i]);
+                            }
+                            release_all(app);
+                            release_all(control);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

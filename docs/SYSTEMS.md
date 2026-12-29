@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 11: Pass 18 gamepad tea-exit ordering, paired visitor invariance and F1 tea hint
+
+- Left-stick tea exit order (`W11-1`, Pass 18 `E48`): `crates/elnath_client/src/tea.rs` checks nonzero filtered `PadState::stick()` in `drink`'s `busy` guard before starting or stepping tea, fixing the gamepad restart/late-clink bug across all 32 stick-magnitude × system-order matrix cases with zero allocations.
+- Paired visitor tea invariance (`W11-2`, Pass 18 `F46`): `crates/elnath_client/src/live.rs` verifies all 18 paired visitor histories (9 ordered stay/decline/leave pairs × 2 update orders, 144 visitor-control comparisons) leave ticks, inventory, journal, digests, save bytes, `W` timing, and replay unchanged. Test code only.
+- F1 solo tea walk-exit hint (`W11-3`, Pass 18 `C44`): `assets/locales/en-US.ftl` and `assets/locales/ja-JP.ftl` (`help-tea`) now tell solo players that walking also ends tea (37 and 36 bytes, within the 42-byte limit, 261 keys / 28 help entries unchanged).
+
 ### Wave 10: Pass 17 practice 4-swing history, cue-fault matrix and reduced-motion recoil transitions
 
 - Practice 4-swing ordered history (`W10-1`, Pass 17 `A44`): `crates/elnath_client/src/practice.rs` stores a fixed 4-entry swing ring in `Bout` and displays up to 3 preceding localized outcomes above the current line (`1..4`, oldest first, 5th swing evicts oldest, zero warm refresh allocations, cleared on dummy restore or bout replacement, zero entries from guard toggles/buffered presses/redraws/incoming `Cue`s).
