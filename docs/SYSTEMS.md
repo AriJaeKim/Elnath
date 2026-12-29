@@ -706,6 +706,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### Wave 17: Pass 24 mixed-weather trails, ridge clip order and morning exposure
+
+- Mixed-weather footprint budget (`W17-1`, Pass 24 `F58`): `crates/elnath_client/src/trails.rs` (`mixed_weather_spends_one_footprint_budget`) records one wet-cobble footprint in `TrailPool::new()` (`initial_alpha` / `alpha` `0.85`) and advances `advance_weather_erasure` through `Rain` `5.0 s`, `Breeze` `6.5 s`, `Storm` `2.0 s` and `Clear` `7.5 s`, checking `(removals, active_count)` and `iter_fifo()` `(age_s, alpha)` within `1e-6`. Test code only.
+- Overlapping ridge clip order (`W17-2`, Pass 24 `E56`): `crates/elnath_client/src/atmosphere.rs` (`highest_ridge_clips_first_in_either_order`) bakes `ShelterGrid::bake` for `[low]`, `[high]`, `[low, high]` and `[high, low]` overlapping roof footprints and checks `clip(Vec3::new(0.0, 4.0, 0.0), Vec3::NEG_Y, 8.0)` returns `Some` with `(centre.y, length)` matching `(6.1255, 3.749)` or `(7.1255, 1.749)` m and `centre.x == centre.z == 0.0` within `2e-6` m regardless of roof order. Test code only.
+- Morning shelter exposure (`W17-3`, Pass 24 `A57`): `crates/elnath_client/src/exposure.rs` (`morning_snap_separates_shelter_from_weather`) reuses one `ExposureRig::new()` across all 4 weathers (`Clear`, `Breeze`, `Rain`, `Storm`) × 3 shelter factors (`0.0`, `0.5`, `1.0`) in `TimeOfDay::Morning`, comparing `snap`, `current_ev100()` and `target_ev100()` within `2e-6` EV and exact `shelter_factor()` equality. Test code only.
+
 ### Wave 16: Pass 23 gift counts, craft provenance and bow depth
 
 - Gift counts (`W16-1`, Pass 23 `F56`): `crates/elnath_sim/src/routine.rs` (`gift_counts_outlive_same_day_episode_coalescing`) sends 4 gifts through `Routine::receive` and checks that the first actor's count reaches 3 while their two same-day identical gift episodes are remembered once. The full `(day, event)` episode list is compared in order. Test code only.

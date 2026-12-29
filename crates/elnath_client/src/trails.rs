@@ -928,6 +928,90 @@ mod tests {
     }
 
     #[test]
+    fn mixed_weather_spends_one_footprint_budget() {
+        let mut pool = TrailPool::new();
+        let mark = pool
+            .record_step(
+                Vec3::ZERO,
+                0.0,
+                TrailKind::FootprintLeft,
+                TrailSurface::WetCobble,
+            )
+            .unwrap();
+        assert!((mark.initial_alpha - 0.85).abs() <= 1e-6);
+        assert!((mark.alpha - 0.85).abs() <= 1e-6);
+        assert!(mark.age_s.abs() <= 1e-6);
+
+        // Each weather's share of its own lifetime spends the same quarter of the mark.
+        struct Phase {
+            weather: Weather,
+            dt_s: f32,
+            removed: usize,
+            active: usize,
+            expected: &'static [(f32, f32)],
+        }
+        let phases = [
+            Phase {
+                weather: Weather::Rain,
+                dt_s: 5.0,
+                removed: 0,
+                active: 1,
+                expected: &[(5.0, 0.6375)],
+            },
+            Phase {
+                weather: Weather::Breeze,
+                dt_s: 6.5,
+                removed: 0,
+                active: 1,
+                expected: &[(11.5, 0.425)],
+            },
+            Phase {
+                weather: Weather::Storm,
+                dt_s: 2.0,
+                removed: 0,
+                active: 1,
+                expected: &[(13.5, 0.2125)],
+            },
+            Phase {
+                weather: Weather::Clear,
+                dt_s: 7.5,
+                removed: 1,
+                active: 0,
+                expected: &[],
+            },
+        ];
+        for Phase {
+            weather,
+            dt_s,
+            removed,
+            active,
+            expected,
+        } in phases
+        {
+            assert_eq!(
+                (
+                    pool.advance_weather_erasure(weather, dt_s),
+                    pool.active_count()
+                ),
+                (removed, active),
+                "{weather:?}"
+            );
+            let marks: Vec<_> = pool.iter_fifo().map(|m| (m.age_s, m.alpha)).collect();
+            assert_eq!(marks.len(), expected.len(), "{weather:?}");
+            for ((age_s, alpha), &(want_age_s, want_alpha)) in marks.into_iter().zip(expected) {
+                assert!(
+                    (age_s - want_age_s).abs() <= 1e-6,
+                    "{weather:?} age {age_s}"
+                );
+                assert!(
+                    (alpha - want_alpha).abs() <= 1e-6,
+                    "{weather:?} alpha {alpha}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dodge_skid_marks_record_across_surfaces_and_share_ring() {
         let mut pool = TrailPool::new();
         let surfaces = [
