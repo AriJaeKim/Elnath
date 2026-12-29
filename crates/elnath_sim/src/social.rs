@@ -455,6 +455,49 @@ mod tests {
     }
 
     #[test]
+    fn unanswered_greeting_leaves_the_other_speaker_in_place() {
+        let now = on(3);
+        for (a, b) in [(0, 1), (1, 0)] {
+            let traces = [
+                (
+                    [a, a, a, a, b, a],
+                    [Some(a), Some(a), Some(a), None, Some(b), Some(b)],
+                    (5, 0, 4, -2, 3),
+                    (1, 0, 0, 0, 5),
+                ),
+                (
+                    [a, a, a, b, a, a],
+                    [Some(a), Some(a), Some(a), Some(b), Some(a), None],
+                    (5, 0, 4, -2, 5),
+                    (1, 0, 0, 0, 4),
+                ),
+            ];
+            for (actors, responses, expected_a, expected_b) in traces {
+                let mut routine = Routine::default();
+                let seen: [Option<usize>; 6] = std::array::from_fn(|i| {
+                    routine.meet(actors[i], false, i as u64 + 1, &now);
+                    routine.responding_to
+                });
+                assert_eq!(seen, responses, "greetings {actors:?}");
+                for (actor, expected) in [(a, expected_a), (b, expected_b)] {
+                    let person = &routine.people[&actor];
+                    assert_eq!(
+                        (
+                            person.greetings,
+                            person.pestered,
+                            person.boundaries.space_until,
+                            person.reputation,
+                            person.last_seen,
+                        ),
+                        expected,
+                        "actor {actor} after {actors:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hearsay_is_bounded_and_forgets_the_oldest() {
         let mut routine = Routine::default();
         let news = |day| HeardFrom {

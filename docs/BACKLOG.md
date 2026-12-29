@@ -128,6 +128,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 21: Pass 28 refused greeting speaker handoff, arcade screen sightlines and missing-gaze blink deferral rollup](evidence/2026-12-30-rollup-176-wave21.md)
+
+- [x] W21-1 (Pass 28 F66): verify `unanswered_greeting_leaves_the_other_speaker_in_place` (4 `Routine::default()` traces × 6 ticks = 24 `responding_to` readings + 8 social state tuples across refused greetings and speaker switches) in `crates/elnath_sim/src/social.rs`.
+- [x] W21-2 (Pass 28 E60): verify `arcade_screen_clears_the_high_cue_in_both_directions` (3 `Blocker` screens × 3 heights × 5 lateral offsets × 2 directions = 90 `hides` booleans: 20 hidden, 70 clear) in `crates/elnath_client/src/look.rs`.
+- [x] W21-3 (Pass 28 A65): verify `missing_gaze_defers_the_first_saccadic_blink` (2 `Performance::seeded(0)` 4-step traces verifying `check_saccade_blink` returns, `prev_gaze_dir`, `saccade_cooldown_s`, and RNG `seed` traces across missing gaze) in `crates/elnath_client/src/expression.rs`.
+
 ### [Wave 20: Pass 27 staggered gesture waves, secondary clock midstep lift and offer hand release rollup](evidence/2026-12-30-rollup-175-wave20.md)
 
 - [x] W20-1 (Pass 27 F64): verify `staggered_waves_preserve_entry_gaps` (4 staggered 5-track schedules × 73 ticks = 504 idle + 956 live readings + 20 zero-phase entries on `Gestures`) in `crates/elnath_client/src/gesture_track.rs`.

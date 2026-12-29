@@ -1664,6 +1664,39 @@ mod tests {
     }
 
     #[test]
+    fn missing_gaze_defers_the_first_saccadic_blink() {
+        let [z, x] = [Some(Vec3::Z), Some(Vec3::X)];
+        let (u, v) = (1013904223, 1196435762);
+        for (directions, triggers, cooldowns_s, seeds) in [
+            (
+                [z, z, x, z],
+                [false, false, true, false],
+                [0.0_f32, 0.0, 0.65, 0.525],
+                [u, u, v, v],
+            ),
+            (
+                [z, None, x, z],
+                [false, false, false, true],
+                [0.0, 0.0, 0.0, 0.65],
+                [u, u, u, v],
+            ),
+        ] {
+            let mut face = Performance::seeded(0);
+            for (i, direction) in directions.into_iter().enumerate() {
+                let triggered = face.check_saccade_blink(direction, 0.125);
+                assert_eq!(triggered, triggers[i], "{directions:?} call {i}");
+                assert_eq!(face.prev_gaze_dir, direction, "{directions:?} call {i}");
+                assert!(
+                    (face.saccade_cooldown_s - cooldowns_s[i]).abs() <= 1e-6,
+                    "{directions:?} call {i}: {}",
+                    face.saccade_cooldown_s
+                );
+                assert_eq!(face.seed, seeds[i], "{directions:?} call {i}");
+            }
+        }
+    }
+
+    #[test]
     fn happy_arbitration_blends_bounded_bilateral_au6_without_overclosing_eyes() {
         let settings = view_settings(&VIEW_NAMES);
         let neutral = REST.arbitrate_with_au6(Some(&settings));

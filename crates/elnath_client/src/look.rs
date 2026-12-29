@@ -894,4 +894,32 @@ mod tests {
             assert!(read(&sight, &[cube(clear, 0.2)]).is_ok(), "{clear}");
         }
     }
+
+    #[test]
+    fn arcade_screen_clears_the_high_cue_in_both_directions() {
+        let screens = [-1.0, 0.0, 1.0].map(|c| Blocker {
+            min: Vec3::new(c - 0.5, 0.0, 2.0),
+            max: Vec3::new(c + 0.5, 1.5, 3.0),
+        });
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let low = [0b11000, 0b00100, 0b00011];
+        let (mut hidden, mut clear) = (0, 0);
+        for (h, expected) in [(1.0, low), (1.75, low), (2.0, [0; 3])] {
+            let points = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|x| Vec3::new(x, h, 4.0));
+            for reversed in [false, true] {
+                // The leftmost bit is the point at x = -2.
+                let masks = screens.map(|screen| {
+                    points.iter().fold(0_u8, |mask, &point| {
+                        let (from, to) = if reversed { (point, eye) } else { (eye, point) };
+                        let hit = screen.hides(from, to);
+                        hidden += u32::from(hit);
+                        clear += u32::from(!hit);
+                        mask << 1 | u8::from(hit)
+                    })
+                });
+                assert_eq!(masks, expected, "h = {h}, reversed = {reversed}");
+            }
+        }
+        assert_eq!((hidden, clear), (20, 70));
+    }
 }
