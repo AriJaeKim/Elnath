@@ -8,6 +8,7 @@ use crate::{
     facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
     garden::Brush,
     ik::{TwoBone, solve_two_bone_ik},
+    input::PadState,
     live::{
         RegionJournal,
         input_owner::{InputOwner, resolve},
@@ -226,14 +227,16 @@ pub(crate) fn register(app: &mut App) {
 
 fn drink(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, pad): (Res<ButtonInput<KeyCode>>, Res<PadState>),
     owner: Res<InputOwner>,
     mut tea: ResMut<TeaBreak>,
     mut cues: MessageWriter<Cue>,
     mut faces: Query<&mut Performance, With<PlayerRig>>,
     mut bodies: Query<&mut Response, With<PlayerRig>>,
 ) {
-    let busy = !owner.gameplay() || keys.any_pressed(CANCEL.iter().copied());
+    // sample can run on either side of drink. Stop before toggling or landing the cup.
+    let busy =
+        !owner.gameplay() || pad.stick() != Vec2::ZERO || keys.any_pressed(CANCEL.iter().copied());
     if busy || (keys.just_pressed(KEY) && tea.clock.is_some()) {
         tea.set_if_neq(TeaBreak::default());
     } else if keys.just_pressed(KEY) {
@@ -599,6 +602,135 @@ mod tests {
     fn posed(arm: &Arm, [shoulder, elbow, _]: [Quat; 3]) -> [Vec3; 2] {
         let bend = arm.shoulder + shoulder * (arm.elbow - arm.shoulder);
         [bend, bend + shoulder * elbow * (arm.wrist - arm.elbow)]
+    }
+
+    #[test]
+    fn walking_with_tea_is_allocation_free() {
+        let mut app = crate::live::tests::client();
+        let world = app.world_mut();
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 1.);
+        world.spawn(pad);
+        world.spawn((PlayerRig, Performance::seeded(1), Response::default()));
+        let mut read = IntoSystem::into_system(crate::input::read_pad);
+        read.initialize(world);
+        read.run((), world).unwrap();
+        let mut system = IntoSystem::into_system(drink);
+        system.initialize(world);
+        system.run((), world).unwrap();
+        let start = std::time::Instant::now();
+        let allocations = crate::heap::allocs(|| {
+            for _ in 0..10_000 {
+                world.resource_mut::<TeaBreak>().start();
+                system.run((), world).unwrap();
+            }
+        });
+        eprintln!("10,000 walking frames: {:?}", start.elapsed());
+        assert_eq!(allocations, 0);
+    }
+
+    #[test]
+    fn stick_movement_wins_over_tea_in_either_system_order() {
+        use crate::input::read_pad;
+        use crate::live::{Controls, InputState, sample};
+        use elnath_sim::{MM_PER_TICK, RegionIntent};
+        use std::time::Duration;
+
+        let mut app = crate::live::tests::client();
+        let world = app.world_mut();
+        let pad = world.spawn(Gamepad::default()).id();
+        let rig = world
+            .spawn((PlayerRig, Performance::seeded(1), Response::default()))
+            .id();
+        world.query::<&mut Chase>().single_mut(world).unwrap().yaw = 0.;
+        world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(50));
+        let set_stick = |world: &mut World, x| {
+            world
+                .get_mut::<Gamepad>(pad)
+                .unwrap()
+                .analog_mut()
+                .set(GamepadAxis::LeftStickX, x);
+        };
+        for sample_first in [true, false] {
+            let mut schedule = Schedule::default();
+            if sample_first {
+                schedule.add_systems((read_pad, sample, drink).chain());
+            } else {
+                schedule.add_systems((read_pad, drink, sample).chain());
+            }
+            for (raw, walking) in [(0., false), (0.14, false), (0.16, true), (1., true)] {
+                set_stick(world, raw);
+                for landing in [false, true] {
+                    for toggle in [false, true] {
+                        let case = (sample_first, raw, landing, toggle);
+                        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+                        keys.reset_all();
+                        if toggle {
+                            keys.press(KEY);
+                        }
+                        let before = CLINK_S - 0.025;
+                        world.resource_mut::<TeaBreak>().clock =
+                            landing.then_some([SETTLE_S, before]);
+                        world.get_mut::<Performance>(rig).unwrap().calm = CALM;
+                        world.get_mut::<Response>(rig).unwrap().gait.tea = true;
+                        world.resource_mut::<Messages<Cue>>().clear();
+                        schedule.run(world);
+
+                        let clink = !walking && landing && !toggle;
+                        let expected = if clink {
+                            Some([SETTLE_S, before + 0.05])
+                        } else if !walking && !landing && toggle {
+                            Some([0.; 2])
+                        } else {
+                            None
+                        };
+                        let heard = world
+                            .resource_mut::<Messages<Cue>>()
+                            .drain()
+                            .filter(|cue| *cue == Cue::TeaSip)
+                            .count();
+                        assert_eq!(heard, usize::from(clink), "{case:?}");
+                        assert_eq!(world.resource::<TeaBreak>().clock, expected, "{case:?}");
+                        assert_eq!(
+                            world.get::<Performance>(rig).unwrap().calm,
+                            if clink { CALM } else { 0. },
+                            "{case:?}"
+                        );
+                        assert_eq!(
+                            world.get::<Response>(rig).unwrap().gait.tea,
+                            expected.is_some(),
+                            "{case:?}"
+                        );
+
+                        // The smallest walk is sub-millimetre and truncates to an idle intent.
+                        let stick = world.resource::<PadState>().stick();
+                        assert_eq!(stick.x > 0., walking, "{case:?}");
+                        let dx = (stick.x * MM_PER_TICK as f32) as i16;
+                        let intent = world.resource_scope(|world, mut controls: Mut<Controls>| {
+                            let journal = world.resource::<RegionJournal>();
+                            let input = InputState {
+                                at: journal.sim().actor(0).unwrap(),
+                                pack: journal.sim().inventory(0).unwrap(),
+                                nearby: None,
+                                offer: journal.offer(None),
+                                settling: false,
+                            };
+                            controls.intent(input, world.resource::<Valley>()).unwrap()
+                        });
+                        assert_eq!(intent, RegionIntent::Move([dx, 0, 0]), "{case:?}");
+                    }
+                }
+            }
+            set_stick(world, 0.);
+            world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            schedule.run(world);
+            assert_eq!(world.resource::<TeaBreak>().clock, None);
+            world.resource_mut::<ButtonInput<KeyCode>>().press(KEY);
+            schedule.run(world);
+            assert_eq!(*world.resource::<TeaBreak>(), started());
+        }
     }
 
     #[test]
