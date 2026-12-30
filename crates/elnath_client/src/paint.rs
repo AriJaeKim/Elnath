@@ -408,7 +408,7 @@ impl Material for Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use elnath_sim::{Weather, WorldClock};
+    use elnath_sim::{TimeOfDay, Weather, WorldClock};
 
     #[test]
     fn leaf_mips_preserve_cutout_coverage_and_straight_rgb() {
@@ -788,6 +788,224 @@ mod tests {
         let half = halve(&level, 4);
         assert_eq!(half, [[9. / 64.], [3. / 64.], [3. / 64.], [1. / 64.]]);
         assert_eq!(halve(&half, 2), [[1. / 16.]]);
+    }
+
+    fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+        let t = ((x - low) / (high - low)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    // CPU copies of `daylight` and `halo` in world.wgsl and of `opposition` in
+    // forward.wesl.
+    fn daylight(rgb: Vec3) -> f32 {
+        smoothstep(0., 0.08, (rgb.x - rgb.z) / rgb.max_element().max(1e-6))
+    }
+
+    fn halo(ray: Vec3, sun: Vec3, rgb: Vec3, cloud: f32) -> Vec3 {
+        let thin = smoothstep(0.02, 0.12, cloud) * (1. - smoothstep(0.2, 0.6, cloud));
+        let up = smoothstep(0., 0.12, sun.y) * smoothstep(0., 0.08, ray.y);
+        let strength = thin * up * daylight(rgb);
+        let along = ray.dot(sun);
+        if strength <= 0. || !(0.8746..=0.9397).contains(&along) {
+            return Vec3::ZERO;
+        }
+        let angle = along.acos().to_degrees();
+        let ring = Vec3::from_array([21.75, 22., 22.25].map(|edge| {
+            let past = angle - edge;
+            smoothstep(-1.2, 0., past) * (1. - smoothstep(0., 5., past))
+        }));
+        let tint = (rgb / rgb.max_element().max(1e-6)).clamp(Vec3::ZERO, Vec3::ONE);
+        0.09 * strength * ring * tint
+    }
+
+    fn opposition(meadow: bool, n: Vec3, v: Vec3, sun: Vec3, rgb: Vec3, shadow: f32) -> f32 {
+        let along = v.dot(sun).clamp(-1., 1.);
+        let half_tan = ((1. - along) / (1. + along).max(1e-4)).sqrt();
+        let surge = smoothstep(0.5, 0.9, along) / (1. + half_tan / 0.08);
+        let lit = shadow.clamp(0., 1.) * smoothstep(0., 0.2, n.dot(sun)) * daylight(rgb);
+        let gain = if meadow { 0.12 } else { 0.08 };
+        gain * surge * lit
+    }
+
+    /// A unit direction `degrees` above the horizon in the x-y plane.
+    fn raised(degrees: f32) -> Vec3 {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Vec3::new(cos, sin, 0.)
+    }
+
+    fn key_light(time: TimeOfDay, weather: Weather) -> (Vec3, f32) {
+        let shade = sky(weather);
+        let shade = Shade { time, ..shade };
+        (crate::scenery::palette(shade).1, shade.cloud)
+    }
+
+    const TIMES: [TimeOfDay; 5] = [
+        TimeOfDay::Dawn,
+        TimeOfDay::Morning,
+        TimeOfDay::Midday,
+        TimeOfDay::Dusk,
+        TimeOfDay::Night,
+    ];
+    const SKIES: [Weather; 4] = [
+        Weather::Clear,
+        Weather::Breeze,
+        Weather::Rain,
+        Weather::Storm,
+    ];
+
+    #[test]
+    fn halo_peaks_at_twenty_two_degrees_and_stays_bounded() {
+        let (rgb, cloud) = key_light(TimeOfDay::Midday, Weather::Breeze);
+        let sun = raised(51.);
+        // Sweep down and up from the sun.
+        for side in [-1., 1.] {
+            let luma = |a: f32| {
+                halo(raised(51. + side * a), sun, rgb, cloud).dot(Vec3::new(0.2126, 0.7152, 0.0722))
+            };
+            let peak = (0..=600)
+                .map(|i| i as f32 * 0.1)
+                .max_by(|a, b| luma(*a).total_cmp(&luma(*b)))
+                .unwrap();
+            assert!((21.7..=22.6).contains(&peak), "{peak}");
+            assert!(luma(peak) > 0.05);
+            for off in [0., 10., 20., 30., 45., 60.] {
+                assert_eq!(luma(off), 0., "{off}");
+            }
+        }
+        // Red sits inside blue.
+        let inner = halo(raised(51. - 21.), sun, rgb, cloud);
+        assert!(inner.x > inner.z, "{inner}");
+    }
+
+    #[test]
+    fn halo_needs_thin_cloud_a_day_sun_and_open_sky() {
+        let sun = raised(51.);
+        let ray = raised(29.);
+        for time in TIMES {
+            for weather in SKIES {
+                let (rgb, cloud) = key_light(time, weather);
+                let got = halo(ray, sun, rgb, cloud);
+                assert!(got.is_finite());
+                assert!(
+                    got.min_element() >= 0. && got.max_element() <= 0.09,
+                    "{got}"
+                );
+                match (time, weather) {
+                    (TimeOfDay::Night, _) | (_, Weather::Clear | Weather::Storm) => {
+                        assert_eq!(got, Vec3::ZERO, "{time:?} {weather:?}");
+                    }
+                    (_, Weather::Breeze) => assert!(got.x > 0.05, "{time:?} {got}"),
+                    (_, Weather::Rain) => assert!(got.x < 0.01, "{time:?} {got}"),
+                }
+            }
+        }
+        let (rgb, cloud) = key_light(TimeOfDay::Midday, Weather::Breeze);
+        // A sun on or under the horizon, and rays that look below it.
+        for elevation in [0., -5., -40.] {
+            assert_eq!(halo(raised(22.), raised(elevation), rgb, cloud), Vec3::ZERO);
+        }
+        assert_eq!(halo(raised(-12.), raised(10.), rgb, cloud), Vec3::ZERO);
+        // No jumps as the weather turns or the sun sinks.
+        let mut last = halo(ray, sun, rgb, 0.);
+        for i in 1..=1000 {
+            let next = halo(ray, sun, rgb, i as f32 / 1000.);
+            assert!((next - last).abs().max_element() < 0.002);
+            last = next;
+        }
+        for dark in [Vec3::ZERO, Vec3::NEG_ONE] {
+            assert_eq!(halo(ray, sun, dark, cloud), Vec3::ZERO);
+        }
+    }
+
+    #[test]
+    fn opposition_surge_is_bounded_and_needs_sunlit_alignment() {
+        let sun = raised(51.);
+        let (day, _) = key_light(TimeOfDay::Midday, Weather::Clear);
+        let (night, _) = key_light(TimeOfDay::Night, Weather::Clear);
+        let n = Vec3::Y;
+        for (meadow, gain) in [(true, 0.12), (false, 0.08)] {
+            let mut last = f32::INFINITY;
+            for phase in 0..=180 {
+                let v = raised(51. + phase as f32);
+                let got = opposition(meadow, n, v, sun, day, 1.);
+                assert!(got.is_finite() && (0. ..=gain).contains(&got), "{got}");
+                assert!(got <= last + 1e-6, "{phase}");
+                if phase >= 60 {
+                    assert_eq!(got, 0., "{phase}");
+                }
+                last = got;
+            }
+            let full = opposition(meadow, n, sun, sun, day, 1.);
+            assert!((full - gain).abs() < 1e-3, "{full}");
+            assert!((opposition(meadow, n, sun, sun, day, 0.5) - 0.5 * full).abs() < 1e-6);
+            for (n, rgb, shadow) in [(n, day, 0.), (n, night, 1.), (-n, day, 1.)] {
+                assert_eq!(opposition(meadow, n, sun, sun, rgb, shadow), 0.);
+            }
+            // Straight against the sun stays finite.
+            assert_eq!(opposition(meadow, n, -sun, sun, day, 1.), 0.);
+        }
+    }
+
+    #[test]
+    fn halo_and_surge_match_the_shaders() {
+        let world = include_str!("world.wgsl");
+        let forward = include_str!("forward.wesl");
+        for (shader, line) in [
+            (
+                world,
+                "return smoothstep(0.0, 0.08, (sun_rgb.r - sun_rgb.b) / max(peak, 1e-6));",
+            ),
+            (world, "const HALO_GAIN = 0.09;"),
+            (
+                world,
+                "const HALO_EDGE_DEG = vec3<f32>(21.75, 22.0, 22.25);",
+            ),
+            (world, "const HALO_RISE_DEG = 1.2;"),
+            (world, "const HALO_FALL_DEG = 5.0;"),
+            (world, "const HALO_COS_OUT = 0.8746;"),
+            (world, "const HALO_COS_IN = 0.9397;"),
+            (
+                world,
+                "let thin = smoothstep(0.02, 0.12, cloud) * (1.0 - smoothstep(0.2, 0.6, cloud));",
+            ),
+            (
+                world,
+                "let up = smoothstep(0.0, 0.12, sun.y) * smoothstep(0.0, 0.08, ray.y);",
+            ),
+            (
+                world,
+                "var color = heavens(ray, 0.0) + halo(ray, sun, sun_rgb, cloud);",
+            ),
+            (forward, "const SURGE_WIDTH = 0.08;"),
+            (forward, "const MEADOW_SURGE = 0.12;"),
+            (forward, "const LEAF_SURGE = 0.08;"),
+            (
+                forward,
+                "let surge = smoothstep(0.5, 0.9, along) / (1.0 + half_tan / SURGE_WIDTH);",
+            ),
+            (
+                forward,
+                "let lit = saturate(shadow) * smoothstep(0.0, 0.2, dot(n, sun)) * daylight(sun_rgb);",
+            ),
+            (forward, "var lit = color * day * (1.0 + surge);"),
+            (
+                forward,
+                "let cloud = saturate((paint.air.veil.y - FULL_HAZE) / OVERCAST_HAZE);",
+            ),
+        ] {
+            assert_eq!(shader.matches(line).count(), 1, "{line}");
+        }
+        // The overcast share read from the air is the sky's own.
+        assert!(forward.contains("const OVERCAST_HAZE = 0.05;"));
+        for weather in SKIES {
+            let air = crate::atmosphere::Air::at(sky(weather), default());
+            // Far past the full haze distance only its strength is left.
+            let cloud = (air.veil_at(1000.) - 0.94) / 0.05;
+            assert!(
+                (cloud - sky(weather).cloud).abs() < 1e-4,
+                "{weather:?} {cloud}"
+            );
+        }
     }
 
     fn sky(weather: Weather) -> Shade {

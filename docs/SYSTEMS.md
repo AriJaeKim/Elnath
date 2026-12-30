@@ -869,6 +869,15 @@ All three changes are test code only. [Wave 25 evidence](evidence/2026-12-30-rol
 - Paint CPU hash parity (`W7-3`): `paint.rs` test `wash::hash` now matches `world.wgsl:20` float operation order (`(qx + qy) * qz`) and `pasture_stipple_matches_the_shader` asserts that line. Test code only.
 - Post-stagger immunity (`W7-4`): `simulation/melee.rs` decrements `post_stagger_immunity_ticks` on `Fighter` and `TrainingSpirit` only on active non-hitstop ticks free of stagger (including a stagger hidden behind a running dodge).
 
+### Solar halo, opposition surge and bind-curl bounds
+
+Presentation only. No simulation, save, replay, protocol, texture, pass or uniform change.
+
+- Halo: `world.wgsl` `halo` adds at most 0.09 linear per channel around the key light's direction, with inner edges at 21.75°, 22° and 22.25° for red, green and blue. Strength is the product of a thin-cloud window (full from 0.12 to 0.2 overcast, gone at 0 and from 0.6), the light's elevation, the ray's height above the horizon and `daylight`. `daylight` reads the light's warmth, because the light never sets and only its colour marks night. `forward.wesl` recovers the overcast share from `Air.veil.y`. The ridgelines are painted over the halo.
+- Opposition surge: `forward.wesl` `opposition` applies Hapke's `1 / (1 + tan(g / 2) / 0.08)`, windowed to nothing at a 60° phase angle, as a multiplier of at most 1.12 (meadow) or 1.08 (leaves). It is zero in full shadow, on surfaces facing away from the light and at night.
+- Bind curl: `Hands::bind` measures the knuckle and middle-joint flexion a rig already has from its rest transforms. The finger limits then hold for bind flexion plus the posed delta. Straight rigs are unaffected. `advance` treats a NaN or negative step as zero, a NaN take phase as the first frame, and `digit_weight` clamps the action weight to 0 to 1.
+- The halo and surge CPU copies in `paint.rs` are tied to the shader text by `halo_and_surge_match_the_shaders`. GPU cost and appearance are unmeasured.
+
 ### Civics prices, flora marks and meadow patches
 
 CPU tests and hidden Vulkan QA (`qa_suite` 3/3 and `render_qa` 4/4 on RTX 2080 Ti) passed on the combined head ([evidence](evidence/2026-12-29-rollup-161-wave6.md)). Human review stays open. None of them changes the simulation, saves, replay or the protocol.

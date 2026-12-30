@@ -130,9 +130,46 @@ fn heavens(ray: vec3<f32>, soft: f32) -> vec3<f32> {
     return mix(color, light, 0.85 * bank * smoothstep(0.02, 0.19, y));
 }
 
-fn sky(ray: vec3<f32>) -> vec3<f32> {
+// 1 under the warm light of a day sun, 0 under the blue light of night. The key
+// light never sets, so its hue is what tells the two apart. Scale independent.
+fn daylight(sun_rgb: vec3<f32>) -> f32 {
+    let peak = max(max(sun_rgb.r, sun_rgb.g), sun_rgb.b);
+    return smoothstep(0.0, 0.08, (sun_rgb.r - sun_rgb.b) / max(peak, 1e-6));
+}
+
+// The 22 degree halo of ice crystals in thin cloud: a sharp reddish inner edge
+// and a softer outer side. `cloud` is the overcast share of the sky; a dry clear
+// sky has no crystals to show and a thick one hides the sun. Adds at most
+// HALO_GAIN to any channel. Mirrored by a test in paint.rs.
+const HALO_GAIN = 0.09;
+// Inner edge of red, green and blue, in degrees from the sun.
+const HALO_EDGE_DEG = vec3<f32>(21.75, 22.0, 22.25);
+const HALO_RISE_DEG = 1.2;
+const HALO_FALL_DEG = 5.0;
+// Cosines of 29 and 20 degrees, which enclose the whole ring.
+const HALO_COS_OUT = 0.8746;
+const HALO_COS_IN = 0.9397;
+
+fn halo(ray: vec3<f32>, sun: vec3<f32>, sun_rgb: vec3<f32>, cloud: f32) -> vec3<f32> {
+    let thin = smoothstep(0.02, 0.12, cloud) * (1.0 - smoothstep(0.2, 0.6, cloud));
+    let up = smoothstep(0.0, 0.12, sun.y) * smoothstep(0.0, 0.08, ray.y);
+    let strength = thin * up * daylight(sun_rgb);
+    let along = dot(ray, sun);
+    if strength <= 0.0 || along < HALO_COS_OUT || along > HALO_COS_IN {
+        return vec3<f32>(0.0);
+    }
+    let past = vec3<f32>(degrees(acos(clamp(along, -1.0, 1.0)))) - HALO_EDGE_DEG;
+    let ring = smoothstep(vec3<f32>(-HALO_RISE_DEG), vec3<f32>(0.0), past)
+        * (vec3<f32>(1.0) - smoothstep(vec3<f32>(0.0), vec3<f32>(HALO_FALL_DEG), past));
+    let peak = max(max(sun_rgb.r, sun_rgb.g), sun_rgb.b);
+    let tint = saturate(sun_rgb / max(peak, 1e-6));
+    return HALO_GAIN * strength * ring * tint;
+}
+
+// `sun`, `sun_rgb` and `cloud` place and light the halo.
+fn sky(ray: vec3<f32>, sun: vec3<f32>, sun_rgb: vec3<f32>, cloud: f32) -> vec3<f32> {
     let y = ray.y;
-    var color = heavens(ray, 0.0);
+    var color = heavens(ray, 0.0) + halo(ray, sun, sun_rgb, cloud);
     // The feet of the ridges fade into the haze that ends the terrain. The
     // caller multiplies by `hour`, which turns this into the colour in `haze`.
     let foot = slate(NOON_FOG) * HAZE_LEVEL;
