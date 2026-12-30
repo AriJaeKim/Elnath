@@ -719,18 +719,24 @@ fn priority_flood(width: usize, height: usize, elevations_mm: &[i32]) -> (Vec<i3
     let mut filled = elevations_mm.to_vec();
     let mut flood_dist = vec![0u32; n];
     let mut closed = vec![false; n];
-    let mut open: BinaryHeap<Reverse<(i32, u32, usize)>> = BinaryHeap::with_capacity(n);
+    let mut seeds: Vec<Reverse<(i32, u32, usize)>> = Vec::with_capacity(n);
 
-    // Seed all boundary cells in deterministic row-major index order.
+    // Seed only the perimeter, without visiting the interior. Every heap key is
+    // unique, so heapifying the seeds pops the same order as pushing them.
     for y in 0..height {
-        for x in 0..width {
-            if x == 0 || y == 0 || x + 1 == width || y + 1 == height {
-                let idx = y * width + x;
-                closed[idx] = true;
-                open.push(Reverse((elevations_mm[idx], 0, idx)));
-            }
+        // The first and last rows are whole; other rows have their two ends.
+        let stride = if y == 0 || y + 1 == height {
+            1
+        } else {
+            (width - 1).max(1)
+        };
+        for x in (0..width).step_by(stride) {
+            let idx = y * width + x;
+            closed[idx] = true;
+            seeds.push(Reverse((elevations_mm[idx], 0, idx)));
         }
     }
+    let mut open = BinaryHeap::from(seeds);
 
     while let Some(Reverse((elev_c, dist_c, idx_c))) = open.pop() {
         let cx = idx_c % width;
@@ -757,8 +763,7 @@ fn priority_flood(width: usize, height: usize, elevations_mm: &[i32]) -> (Vec<i3
                 flood_dist[nb] = next_dist;
                 open.push(Reverse((elev_c, next_dist, nb)));
             } else {
-                filled[nb] = raw_nb;
-                flood_dist[nb] = 0;
+                // `filled` and `flood_dist` already hold `raw_nb` and 0.
                 open.push(Reverse((raw_nb, 0, nb)));
             }
         }
@@ -1339,6 +1344,99 @@ mod tests {
         let mut bad_score: serde_json::Value = serde_json::from_str(&json).unwrap();
         bad_score["watermill_scores"][2 * 5 + 2] = serde_json::json!(u64::MAX);
         assert!(serde_json::from_value::<HydrologyBake>(bad_score).is_err());
+    }
+
+    /// The flood as it was before perimeter-only seeding, kept as the oracle.
+    fn full_scan_flood(width: usize, height: usize, raw: &[i32]) -> (Vec<i32>, Vec<u32>) {
+        let mut filled = raw.to_vec();
+        let mut dist = vec![0u32; raw.len()];
+        let mut closed = vec![false; raw.len()];
+        let mut open = BinaryHeap::new();
+        for y in 0..height {
+            for x in 0..width {
+                if x == 0 || y == 0 || x + 1 == width || y + 1 == height {
+                    let idx = y * width + x;
+                    closed[idx] = true;
+                    open.push(Reverse((raw[idx], 0u32, idx)));
+                }
+            }
+        }
+        while let Some(Reverse((elev, hops, idx))) = open.pop() {
+            for (dx, dy) in D8_OFFSETS {
+                let x = (idx % width).checked_add_signed(dx as isize);
+                let y = (idx / width).checked_add_signed(dy as isize);
+                let (Some(x), Some(y)) = (x, y) else {
+                    continue;
+                };
+                if x >= width || y >= height || closed[y * width + x] {
+                    continue;
+                }
+                let nb = y * width + x;
+                closed[nb] = true;
+                let (level, next) = if raw[nb] <= elev {
+                    (elev, hops.saturating_add(1))
+                } else {
+                    (raw[nb], 0)
+                };
+                filled[nb] = level;
+                dist[nb] = next;
+                open.push(Reverse((level, next, nb)));
+            }
+        }
+        (filled, dist)
+    }
+
+    fn assert_matches_full_scan(width: usize, height: usize, raw: &[i32]) {
+        let expected = full_scan_flood(width, height, raw);
+        assert_eq!(
+            priority_flood(width, height, raw),
+            expected,
+            "{width}x{height}"
+        );
+        // Every bake output derives from the flood, so these pin the basins.
+        let bake = HydrologyBake::bake(width, height, raw).unwrap();
+        let dirs = compute_d8_flow_dirs(width, height, &expected.0, &expected.1);
+        let (acc, order, _) = accumulate_and_strahler(width, height, &dirs, 1);
+        assert_eq!(
+            bake.watermill_scores,
+            compute_watermill_scores(width, height, &expected.0, &dirs, &acc)
+        );
+        assert_eq!(bake.filled_mm, expected.0);
+        assert_eq!(bake.flow_dir, dirs);
+        assert_eq!(bake.flow_acc, acc);
+        assert_eq!(bake.strahler_order, order);
+    }
+
+    #[test]
+    fn perimeter_seeding_matches_the_full_scan_on_every_small_shape() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for height in 1..=12 {
+            for width in 1..=12 {
+                // A narrow range makes ties and depressions common.
+                for range in [1, 4, 100_000] {
+                    let raw: Vec<i32> = (0..width * height)
+                        .map(|_| {
+                            state ^= state << 13;
+                            state ^= state >> 7;
+                            state ^= state << 17;
+                            (state % range) as i32
+                        })
+                        .collect();
+                    assert_matches_full_scan(width, height, &raw);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn perimeter_seeding_matches_the_full_scan_on_generated_regions() {
+        for seed in [0, 1, 8, 42, u64::MAX] {
+            for (x, z) in [(0, 0), (-1, 0), (3, -2), (-7, 11)] {
+                let region = generate(RegionId { seed, x, z }).unwrap().region;
+                let side = usize::from(region.side);
+                assert_matches_full_scan(side, side, &region.heights_mm);
+            }
+        }
     }
 
     #[test]

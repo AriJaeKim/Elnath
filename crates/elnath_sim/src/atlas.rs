@@ -885,7 +885,7 @@ impl Atlas {
         {
             self.trim_scans += 1;
         }
-        let mut dormant: Vec<(u64, RegionCoord)> = self
+        let dormant: Vec<(u64, RegionCoord)> = self
             .regions
             .iter()
             .filter_map(|(at, entry)| match &entry.slot {
@@ -893,10 +893,8 @@ impl Atlas {
                 _ => None,
             })
             .collect();
-        dormant.sort_unstable();
         debug_assert_eq!(dormant.len(), self.dormant_loaded);
-        let excess = dormant.len().saturating_sub(keep);
-        for (_, at) in dormant.into_iter().take(excess) {
+        for (_, at) in eviction_victims(dormant, keep) {
             if let Some(entry) = self.regions.get_mut(&at)
                 && let Slot::Loaded { sim, .. } = &entry.slot
             {
@@ -1122,6 +1120,19 @@ impl Atlas {
         }
         Ok(atlas)
     }
+}
+
+/// The dormant regions to evict so that `keep` remain, oldest tick first and
+/// then lowest coordinate. Coordinates are unique, so the order is total. Only
+/// the victims are sorted; the rest are partitioned off in O(N).
+fn eviction_victims(mut dormant: Vec<(u64, RegionCoord)>, keep: usize) -> Vec<(u64, RegionCoord)> {
+    let excess = dormant.len().saturating_sub(keep);
+    if excess > 0 && excess < dormant.len() {
+        dormant.select_nth_unstable(excess - 1);
+    }
+    dormant.truncate(excess);
+    dormant.sort_unstable();
+    dormant
 }
 
 #[cfg(test)]

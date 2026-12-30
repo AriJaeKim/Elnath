@@ -795,6 +795,23 @@ impl OrderBook {
         }
     }
 
+    /// Net coins `seller` would be credited if a buy of `quantity` settled the
+    /// asks in `match_scratch`, in order. Fees are not the seller's coins.
+    fn matched_seller_net(&self, seller: MarketParticipant, quantity: u32) -> u128 {
+        let mut needed = quantity;
+        let mut net: u128 = 0;
+        for ask_id in &self.match_scratch {
+            let ask = &self.orders[ask_id];
+            let fill_qty = needed.min(ask.remaining_qty);
+            needed -= fill_qty;
+            if ask.owner == seller {
+                let fee_each = fee_for_price(ask.limit_price, self.config.fee_bps);
+                net += u128::from(ask.limit_price - fee_each) * u128::from(fill_qty);
+            }
+        }
+        net
+    }
+
     /// Place a limit buy order, escrowing `limit_price * quantity` coins and matching
     /// against resting asks in strict price-time priority.
     pub fn place_buy_order(
@@ -892,8 +909,11 @@ impl OrderBook {
                 .accounts
                 .get(&seller)
                 .map_or((0, 0), |a| (a.coins, a.escrowed_coins));
-            if u128::from(seller_coins) + u128::from(seller_escrow) + total_gross
-                > u128::from(u64::MAX)
+            let balance = u128::from(seller_coins) + u128::from(seller_escrow);
+            // The gross of every fill bounds each seller's share, so only a
+            // balance near the limit needs its own proceeds summed.
+            if balance + total_gross > u128::from(u64::MAX)
+                && balance + self.matched_seller_net(seller, quantity) > u128::from(u64::MAX)
             {
                 self.match_scratch.clear();
                 return Err("Seller coin balance overflow");
@@ -1998,5 +2018,134 @@ mod tests {
         assert_eq!(after.total_coins, initial.total_coins);
         assert_eq!(after.total_items, initial.total_items);
         assert!(book.valid());
+    }
+
+    /// Sellers `Actor(1)` and `Actor(2)` each rest one Ore ask per price given,
+    /// and `Actor(0)` holds enough to buy them all.
+    fn asks(fee_bps: u16, first: &[u64], second: &[u64]) -> OrderBook {
+        let mut book = OrderBook::new(MarketConfig {
+            fee_bps,
+            resident_inventory_cap: None,
+        })
+        .unwrap();
+        for (slot, prices) in [(1, first), (2, second)] {
+            let seller = MarketParticipant::Actor(slot);
+            for &price in prices {
+                book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+                book.place_sell_order(seller, ItemKind::Ore, price, &[0], 1)
+                    .unwrap();
+            }
+        }
+        book.deposit_coins(MarketParticipant::Actor(0), 100_000)
+            .unwrap();
+        book
+    }
+
+    /// Buy `quantity` Ore at up to 2,000 after crediting `Actor(1)`.
+    fn settle(mut book: OrderBook, balance: u64, quantity: u32) -> Result<OrderBook, &'static str> {
+        let buyer = MarketParticipant::Actor(0);
+        book.deposit_coins(MarketParticipant::Actor(1), balance)
+            .unwrap();
+        let before = (book.digest().unwrap(), book.ledger_totals());
+        match book.place_buy_order(buyer, ItemKind::Ore, 2_000, quantity, 2) {
+            Ok(receipt) => {
+                assert_eq!(receipt.filled_qty, quantity);
+                assert_eq!(book.ledger_totals().total_coins, before.1.total_coins);
+                assert_eq!(book.check_invariants(), Ok(()));
+                Ok(book)
+            }
+            Err(error) => {
+                assert_eq!(book.digest().unwrap(), before.0);
+                Err(error)
+            }
+        }
+    }
+
+    #[test]
+    fn buy_fills_check_each_sellers_own_proceeds_at_the_coin_limit() {
+        let seller = MarketParticipant::Actor(1);
+        // The other seller's 1,000 must not count against this seller's 100.
+        let book = settle(asks(0, &[100], &[1_000]), u64::MAX - 100, 2).unwrap();
+        assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
+        assert_eq!(
+            settle(asks(0, &[100], &[1_000]), u64::MAX - 99, 2).err(),
+            Some("Seller coin balance overflow")
+        );
+        // Several asks of one seller add up.
+        let book = settle(asks(0, &[100, 300], &[200]), u64::MAX - 400, 3).unwrap();
+        assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
+        assert_eq!(
+            settle(asks(0, &[100, 300], &[200]), u64::MAX - 399, 3).err(),
+            Some("Seller coin balance overflow")
+        );
+        // Only asks the quantity reaches are counted: 100 fills, 300 does not.
+        let book = settle(asks(0, &[100, 300], &[200]), u64::MAX - 100, 2).unwrap();
+        assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
+        // The seller is credited net of the 2.5% fee, 975 of 1,000.
+        let fee = DEFAULT_MARKET_FEE_BPS;
+        let book = settle(asks(fee, &[1_000], &[]), u64::MAX - 975, 1).unwrap();
+        assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
+        assert_eq!(
+            settle(asks(fee, &[1_000], &[]), u64::MAX - 974, 1).err(),
+            Some("Seller coin balance overflow")
+        );
+    }
+
+    #[test]
+    fn a_partial_fill_and_the_sellers_own_escrow_count_at_the_coin_limit() {
+        let seller = MarketParticipant::Actor(1);
+        // Three units rest at 100 and two are bought.
+        let lot = || {
+            let mut book = asks(0, &[], &[]);
+            for _ in 0..3 {
+                book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+            }
+            book.place_sell_order(seller, ItemKind::Ore, 100, &[0, 1, 2], 1)
+                .unwrap();
+            book
+        };
+        assert!(settle(lot(), u64::MAX - 200, 2).is_ok());
+        assert!(settle(lot(), u64::MAX - 199, 2).is_err());
+        // Coins locked in the seller's own bid still count toward the limit.
+        let with_bid = || {
+            let mut book = asks(0, &[100], &[]);
+            book.deposit_coins(seller, 50).unwrap();
+            book.place_buy_order(seller, ItemKind::Reed, 50, 1, 1)
+                .unwrap();
+            book
+        };
+        let book = settle(with_bid(), u64::MAX - 150, 1).unwrap();
+        let account = book.account(seller).unwrap();
+        assert_eq!((account.coins, account.escrowed_coins), (u64::MAX - 50, 50));
+        assert!(settle(with_bid(), u64::MAX - 149, 1).is_err());
+    }
+
+    #[test]
+    fn buyer_and_selling_aggressor_settle_exactly_at_the_coin_limit() {
+        let buyer = MarketParticipant::Actor(0);
+        let seller = MarketParticipant::Actor(1);
+        let mut book = asks(0, &[], &[]);
+        book.deposit_coins(buyer, u64::MAX - 100_000).unwrap();
+        assert_eq!(book.deposit_coins(buyer, 1), Err("Coin balance overflow"));
+        // Escrow everything, then rest. The buyer's total is unchanged.
+        book.place_buy_order(buyer, ItemKind::Ore, u64::MAX, 1, 1)
+            .unwrap();
+        let account = book.account(buyer).unwrap();
+        assert_eq!((account.coins, account.escrowed_coins), (0, u64::MAX));
+        // A seller with one coin cannot take u64::MAX; with none they can.
+        book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+        book.deposit_coins(seller, 1).unwrap();
+        let before = book.digest().unwrap();
+        assert_eq!(
+            book.place_sell_order(seller, ItemKind::Ore, 1, &[0], 2),
+            Err("Seller coin balance overflow")
+        );
+        assert_eq!(book.digest().unwrap(), before);
+        book.withdraw_coins(seller, 1).unwrap();
+        book.place_sell_order(seller, ItemKind::Ore, 1, &[0], 2)
+            .unwrap();
+        assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
+        assert_eq!(book.account(buyer).unwrap().escrowed_coins, 0);
+        assert_eq!(book.check_invariants(), Ok(()));
     }
 }
