@@ -54,6 +54,8 @@ fn f1_opens_and_closes_a_card_that_is_absent_until_then() {
     for _ in 0..2 {
         tap(&mut app, KeyCode::F1);
         assert_eq!(card(&mut app).unwrap()[0], "CONTROLS  //  SOLO");
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(card(&mut app).unwrap()[0], "CONTROLS  //  PHOTO AND SOUND");
         // It stays open without the key, and holding F1 does not flicker.
         frame(&mut app, 250);
         press(&mut app, KeyCode::F1);
@@ -167,12 +169,16 @@ fn the_card_follows_the_controller_and_the_onboarding_prompt() {
         let walk = format!("[WASD] {}", speech.label("scaffold-move"));
         assert_eq!(rows.last(), Some(&walk));
         select(&mut app);
+        assert_eq!(card(&mut app).unwrap()[1], {
+            speech.label("help-close").replace("F1", "VIEW")
+        });
+        select(&mut app);
         assert_eq!(card(&mut app), None);
         select(&mut app);
         let rows = card(&mut app).unwrap();
         let walk = format!("[LS] {}", speech.label("scaffold-move"));
         assert_eq!(rows.last(), Some(&walk));
-        assert_eq!(rows[1], speech.label("help-close").replace("F1", "VIEW"));
+        assert_eq!(rows[1], speech.label("help-next").replace("F1", "VIEW"));
         // Heavy strikes, the shield and tea have no slot, so their keys stay.
         for cap in ["LS", "LT+Y", "RT+Y", "MENU", "RT+X / N", "H", "T", "F6"] {
             assert!(rows.iter().any(|row| row == cap), "{cap}");
@@ -200,8 +206,15 @@ fn the_card_follows_the_controller_and_the_onboarding_prompt() {
 fn every_line_on_the_card_is_translated_and_fits_at_full_size() {
     let used: BTreeSet<&str> = GROUPS
         .iter()
+        .chain(&MORE)
         .flat_map(|group| group.rows.iter().map(|row| row.1).chain([group.title]))
-        .chain(["help-solo", "help-connected", "help-close"])
+        .chain([
+            "help-solo",
+            "help-connected",
+            "help-more",
+            "help-next",
+            "help-close",
+        ])
         .collect();
     let [english, romaji] = [
         include_str!("../../../assets/locales/en-US.ftl"),
@@ -220,10 +233,61 @@ fn every_line_on_the_card_is_translated_and_fits_at_full_size() {
     for id in &used {
         assert_ne!(english[id], romaji[id], "{id}");
     }
-    for row in GROUPS.iter().flat_map(|group| group.rows) {
+    for row in GROUPS.iter().chain(&MORE).flat_map(|group| group.rows) {
         // 356 px at 8.4 px per character. Longer text would shrink.
         for text in [english[row.1], romaji[row.1]] {
             assert!(text.len() <= 42, "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_second_page_names_the_photo_and_sound_keys_in_both_locales() {
+    for locale in ["en-US", "ja-JP"] {
+        let speech = Speech::new(locale);
+        for mut app in [solo(locale), connected(locale)] {
+            tap(&mut app, KeyCode::F1);
+            let first = card(&mut app).unwrap();
+            assert_eq!(first[1], speech.label("help-next"));
+            tap(&mut app, KeyCode::F1);
+            let rows = card(&mut app).unwrap();
+            assert_eq!(rows[0], speech.label("help-more"));
+            assert_eq!(rows[1], speech.label("help-close"));
+            // Every cap sits beside its own message.
+            let shown: Vec<_> = MORE
+                .iter()
+                .flat_map(|group| group.rows)
+                .map(|&(cap, id)| {
+                    let Cap::Key(cap) = cap else {
+                        panic!("{id} has a controller cap")
+                    };
+                    let at = rows.iter().position(|row| row == cap).expect(cap);
+                    assert_eq!(rows[at + 1], speech.label(id), "{locale} {cap}");
+                    assert_ne!(rows[at + 1], id, "{locale} has no text for {id}");
+                    cap
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    "F10",
+                    ", .",
+                    "PGUP/PGDN",
+                    "HOME/END",
+                    "- =",
+                    "[ ]",
+                    "BACKSPACE",
+                    "F12",
+                    "M",
+                    "F2 / F3",
+                    "F4 / F5",
+                    "DEL",
+                    "INS",
+                    "DEL+INS",
+                ]
+            );
+            tap(&mut app, KeyCode::F1);
+            assert_eq!(card(&mut app), None);
         }
     }
 }

@@ -2542,16 +2542,15 @@ pub(crate) mod tests {
     #[test]
     fn the_open_help_card_stays_clear_of_a_crowded_hud() {
         use crate::help::Card;
-        for (tag, connected) in [
-            ("en-US", false),
-            ("en-US", true),
-            ("ja-JP", false),
-            ("ja-JP", true),
-        ] {
+        for (tag, connected, more) in ["en-US", "ja-JP"]
+            .into_iter()
+            .flat_map(|tag| [(tag, false), (tag, true)])
+            .flat_map(|(tag, connected)| [(tag, connected, false), (tag, connected, true)])
+        {
             let mut app = layout(Speech::new(tag));
             crowd(&mut app);
             app.world_mut().resource_scope(|world, s: Mut<Speech>| {
-                crate::help::spawn(&mut world.commands(), &s, connected);
+                crate::help::spawn(&mut world.commands(), &s, connected, more);
                 world.flush();
             });
             let texts = placed(&mut app);
@@ -2590,7 +2589,12 @@ pub(crate) mod tests {
                 );
             }
             let rows: Vec<_> = texts.iter().filter(|text| text.0 == card).collect();
-            assert_eq!(rows.len(), if connected { 39 } else { 48 });
+            let expected = match (more, connected) {
+                (true, _) => 32,
+                (false, true) => 39,
+                (false, false) => 48,
+            };
+            assert_eq!(rows.len(), expected);
             for (i, (_, row, edge, text)) in rows.iter().enumerate() {
                 assert!(row.max.x < *edge && row.max.y < area.max.y, "{tag} {text}");
                 for (_, beside, _, neighbour) in &rows[i + 1..] {
