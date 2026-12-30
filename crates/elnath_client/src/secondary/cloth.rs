@@ -4,6 +4,7 @@
 //! welds sewn panel boundaries by index. Long range attachments (Kim et al.
 //! 2012) stop a chain of links from stretching away from its pin.
 use super::{
+    ccd,
     clock::Anchor,
     corrective::{ELBOW, HAND},
     threadfit::{self, Body, Shifts},
@@ -27,6 +28,14 @@ use std::{collections::BTreeMap, ops::Range, sync::Mutex};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
+// Bounds of one swept layer query. An exhausted search reports contact, and
+// the response then only returns a node to the side it started on.
+const CCD_TOL_M: f64 = 1e-4;
+const CCD_ITERS: usize = 128;
+// Sum of squared yielding weights below which a swept push and its velocity
+// match fade out. Contacts with every node free stay above it. A contact next
+// to a pin would otherwise move its free node by depth over weight.
+const FULL_YIELD: f32 = 0.01;
 // Farthest a particle moves in one 120 Hz step at unit hip scale.
 const MAX_TRAVEL_M: f32 = 0.035;
 // A particle may hang this much past its cut length from the pin above it.
@@ -507,6 +516,22 @@ pub(super) struct Cloth {
     boxes: Vec<(Bounds, Face)>,
     lanes: Vec<[Vec4; 5]>,
     before: Vec<Vec3>,
+    // Where each node started the current substep, for swept layer contact,
+    // and the last inner face that queried it.
+    from: Vec<Vec3>,
+    queried: Vec<u32>,
+    // Query and count, but leave the nodes where they are.
+    #[cfg(test)]
+    sweep_dry: bool,
+    // Crossings still there at the end of a substep.
+    #[cfg(test)]
+    ccd_left: usize,
+    #[cfg(test)]
+    sweep_s: f64,
+    #[cfg(test)]
+    ccd_calls: [usize; 2],
+    #[cfg(test)]
+    ccd_hits: [usize; 2],
     // Where each node's target, or a pin itself, starts and ends this step.
     paths: Vec<(Vec3, Vec3)>,
     // Where the solver left each node and its travel, before the last fit.
@@ -801,6 +826,8 @@ impl Cloth {
             .sum();
         c.pairs.reserve_exact(pairs);
         c.before.reserve_exact(vertices);
+        c.from.reserve_exact(vertices);
+        c.queried.reserve_exact(vertices);
         c.paths.reserve_exact(vertices);
         c.solved.reserve_exact(vertices);
         c.pushed.reserve_exact(vertices);
@@ -1563,6 +1590,8 @@ impl Cloth {
         let stiffen = count * count;
         let t = index as f32 / count;
         let travel_m = MAX_TRAVEL_M * scale / count;
+        self.from.clear();
+        self.from.extend(self.nodes.iter().map(|n| n.p));
         for (n, &(from, to)) in self.nodes.iter_mut().zip(&self.paths) {
             let v = (n.p - n.prev).clamp_length_max(travel_m) * keep[n.layer as usize];
             let goal = from.lerp(to, t);
@@ -1611,6 +1640,17 @@ impl Cloth {
                 self.meet_body([old, body], swept, true);
             }
         }
+        // Every substep, or an outer layer could cross between two. It runs
+        // after the body and tether passes, which can pull a node back through.
+        #[cfg(test)]
+        let began = std::time::Instant::now();
+        self.sweep_layers(scale);
+        #[cfg(test)]
+        {
+            self.sweep_s += began.elapsed().as_secs_f64();
+        }
+        #[cfg(test)]
+        self.audit_sweep(scale);
     }
 
     // Push free nodes out of the body. `held` limits it to those a tether has
@@ -1863,6 +1903,257 @@ impl Cloth {
             let out = Vec3::from(others.map(|p| (p - s).dot(wall)));
             out.min_element() > GAP_M * wall.length()
         })
+    }
+
+    // Continuous layer contact over one substep. `separate` and `order_layers`
+    // only see where nodes are now, so a fast node can pass clean through a
+    // face. Only a pair that changed sides reaches the tight-inclusion query,
+    // and only the outer layer of `ORDER` yields.
+    fn sweep_layers(&mut self, scale: f32) {
+        let max_push_m = MAX_TRAVEL_M * scale;
+        self.bounds.clear();
+        for i in 0..self.faces.len() {
+            let bounds = self.swept_bounds(self.faces[i]);
+            self.bounds.push(bounds);
+        }
+        self.queried.clear();
+        self.queried.resize(self.nodes.len(), 0);
+        let none = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
+        for (outer, inners) in ORDER {
+            if self.clearance_m[outer as usize] <= 0. {
+                continue;
+            }
+            let outers = self.sheets[outer as usize].clone();
+            for &inner in inners {
+                let outer_box = self.bounds[outers.clone()]
+                    .iter()
+                    .copied()
+                    .fold(none, joined);
+                let hits = self.stats.self_hits;
+                for i in self.sheets[inner as usize].clone() {
+                    let under_box = self.bounds[i];
+                    if apart(outer_box, under_box, BOX_SLACK_M) {
+                        continue;
+                    }
+                    for o in outers.clone() {
+                        if !apart(self.bounds[o], under_box, BOX_SLACK_M) {
+                            self.sweep_pair(o, i, max_push_m);
+                        }
+                    }
+                }
+                // A push can carry outer faces out of their boxes, and the
+                // next sheet, or the next layer, culls against them.
+                if self.stats.self_hits != hits {
+                    for o in outers.clone() {
+                        self.bounds[o] = self.swept_bounds(self.faces[o]);
+                    }
+                }
+            }
+        }
+    }
+
+    // A box around a face at both ends of the substep.
+    fn swept_bounds(&self, ids: Face) -> Bounds {
+        joined(
+            around(ids.map(|i| self.from[i])),
+            around(ids.map(|i| self.nodes[i].p)),
+        )
+    }
+
+    #[cfg(test)]
+    fn audit_sweep(&mut self, scale: f32) {
+        let kept = (self.ccd_calls, self.ccd_hits);
+        let dry = std::mem::replace(&mut self.sweep_dry, true);
+        self.sweep_layers(scale);
+        self.sweep_dry = dry;
+        self.ccd_left += self.ccd_hits.iter().sum::<usize>() - kept.1.iter().sum::<usize>();
+        (self.ccd_calls, self.ccd_hits) = kept;
+    }
+
+    // The winding normal of a face, at the start and end of the substep.
+    fn normals(&self, [a, b, c]: Face) -> [Vec3; 2] {
+        let from = [a, b, c].map(|i| self.from[i]);
+        let to = [a, b, c].map(|i| self.nodes[i].p);
+        [from, to].map(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero())
+    }
+
+    fn sweep_pair(&mut self, o: usize, i: usize, max_push_m: f32) {
+        let [outer, under] = self.layer_faces((o as u16, i as u16));
+        // Both ends of the substep, facing out of the inner layer.
+        let out = self.normals(under);
+        // Outer vertices that went behind the inner face.
+        for v in outer {
+            if !self.nodes[v].free || self.queried[v] == i as u32 + 1 {
+                continue;
+            }
+            let height = [
+                (self.from[v] - self.from[under[0]]).dot(out[0]),
+                (self.nodes[v].p - self.nodes[under[0]].p).dot(out[1]),
+            ];
+            if !(height[0] >= 0. && height[1] < 0.) {
+                continue;
+            }
+            self.queried[v] = i as u32 + 1;
+            if self.crossed(0, [v, under[0], under[1], under[2]]) {
+                let w = self.weights(v, under);
+                self.lift(
+                    [v, under[0], under[1], under[2]],
+                    [1., -w[0], -w[1], -w[2]],
+                    out[1],
+                    THICKNESS - height[1],
+                    max_push_m,
+                );
+            }
+        }
+        // Inner vertices that came out through the outer face. Its winding
+        // can face either way, so orient it by the inner normal.
+        let facing = self.normals(outer);
+        let side = if facing[0].dot(out[0]) < 0. { -1. } else { 1. };
+        for v in under {
+            let height = [
+                (self.from[v] - self.from[outer[0]]).dot(facing[0]) * side,
+                (self.nodes[v].p - self.nodes[outer[0]].p).dot(facing[1]) * side,
+            ];
+            if !(height[0] <= 0. && height[1] > 0.) {
+                continue;
+            }
+            if self.crossed(0, [v, outer[0], outer[1], outer[2]]) {
+                let w = self.weights(v, outer);
+                self.lift(
+                    [outer[0], outer[1], outer[2], v],
+                    [w[0], w[1], w[2], -1.],
+                    facing[1] * side,
+                    THICKNESS + height[1],
+                    max_push_m,
+                );
+            }
+        }
+        // Edges that passed through each other.
+        for k in 0..3 {
+            for j in 0..3 {
+                let [a, b] = [outer[k], outer[(k + 1) % 3]];
+                let [c, d] = [under[j], under[(j + 1) % 3]];
+                let ids = [a, b, c, d];
+                let p0 = ids.map(|i| self.from[i]);
+                let p1 = ids.map(|i| self.nodes[i].p);
+                let cross = |p: [Vec3; 4]| (p[1] - p[0]).cross(p[3] - p[2]);
+                let n0 = cross(p0);
+                let was = (p0[0] - p0[2]).dot(n0);
+                // The outer edge has to have started outside, and the two
+                // lines have to have changed sides.
+                // A zero or non-finite product fails both.
+                if !(n0.dot(out[0]) * was > 0. && (p1[0] - p1[2]).dot(cross(p1)) * was < 0.) {
+                    continue;
+                }
+                // Closest points of the two lines where they ended.
+                let (u, v, r) = (p1[1] - p1[0], p1[3] - p1[2], p1[2] - p1[0]);
+                let n = u.cross(v);
+                let denom = n.length_squared().max(1e-20);
+                let t = (r.cross(v).dot(n) / denom).clamp(0., 1.);
+                let s = (r.cross(u).dot(n) / denom).clamp(0., 1.);
+                let height = (p1[0] + u * t - (p1[2] + v * s)).dot(out[1]);
+                let swept = |x: usize, y: usize| {
+                    joined(around([p0[x], p0[y], p1[x]]), around([p1[x], p1[y], p0[y]]))
+                };
+                if !height.is_finite()
+                    || height >= 0.
+                    || apart(swept(0, 1), swept(2, 3), BOX_SLACK_M)
+                {
+                    continue;
+                }
+                if self.crossed(1, ids) {
+                    let weights = [1. - t, t, s - 1., -s];
+                    self.lift(ids, weights, out[1], THICKNESS - height, max_push_m);
+                }
+            }
+        }
+    }
+
+    // Whether a vertex and face (`kind` 0), or two edges (`kind` 1), touched
+    // on their way through the substep.
+    fn crossed(&mut self, kind: usize, ids: [usize; 4]) -> bool {
+        let from = ids.map(|i| self.from[i]);
+        let to = ids.map(|i| self.nodes[i].p);
+        // The query reports a hit for bad data, which would push good nodes.
+        if !from.iter().chain(&to).all(|p| p.is_finite()) {
+            return false;
+        }
+        let query = if kind == 0 {
+            ccd::vertex_face_ccd
+        } else {
+            ccd::edge_edge_ccd
+        };
+        let hit = query(from, to, 0., CCD_TOL_M, CCD_ITERS).is_some();
+        #[cfg(test)]
+        {
+            self.ccd_calls[kind] += 1;
+            self.ccd_hits[kind] += usize::from(hit);
+        }
+        hit
+    }
+
+    // Barycentric weights of the point of a face under a vertex.
+    fn weights(&self, v: usize, face: Face) -> [f32; 3] {
+        let [a, b, c] = face.map(|i| self.nodes[i].p);
+        let normal = (b - a).cross(c - a);
+        let p = self.nodes[v].p;
+        let area = normal.length_squared().max(1e-20);
+        let wb = (p - a).cross(c - a).dot(normal) / area;
+        // A NaN here would be a NaN upper bound for `wc`, which panics.
+        if !wb.is_finite() {
+            return [0.; 3];
+        }
+        let wb = wb.clamp(0., 1.);
+        let wc = ((b - a).cross(p - a).dot(normal) / area).clamp(0., 1. - wb);
+        [1. - wb - wc, wb, wc]
+    }
+
+    // Move the yielding nodes, those with a positive weight, until the pair is
+    // `depth` further apart along `normal`. They lose their speed into the
+    // other side and gain none from the push. Pins stay. Below `FULL_YIELD`
+    // only part of the pair is corrected, and no node moves past `max_push_m`.
+    fn lift(
+        &mut self,
+        ids: [usize; 4],
+        weights: [f32; 4],
+        normal: Vec3,
+        depth: f32,
+        max_push_m: f32,
+    ) {
+        let yields: [f32; 4] =
+            std::array::from_fn(|k| weights[k].max(0.) * f32::from(self.nodes[ids[k]].free));
+        let denom: f32 = yields.iter().map(|w| w * w).sum();
+        let finite = weights.iter().all(|w| w.is_finite()) && normal.is_finite();
+        if !(finite && depth.is_finite() && denom >= 1e-6) {
+            return;
+        }
+        #[cfg(test)]
+        if self.sweep_dry {
+            return;
+        }
+        // The other side's travel at the contact.
+        let (mut travel, mut total) = (Vec3::ZERO, 0.);
+        for (i, w) in ids.into_iter().zip(weights) {
+            if w < 0. {
+                travel += (self.nodes[i].p - self.nodes[i].prev) * -w;
+                total -= w;
+            }
+        }
+        let travel = travel / f32::max(total, 1e-6);
+        if !travel.is_finite() {
+            return;
+        }
+        let share = (denom / FULL_YIELD).min(1.);
+        for (i, w) in ids.into_iter().zip(yields) {
+            if w > 0. {
+                let n = &mut self.nodes[i];
+                let mut v = n.p - n.prev;
+                v -= normal * ((v - travel).dot(normal).min(0.) * share);
+                n.p += normal * (depth * w / denom.max(FULL_YIELD)).min(max_push_m);
+                n.prev = n.p - v;
+            }
+        }
+        self.stats.self_hits += 1;
     }
 
     // Sweep and prune by x. Exclude incident triangles, including welded seams.
@@ -3951,6 +4242,331 @@ mod tests {
             gap_y >= THICKNESS - 1e-4,
             "expected parallel edges separated to >= {THICKNESS}, got {gap_y}"
         );
+    }
+
+    // One skirt face in the XY plane, wound to +Z, and one jacket face, moved
+    // from `from` to `to` in one substep.
+    fn two_faces(from: [Vec3; 6], to: [Vec3; 6]) -> Cloth {
+        let mut c = Cloth::pattern();
+        c.nodes.truncate(6);
+        for (i, n) in c.nodes.iter_mut().enumerate() {
+            n.layer = if i < 3 { Layer::Skirt } else { Layer::Jacket };
+            n.free = true;
+            (n.p, n.prev) = (to[i], from[i]);
+        }
+        c.from = from.to_vec();
+        c.faces = vec![[0, 1, 2], [3, 4, 5]];
+        c.sheets = [0..1, 0..0, 0..0, 1..2];
+        c
+    }
+
+    const INNER: [Vec3; 3] = [
+        Vec3::new(-0.05, -0.05, 0.),
+        Vec3::new(0.05, -0.05, 0.),
+        Vec3::new(0., 0.05, 0.),
+    ];
+
+    // The jacket face with its first corner at `tip`, the others held well out.
+    fn flap(tip: Vec3) -> [Vec3; 6] {
+        let [a, b, c] = INNER;
+        let [d, e] = [Vec3::new(-0.01, 0.01, 0.03), Vec3::new(0.01, 0.01, 0.03)];
+        [a, b, c, tip, d, e]
+    }
+
+    #[test]
+    fn a_fast_outer_node_cannot_tunnel_through_an_inner_face() {
+        let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+        // Both ends are far outside the contact thickness, so the discrete
+        // pass never sees the pair.
+        let mut discrete = two_faces(from, to);
+        discrete.separate();
+        assert_eq!(discrete.nodes[3].p, to[3]);
+        let mut c = two_faces(from, to);
+        c.sweep_layers(1.);
+        assert_eq!((c.ccd_calls[0], c.ccd_hits[0]), (1, 1));
+        assert!(
+            (c.nodes[3].p.z - THICKNESS).abs() < 1e-6,
+            "{}",
+            c.nodes[3].p
+        );
+        // The push adds no speed, and the inner face never yields.
+        assert!((c.nodes[3].p.z - c.nodes[3].prev.z).abs() < 1e-6);
+        assert!(c.nodes.iter().zip(INNER).all(|(n, p)| n.p == p));
+    }
+
+    #[test]
+    fn a_fast_node_that_misses_the_face_passes_cleanly() {
+        // Past a slanted edge: inside the face's box, outside the face.
+        let beside = Vec3::new(0.04, 0.03, 0.);
+        let (from, to) = (flap(beside + Vec3::Z * 0.02), flap(beside - Vec3::Z * 0.02));
+        let mut c = two_faces(from, to);
+        c.sweep_layers(1.);
+        assert_eq!(c.ccd_hits, [0, 0]);
+        assert!(c.ccd_calls[0] > 0, "the query itself must reject it");
+        assert!(c.nodes.iter().zip(to).all(|(n, p)| n.p == p));
+        // Fast but staying outside needs no query at all.
+        let mut c = two_faces(
+            flap(Vec3::new(-0.03, 0., 0.02)),
+            flap(Vec3::new(0.03, 0., 0.01)),
+        );
+        c.sweep_layers(1.);
+        assert_eq!(c.ccd_calls, [0, 0]);
+    }
+
+    #[test]
+    fn swept_contact_catches_crossing_edges_and_a_poking_inner_vertex() {
+        // A jacket edge sweeps through the skirt's lower edge, while every
+        // jacket vertex passes outside the skirt face.
+        let at = |z: f32| {
+            let [a, b, c] = INNER;
+            let [d, e] = [Vec3::new(0., -0.08, z), Vec3::new(0., -0.02, z)];
+            [a, b, c, d, e, Vec3::new(0.02, -0.08, z + 0.02)]
+        };
+        // Both ends of that edge go through. The third corner stays 20 mm
+        // ahead of them and only reaches the face's plane.
+        let (from, to) = (at(0.02), at(-0.02));
+        let mut c = two_faces(from, to);
+        c.sweep_layers(1.);
+        assert!(c.ccd_hits[1] > 0, "{:?}", c.ccd_hits);
+        assert!(c.nodes[3].p.z > to[3].z && c.nodes[4].p.z > to[4].z);
+
+        // A wide jacket face falls past one skirt corner.
+        let jacket = |z: f32| INNER.map(|p| p * 0.5 + Vec3::new(0., 0.05, z));
+        let [a, b, d] = INNER;
+        let pose = |z| {
+            let [e, f, g] = jacket(z);
+            [a, b, d, e, f, g]
+        };
+        let mut c = two_faces(pose(0.02), pose(-0.02));
+        c.sweep_layers(1.);
+        assert!(c.ccd_hits[0] > 0);
+        let [e, f, g] = [3, 4, 5].map(|i| c.nodes[i].p);
+        let normal = (f - e).cross(g - e).normalize();
+        let normal = normal * normal.z.signum();
+        assert!((INNER[2] - e).dot(normal) <= 0., "still poking through");
+    }
+
+    // Tie the only free node to a pin at their starting distance, then check
+    // that the swept pass leaves it where the next substep can use it.
+    fn barely_moves_the_free_node(mut c: Cloth, pin: usize, node: usize) {
+        let length = c.nodes[node].p.distance(c.nodes[pin].p);
+        c.tethers = vec![Tether { node, pin, length }];
+        let at: Vec<Vec3> = c.nodes.iter().map(|n| n.p).collect();
+        c.sweep_layers(1.);
+        assert!(c.stats.self_hits > 0, "no contact reached the response");
+        for (i, (n, &p)) in c.nodes.iter().zip(&at).enumerate() {
+            // Depth over weight would be metres. The push is near depth / 5.
+            assert!(n.p.distance(p) < 0.006, "node {i} moved to {}", n.p);
+            assert!(n.free || n.p == p);
+        }
+        let n = &c.nodes[node];
+        assert!(n.p != at[node]);
+        // The other side travels 40 mm. The free node takes almost none.
+        assert!((n.p - n.prev).length() < 0.001, "{}", n.p - n.prev);
+        assert!(!c.hold_tethers(1.), "tether overrun");
+    }
+
+    #[test]
+    fn a_contact_on_a_face_beside_its_pins_stays_bounded() {
+        // The inner apex comes out through a jacket face whose pinned edge
+        // passes just below it, leaving the free corner a weight of 0.002.
+        let [a, b, c] = INNER;
+        let edge_y = (c.y - 0.002 * 0.2) / 0.998;
+        let [d, e] = [-0.08, 0.08].map(|x| Vec3::new(x, edge_y, 0.));
+        let f = Vec3::new(0., 0.2, 0.);
+        let from = [a, b, c - Vec3::Z * 0.02, d, e, f];
+        let to = [a, b, c + Vec3::Z * 0.02, d, e, f];
+        let mut cloth = two_faces(from, to);
+        for n in &mut cloth.nodes[3..5] {
+            n.free = false;
+        }
+        let w = cloth.weights(2, [3, 4, 5]);
+        assert!((w[2] - 0.002).abs() < 1e-5, "{w:?}");
+        barely_moves_the_free_node(cloth, 3, 5);
+    }
+
+    #[test]
+    fn a_contact_on_an_edge_beside_its_pin_stays_bounded() {
+        // A jacket edge falls through the skirt's lower edge and catches it
+        // 0.002 of the way from its pin.
+        let [a, b, c] = INNER;
+        // The free end hangs outside the skirt face, so only the edges meet.
+        let at = |z| {
+            let pin = Vec3::new(0., a.y + 0.0001, z);
+            let free = Vec3::new(0., a.y - 0.0499, z);
+            [a, b, c, pin, free, Vec3::new(0.02, -0.08, 0.02)]
+        };
+        let mut cloth = two_faces(at(0.02), at(-0.02));
+        // Its own travel is nil, so any speed it ends with came from the lift.
+        cloth.nodes[4].prev = cloth.nodes[4].p;
+        cloth.nodes[3].free = false;
+        cloth.nodes[5].free = false;
+        // The skirt edge travels, to show how much of it the free node takes.
+        for n in &mut cloth.nodes[..2] {
+            n.prev = n.p - Vec3::Z * 0.04;
+        }
+        barely_moves_the_free_node(cloth, 3, 4);
+    }
+
+    #[test]
+    fn a_lone_free_node_is_never_pushed_past_one_step_of_travel() {
+        let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+        let mut c = two_faces(from, to);
+        c.sweep_layers(0.5);
+        let moved = c.nodes[3].p.distance(to[3]);
+        assert!((moved - MAX_TRAVEL_M * 0.5).abs() < 1e-6, "{moved}");
+    }
+
+    #[test]
+    fn swept_contact_ignores_non_finite_geometry() {
+        for bad in [f32::NAN, f32::INFINITY] {
+            for (corner, start) in (0..6).flat_map(|i| [(i, false), (i, true)]) {
+                let (mut from, mut to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+                if start {
+                    from[corner] = Vec3::splat(bad);
+                } else {
+                    to[corner] = Vec3::splat(bad);
+                }
+                let mut c = two_faces(from, to);
+                // Speed is separate state, so a bad start can leave it finite.
+                if start {
+                    c.nodes[corner].prev = to[corner];
+                }
+                c.sweep_layers(1.);
+                for (i, (n, p)) in c.nodes.iter().zip(to).enumerate() {
+                    // Contacts among the finite corners may still resolve. A
+                    // bad start on the inner face or the crossing tip leaves
+                    // none.
+                    let limit = if start && corner < 4 {
+                        0.
+                    } else {
+                        MAX_TRAVEL_M + 1e-6
+                    };
+                    assert!(
+                        i == corner || n.p.distance(p) <= limit,
+                        "{bad} {corner} {start}: node {i} at {}",
+                        n.p
+                    );
+                    assert!(i == corner || n.prev.is_finite(), "{bad} {corner} {start}");
+                }
+            }
+            let mut c = two_faces(flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+            let at: Vec<Vec3> = c.nodes.iter().map(|n| n.p).collect();
+            let weights = [1., -0.5, -0.25, -0.25];
+            c.lift([3, 0, 1, 2], weights, Vec3::Z, bad, 1.);
+            c.lift([3, 0, 1, 2], weights, Vec3::splat(bad), 0.01, 1.);
+            c.lift([3, 0, 1, 2], [bad, -0.5, -0.25, -0.25], Vec3::Z, 0.01, 1.);
+            assert!(c.nodes.iter().zip(at).all(|(n, p)| n.p == p));
+        }
+    }
+
+    // The jacket is pushed back past where it started, and the sleeve is only
+    // near it there. Its box from before the push would cull the pair.
+    #[test]
+    fn swept_contact_sees_a_layer_where_an_earlier_push_left_it() {
+        let [a, b, c] = INNER;
+        let jacket = |z| INNER.map(|p| p * 0.5 + Vec3::Z * z);
+        let sleeve = |z| {
+            let [d, e] = [Vec3::new(-0.01, 0.01, 0.03), Vec3::new(0.01, 0.01, 0.03)];
+            [Vec3::new(0., -0.005, z), d, e]
+        };
+        let pose = |j, s| {
+            let ([d, e, f], [g, h, i]) = (jacket(j), sleeve(s));
+            [a, b, c, d, e, f, g, h, i]
+        };
+        let (from, to) = (pose(0.001, 0.0045), pose(-0.02, 0.0015));
+        let mut cloth = Cloth::pattern();
+        cloth.nodes.truncate(9);
+        for (i, n) in cloth.nodes.iter_mut().enumerate() {
+            n.layer = [Layer::Skirt, Layer::Jacket, Layer::Sleeve][i / 3];
+            n.free = true;
+            (n.p, n.prev) = (to[i], from[i]);
+        }
+        cloth.from = from.to_vec();
+        cloth.faces = vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]];
+        cloth.sheets = [0..1, 0..0, 2..3, 1..2];
+        cloth.sweep_layers(1.);
+        let z = |i: usize| cloth.nodes[i].p.z;
+        assert!((z(3) - THICKNESS).abs() < 1e-6, "jacket at {}", z(3));
+        assert!(z(6) >= z(3) + THICKNESS - 1e-6, "sleeve at {}", z(6));
+    }
+
+    // Fire a jacket node at the skirt face from a seeded grid of directions.
+    #[test]
+    fn swept_contact_stops_every_tunnel_of_a_seeded_volley() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let (mut shots, mut before, mut after, mut calls) = (0, 0, 0, 0);
+        for _ in 0..4096 {
+            let start = Vec3::new(
+                unit() * 0.1 - 0.05,
+                unit() * 0.1 - 0.05,
+                unit() * 0.03 + 0.004,
+            );
+            let end = Vec3::new(
+                unit() * 0.1 - 0.05,
+                unit() * 0.1 - 0.05,
+                -unit() * 0.03 - 0.004,
+            );
+            // Where the path meets the plane, and whether that is in the face.
+            let hit = start.lerp(end, start.z / (start.z - end.z));
+            let inside = (0..3).all(|k| {
+                let (a, b) = (INNER[k], INNER[(k + 1) % 3]);
+                (b - a).cross(hit - a).z >= 0.
+            });
+            if !inside {
+                continue;
+            }
+            shots += 1;
+            let mut discrete = two_faces(flap(start), flap(end));
+            discrete.separate();
+            before += u32::from(discrete.nodes[3].p.z < 0.);
+            let mut c = two_faces(flap(start), flap(end));
+            c.sweep_layers(1.);
+            after += u32::from(c.nodes[3].p.z < 0.);
+            calls += c.ccd_calls.iter().sum::<usize>();
+        }
+        println!("volley: {shots} shots, tunneled {before} -> {after}, {calls} CCD calls");
+        assert!(shots > 500);
+        assert_eq!((before, after), (shots, 0));
+    }
+
+    // Substep crossings between layers over the fast sweeps, without and with
+    // the response. Times are of the swept pass alone.
+    #[test]
+    fn swept_contact_on_moving_layers() {
+        const FRAMES: u32 = 240;
+        for sweep in [Sweep::Walk, Sweep::KneeLift, Sweep::ArmRun, Sweep::ArmDodge] {
+            let run = |dry: bool| {
+                let mut c = Cloth::pattern();
+                c.sweep_dry = dry;
+                c.reseed(&swept(sweep, 0.));
+                for i in 1..=FRAMES {
+                    assert!(c.step(&swept(sweep, i as f32 * H)));
+                }
+                c
+            };
+            let (off, on) = (run(true), run(false));
+            let found = off.ccd_left;
+            let per_step = |x: f64| x / f64::from(FRAMES);
+            println!(
+                "{sweep:?}: substep crossings {found} -> {}; per step: {:.1} CCD calls, {:.1} us",
+                on.ccd_left,
+                per_step(on.ccd_calls.iter().sum::<usize>() as f64),
+                per_step(on.sweep_s * 1e6),
+            );
+            if matches!(sweep, Sweep::Walk) {
+                assert_eq!((found, on.ccd_left), (0, 0), "{sweep:?}");
+            } else {
+                assert!(on.ccd_left < found, "{sweep:?}: {found} {}", on.ccd_left);
+            }
+            assert!(on.nodes.iter().all(|n| n.p.is_finite()));
+        }
     }
 
     // An order check that shares nothing with the solver's: count skirt and

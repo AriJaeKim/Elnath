@@ -68,7 +68,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Hold each morph target's triangle orientation through LOD collapses, ease the tree card normal toward the camera where coverage thins and skip the fade noise on whole surfaces. [Evidence](evidence/2026-12-30-mesh-lod-impostor-fade.md). Partial and combined morph weights, a GPU run and human review are open.
 - [x] Toggle Face 120mm with Studio key 5 or its button. Keep 0.25 m terrain clearance during spring recovery.
 - [x] Test tight-inclusion vertex–face and edge–edge queries on 20,000 seeded sweeps.
-- [ ] Integrate CCD into cloth separation and measure contact quality and solver cost.
+- [x] Integrate CCD into cloth layer separation and measure contact quality and solver cost ([evidence](evidence/2026-12-30-cloth-ccd-integration.md)).
+- [ ] Remove the cloth layer crossings the swept pass leaves at the end of a substep (run and dodge fixtures) and measure its cost in a release build with a dressed rig.
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [ ] Add in-game audio shortcut hints. Check physical controller use and device audio. Capture day/night and wet scenes, verify silhouettes and measure 1080p GPU p50/p95 before visual sign-off.
