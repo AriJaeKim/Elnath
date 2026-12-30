@@ -436,6 +436,13 @@ fn one_shot_envelope(t: f32, remaining_samples: usize) -> f32 {
     (t * 400.).min(1.) * (remaining_samples as f32 / (SFX_RATE_F32 * 0.025)).min(1.)
 }
 
+/// Release of a ringing porcelain clink. The modes keep their own exponential
+/// decay to the end of the buffer, which closes on an exponential with no knee.
+fn ring_out_envelope(t: f32, remaining_samples: usize) -> f32 {
+    const RELEASE_S: f32 = 0.005;
+    (t * 400.).min(1.) * (1. - (-(remaining_samples as f32) / (SFX_RATE_F32 * RELEASE_S)).exp())
+}
+
 fn synth_feedback(cue: Feedback) -> Vec<f32> {
     let ms = match cue {
         CraftStart => 210,
@@ -607,6 +614,8 @@ fn synth(cue: Cue) -> Vec<f32> {
         };
         let envelope = if overlap > 0 {
             1.
+        } else if cue == TeaSip {
+            ring_out_envelope(t, len - i - 1)
         } else {
             one_shot_envelope(t, len - i - 1)
         };
@@ -1843,6 +1852,29 @@ mod tests {
         assert!(light > 2. * heavy && guard > 2. * heavy && tea > guard);
         assert!(light > dodge && dodge > heavy);
         assert!(clips[1].len() < clips[2].len());
+    }
+
+    #[test]
+    fn porcelain_rings_out_in_continuous_exponential_decay() {
+        let pcm = synth(TeaSip);
+        assert_eq!(pcm.len(), 15_360);
+        assert!(pcm.iter().all(|x| x.is_finite()));
+        assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0., 0.));
+        // The second touch lands at 85 ms. From 90 ms every 10 ms is quieter.
+        let levels: Vec<f32> = pcm[SFX_RATE_USIZE * 9 / 100..]
+            .chunks(SFX_RATE_USIZE / 100)
+            .map(rms)
+            .collect();
+        assert!(levels.windows(2).all(|w| w[1] < w[0]), "{levels:?}");
+        // The release has neither a jump nor a corner.
+        let gains: Vec<f32> = (0..pcm.len())
+            .map(|i| ring_out_envelope(i as f32 / SFX_RATE_F32, pcm.len() - i - 1))
+            .skip(SFX_RATE_USIZE / 100)
+            .collect();
+        for w in gains.windows(3) {
+            assert!((w[1] - w[0]).abs() < 0.005, "{w:?}");
+            assert!((w[2] - 2. * w[1] + w[0]).abs() < 3e-5, "{w:?}");
+        }
     }
 
     const SKIES: [Weather; 4] = [

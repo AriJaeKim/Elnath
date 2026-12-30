@@ -1204,6 +1204,12 @@ Each complete run writes both splits and exits nonzero if either fails. Missing 
 
 All three yaw pairs sample the front hemisphere. Profile and rear crown coverage remain open. The eleven `holdout.rs` tests use synthetic pixels on CPU. The opt-in `hidden_holdout_matches_solo_replay` (Yura) and `hidden_holdout_keeps_the_aster_colour_check` check the real Vulkan caller, six distinct decoded PNGs and a separate CPU replay. Neither check measures mesh topology or replaces a human playtest.
 
+### Road crown parity, cup seating and porcelain ring-out
+
+- `street::crowned_road` has 17 columns across. `crown_stations` subdivides each 0.8 m taper into 10 steps and adds the peak of every open stretch between two road ends or crossings. Its triangles stay within 0.3 mm of `crown_offset_m`, which `Paving::height` uses to place feet.
+- `tea::held_wares` poses the held saucer and cup. The seat height uses the same `scale * weight` as the saucer, so there is no gap during the entrance.
+- `sound::ring_out_envelope` replaces the 25 ms linear release for `Cue::TeaSip` with a 5 ms exponential one. The four modes and both touches are unchanged.
+
 ## Open issues
 
 | Issue | Evidence | Owner action needed |

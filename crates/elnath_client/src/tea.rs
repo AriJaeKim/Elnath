@@ -507,6 +507,24 @@ fn unpack(
     }
 }
 
+/// The held saucer and cup. The cup's seat grows with the saucer, so it never
+/// hangs over the well while the pair scales in.
+fn held_wares(yaw: Quat, size: f32, saucer: Vec3, hand: Vec3, tea: &TeaBreak) -> [Transform; 2] {
+    let seat = saucer + Vec3::Y * SEAT_M * size;
+    // Exactly on the saucer at rest and in the hand once raised.
+    let cup = seat.lerp(hand, tea.lift());
+    let pose = |at, turn| {
+        Transform::from_translation(at)
+            .with_rotation(turn)
+            .with_scale(Vec3::splat(size))
+    };
+    // The rim tips back toward the mouth.
+    [
+        pose(saucer, yaw),
+        pose(cup, yaw * Quat::from_rotation_x(-tea.tilt())),
+    ]
+}
+
 // Runs on propagated transforms so the cup stays in the hand on every frame.
 // These roots have no parent or children, so both transforms are set together.
 fn serve(
@@ -526,34 +544,30 @@ fn serve(
             let [saucer, hand] = rig.grips([SAUCER_GRIP_M, CUP_GRIP_M], |e| {
                 globals.get(e).ok().copied()
             })?;
-            let seat = saucer + Vec3::Y * SEAT_M * scale;
-            // Exactly on the saucer at rest and in the hand once raised.
-            let cup = seat.lerp(hand, tea.lift());
-            (saucer.is_finite() && cup.is_finite()).then_some((root.rotation, scale, saucer, cup))
+            let wares = held_wares(root.rotation, scale * weight, saucer, hand, &tea);
+            wares
+                .iter()
+                .all(|w| w.translation.is_finite())
+                .then_some((root.rotation, scale, wares))
         })
         .flatten();
     let facing = camera.iter().next().map_or(Quat::IDENTITY, |c| c.rotation);
     for (ware, mut local, mut global, mut shown) in &mut wares {
-        let Some((yaw, scale, saucer, cup)) = held else {
+        let Some((yaw, scale, [saucer, cup])) = held else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
         };
         let size = Vec3::splat(scale * weight);
         *local = match *ware {
-            Ware::Saucer => Transform::from_translation(saucer)
-                .with_rotation(yaw)
-                .with_scale(size),
-            // The rim tips back toward the mouth.
-            Ware::Cup => Transform::from_translation(cup)
-                .with_rotation(yaw * Quat::from_rotation_x(-tea.tilt()))
-                .with_scale(size),
+            Ware::Saucer => saucer,
+            Ware::Cup => cup,
             Ware::Puff(i) => {
                 let slot = f32::from(i) / f32::from(PUFFS);
                 let age = (time.elapsed_secs_wrapped() / PUFF_S + slot).fract();
                 let drift = 0.012 * (TAU * (age * 0.8 + slot * 3.)).sin();
                 let at = Vec3::new(drift, CUP_RIM_M + PUFF_RISE_M * age, 0.);
                 let grown = (PI * age).sin() * (0.014 + 0.022 * age);
-                Transform::from_translation(cup + yaw * at * scale)
+                Transform::from_translation(cup.translation + yaw * at * scale)
                     .with_rotation(facing)
                     .with_scale(size * grown.max(0.001))
             }
@@ -964,6 +978,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_cup_base_rests_on_the_saucer_well_within_0_1_mm() {
+        let points = |model: fn(&mut Kit)| {
+            let mut kit = Kit::default();
+            model(&mut kit);
+            vectors(&kit.0[0].mesh, Mesh::ATTRIBUTE_POSITION)
+        };
+        let (dish, bowl) = (points(saucer), points(cup));
+        let foot = bowl.iter().fold(f32::MAX, |low, p| low.min(p.y));
+        // The flat of the well, on the saucer's axis.
+        let well = dish
+            .iter()
+            .filter(|p| p.xz().length() < 1e-6)
+            .fold(f32::MIN, |high, p| high.max(p.y));
+        let gap = |[dish_at, cup_at]: [Transform; 2]| {
+            (cup_at.transform_point(Vec3::Y * foot).y - dish_at.transform_point(Vec3::Y * well).y)
+                .abs()
+        };
+        let mut tea = started();
+        // The whole entrance, on every size of rig and facing.
+        for _ in 0..=(SETTLE_S / DT_S) as usize + 1 {
+            for scale in [0.6, 1., 1.4] {
+                for yaw in [0., 1.3, -2.9] {
+                    let wares = held_wares(
+                        Quat::from_rotation_y(yaw),
+                        scale * tea.weight(),
+                        Vec3::new(2., 1.1, -3.),
+                        Vec3::new(1.8, 1.16, -3.),
+                        &tea,
+                    );
+                    assert!(gap(wares) <= 1e-4, "{scale} {yaw}: {} m", gap(wares));
+                }
+            }
+            tea.step(DT_S);
+        }
+        assert_eq!(tea.weight(), 1.);
+        // The two settings on the table.
+        assert!((SEAT_M + foot - well).abs() <= 1e-4);
     }
 
     #[test]
