@@ -175,6 +175,9 @@ const HULL_PX_MAX: f32 = 3.0;
 const HULL_NEAR_M: f32 = 0.65;
 const HULL_FAR_M: f32 = 9.0;
 const HULL_MAX_WIDTH_M: f32 = 0.022;
+// Cosine between the baked miter and its normal below which the miter fades.
+// A cube corner sits at 0.58, well clear of it.
+const HULL_MITER_FADE: f32 = 0.25;
 
 // The color pass keeps only what the depth prepass drew, so both must reach the
 // same depth to the last bit. Keep `@invariant` on both structs.
@@ -442,11 +445,11 @@ fn hull_push_direction(rest_n: vec3<f32>, deformed_n: vec3<f32>, posed_hull: vec
     }
     let a = rest_n / rest_len;
     let hull_n = posed_hull / hull_len;
-    if dot(hull_n, a) <= 0.0 {
-        return n;
-    }
+    // Ease out as the baked miter turns away from its own normal, so a blend
+    // that wavers around a right angle cannot snap the outline.
+    let agreement = smoothstep(0.0, HULL_MITER_FADE, dot(hull_n, a));
     let c = clamp(dot(a, n), -1.0, 1.0);
-    let keep = smoothstep(0.0, 0.5, c);
+    let keep = smoothstep(0.0, 0.5, c) * agreement;
     if keep <= 0.0 {
         return n;
     }
@@ -1271,6 +1274,8 @@ const CORNEA_IOR: f32 = 1.376;
 // edge outside it, in UV. IRIS_PUPIL_RADIUS_UV in generate_yura_face_maps.py.
 const PUPIL_RADIUS_UV: f32 = 0.150;
 const PUPIL_FADE_UV: f32 = 0.040;
+// Full core plus full pool, the brightest the lower crescent can be.
+const CAUSTIC_LIMIT: f32 = 0.92;
 
 // Bend the view ray where it enters the cornea. `view_uv` is the tangential part
 // of the direction to the viewer, so its length is the sine of incidence and
@@ -1291,7 +1296,8 @@ fn off_pupil(iris_uv: vec2<f32>) -> f32 {
 fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     let top = length((uv - vec2<f32>(0.36, 0.32) - motion) * vec2<f32>(0.9, 1.1));
     let aa = clamp(0.55 * fwidth(top), 0.012, 0.10);
-    let radius = 0.075 * mix(0.35, 1.0, light);
+    let lit = saturate(light);
+    let radius = 0.075 * mix(0.35, 1.0, lit);
     let reflection = 1.0 - smoothstep(radius - aa, radius + aa, top);
     // The transmitted caustic travels against the key. Leave a soft
     // luminous center when the broader pool of light falls into shadow.
@@ -1299,8 +1305,12 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     let blur = clamp(0.55 * fwidth(lower), 0.008, 0.08);
     let core = 1.0 - smoothstep(0.0, 0.048 + blur, lower);
     let pool = 1.0 - smoothstep(0.025 - blur, 0.082 + blur, lower);
-    return (0.75 + 1.15 * light) * reflection + 0.38 * core + 0.54 * light * pool;
+    let caustic = clamp(0.38 * core + 0.54 * lit * pool, 0.0, CAUSTIC_LIMIT);
+    return (0.75 + 1.15 * lit) * reflection + caustic;
 }
+
+// Peak of the brushed lobe: full gloss plus the crest of the grain.
+const METAL_ANISO_LIMIT: f32 = 2.45;
 
 // Shade held back from a face, so a building never blacks it out.
 const FACE_SHADE_FLOOR: f32 = 0.35;
@@ -1528,7 +1538,8 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let cycles = silk.fabric.w;
         let brushed = sin(uv.y * cycles * TAU) * detail_fade(uv, cycles);
         let gloss = anisotropic_sheen(n, in.up, eye, halfway, 0.0, spread);
-        metal_aniso = base * (2.4 * gloss + 0.05 * brushed);
+        // The grain trough must not subtract light where the lobe has faded out.
+        metal_aniso = base * clamp(2.4 * gloss + 0.05 * brushed, 0.0, METAL_ANISO_LIMIT);
         accent = base * (2.4 * gloss * key + 0.12 + 0.05 * brushed);
         base *= 0.55 + 0.05 * brushed;
     } else if silk.kind == JEWEL {

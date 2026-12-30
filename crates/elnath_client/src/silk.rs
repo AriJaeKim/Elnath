@@ -335,7 +335,6 @@ const HULL_DEDUP_QUANT_M: f32 = 1e-4;
 const HULL_NORMAL_EPS_SQ: f32 = 1e-12;
 /// Cosine threshold above which two normals in the same position bucket count as identical.
 const HULL_DUPLICATE_COS: f32 = 0.9999;
-const HULL_MAX_UNIQUE_PER_BUCKET: usize = 16;
 
 /// Derivative-smoothed (`fwidth`) surface fold/crease line settings per material.
 ///
@@ -450,6 +449,9 @@ pub(crate) fn deduplicated_hull_normals(
     }
     keyed.sort_by_key(|&(key, idx)| (key, idx));
 
+    // Every distinct direction is remembered, however many meet at one point, so
+    // a split copy of a late one cannot be counted twice.
+    let mut unique: Vec<Vec3> = Vec::new();
     let mut start = 0;
     while start < keyed.len() {
         let key = keyed[start].0;
@@ -457,22 +459,16 @@ pub(crate) fn deduplicated_hull_normals(
         while end < keyed.len() && keyed[end].0 == key {
             end += 1;
         }
-        let mut unique = [Vec3::ZERO; HULL_MAX_UNIQUE_PER_BUCKET];
-        let mut unique_len = 0_usize;
+        unique.clear();
         let mut sum = Vec3::ZERO;
         for &(_, idx) in &keyed[start..end] {
             let Some(vn) = safe_unit_normal(normals[idx]) else {
                 continue;
             };
-            let seen = unique[..unique_len]
-                .iter()
-                .any(|u| u.dot(vn) > HULL_DUPLICATE_COS);
+            let seen = unique.iter().any(|u| u.dot(vn) > HULL_DUPLICATE_COS);
             if !seen {
                 sum += vn;
-                if unique_len < HULL_MAX_UNIQUE_PER_BUCKET {
-                    unique[unique_len] = vn;
-                    unique_len += 1;
-                }
+                unique.push(vn);
             }
         }
         let smooth = (sum.length_squared() > HULL_NORMAL_EPS_SQ).then(|| sum.normalize());
@@ -5192,6 +5188,95 @@ mod tests {
     }
 
     #[test]
+    fn high_valence_hull_normals_have_no_directional_bias() {
+        // 24 directions on a cone about +Z. Those past the sixteenth are also
+        // split, as at a UV seam, and must still count once.
+        let cone: Vec<[f32; 3]> = (0..24)
+            .map(|i| {
+                let turn = i as f32 * std::f32::consts::TAU / 24.;
+                Vec3::new(turn.cos(), turn.sin(), 1.).normalize().to_array()
+            })
+            .collect();
+        let mut normals = cone.clone();
+        normals.extend_from_slice(&cone[16..]);
+        normals.extend_from_slice(&cone[16..]);
+        let positions = vec![[0.1, 0.2, 0.3]; normals.len()];
+        for _ in 0..2 {
+            for n in deduplicated_hull_normals(&positions, &normals) {
+                assert!(Vec3::from_array(n).abs_diff_eq(Vec3::Z, 1e-5), "{n:?}");
+            }
+            normals.reverse();
+        }
+    }
+
+    #[test]
+    fn brushed_metal_lobe_is_never_negative_at_grazing_or_opposing_angles() {
+        let limit = shader_f32("METAL_ANISO_LIMIT");
+        assert!((limit - (2.4 + 0.05)).abs() < 1e-6);
+        // `anisotropic_sheen` with a full-height lobe, which bounds the real one.
+        let gloss = |n: Vec3, eye: Vec3, sun: Vec3, sharp: f32| {
+            let half = (eye + sun).try_normalize().unwrap_or(n);
+            let strand = (Vec3::Y - n * n.y) / (Vec3::Y - n * n.y).length().max(1e-5);
+            let th = strand.dot(half) / strand.length().max(1e-5);
+            let band = (1. - th * th).max(0.).sqrt().powf(sharp);
+            let schlick = 0.25 + 0.75 * (1. - eye.dot(half).clamp(0., 1.)).max(0.).powi(5);
+            band * schlick * smoothstep(0., 0.3, n.dot(half))
+        };
+        let angles: Vec<Vec3> = (0..24)
+            .flat_map(|i| {
+                let turn = Quat::from_rotation_x(i as f32 * std::f32::consts::TAU / 24.);
+                [turn * Vec3::Z, turn * Vec3::new(1., 0., 0.001).normalize()]
+            })
+            .collect();
+        let mut darkest = f32::MAX;
+        for &eye in &angles {
+            for &sun in angles.iter().chain([&-eye]) {
+                for sharp in [8., 64.] {
+                    let lobe = 2.4 * gloss(Vec3::Z, eye, sun, sharp);
+                    for brushed in [-1., -0.5, 0., 1.] {
+                        let out = (lobe + 0.05 * brushed).clamp(0., limit);
+                        assert!(out.is_finite() && (0. ..=limit).contains(&out));
+                        darkest = darkest.min(lobe + 0.05 * brushed);
+                    }
+                }
+            }
+        }
+        // The sweep reaches the case the clamp exists for.
+        assert!(darkest < 0., "{darkest}");
+    }
+
+    #[test]
+    fn iris_caustic_stays_bounded_from_night_to_intense_light() {
+        let limit = shader_f32("CAUSTIC_LIMIT");
+        assert!((limit - (0.38 + 0.54)).abs() < 1e-6);
+        let shader = include_str!("silk.wesl");
+        for line in [
+            "let lit = saturate(light);",
+            "let caustic = clamp(0.38 * core + 0.54 * lit * pool, 0.0, CAUSTIC_LIMIT);",
+            "return (0.75 + 1.15 * lit) * reflection + caustic;",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        let caustic = |light: f32, core: f32, pool: f32| {
+            (0.38 * core + 0.54 * light.clamp(0., 1.) * pool).clamp(0., limit)
+        };
+        let lights = [-1e9, -1., 0., 0.05, 0.5, 1., 40., 1e9, f32::INFINITY];
+        let mut previous = 0.;
+        for light in lights {
+            for (core, pool) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                let out = caustic(light, core, pool);
+                assert!(out.is_finite() && (0. ..=limit).contains(&out), "{light}");
+            }
+            let glow = caustic(light, 1., 1.);
+            assert!(glow >= previous, "{light}");
+            previous = glow;
+        }
+        // The soft crescent survives shade and reaches its full strength by day.
+        assert!((caustic(0., 1., 1.) - 0.38).abs() < 1e-6);
+        assert!((caustic(1., 1., 1.) - limit).abs() < 1e-6);
+    }
+
+    #[test]
     fn hull_push_width_stays_within_one_to_three_pixels_and_world_cap() {
         let shader = include_str!("silk.wesl");
         let px_min = shader_f32("HULL_PX_MIN");
@@ -5392,11 +5477,9 @@ mod tests {
             }
             let a = rest_n / rest_len;
             let hull_n = posed_hull / hull_len;
-            if hull_n.dot(a) <= 0.0 {
-                return n;
-            }
+            let agreement = smoothstep(0.0, shader_f32("HULL_MITER_FADE"), hull_n.dot(a));
             let c = a.dot(n).clamp(-1.0, 1.0);
-            let keep = smoothstep(0.0, 0.5, c);
+            let keep = smoothstep(0.0, 0.5, c) * agreement;
             if keep <= 0.0 {
                 return n;
             }
@@ -5460,6 +5543,20 @@ mod tests {
         assert!(eval(Vec3::ZERO, Vec3::X, miter).abs_diff_eq(Vec3::X, 1e-5));
         assert!(eval(Vec3::Z, Vec3::X, Vec3::ZERO).abs_diff_eq(Vec3::X, 1e-5));
         assert_eq!(eval(Vec3::Z, Vec3::ZERO, miter), Vec3::Y);
+
+        // 6. A baked miter swinging through a right angle to its normal never steps.
+        assert!(shader.contains("let keep = smoothstep(0.0, 0.5, c) * agreement;"));
+        let deformed = Quat::from_rotation_y(20.0_f32.to_radians()) * Vec3::X;
+        let mut previous = None;
+        for step in 0..=400 {
+            let angle = (70.0 + step as f32 * 0.1).to_radians();
+            let out = eval(Vec3::X, deformed, Quat::from_rotation_y(angle) * Vec3::X);
+            assert!(out.is_finite() && (out.length() - 1.0).abs() < 1e-5);
+            if let Some(last) = previous {
+                assert!(out.distance(last) < 0.02, "step {step}: {last} -> {out}");
+            }
+            previous = Some(out);
+        }
     }
 
     #[test]
@@ -5472,7 +5569,7 @@ mod tests {
         let shader = include_str!("silk.wesl");
         for snippet in [
             "var metal_aniso = vec3<f32>(0.0);",
-            "metal_aniso = base * (2.4 * gloss + 0.05 * brushed);",
+            "metal_aniso = base * clamp(2.4 * gloss + 0.05 * brushed, 0.0, METAL_ANISO_LIMIT);",
             "} else if silk.kind == METAL {",
             "let aniso = saturate(silk.fabric.z);",
             "accent = mix(specular, specular * 0.45 + metal_aniso * wide * 0.75, aniso);",
