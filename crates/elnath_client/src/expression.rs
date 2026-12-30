@@ -280,6 +280,9 @@ pub struct Performance {
     blink_key: String,
     vowel_keys: [String; viseme::NAMES.len()],
     preview_keys: [String; PREVIEWS.len()],
+    view_keys: [String; VIEW_NAMES.len()],
+    /// Which corrections hold an override this performance wrote.
+    view_owned: [bool; VIEW_NAMES.len()],
     // Signed phase, negative while waiting. Accumulate in f64 so small frame
     // steps do not lose precision against the multi-second wait.
     blink_s: f64,
@@ -315,6 +318,8 @@ impl Performance {
             blink_key: "blink".to_owned(),
             vowel_keys: default(),
             preview_keys: default(),
+            view_keys: default(),
+            view_owned: default(),
             blink_s: 0.,
             speech_s: 0.,
             duration_s: 0.,
@@ -487,19 +492,20 @@ impl Performance {
                 face.emotions[i],
             );
         }
-        self.correct_view(dt_s, &arbitrated, weights, settings);
+        self.correct_view(dt_s, &arbitrated, weights, settings, custom);
     }
 
     /// Lays the view correction, oculomotor gaze-lid follow, and FACS AU6
     /// eye-smile under blinks and emotions, which move the same lids, brows and
-    /// cheeks. A name stays in the map once it is written, so a moving camera
-    /// does not allocate.
+    /// cheeks. A custom rig gets an idle name back, so its authored gestures
+    /// show again. The key is kept, so a moving camera does not allocate.
     fn correct_view(
         &mut self,
         dt_s: f32,
         arbitrated: &Arbitrated,
         weights: &mut ExpressionOverrides,
         settings: Option<&ExpressionSettings>,
+        custom: bool,
     ) {
         let face = &arbitrated.face;
         let goal = self.eye.map_or(default(), view_correction);
@@ -522,10 +528,33 @@ impl Performance {
             } else {
                 unit(self.view[i] * calm)
             };
-            if let Some(slot) = weights.0.get_mut(name) {
+            // What is asked for, before blinks and emotions take it away. A
+            // correction that only yields to them stays overridden.
+            let happy = face.emotions[HAPPY];
+            let asked = match i {
+                0 | 1 => self.view[i].max(self.gaze_lid).max(happy * AU6_LID_RATIO),
+                4 | 5 => self.view[i].max(happy * AU6_CHEEK_RATIO),
+                _ => self.view[i],
+            };
+            let key = &mut self.view_keys[i];
+            let owned = &mut self.view_owned[i];
+            if custom && asked < 0.001 {
+                if std::mem::take(owned)
+                    && let Some((released, _)) = weights.0.remove_entry(name)
+                {
+                    *key = released;
+                }
+            } else if let Some(slot) = weights.0.get_mut(name) {
                 *slot = value;
-            } else if value > 0.001 && settings.0.contains_key(name) {
-                weights.0.insert(name.to_owned(), value);
+                *owned = true;
+            } else if (custom || value > 0.001) && settings.0.contains_key(name) {
+                // A custom rig gets here only when asked, so a suppressed
+                // correction takes its name back and masks the authored track.
+                if key.is_empty() {
+                    key.push_str(name);
+                }
+                weights.0.insert(std::mem::take(key), value);
+                *owned = true;
             }
         }
     }
@@ -660,7 +689,7 @@ fn animate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
@@ -1290,7 +1319,7 @@ mod tests {
         )
     }
 
-    fn view_settings(names: &[&str]) -> ExpressionSettings {
+    pub(crate) fn view_settings(names: &[&str]) -> ExpressionSettings {
         let mut settings = ExpressionSettings::default();
         for name in names {
             let none = [ExpressionOverrideType::None; 2];
@@ -1781,5 +1810,137 @@ mod tests {
         face.advance(1. / 60., None, &mut weights, Some(&settings), true);
         assert!((weights.0["blinkLeft"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
         assert!((weights.0["blinkRight"] - GAZE_LID_FOLLOW_RATIO).abs() < 1e-3);
+    }
+
+    #[test]
+    fn view_corrections_release_authored_gestures_on_a_custom_rig() {
+        let settings = view_settings(&VIEW_NAMES);
+        for (i, name) in VIEW_NAMES.into_iter().enumerate() {
+            let (mut world, root) = authored_rig("", [ExpressionOverrideType::None; 2], false);
+            let mut authored = VrmExpressionWeights::default();
+            authored.0.insert(name.into(), 1.);
+            let mut rig = world.entity_mut(root);
+            rig.insert((view_settings(&VIEW_NAMES), authored));
+            rig.get_mut::<ExpressionOverrides>()
+                .unwrap()
+                .0
+                .insert("custom".into(), 0.25);
+            // Even channels are the actor's left, far when seen from the right.
+            let side = if i % 2 == 0 { -45. } else { 45. };
+            let mut run = |eye: Option<Vec3>, preview: Option<usize>| {
+                let (mut face, mut weights) = world
+                    .query::<(&mut Performance, &mut ExpressionOverrides)>()
+                    .get_mut(&mut world, root)
+                    .unwrap();
+                face.eye = eye;
+                face.preview = preview;
+                for _ in 0..90 {
+                    face.blink_s = -10.;
+                    face.advance(1. / 60., None, &mut weights, Some(&settings), true);
+                }
+                let written = weights.0.get(name).copied();
+                assert_eq!(weights.0["custom"], 0.25, "{name}");
+                world.run_system_once(apply_expression_morph_binds).unwrap();
+                let shown = world.get::<EffectiveExpressionWeights>(root).unwrap().0[name];
+                (written, shown)
+            };
+            let (written, shown) = run(Some(seen(side, 0.)), None);
+            let active = written.unwrap_or_default();
+            assert!(
+                active > 0.05 && shown == active,
+                "{name} active {written:?}"
+            );
+            let suppressed = run(Some(seen(side, 0.)), Some(ANGRY));
+            // The emotion eases in, so the weight nears zero but stays held.
+            assert!(
+                suppressed.0.is_some_and(|held| held < 0.001) && suppressed.1 < 0.001,
+                "{name} suppressed {suppressed:?}"
+            );
+            assert_eq!(run(None, None), (None, 1.), "{name} released");
+            // The emotion is already up when the camera turns back.
+            assert_eq!(run(None, Some(ANGRY)), (None, 1.), "{name} idle");
+            let reacquired = run(Some(seen(side, 0.)), Some(ANGRY));
+            assert!(
+                reacquired.0.is_some_and(|held| held < 0.001) && reacquired.1 < 0.001,
+                "{name} reacquired {reacquired:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn released_corrections_invent_nothing_keep_foreign_keys_and_allocate_nothing() {
+        let lids = view_settings(&VIEW_NAMES[..2]);
+        let all = view_settings(&VIEW_NAMES);
+        for (settings, expected) in [(&lids, [3; 2]), (&all, [5; 2])] {
+            let mut face = Performance::seeded(0);
+            let mut weights = ExpressionOverrides::default();
+            weights.0.insert("custom".into(), 0.25);
+            let mut cycle = || {
+                let mut held = [0; 2];
+                for (yaw, count) in [-45., 45.].into_iter().zip(&mut held) {
+                    face.blink_s = -10.;
+                    face.eye = Some(seen(yaw, -30.));
+                    face.advance(1., None, &mut weights, Some(settings), true);
+                    *count = weights.0.len();
+                }
+                face.blink_s = -10.;
+                face.eye = None;
+                face.advance(1., None, &mut weights, Some(settings), true);
+                assert_eq!(weights.0.len(), 1);
+                assert_eq!(weights.0["custom"], 0.25);
+                held
+            };
+            // Both lids from under the chin, and only the far brow and cheek.
+
+            assert_eq!(cycle(), expected);
+            let used = crate::heap::allocs(|| {
+                for _ in 0..1_000 {
+                    assert_eq!(cycle(), expected);
+                }
+            });
+            assert_eq!(used, 0);
+
+            // Released, then asked again under an emotion that suppresses it.
+            let mut suppressed = || {
+                face.blink_s = -10.;
+                face.preview = Some(ANGRY);
+                face.eye = None;
+                face.advance(1., None, &mut weights, Some(settings), true);
+                assert!(VIEW_NAMES.iter().all(|name| !weights.0.contains_key(*name)));
+                face.blink_s = -10.;
+                face.eye = Some(seen(-45., 0.));
+                face.advance(1., None, &mut weights, Some(settings), true);
+                let mut held = 0;
+                for name in VIEW_NAMES {
+                    if let Some(value) = weights.0.get(name) {
+                        assert!(*value < 0.001, "{name} {value}");
+                        held += 1;
+                    }
+                }
+                face.blink_s = -10.;
+                face.preview = None;
+                face.eye = None;
+                // Long enough for the emotion to ease out.
+                face.advance(10., None, &mut weights, Some(settings), true);
+                assert_eq!(weights.0.len(), 1);
+                held
+            };
+            let held = suppressed();
+            // The far lid, plus the far brow and cheek where the rig has them.
+            assert_eq!(held, if settings.0.len() == 2 { 1 } else { 3 });
+            let used = crate::heap::allocs(|| {
+                for _ in 0..1_000 {
+                    assert_eq!(suppressed(), held);
+                }
+            });
+            assert_eq!(used, 0);
+        }
+
+        // A correction someone else wrote is not this performance's to remove.
+        let mut face = Performance::seeded(0);
+        let mut weights = ExpressionOverrides::default();
+        weights.0.insert("viewBrowLeft".into(), 0.5);
+        face.advance(1., None, &mut weights, Some(&all), true);
+        assert_eq!(weights.0["viewBrowLeft"], 0.5);
     }
 }

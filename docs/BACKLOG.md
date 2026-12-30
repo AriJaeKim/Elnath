@@ -449,6 +449,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Sculpt both public faces, seat the eyes in the sockets and blend cheek normals. Use the bridge and underside to shape the two-channel face shadow. Check exported geometry and the layered traveler under Dawn, Midday and Dusk/Rain.
   - [x] Arbitrate blinks, vowels and emotions before the VRM expression pass, and limit eye rotation on bone look-at rigs. CPU tests cover each pair, invalid weights, authored overrides and replay.
   - [x] Correct the lids, and optional brow and cheek shapes, for the camera's angle to the face. CPU tests cover bounds, symmetry, blinks, emotions and rigs without the shapes. See the [run](evidence/m1-hands-face-gestures-wiring.md).
+  - [x] Release idle view corrections on a custom VRM so authored gestures show again, and hold both side lids open in visual QA. CPU fixtures only. See the [run](evidence/2026-12-30-expr-release-and-sim-step-perf.md).
+  - [x] Cut repeated work in dormant catch-up and resident stepping: constant-time walk budget, goodwill summed only when it can call a gathering, and a reused destination. Dormant `fast_forward` catch-up timed 19–25% faster; active stepping was not timed.
   - [ ] Author `viewBrowLeft`, `viewBrowRight`, `viewCheekLeft` and `viewCheekRight` on Yura and tune all view weights by eye.
   - [ ] Review arbitrated faces and gaze limits on an external VRM with all five emotions. Tune the mouth shares and eye limits by eye.
   - [ ] Review lip timing with varied speakers and inspect blinks, profile outlines and the face sweep in motion. Live microphone input, voiced NPC playback and networked speech remain open.

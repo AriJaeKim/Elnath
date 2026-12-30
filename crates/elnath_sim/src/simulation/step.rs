@@ -1,6 +1,6 @@
 //! Active frames and dormant catch-up share resident decisions.
 use super::*;
-use crate::market::WorkshopRound;
+use crate::{TimeOfDay, Weather, market::WorkshopRound};
 
 /// Only finishing makers can need the trade's ranking this second.
 fn stall_turn(
@@ -22,6 +22,15 @@ fn stall_turn(
         tick,
         made(&residents[slot]),
         output.map(|(peer, _)| made(peer)),
+    )
+}
+
+/// What a decision can change that [`Resident::destination`] reads.
+fn destination_inputs(routine: &Routine) -> (Goal, Option<usize>, u32) {
+    (
+        routine.goal,
+        routine.responding_to,
+        routine.completed[Goal::Explore as usize],
     )
 }
 
@@ -146,19 +155,31 @@ fn step_npc_gossip(
 /// Exact horizontal walking budget (mm) accumulated across `(from_tick, to_tick]`,
 /// matching the sum of [`stride_mm`] over every tick in that interval.
 fn walk_budget_mm(from_tick: u64, to_tick: u64) -> i64 {
-    let dt = to_tick.saturating_sub(from_tick);
-    if dt == 0 {
+    if to_tick <= from_tick {
         return 0;
     }
-    let rate = u64::from(TICKS_PER_SECOND);
-    let full = u128::from(dt / rate) * u128::from(WALK_MM_PER_SECOND);
-    let rem = dt % rate;
-    let mut tail = 0u128;
-    let start = to_tick - rem;
-    for offset in 1..=rem {
-        tail += u128::from(stride_mm(start + offset) as u64);
+    let rate = u128::from(TICKS_PER_SECOND);
+    let walk = u128::from(WALK_MM_PER_SECOND);
+    // Distance covered by ticks `0..n`. Stride differences telescope.
+    let prefix = |n: u128| (n / rate) * walk + (n % rate) * walk / rate;
+    (prefix(u128::from(to_tick) + 1) - prefix(u128::from(from_tick) + 1)).min(i64::MAX as u128)
+        as i64
+}
+
+/// Summed goodwill for [`LocalEvents::advance`], which reads it only to call a
+/// gathering on a fair dusk. Every other second skips the scan of all bonds. A
+/// value cached for the day would go stale, as trust grows while residents talk.
+fn morale_goodwill(events: &LocalEvents, clock: &WorldClock, residents: &[Resident]) -> u64 {
+    let may_call = clock.time == TimeOfDay::Dusk
+        && clock.weather <= Weather::Breeze
+        && events.active() != Some(LocalEvent::DuskGathering);
+    if !may_call {
+        return 0;
     }
-    (full + tail).min(i64::MAX as u128) as i64
+    residents
+        .iter()
+        .map(|r| r.routine.goodwill_at(clock.day))
+        .sum()
 }
 
 fn within_xz(a: [i32; 2], b: [i32; 2], reach_mm: i64) -> bool {
@@ -320,10 +341,7 @@ impl Simulation {
             }
             let prev_weather = clock.weather;
             *clock = WorldClock::at(self.region.seed, next);
-            let goodwill = residents
-                .iter()
-                .map(|r| r.routine.goodwill_at(clock.day))
-                .sum();
+            let goodwill = morale_goodwill(events, clock, residents);
             events.advance(clock, second, goodwill, residents.len());
             // Yesterday's issue goes out before today's first event is recorded.
             if next.is_multiple_of(DAY_TICKS) {
@@ -804,11 +822,14 @@ impl Simulation {
         let errands = self.places.iter().zip(&mut self.routes);
         let mut round = deciding.then(|| market.workshop_round());
         for (slot, (places, memo)) in errands.enumerate() {
+            // Kept from the decision when it leaves the destination alone.
+            let mut aim = None;
             if let Some(round) = &mut round {
                 let room = stall_turn(residents, &self.places, slot, next, round);
                 let resident = &mut residents[slot];
                 let goal = resident.destination(places, &scene);
                 let arrived = within(resident.body.position, goal, ARRIVAL_MM);
+                let before = destination_inputs(&resident.routine);
                 if decide(
                     resident,
                     places.trade,
@@ -825,11 +846,17 @@ impl Simulation {
                 ) {
                     gathered.push(slot);
                 }
+                if destination_inputs(&resident.routine) == before {
+                    aim = Some((goal, arrived));
+                }
             }
             let resident = &mut residents[slot];
             let from = resident.body.position;
-            let goal = resident.destination(places, &scene);
-            if within(from, goal, ARRIVAL_MM) {
+            let (goal, arrived) = aim.unwrap_or_else(|| {
+                let goal = resident.destination(places, &scene);
+                (goal, within(from, goal, ARRIVAL_MM))
+            });
+            if arrived {
                 continue;
             }
             let stride_mm = scene.stride_mm;
@@ -1272,5 +1299,95 @@ mod tests {
         assert!(active.npc_memories().ring(1).is_none());
         assert!(dormant.npc_memories().ring(1).is_none());
         assert_eq!(active.npc_memories(), dormant.npc_memories());
+    }
+
+    #[test]
+    fn walk_budget_matches_the_tick_by_tick_loop() {
+        let rate = u64::from(TICKS_PER_SECOND);
+        // Whole seconds at once, then the remainder one stride at a time.
+        let looped = |from: u64, to: u64| {
+            let dt = to.saturating_sub(from);
+            let full = u128::from(dt / rate) * u128::from(WALK_MM_PER_SECOND);
+            let rem = dt % rate;
+            let tail: u128 = (1..=rem)
+                .map(|offset| u128::from(stride_mm(to - rem + offset) as u64))
+                .sum();
+            (full + tail).min(i64::MAX as u128) as i64
+        };
+        for from in 0..=2 * rate + 1 {
+            for to in 0..=4 * rate + 1 {
+                assert_eq!(walk_budget_mm(from, to), looped(from, to), "({from}, {to}]");
+            }
+        }
+        let far = [
+            DAY_TICKS - 1,
+            DAY_TICKS,
+            DAY_TICKS + 1,
+            u64::from(u32::MAX),
+            u64::MAX - rate,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for edge in far {
+            for back in 0..=2 * rate + 1 {
+                let from = edge - back;
+                assert_eq!(
+                    walk_budget_mm(from, edge),
+                    looped(from, edge),
+                    "{from} {edge}"
+                );
+            }
+            assert_eq!(walk_budget_mm(0, edge), looped(0, edge), "0 {edge}");
+        }
+        assert_eq!(walk_budget_mm(0, u64::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn gated_goodwill_leaves_every_event_outcome_unchanged() {
+        let bundle = three_resident_hamlet(42);
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        // Long enough for neighbours to earn trust in one another.
+        for _ in 0..3_000 * u64::from(TICKS_PER_SECOND) {
+            sim.step(&[]).unwrap();
+        }
+        let residents = &sim.state.residents;
+        let day = sim.state.clock.day;
+        let goodwill: u64 = residents.iter().map(|r| r.routine.goodwill_at(day)).sum();
+        assert!(goodwill >= crate::GATHERING_MORALE * 3, "{goodwill}");
+        let times = [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ];
+        let weathers = [
+            Weather::Clear,
+            Weather::Breeze,
+            Weather::Rain,
+            Weather::Storm,
+        ];
+        let clock = |time, weather| WorldClock {
+            day,
+            second_of_day: 0,
+            time,
+            weather,
+        };
+        let mut gathering = LocalEvents::default();
+        gathering.advance(&clock(TimeOfDay::Dusk, Weather::Clear), 1, u64::MAX, 3);
+        assert_eq!(gathering.active(), Some(LocalEvent::DuskGathering));
+        for before in [LocalEvents::default(), gathering] {
+            for time in times {
+                for weather in weathers {
+                    let clock = clock(time, weather);
+                    let mut full = before.clone();
+                    let mut gated = before.clone();
+                    let skipped = morale_goodwill(&gated, &clock, residents);
+                    full.advance(&clock, 2, goodwill, residents.len());
+                    gated.advance(&clock, 2, skipped, residents.len());
+                    assert_eq!(full, gated, "{time:?} {weather:?}");
+                }
+            }
+        }
     }
 }
