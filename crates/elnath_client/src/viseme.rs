@@ -236,6 +236,10 @@ const fn is_dialogue_pause(ch: char) -> bool {
                 | '』'
                 | '（'
                 | '）'
+                | '…'
+                | '‥'
+                | '—'
+                | '―'
         )
 }
 
@@ -253,10 +257,13 @@ pub fn spectrum(samples: &[f32]) -> Weights {
     if samples.len() != FRAME || !samples.iter().all(|x| x.is_finite()) {
         return SILENT;
     }
+    // A recording's DC offset is not sound. Left in, it opens the level gate
+    // on a quiet frame and the leftover noise picks a vowel.
+    let offset = samples.iter().map(|s| s.clamp(-1., 1.)).sum::<f32>() / FRAME as f32;
     let mut window = [0.; FRAME];
     let mut energy = 0.;
     for (i, (&s, out)) in samples.iter().zip(&mut window).enumerate() {
-        let x = s.clamp(-1., 1.);
+        let x = s.clamp(-1., 1.) - offset;
         energy += x * x;
         *out = x * (0.5 - 0.5 * (TAU * i as f32 / FRAME as f32).cos());
     }
@@ -361,7 +368,8 @@ fn sounds(text: &str) -> impl Iterator<Item = (Option<usize>, f32)> + '_ {
                 None
             }
         };
-        let duration_s = if shape.is_some() {
+        // A sokuon is a held mora, so a hesitation keeps its full beat.
+        let duration_s = if shape.is_some() || matches!(c, 'っ' | 'ッ') {
             0.135
         } else if is_dialogue_pause(c) {
             0.16
@@ -428,6 +436,51 @@ mod tests {
             assert_eq!(spectrum(&samples), SILENT);
         }
         assert_eq!(spectrum(&[]), SILENT);
+    }
+
+    #[test]
+    fn a_recording_offset_does_not_bias_the_vowels() {
+        let frame = |gain: f32, offset: f32, low: f32, high: f32| -> [f32; FRAME] {
+            std::array::from_fn(|j| {
+                let t = TAU * j as f32 / RATE_HZ as f32;
+                offset + gain * ((low * t).sin() + 0.7 * (high * t).sin())
+            })
+        };
+        for (low, high) in [(760., 1260.), (440., 2000.), (280., 2400.)] {
+            for offset in [-0.2, 0.2] {
+                // Quiet stays silent on an offset recording.
+                assert_eq!(spectrum(&frame(0.004, offset, low, high)), SILENT);
+                let clean = spectrum(&frame(0.05, 0., low, high));
+                let biased = spectrum(&frame(0.05, offset, low, high));
+                check(biased);
+                assert!(clean.iter().sum::<f32>() > 0.3, "{clean:?}");
+                for (a, b) in clean.into_iter().zip(biased) {
+                    assert!((a - b).abs() < 1e-3, "{clean:?} {biased:?}");
+                }
+            }
+        }
+        assert_eq!(spectrum(&[0.5; FRAME]), SILENT);
+    }
+
+    #[test]
+    fn japanese_hesitations_keep_their_beats_closed() {
+        for pause in ['…', '‥', '—', '―', '、'] {
+            let line = format!("あ{pause}ー");
+            assert_eq!(
+                sounds(&line).collect::<Vec<_>>(),
+                vec![(Some(0), 0.135), (None, 0.16), (None, 0.055)],
+                "{line}"
+            );
+        }
+        assert!((duration("あ……") - 0.455).abs() < 1e-6);
+        for line in ["あっあ", "アッア"] {
+            assert_eq!(
+                sounds(line).collect::<Vec<_>>(),
+                vec![(Some(0), 0.135), (None, 0.135), (Some(0), 0.135)],
+                "{line}"
+            );
+            assert_eq!(syllable(line, 0.2), SILENT);
+        }
     }
 
     #[test]

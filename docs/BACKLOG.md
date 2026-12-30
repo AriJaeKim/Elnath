@@ -146,6 +146,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] A buy checks each seller's own net proceeds against the coin limit (`buy_fills_check_each_sellers_own_proceeds_at_the_coin_limit`).
 - [x] Perimeter-only flood seeding matches the previous flood (`perimeter_seeding_matches_the_full_scan_on_generated_regions`).
 
+### Engine Stream 15: blink stream, vowel input, bow arms and hammer seating
+
+- [x] A gaze jump that loses its saccade roll leaves the idle blink schedule alone (`rejected_gaze_jumps_leave_the_idle_blink_schedule_alone`).
+- [x] Ellipses and dashes pause dialogue lip sync and a sokuon holds a full closed beat (`japanese_hesitations_keep_their_beats_closed`). A recording's DC offset no longer reaches the vowel estimate (`a_recording_offset_does_not_bias_the_vowels`).
+- [x] Bow arm travel scales with the bow amount (`a_shallow_bow_moves_the_arms_less_than_a_deep_one`). The default greeting bow (amount 0.75) now moves the arms three quarters of the way to the full formal pose.
+- [x] The hammer handle ends inside its butt cap and head, and the ferrule meets the collar (`the_hammer_handle_is_seated_in_its_fittings`).
+- [ ] Check blink rhythm, lip timing with real speech, the bow and the hammer in a GPU run.
+
 ### Engine Stream 7: road crown parity, tea cup seating and porcelain ring-out
 
 - [x] `street::crowned_road` stays within 0.3 mm of `crown_offset_m` over the whole carriageway (`crowned_road_triangles_match_placement_height_within_0_3_mm`).

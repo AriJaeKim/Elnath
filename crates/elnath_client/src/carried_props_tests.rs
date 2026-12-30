@@ -161,6 +161,44 @@ fn sockets_match_an_independent_rotated_parent_and_flexed_wrist_within_point_one
 }
 
 #[test]
+fn the_hammer_handle_is_seated_in_its_fittings() {
+    let mut kit = Kit::default();
+    kit.shape("smith's hammer", Finish::Plaster, tool);
+    let mesh = kit.0.pop().unwrap().mesh;
+    let points = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+        .unwrap();
+    // One box of twelve triangles per part, in the order `tool` draws them.
+    assert_eq!(points.len(), 5 * 36);
+    let [handle, cap, ferrule, head, collar] = std::array::from_fn(|i| {
+        points[i * 36..][..36]
+            .iter()
+            .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], &p| {
+                [low.min(p.into()), high.max(p.into())]
+            })
+    });
+    let holds =
+        |[low, high]: [Vec3; 2], x: f32, y: f32| low.x < x && low.y < y && high.x > x && high.y > y;
+    // The handle is thinner than every fitting it enters.
+    for fitting in [cap, ferrule, head, collar] {
+        for end in handle {
+            assert!(holds(fitting, end.x, end.y), "{handle:?} {fitting:?}");
+        }
+    }
+    // Both ends are buried, so no wood shows past the metal.
+    assert!(cap[0].z < handle[0].z && handle[0].z < cap[1].z);
+    for block in [head, collar] {
+        assert!(block[0].z < handle[1].z && handle[1].z < block[1].z);
+    }
+    // The ferrule meets the collar with no gap and no overlap.
+    assert!(
+        (ferrule[1].z - collar[0].z).abs() < 1e-6,
+        "{ferrule:?} {collar:?}"
+    );
+}
+
+#[test]
 fn only_the_tool_survives_loss_of_the_left_wrist() {
     let (mut app, root) = scene(ASTER);
     app.world_mut().get_mut::<Skeleton>(root).unwrap().sides[0].wrist = None;
