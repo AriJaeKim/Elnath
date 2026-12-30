@@ -33,6 +33,9 @@ const FINGER_LIMITS: [[f32; 2]; 4] = [[-15., 90.], [0., 110.], [0., 80.], [-22.,
 const THUMB_LIMITS: [[f32; 2]; 4] = [[-10., 50.], [0., 60.], [-15., 80.], [-25., 35.]];
 // Thumb joints flex inward and down instead of straight down like a finger.
 const THUMB_FLEX_AXIS: Vec3 = Vec3::new(0., 0.5, -0.866_025_4);
+/// A larger bend in a rig's bind pose is taken as a different bone layout, not
+/// as curl, and is left out of the limits.
+const BIND_BEND_MAX_DEG: f32 = 45.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Preset {
@@ -226,6 +229,9 @@ impl Pose {
         let [_, .., last] = keys else {
             return pose;
         };
+        // A NaN phase reads as the first frame, so it can never poison the
+        // damped pose.
+        let phase = if phase.is_nan() { 0. } else { phase };
         let frame = phase.clamp(0., 1.) * f32::from(last.0);
         let i = keys.partition_point(|k| f32::from(k.0) < frame).max(1);
         let (a, b) = (&keys[i - 1], &keys[i]);
@@ -253,7 +259,15 @@ impl Pose {
 
     // Slot 0 is the wrist, then three links per digit. `sign` mirrors the
     // left hand (1) onto the right (-1).
+    #[cfg(test)]
     fn joint_delta(&self, slot: usize, sign: f32) -> Quat {
+        self.bounded_delta(slot, sign, 0.)
+    }
+
+    // `bend` is the finger flexion in degrees that the rig's bind pose already
+    // has. The limits hold for the sum, so a curled rig neither folds past the
+    // palm nor stays hyperextended.
+    fn bounded_delta(&self, slot: usize, sign: f32, bend: f32) -> Quat {
         let radians =
             |angle: f32, [low, high]: [f32; 2]| sign * angle.clamp(low, high).to_radians();
         if slot == 0 {
@@ -262,7 +276,8 @@ impl Pose {
         let (digit, link) = ((slot - 1) / 3, (slot - 1) % 3);
         let thumb = digit == THUMB;
         let limits = if thumb { THUMB_LIMITS } else { FINGER_LIMITS };
-        let flex = radians(self.digits[digit][link], limits[link]);
+        let [low, high] = limits[link];
+        let flex = radians(self.digits[digit][link], [low - bend, high - bend]);
         let side = radians(self.digits[digit][3], limits[3]);
         match (thumb, link) {
             (true, 0) => turn(Vec3::Y, side) * turn(Vec3::Z, -flex),
@@ -443,6 +458,8 @@ impl Layer {
     }
 
     pub(super) fn advance(&mut self, action: &Action, dt: f32) {
+        // NaN or negative time holds the hands where they are.
+        let dt = if dt.is_finite() { dt.max(0.) } else { 0. };
         // A strike or wave borrows the hand without resetting the carry clock.
         self.interrupted = action.striking || action.social.is_some() || action.arms_busy;
         let gift = action.social.is_some_and(|s| s.offer);
@@ -484,6 +501,49 @@ struct Link {
     joint: Joint,
     slot: usize,
     side: usize,
+    // Flexion of the bind pose in degrees. Zero for the wrist and the thumb.
+    bend: f32,
+}
+
+// Downward angle in degrees of a model-space vector, in the plane that flexion
+// turns in. None when it does not run out along the hand.
+fn bind_flex(along: Vec3, sign: f32) -> Option<f32> {
+    let out = along.is_finite() && sign * along.x > 1e-5;
+    out.then(|| (-along.y).atan2(sign * along.x).to_degrees())
+}
+
+// Only knuckles and middle joints can be measured: a tip has no child bone.
+fn measure_bends(links: &mut [Link]) {
+    for i in 0..links.len() {
+        let Link {
+            joint, slot, side, ..
+        } = links[i];
+        if !(1..=THUMB * 3).contains(&slot) || (slot - 1) % 3 == 2 {
+            continue;
+        }
+        let find = |slot| {
+            links
+                .iter()
+                .find(|l| (l.side, l.slot) == (side, slot))
+                .map(|l| l.joint)
+        };
+        let sign = [1., -1.][side];
+        let flex = |from: Joint, to| {
+            find(to).and_then(|to| bind_flex(from.model.rotation * to.rest.translation, sign))
+        };
+        // A knuckle curls against the palm, which a bind pose may tilt.
+        let before = if (slot - 1) % 3 == 0 {
+            find(0).and_then(|wrist| {
+                bind_flex(joint.model.translation - wrist.model.translation, sign)
+            })
+        } else {
+            find(slot - 1).and_then(|before| flex(before, slot))
+        };
+        let bend = before
+            .zip(flex(joint, slot + 1))
+            .map(|(before, own)| own - before);
+        links[i].bend = bend.filter(|b| b.abs() <= BIND_BEND_MAX_DEG).unwrap_or(0.);
+    }
 }
 
 #[derive(Default)]
@@ -493,6 +553,8 @@ pub(super) struct Hands(Vec<Link>);
 // relaxed curl, fading out as the sampled rotation departs from the bind pose.
 fn digit_weight(action: f32, sampled: Quat, rest: Quat) -> f32 {
     let idle = 1. - smooth(sampled.angle_between(rest) / AUTHORED_RAD);
+    // An unbounded weight would turn into NaN here and drop the grip.
+    let action = action.clamp(0., 1.);
     action + (1. - action) * idle
 }
 
@@ -505,7 +567,7 @@ impl Hands {
                     .into_iter().enumerate()
                 {
                     if let Some(joint) = link {
-                        links.push(Link { joint, slot, side: $side });
+                        links.push(Link { joint, slot, side: $side, bend: 0. });
                     }
                 }
             };
@@ -548,6 +610,7 @@ impl Hands {
             RightThumbProximalBoneEntity,
             RightThumbDistalBoneEntity,
         );
+        measure_bends(&mut links);
         Self(links)
     }
 
@@ -562,9 +625,15 @@ impl Hands {
         tea: Option<(f32, [Quat; 2])>,
         mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
     ) {
-        for &Link { joint, slot, side } in &self.0 {
+        for &Link {
+            joint,
+            slot,
+            side,
+            bend,
+        } in &self.0
+        {
             let track = &layer.tracks[side];
-            let target = joint.rotated(track.pose.joint_delta(slot, [1., -1.][side]));
+            let target = joint.rotated(track.pose.bounded_delta(slot, [1., -1.][side], bend));
             apply(joint.entity, &|sampled| {
                 let weight = if slot == 0 {
                     track.weight
@@ -586,9 +655,11 @@ impl Hands {
                 let held = if slot == 0 {
                     wrists[side]
                 } else {
-                    [Preset::Saucer, Preset::Cup][side]
-                        .pose()
-                        .joint_delta(slot, [1., -1.][side])
+                    [Preset::Saucer, Preset::Cup][side].pose().bounded_delta(
+                        slot,
+                        [1., -1.][side],
+                        bend,
+                    )
                 };
                 blend(posed, joint.rotated(held), weight)
             });
@@ -1341,6 +1412,183 @@ mod tests {
                 });
                 assert_eq!(count, 32);
             }
+        }
+    }
+
+    // A full two-handed rig whose fingers are already curled by `bend` degrees
+    // at each knuckle and middle joint in the bind pose, on palms that are
+    // tilted `up` degrees (left, right).
+    fn curled_rig(bend: f32, up: [f32; 2]) -> (Hands, [[Entity; 16]; 2]) {
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let ids = spawn_hands(&mut world, root);
+        let hands = Hands::bind(&world.entity(root), |entity| {
+            let side = usize::from(ids[1].contains(&entity));
+            let slot = ids[side].iter().position(|&id| id == entity).unwrap();
+            let mut out = joint(entity)?;
+            let sign = [1., -1.][side];
+            if (1..=12).contains(&slot) {
+                let link = (slot - 1) % 3;
+                if link == 0 {
+                    // Knuckles fan out sideways from a wrist at the origin.
+                    let (sin, cos) = up[side].to_radians().sin_cos();
+                    let spread = 0.02 * (1. - ((slot - 1) / 3) as f32);
+                    out.model.translation = Vec3::new(sign * cos * 0.08, sin * 0.08, spread);
+                } else {
+                    // The bone that ends here runs down by the bends before it.
+                    let down = (bend * link as f32 - up[side]).to_radians();
+                    out.rest.translation = Vec3::new(sign * down.cos(), -down.sin(), 0.) * 0.03;
+                }
+            }
+            Some(out)
+        });
+        (hands, ids)
+    }
+
+    // Flexion of a finger delta in degrees on either hand.
+    fn flexion(delta: Quat, side: usize) -> f32 {
+        let along = delta * ([1., -1.][side] * Vec3::X);
+        (-along.y)
+            .atan2(along.xz().length() * (along.x * [1., -1.][side]).signum())
+            .to_degrees()
+    }
+
+    #[test]
+    fn a_curled_bind_pose_counts_toward_the_joint_limits() {
+        for bend in [-20., 0., 10., 30.] {
+            let (hands, ids) = curled_rig(bend, [0.; 2]);
+            for link in &hands.0 {
+                let measured = (1..=12).contains(&link.slot) && (link.slot - 1) % 3 != 2;
+                let expected = if measured { bend } else { 0. };
+                assert!((link.bend - expected).abs() < 1e-3, "{bend}: {}", link.slot);
+            }
+            for preset in PRESETS {
+                for weight in [-1., 0., 0.5, 1., 2., f32::NAN, f32::INFINITY] {
+                    let mut layer = Layer::default();
+                    for track in &mut layer.tracks {
+                        *track = Track {
+                            pose: preset.pose(),
+                            weight,
+                        };
+                    }
+                    // A clip that owns its fingers, so only the action weight
+                    // counts.
+                    let clip = Quat::from_rotation_y(0.4);
+                    let mut seen = 0;
+                    hands.blend_hands(&layer, None, [None; 2], None, |id, pose| {
+                        let side = usize::from(ids[1].contains(&id));
+                        let slot = ids[side].iter().position(|&i| i == id).unwrap();
+                        let got = pose(clip);
+                        seen += 1;
+                        assert!(got.is_normalized());
+                        if slot == 0 {
+                            return;
+                        }
+                        if weight.is_nan() || weight <= 0. {
+                            assert_eq!(got, clip, "{preset:?} {weight}");
+                        } else if weight >= 1. && (1..=12).contains(&slot) {
+                            let link = (slot - 1) % 3;
+                            let [low, high] = FINGER_LIMITS[link];
+                            let built_in = if link == 2 { 0. } else { bend };
+                            // Spread turns about another axis and keeps flexion.
+                            let total = flexion(got, side) + built_in;
+                            assert!(
+                                total >= low - 0.05 && total <= high + 0.05,
+                                "{preset:?} bend {bend} slot {slot}: {total}"
+                            );
+                        }
+                    });
+                    assert_eq!(seen, 32);
+                }
+                // A half weight lies between the clip and the full grip.
+                let (from, to) = (Preset::Relaxed.pose(), preset.pose());
+                for slot in 0..16 {
+                    let half = from
+                        .bounded_delta(slot, 1., bend)
+                        .slerp(to.bounded_delta(slot, 1., bend), 0.5);
+                    assert!(half.is_normalized());
+                }
+            }
+        }
+        // A bone layout that is not a curled finger is ignored.
+        let (hands, _) = curled_rig(120., [0.; 2]);
+        assert!(hands.0.iter().all(|l| l.bend == 0.));
+    }
+
+    #[test]
+    fn a_tilted_palm_is_not_counted_as_finger_curl() {
+        let mut layer = Layer::default();
+        for track in &mut layer.tracks {
+            *track = Track {
+                pose: Preset::Fist.pose(),
+                weight: 1.,
+            };
+        }
+        // Upward and downward tilts, each on both hands.
+        for up in [[20., 20.], [-20., -20.], [20., -20.], [-20., 20.]] {
+            let (hands, ids) = curled_rig(30., up);
+            for link in &hands.0 {
+                if (1..=12).contains(&link.slot) && (link.slot - 1) % 3 != 2 {
+                    let at = (link.side, link.slot);
+                    assert!(
+                        (link.bend - 30.).abs() < 1e-3,
+                        "{up:?} {at:?}: {}",
+                        link.bend
+                    );
+                }
+            }
+            let mut knuckles = 0;
+            hands.blend_hands(&layer, None, [None; 2], None, |id, pose| {
+                let side = usize::from(ids[1].contains(&id));
+                let slot = ids[side].iter().position(|&i| i == id).unwrap();
+                if [1, 4, 7, 10].contains(&slot) {
+                    knuckles += 1;
+                    // The fist closes up to the limit and never past it.
+                    let total = flexion(pose(Quat::IDENTITY), side) + 30.;
+                    assert!(
+                        (total - FINGER_LIMITS[0][1]).abs() < 0.1,
+                        "{up:?} side {side} slot {slot}: {total}"
+                    );
+                }
+            });
+            assert_eq!(knuckles, 8);
+        }
+    }
+
+    #[test]
+    fn corrupt_time_and_phase_never_stick_in_the_hands() {
+        let craft = Action {
+            work: Some(Task::Craft(elnath_core::ItemKind::Pot)),
+            work_s: f32::NAN,
+            ..default()
+        };
+        let mut layer = Layer::default();
+        layer.advance(&craft, STEP_S);
+        layer.carry(Held::Bundle);
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.] {
+            layer.advance(&Action::default(), dt);
+        }
+        layer.advance(
+            &Action {
+                social: Some(Social {
+                    offer: true,
+                    phase: f32::NAN,
+                }),
+                ..default()
+            },
+            STEP_S,
+        );
+        assert!(layer.support.is_finite());
+        for track in &layer.tracks {
+            assert!(track.weight.is_finite() && track.pose.wrist.is_finite());
+            assert!(
+                track
+                    .pose
+                    .digits
+                    .as_flattened()
+                    .iter()
+                    .all(|a| a.is_finite())
+            );
         }
     }
 

@@ -84,6 +84,30 @@ fn cel(base: vec3<f32>, surface: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     return tone(pigment, diffuse, n, v, shadow, soft);
 }
 
+// Matches OVERCAST_HAZE in atmosphere.rs, so the full haze strength gives the
+// overcast share of the sky back.
+const OVERCAST_HAZE = 0.05;
+
+// Shadow-hiding opposition surge: looking down the sun's rays, rough leaves and
+// blades hide their own shadows. Hapke's 1 / (1 + tan(g / 2) / h) over the phase
+// angle g, windowed to nothing at 60 degrees. Returns the share of extra light,
+// at most the surface's gain. Mirrored by a test in paint.rs.
+const SURGE_WIDTH = 0.08;
+const MEADOW_SURGE = 0.12;
+const LEAF_SURGE = 0.08;
+
+fn opposition(surface: u32, n: vec3<f32>, v: vec3<f32>, sun: vec3<f32>,
+              sun_rgb: vec3<f32>, shadow: f32) -> f32 {
+    if surface != MEADOW && surface != LEAVES {
+        return 0.0;
+    }
+    let along = clamp(dot(v, sun), -1.0, 1.0);
+    let half_tan = sqrt(max((1.0 - along) / max(1.0 + along, 1e-4), 0.0));
+    let surge = smoothstep(0.5, 0.9, along) / (1.0 + half_tan / SURGE_WIDTH);
+    let lit = saturate(shadow) * smoothstep(0.0, 0.2, dot(n, sun)) * daylight(sun_rgb);
+    return select(LEAF_SURGE, MEADOW_SURGE, surface == MEADOW) * surge * lit;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xyz;
@@ -96,7 +120,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Neutral at clear midday. Keep shadow detail in the blue hour.
     let tint = hour();
     if paint.surface == SKY {
-        return vec4<f32>(sky(-v) * tint, 1.0);
+        let key = lights.directional_lights[0];
+        let cloud = saturate((paint.air.veil.y - FULL_HAZE) / OVERCAST_HAZE);
+        return vec4<f32>(sky(-v, key.direction_to_light, key.color.rgb, cloud) * tint, 1.0);
     }
     var vertex = vec4<f32>(1.0);
     @if(VERTEX_COLORS)
@@ -136,7 +162,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let soft = paint.air.veil.z * remote(distance_m);
     let color = cel(paint.color.rgb * vertex.rgb, paint.surface, p, n, v, sun, shadow, uv, soft,
                     ground_dx, ground_dy);
-    var lit = color * day;
+    let surge = opposition(paint.surface, n, v, sun, lights.directional_lights[0].color.rgb,
+                           shadow);
+    var lit = color * day * (1.0 + surge);
     // Ambient occlusion grounds rocks, tufts and house walls in the meadow.
     @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
         let cell = vec2<i32>(in.position.xy - view.viewport.xy);

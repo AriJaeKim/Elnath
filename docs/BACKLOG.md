@@ -314,6 +314,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] W7-4: decrement `post_stagger_immunity_ticks` in `simulation/melee.rs` only on ticks free to act (not during hitstop or a stagger hidden behind a running dodge).
 - [ ] Confirm `CS / Lower` and `CS / Crease` on the real external Seraphina VRM in hidden Vulkan QA and review external face contrast with a human player. Water narrower than ~250 mm can still be missed by `open_walk`.
 
+### [Engine Stream 10: solar halo, meadow opposition surge and bind-curl finger bounds](evidence/2026-12-30-sky-halo-meadow-hand-pose.md)
+
+- [x] Add a 22° halo to the sky dome, shown under thin cloud by day. CPU checks pass.
+- [x] Add a bounded opposition surge to sunlit meadow and leaves. CPU checks pass.
+- [x] Count a rig's built-in finger curl toward the joint limits, and keep corrupt time or weights out of the hands.
+- [ ] Look at the halo and surge in a GPU run and with a human player, and measure their cost.
+- [ ] Check finger curl on a real external rig such as Seraphina. Tips and thumbs have no bind measurement.
+
 ### [Wave 6: commission prices, flora marks and meadow patches rollup](evidence/2026-12-29-rollup-161-wave6.md)
 
 - [x] C38: show the price per item and the total on a player's commission for several items, in English and Japanese, solo and connected.
