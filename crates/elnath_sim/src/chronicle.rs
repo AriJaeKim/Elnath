@@ -364,52 +364,47 @@ impl EditorialDesk {
         out: &mut HeadlineList,
     ) -> usize {
         *out = HeadlineList::new();
-        let mut chosen_events = [None::<EditorialEvent>; MAX_HEADLINES_PER_ISSUE];
-        let mut chosen_count = 0usize;
-
-        while chosen_count < MAX_HEADLINES_PER_ISSUE {
-            let mut best: Option<(u16, EditorialEvent)> = None;
-            for slot in &self.candidates[..self.candidate_count] {
-                let Some(ev) = *slot else {
-                    continue;
-                };
-                if ev.day > current_day || current_day.saturating_sub(ev.day) > MAX_EVENT_AGE_DAYS {
-                    continue;
-                }
-                if urgent_only && !ev.urgent {
-                    continue;
-                }
-                let sal = score_event_salience(&ev, current_day);
-                if sal < min_salience {
-                    continue;
-                }
-                let dup = chosen_events[..chosen_count]
-                    .iter()
-                    .flatten()
-                    .any(|prev| prev.template == ev.template && prev.subject_id == ev.subject_id);
-                if dup {
-                    continue;
-                }
-                match best {
-                    None => best = Some((sal, ev)),
-                    Some((best_sal, best_ev))
-                        if compare_ranked(sal, &ev, best_sal, &best_ev) == Ordering::Less =>
-                    {
-                        best = Some((sal, ev));
-                    }
-                    _ => {}
-                }
+        // Best first, at most one per `(template, subject_id)`.
+        let mut top = [None::<(u16, EditorialEvent)>; MAX_HEADLINES_PER_ISSUE];
+        for &ev in self.candidates[..self.candidate_count].iter().flatten() {
+            if ev.day > current_day || current_day.saturating_sub(ev.day) > MAX_EVENT_AGE_DAYS {
+                continue;
             }
-            let Some((sal, ev)) = best else {
-                break;
+            if urgent_only && !ev.urgent {
+                continue;
+            }
+            let sal = score_event_salience(&ev, current_day);
+            if sal < min_salience {
+                continue;
+            }
+            let outranks = |held: Option<(u16, EditorialEvent)>| {
+                held.is_none_or(|(held_sal, held)| {
+                    compare_ranked(sal, &ev, held_sal, &held) == Ordering::Less
+                })
             };
+            let Some(rank) = top.iter().position(|&held| outranks(held)) else {
+                continue;
+            };
+            let same_story = top.iter().position(|held| {
+                held.is_some_and(|(_, held)| {
+                    held.template == ev.template && held.subject_id == ev.subject_id
+                })
+            });
+            // The story already ranks higher.
+            if same_story.is_some_and(|at| at < rank) {
+                continue;
+            }
+            // Shift down into the old copy of this story, or off the end.
+            let last = same_story.unwrap_or(MAX_HEADLINES_PER_ISSUE - 1);
+            top[rank..=last].rotate_right(1);
+            top[rank] = Some((sal, ev));
+        }
+        for &(sal, ev) in top.iter().flatten() {
             if out.push(ev.to_headline(sal)).is_err() {
                 break;
             }
-            chosen_events[chosen_count] = Some(ev);
-            chosen_count += 1;
         }
-        chosen_count
+        out.len()
     }
 
     /// Validate and construct the daily broadsheet without mutating desk state.
@@ -814,6 +809,90 @@ mod tests {
             value: 90,
             magnitude,
             urgent,
+        }
+    }
+
+    /// The previous selection: rescan every candidate once per headline.
+    fn rescanned_headlines(
+        desk: &EditorialDesk,
+        current_day: u64,
+        urgent_only: bool,
+        min_salience: u16,
+    ) -> HeadlineList {
+        let mut out = HeadlineList::new();
+        let mut chosen: Vec<EditorialEvent> = Vec::new();
+        while chosen.len() < MAX_HEADLINES_PER_ISSUE {
+            let best = desk
+                .candidates
+                .iter()
+                .flatten()
+                .filter(|ev| {
+                    ev.day <= current_day
+                        && current_day - ev.day <= MAX_EVENT_AGE_DAYS
+                        && (!urgent_only || ev.urgent)
+                        && score_event_salience(ev, current_day) >= min_salience
+                        && !chosen.iter().any(|prev| {
+                            prev.template == ev.template && prev.subject_id == ev.subject_id
+                        })
+                })
+                .min_by(|a, b| {
+                    compare_ranked(
+                        score_event_salience(a, current_day),
+                        a,
+                        score_event_salience(b, current_day),
+                        b,
+                    )
+                });
+            let Some(&ev) = best else {
+                break;
+            };
+            out.push(ev.to_headline(score_event_salience(&ev, current_day)))
+                .unwrap();
+            chosen.push(ev);
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// Few templates, subjects and values, so stories and ties collide.
+        #[test]
+        fn single_pass_ranking_matches_the_rescan(
+            events in prop::collection::vec(
+                (0_u64..12, 0_u64..3, 0_usize..3, 0_u32..3, 0_u16..3, any::<bool>()),
+                0..40,
+            ),
+            current_day in 0_u64..16,
+            urgent_only: bool,
+            min_salience in 0_u16..800,
+        ) {
+            let templates = [
+                BroadsheetTemplate::StormShelter,
+                BroadsheetTemplate::MarketRecord,
+                BroadsheetTemplate::CommissionDone,
+            ];
+            let mut desk = EditorialDesk::new();
+            for (id, (day, tick, template, subject, magnitude, urgent)) in
+                events.into_iter().enumerate()
+            {
+                desk.record_event(make_event(
+                    id as u64,
+                    day,
+                    tick,
+                    templates[template],
+                    subject,
+                    magnitude * 50,
+                    urgent,
+                ));
+            }
+            let mut out = HeadlineList::new();
+            let count = desk.select_top_headlines(current_day, urgent_only, min_salience, &mut out);
+            prop_assert_eq!(count, out.len());
+            prop_assert_eq!(
+                out,
+                rescanned_headlines(&desk, current_day, urgent_only, min_salience)
+            );
         }
     }
 
