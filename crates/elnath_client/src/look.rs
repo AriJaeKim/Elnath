@@ -21,6 +21,11 @@ pub(crate) const EYES: usize = 2;
 const PAN: usize = 9;
 /// Turn between two of them, a third of a pixel at the middle of the frame.
 const PAN_RAD: f32 = 0.0003;
+/// Turn around the head between two stills of the avatar pan. The hair moves by
+/// about a third of a pixel, so its crest slides without jumping.
+const AVATAR_PAN_RAD: f32 = 0.0015;
+/// Fewer pixels than this and the avatar pan has missed the avatar.
+const MIN_AVATAR_PX: usize = 2000;
 
 /// Shares of the whole frame, lamps and lit windows included.
 const MAX_CLIPPED_PCT: f64 = 1.;
@@ -52,6 +57,11 @@ pub(crate) enum Look {
     Base {
         occlusion: bool,
     },
+    /// The head from a slowly turning camera, with and without the avatar.
+    AvatarPan {
+        turn: usize,
+        shown: bool,
+    },
     /// The avatar, then its face alone, then neither.
     Portrait {
         body: bool,
@@ -64,7 +74,7 @@ impl Look {
         match self {
             Self::Exposure { light, .. } | Self::Gleam { light, .. } => light,
             Self::Pan(_) => DUSK,
-            Self::Base { .. } => NOON,
+            Self::Base { .. } | Self::AvatarPan { .. } => NOON,
             Self::Portrait { .. } => NIGHT,
         }
     }
@@ -79,6 +89,7 @@ impl Look {
             }
             Self::Pan(turn) => format!("pan-{turn}"),
             Self::Base { occlusion } => format!("base-{}", on(occlusion)),
+            Self::AvatarPan { turn, shown } => format!("avatar-pan-{turn}-{}", on(shown)),
             Self::Portrait { body, hidden } => {
                 format!("{}-{hidden}", if body { "body" } else { "face" })
             }
@@ -87,7 +98,13 @@ impl Look {
     }
 }
 
-/// Portraits come last, because they move the avatar to its own layers.
+/// How far the camera of an avatar pan has turned from the middle still.
+pub(crate) fn avatar_turn(turn: usize) -> Quat {
+    Quat::from_rotation_y((turn as f32 - (PAN / 2) as f32) * AVATAR_PAN_RAD)
+}
+
+/// The avatar pan and the portraits come last, because they move the avatar to
+/// its own layers.
 pub(crate) fn plan(headings: usize) -> Vec<Look> {
     let mut looks = vec![];
     for light in [NOON, DUSK, NIGHT] {
@@ -100,6 +117,9 @@ pub(crate) fn plan(headings: usize) -> Vec<Look> {
     }
     looks.extend((0..PAN).map(Look::Pan));
     looks.extend([true, false].map(|occlusion| Look::Base { occlusion }));
+    for turn in 0..PAN {
+        looks.extend([true, false].map(|shown| Look::AvatarPan { turn, shown }));
+    }
     for body in [false, true] {
         looks.extend((0..3).map(|hidden| Look::Portrait { body, hidden }));
     }
@@ -394,7 +414,7 @@ impl Site {
             }
             Look::Base { .. } => Transform::from_translation(self.wall + Vec3::new(0.8, 1.2, -2.8))
                 .looking_at(self.wall - Vec3::Z * 0.6, Vec3::Y),
-            Look::Exposure { .. } | Look::Portrait { .. } => return None,
+            Look::Exposure { .. } | Look::AvatarPan { .. } | Look::Portrait { .. } => return None,
         };
         Some(Sight { eye, fov: FOV })
     }
@@ -436,10 +456,15 @@ fn highlight(lit: &RgbImage, dark: &RgbImage, sight: Sight, paving: &[Vec3]) -> 
     })
 }
 
+/// Whether the middle of three readings of a pixel stands alone.
+fn flash([a, b, c]: [f64; 3]) -> bool {
+    const FLASH: f64 = 0.12;
+    (b - a.max(c)).max(a.min(c) - b) > FLASH
+}
+
 /// Share of pixels that flash on or off for one frame of a pan, in percent. A
 /// texture sliding by moves its pixels steadily and does not count.
 fn sparkle(frames: &[&RgbImage]) -> f64 {
-    const FLASH: f64 = 0.12;
     let light: Vec<Vec<f64>> = frames
         .iter()
         .map(|frame| frame.pixels().map(luminance).collect())
@@ -447,12 +472,46 @@ fn sparkle(frames: &[&RgbImage]) -> f64 {
     let mut flashes = 0;
     for run in light.windows(3) {
         for ((a, b), c) in run[0].iter().zip(&run[1]).zip(&run[2]) {
-            let peak = b - a.max(*c);
-            let dip = a.min(*c) - b;
-            flashes += usize::from(peak.max(dip) > FLASH);
+            flashes += usize::from(flash([*a, *b, *c]));
         }
     }
     100. * flashes as f64 / ((light.len() - 2) * light[0].len()) as f64
+}
+
+/// Whether two stills differ enough for something to have been drawn there.
+fn moved(a: &image::Rgb<u8>, b: &image::Rgb<u8>) -> bool {
+    const MOVED: u8 = 12;
+    (0..3).any(|c| a.0[c].abs_diff(b.0[c]) > MOVED)
+}
+
+/// Pixels the avatar paints in any still of its pan. `pairs` hold each turn with
+/// the avatar and without it.
+fn avatar_mask(pairs: &[[&RgbImage; 2]]) -> Vec<bool> {
+    let mut mask = vec![];
+    for [shown, empty] in pairs {
+        mask.resize(shown.pixels().len(), false);
+        for ((hit, a), b) in mask.iter_mut().zip(shown.pixels()).zip(empty.pixels()) {
+            *hit |= moved(a, b);
+        }
+    }
+    mask
+}
+
+/// `sparkle` over the masked pixels alone. `None` when there is nothing to
+/// measure: under three stills, an empty mask or sizes that do not match.
+fn masked_sparkle(frames: &[&RgbImage], mask: &[bool]) -> Option<f64> {
+    let samples = mask.iter().filter(|&&hit| hit).count();
+    if frames.len() < 3 || samples == 0 || frames.iter().any(|f| f.pixels().len() != mask.len()) {
+        return None;
+    }
+    let mut flashes = 0;
+    for run in frames.windows(3) {
+        let pixels = run[0].pixels().zip(run[1].pixels()).zip(run[2].pixels());
+        for (_, ((a, b), c)) in mask.iter().zip(pixels).filter(|(hit, _)| **hit) {
+            flashes += usize::from(flash([a, b, c].map(luminance)));
+        }
+    }
+    Some(100. * flashes as f64 / ((frames.len() - 2) * samples) as f64)
 }
 
 struct Contrast {
@@ -464,10 +523,7 @@ struct Contrast {
 /// `frames` hold the avatar, its face alone and neither. A face pixel is one
 /// the face paints and no hair or cloth covers. Bloom stays under the threshold.
 fn contrast(frames: [&RgbImage; 3]) -> Contrast {
-    const MOVED: u8 = 12;
     let [mut face, mut background] = [(0., 0); 2];
-    let moved =
-        |a: &image::Rgb<u8>, b: &image::Rgb<u8>| (0..3).any(|c| a.0[c].abs_diff(b.0[c]) > MOVED);
     for ((all, face_only), empty) in frames[0]
         .pixels()
         .zip(frames[1].pixels())
@@ -579,6 +635,17 @@ pub(crate) fn judge(stills: &[Still], site: &Site) -> (Value, Vec<String>) {
         failures.push(format!("wall foot dims {foot:.1}%, open ground {open:.1}%"));
     }
 
+    let pairs: Vec<[&RgbImage; 2]> = (0..PAN)
+        .map(|turn| [true, false].map(|shown| &find(Look::AvatarPan { turn, shown }).frame))
+        .collect();
+    let mask = avatar_mask(&pairs);
+    let avatar_px = mask.iter().filter(|&&hit| hit).count();
+    let shown: Vec<_> = pairs.iter().map(|pair| pair[0]).collect();
+    let shimmer = masked_sparkle(&shown, &mask);
+    if avatar_px < MIN_AVATAR_PX || shimmer.is_none() {
+        failures.push(format!("avatar pan measured {avatar_px} avatar pixels"));
+    }
+
     let mut portraits = vec![];
     for body in [false, true] {
         let frames = [0, 1, 2].map(|hidden| &find(Look::Portrait { body, hidden }).frame);
@@ -600,12 +667,14 @@ pub(crate) fn judge(stills: &[Still], site: &Site) -> (Value, Vec<String>) {
         "wall_foot_beyond_open_pct": deeper,
         "wall_foot": profile.map(|(gap, drop)| json!({"gap_m": gap, "drop_pct": drop})),
         "portraits": portraits,
+        "avatar_pan": {"frames": shown.len(), "pixels": avatar_px, "sparkle_pct": shimmer},
         "shop_badge_geometric_readability": badge_geometry(),
         "limits": {
             "clipped_pct": MAX_CLIPPED_PCT, "near_black_pct": MAX_BLACK_PCT,
             "face_contrast": MIN_FACE_CONTRAST, "slide_m": MIN_SLIDE_M,
             "no_light": NO_LIGHT, "base_drop_pct": MIN_BASE_DROP_PCT,
             "sparkle_pct": MAX_SPARKLE_PCT, "badge_geometric_gap_px": MIN_GAP_PX,
+            "avatar_pan_px": MIN_AVATAR_PX,
         },
     });
     (report, failures)
@@ -628,7 +697,7 @@ mod tests {
     #[test]
     fn plan_pairs_every_comparison_and_hides_the_avatar_last() {
         let looks = plan(4);
-        assert_eq!(looks.len(), 12 + 8 + PAN + 2 + 6);
+        assert_eq!(looks.len(), 12 + 8 + PAN + 2 + 2 * PAN + 6);
         for (i, look) in looks.iter().enumerate() {
             assert!(!looks[..i].contains(look), "{look:?} twice");
             let twin = match *look {
@@ -639,6 +708,10 @@ mod tests {
                 },
                 Look::Base { occlusion } => Look::Base {
                     occlusion: !occlusion,
+                },
+                Look::AvatarPan { turn, shown } => Look::AvatarPan {
+                    turn,
+                    shown: !shown,
                 },
                 same => same,
             };
@@ -708,6 +781,284 @@ mod tests {
         }
         // 30 of 3000 pixels in one of two inner frames.
         assert!((sparkle(&flash.each_ref()) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn avatar_motion_ignores_a_sliding_stripe_and_counts_a_flash() {
+        let stripe = |at: u32| {
+            RgbImage::from_fn(100, 20, |x, _| {
+                image::Rgb([if x.abs_diff(at) < 8 { 220 } else { 40 }; 3])
+            })
+        };
+        let slide: Vec<_> = (0..PAN as u32).map(|turn| stripe(30 + turn)).collect();
+        let empty = RgbImage::from_pixel(100, 20, image::Rgb([40; 3]));
+        let pairs: Vec<_> = slide.iter().map(|shown| [shown, &empty]).collect();
+        let mask = avatar_mask(&pairs);
+        // The union of every place the 15 px stripe has been.
+        assert_eq!(mask.iter().filter(|&&hit| hit).count(), 23 * 20);
+        let frames: Vec<_> = slide.iter().collect();
+        assert_eq!(masked_sparkle(&frames, &mask), Some(0.));
+
+        // Ten pixels the stripe does not reach in the stills around this one.
+        let mut flashed = slide.clone();
+        for y in 0..5 {
+            for x in [23, 24] {
+                flashed[4][(x, y)] = image::Rgb([255; 3]);
+            }
+        }
+        let frames: Vec<_> = flashed.iter().collect();
+        let read = masked_sparkle(&frames, &mask).unwrap();
+        assert!((read - 100. * 10. / (7. * 460.)).abs() < 1e-9, "{read}");
+
+        // Missing samples are refused, never read as a calm pan.
+        let none = vec![false; 2000];
+        assert_eq!(masked_sparkle(&frames, &none), None);
+        assert_eq!(masked_sparkle(&frames, &avatar_mask(&[])), None);
+        assert_eq!(masked_sparkle(&frames[..2], &mask), None);
+        assert_eq!(masked_sparkle(&frames, &mask[..100]), None);
+    }
+
+    fn shader() -> &'static str {
+        include_str!("silk.wesl")
+    }
+
+    fn constant(name: &str) -> Vec<f32> {
+        let (_, rest) = shader().split_once(&format!("const {name}: ")).unwrap();
+        let (_, value) = rest.split_once("= ").unwrap();
+        let value = value.split_once(';').unwrap().0;
+        let value = value.trim_start_matches("vec2<f32>(").trim_end_matches(')');
+        value
+            .split(',')
+            .map(|n| n.trim().parse().unwrap())
+            .collect()
+    }
+
+    fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+        let t = ((x - a) / (b - a)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    /// CPU copy of `root_sense`.
+    fn root_sense(d: [Vec3; 2], du: Vec2, dv: Vec2, n: Vec3, bone: Vec3, v: f32) -> Vec2 {
+        let det = du.x * dv.y - du.y * dv.x;
+        if !det.is_finite() || det.abs() < constant("STRAND_AREA")[0] {
+            return Vec2::ZERO;
+        }
+        let edge = (d[1] * du.x - d[0] * du.y) / det;
+        let climb = edge - n * n.dot(edge);
+        let size = climb.abs().max_element();
+        if !climb.is_finite() || size <= 1e-20 {
+            return Vec2::ZERO;
+        }
+        let agree = (climb / size).normalize().dot(bone);
+        let ease = |name: &str, x: f32| {
+            let edges = constant(name);
+            smoothstep(edges[0], edges[1], x)
+        };
+        let steep = du.abs().max_element().min(dv.abs().max_element());
+        let width = (dv.x.abs() + dv.y.abs()).min(constant("FOOTPRINT_LIMIT")[0]);
+        let slack = constant("ROOT_UNIT_SLACK")[0].max(width);
+        let trust = ease("STRAND_ALIGN", agree.abs())
+            * ease("STRAND_SLOPE", steep)
+            * ease("STRAND_SINE", det.abs() / du.length() / dv.length())
+            * (1. - smoothstep(0., slack, (-v).max(v - 1.)));
+        Vec2::new(if agree > 0. { 1. } else { 0. }, trust)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Map {
+        Longitudinal,
+        Reversed,
+        /// Turned in the sheet's plane by this many degrees.
+        Rotated(f32),
+        Tiled,
+        Collapsed,
+        Missing,
+    }
+
+    /// A lock 0.04 m wide and 0.6 m long that hangs from the crown.
+    const WIDTH_M: f32 = 0.04;
+    const LENGTH_M: f32 = 0.6;
+
+    /// `silk.custom` for bundled painted, imported and bundled Yura hair.
+    const PAINTED: u32 = 0;
+    const IMPORTED: u32 = 1;
+    const YURA: u32 = 2;
+
+    /// Ring visibility `rooted` at `down` metres from the top of the lock, on a
+    /// pixel `px` metres wide where the normal rises `rise` above the horizon,
+    /// plus what the original path gives there.
+    fn rooted(custom: u32, map: Map, down: f32, px: f32, rise: f32) -> (f32, f32) {
+        let uv = |x: f32, down: f32| {
+            let (u, v) = (x / WIDTH_M + 0.5, down / LENGTH_M);
+            match map {
+                Map::Longitudinal | Map::Missing => Vec2::new(u, v),
+                Map::Reversed => Vec2::new(u, 1. - v),
+                Map::Rotated(deg) => {
+                    Vec2::from_angle(deg.to_radians()).rotate(Vec2::new(u - 0.5, v - 0.5)) + 0.5
+                }
+                Map::Tiled => Vec2::new(u, v + 2.),
+                Map::Collapsed => Vec2::new(u, 0.5),
+            }
+        };
+        // Screen x runs across the lock and screen y down it.
+        let (dx, dy) = (Vec3::X * px, Vec3::NEG_Y * px);
+        let here = uv(0., down);
+        let (a, b) = (uv(px, down) - here, uv(0., down + px) - here);
+        let (du, dv) = (Vec2::new(a.x, b.x), Vec2::new(a.y, b.y));
+        let from = |v_slope: Vec2, v: f32| {
+            let area = (a.x * v_slope.y - v_slope.x * b.x).abs().max(1e-12);
+            v * (dy * a.x - dx * b.x).length() / area
+        };
+        // The front of the lock. Its bone axis is head-up on the surface.
+        let n = Vec3::Z;
+        let sense = root_sense([dx, dy], du, dv, n, Vec3::Y, here.y);
+        // `root_distance_m` on uv and on (u, 1 - v), whose dv is negated.
+        let head_m = from(Vec2::new(a.y, b.y), here.y);
+        let tail_m = {
+            let area = (a.x * -b.y - -a.y * b.x).abs().max(1e-12);
+            (1. - here.y) * (dy * a.x - dx * b.x).length() / area
+        };
+        let imported = custom == IMPORTED;
+        let root_m = if imported && sense.x > 0.5 {
+            tail_m
+        } else {
+            head_m
+        };
+        let fade = |m: f32| 1. - smoothstep(0.12, 0.28, m);
+        let edges = constant("CROWN_ENVELOPE");
+        let envelope = smoothstep(edges[0], edges[1], rise);
+        let sheet = map != Map::Missing;
+        let gate = |m: f32| {
+            if sheet && custom != PAINTED {
+                fade(m)
+            } else {
+                1.
+            }
+        };
+        let trust = if sheet { sense.y } else { 0. };
+        let ring = if imported {
+            envelope + (gate(root_m) - envelope) * trust
+        } else {
+            gate(root_m)
+        };
+        (ring, gate(head_m))
+    }
+
+    #[test]
+    fn hair_roots_stay_bounded_on_every_map_and_match_on_the_validated_path() {
+        const PIXELS_M: [f32; 3] = [0.000_5, 0.002, 0.008];
+        let maps = [
+            Map::Longitudinal,
+            Map::Reversed,
+            Map::Rotated(90.),
+            Map::Tiled,
+            Map::Collapsed,
+            Map::Missing,
+        ];
+        let mut bounded = 0;
+        for map in maps {
+            for px in PIXELS_M {
+                let fine = [0.02, 0.1, 0.2, 0.3, 0.55].into_iter().all(|down| {
+                    [-1., 0.1, 0.4, 1.].into_iter().all(|rise| {
+                        let (ring, _) = rooted(IMPORTED, map, down, px, rise);
+                        ring.is_finite() && (0. ..=1.).contains(&ring)
+                    })
+                });
+                assert!(fine, "{map:?} at {px} m");
+                bounded += 1;
+            }
+        }
+        assert_eq!(bounded, 18);
+
+        for px in PIXELS_M {
+            for step in 0..=55 {
+                let down = step as f32 * 0.01;
+                // A sheet that already read correctly is untouched.
+                for rise in [-1., 0.1, 1.] {
+                    let (ring, before) = rooted(IMPORTED, Map::Longitudinal, down, px, rise);
+                    assert_eq!(ring, before, "{down} m, {px} m");
+                    let (turned, _) = rooted(IMPORTED, Map::Reversed, down, px, rise);
+                    assert!((turned - ring).abs() < 0.02, "{down} {px} {turned} {ring}");
+                }
+                // Sheets with no readable root follow the head, not v.
+                for map in [Map::Rotated(90.), Map::Tiled, Map::Collapsed, Map::Missing] {
+                    let [low, high] = [0.1, 1.].map(|rise| rooted(IMPORTED, map, down, px, rise).0);
+                    assert_eq!((low, high), (0., 1.), "{map:?} {down} {px}");
+                }
+            }
+        }
+        // Turning a sheet passes from one reading to the other without a step.
+        // The lock is 15 times longer than wide, so near a quarter turn the
+        // direction of v swings fast: take tenths of a degree.
+        for down in [0.05, 0.2, 0.4] {
+            let at = |tenth: u32| {
+                let map = Map::Rotated(tenth as f32 / 10.);
+                rooted(IMPORTED, map, down, 0.002, 0.4).0
+            };
+            // Where the middle of the turned lock stays on the unit tile.
+            let on_tile = |tenth: u32| {
+                let cos = (tenth as f32 / 10.).to_radians().cos();
+                (0. ..=1.).contains(&(cos * (down / LENGTH_M - 0.5) + 0.5))
+            };
+            for tenth in (0..3600).filter(|&t| on_tile(t) && on_tile(t + 1)) {
+                let step = (at(tenth + 1) - at(tenth)).abs();
+                assert!(step < 0.2, "{down} m, {tenth} tenths: {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_hair_keeps_its_prior_root_fade_on_reversed_triangles() {
+        let maps = [
+            Map::Longitudinal,
+            Map::Reversed,
+            Map::Rotated(90.),
+            Map::Tiled,
+            Map::Collapsed,
+            Map::Missing,
+        ];
+        for map in maps {
+            for px in [0.000_5, 0.002, 0.008] {
+                for down in [0.02, 0.1, 0.2, 0.3, 0.55] {
+                    for rise in [-1., 0.1, 0.4, 1.] {
+                        for custom in [YURA, PAINTED] {
+                            let (ring, before) = rooted(custom, map, down, px, rise);
+                            assert_eq!(ring, before, "{custom} {map:?} {down} {px} {rise}");
+                        }
+                        assert_eq!(rooted(PAINTED, map, down, px, rise).0, 1.);
+                    }
+                }
+            }
+        }
+        // Near the tip of a reversed triangle, Yura still measures from v = 0,
+        // while imported hair finds the root at v = 1.
+        let at = |custom| rooted(custom, Map::Reversed, 0.55, 0.002, 1.).0;
+        assert_eq!((at(YURA), at(IMPORTED), at(PAINTED)), (1., 0., 1.));
+    }
+
+    #[test]
+    fn hair_root_mirrors_match_the_shader() {
+        let shader = shader().replace("\r\n", "\n");
+        for line in [
+            "let slack = max(ROOT_UNIT_SLACK, min(abs(dv.x) + abs(dv.y), FOOTPRINT_LIMIT));",
+            "let tiled = smoothstep(0.0, slack, max(-v, v - 1.0));",
+            "return vec2<f32>(select(0.0, 1.0, dot(read.xyz, bone) > 0.0), read.w * (1.0 - tiled));",
+            "let slopes = transpose(mat2x2<f32>(dpdx(uv), dpdy(uv)));",
+            "let imported = silk.custom == 1u;",
+            "let root_m = select(head_m, tail_m, imported && rooting.x > 0.5);",
+            "let envelope = box_ramp(CROWN_ENVELOPE.x, CROWN_ENVELOPE.y, rise, min(fwidth(rise), FOOTPRINT_LIMIT));",
+            "let trust = select(0.0, rooting.y, sheet);",
+            "rooted = select(rooted, mix(envelope, rooted, trust), imported);",
+            "let tail_m = root_distance_m(in.point, vec2<f32>(uv.x, 1.0 - uv.y));",
+        ] {
+            assert_eq!(shader.matches(line).count(), 1, "{line}");
+        }
+        let body = shader.split_once("fn root_sense(").unwrap().1;
+        let body = body.split_once("\n}").unwrap().0;
+        assert!(body.contains("let read = strand_read(dx, dy, du, dv, n, bone);"));
+        assert_eq!(shader.matches(" root_sense(").count(), 2);
+        assert_eq!(shader.matches(" root_axis(").count(), 2);
     }
 
     #[test]
