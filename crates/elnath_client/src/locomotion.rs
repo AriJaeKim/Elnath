@@ -8,6 +8,7 @@ use crate::{
 use bevy::{
     app::AnimationSystems,
     light::NotShadowCaster,
+    math::Affine3A,
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
 };
@@ -1438,6 +1439,8 @@ struct Side {
 #[derive(Component)]
 pub(crate) struct Skeleton {
     hips: Joint,
+    // Model offsets into the hips' parent. The bind pose never changes.
+    hips_parent_inv: Affine3A,
     spine: Joint,
     chest: Option<Joint>,
     neck: Option<Joint>,
@@ -1465,6 +1468,11 @@ fn frame_rotation(along: Vec3, palm: Vec3) -> Option<Quat> {
     let z = x.cross(y).try_normalize()?;
     let rotation = Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).normalize();
     rotation.is_normalized().then_some(rotation)
+}
+
+// The inverse bind of a joint's parent, in model space.
+fn parent_inverse(joint: Joint) -> Affine3A {
+    (joint.model.compute_affine() * joint.rest.compute_affine().inverse()).inverse()
 }
 
 impl Skeleton {
@@ -1606,6 +1614,7 @@ impl Skeleton {
     fn without_hands(&self) -> Self {
         Self {
             hips: self.hips,
+            hips_parent_inv: self.hips_parent_inv,
             spine: self.spine,
             chest: self.chest,
             neck: self.neck,
@@ -1864,8 +1873,10 @@ fn bind(
             };
         }
         let skeleton = || {
+            let hips = bone!(HipsBoneEntity);
             Some(Skeleton {
-                hips: bone!(HipsBoneEntity),
+                hips,
+                hips_parent_inv: parent_inverse(hips),
                 spine: bone!(SpineBoneEntity),
                 chest: root.get::<ChestBoneEntity>().and_then(|c| joint(c.0)),
                 neck: root.get::<NeckBoneEntity>().and_then(|n| joint(n.0)),
@@ -2323,6 +2334,7 @@ fn pose(
         let hold = (1. - air).powi(4);
         let stride = walking * (1. - air);
         let phase = gait.phase + gait.coast;
+        let feet_phase = phase;
         let hips = rig.hips.model.translation;
         let legs = [0, 1].map(|i| Leg::new(&rig.sides[i], gait.flight_pose([1., -1.][i])));
         // Laid over the gait. Its pelvis goes through the same leg solver, so the
@@ -2360,21 +2372,13 @@ fn pose(
             + pivot_crouch
             + gesture.map_or(0., |g| g.drop_m());
         let swings = [0, 1].map(|i| gait.foot_path(i, phase, 1. - air).1);
-        let rolls = [0, 1].map(|i| {
+        // Each foot's advance and fitted ground at this frame's phase, probed once.
+        let feet = [0, 1].map(|i| {
             let (travel, swing) = gait.foot_path(i, phase, 1. - air);
             let advance = legs[i].advance(travel / scale);
-            let (_, slope, roll) = footing(&legs[i], advance, swing);
-            if let Some(mut shadow) = rig.sides[i].shadow.and_then(|id| bones.get_mut(id).ok()) {
-                let centre = ankle_at(&legs[i], advance) + Vec3::Z * 0.04;
-                let ground = (base + relief(centre)).clamp(-0.22, 0.22);
-                let strength = lerp(hold, 1. - air, plant) * (1. - swing);
-                shadow.translation =
-                    pivot_quat * Vec3::new(centre.x, ground + 0.0006 / scale, centre.z);
-                shadow.rotation = pivot_quat * pitch(slope) * turn(Vec3::Z, roll);
-                shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
-            }
-            roll * (1. - air)
+            (advance, footing(&legs[i], advance, swing))
         });
+        let rolls = feet.map(|(_, (_, _, roll))| roll * (1. - air));
         // The pelvis at a share of the stride, and a leg solved from it.
         let posture = |phase: f32, amplitude: f32| {
             let trunk = gait.carriage(phase).trunk().scaled(walking * amplitude);
@@ -2411,7 +2415,12 @@ fn pose(
                 let (floor, slope) = if level {
                     (0., 0.)
                 } else {
-                    let (floor, slope, _) = footing(leg, advance, swing);
+                    // Grounded and not coasting, `feet` holds this very probe.
+                    let (floor, slope, _) = if air == 0. && phase == feet_phase {
+                        feet[i].1
+                    } else {
+                        footing(leg, advance, swing)
+                    };
                     (floor + base * hold, slope)
                 };
                 let (roll_off, ankle) = rolled(leg, i, phase, 1.);
@@ -2476,6 +2485,7 @@ fn pose(
         // and not under where the stride would have put it.
         // Eased, so that a short drop has let go of its flight pose at touchdown. What
         // is left of it would sink a sole into the ground.
+        let shadow_plant = plant;
         let plant = smooth(plant);
         if plant > 1e-4 {
             let weight = 1. - air * (1. - plant);
@@ -2643,7 +2653,8 @@ fn pose(
             let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
 
             let anchor = ankle_m.xz() - rocker_xz;
-            let (proc_ground_y, _, _, proc_normal) = ground_patch(anchor);
+            let proc_patch = ground_patch(anchor);
+            let (proc_ground_y, _, _, proc_normal) = proc_patch;
             let nominal_anchor = Vec3::new(anchor.x, proc_ground_y, anchor.y);
             let max_horiz_reach = (legs[i].upper + legs[i].lower) * PIN_MAX_REACH_RATIO;
             let pinned_xz = rig.pins.resolve_foot(
@@ -2676,7 +2687,12 @@ fn pose(
                 rig.pins.ik_weights[i] = ik_w;
             }
 
-            let (ground_y_m, slope_ik, roll_ik, ground_normal) = ground_patch(pinned_xz);
+            // An unpinned foot keeps the anchor that was just probed.
+            let (ground_y_m, slope_ik, roll_ik, ground_normal) = if pinned_xz == anchor {
+                proc_patch
+            } else {
+                ground_patch(pinned_xz)
+            };
             let base_clearance = (legs[i].lever + ankle_rocker.y).max(0.);
             let proc_floor_ankle_y = proc_ground_y + base_clearance / proc_normal.y.max(0.2);
             let procedural_lift = (ankle_m.y - proc_floor_ankle_y).max(0.);
@@ -2691,15 +2707,25 @@ fn pose(
                 pelvis_drop_m: 0.,
                 weight: ik_w,
             };
-            if ik_w > 1e-4
-                && let Some(mut shadow) = side.shadow.and_then(|id| bones.get_mut(id).ok())
-            {
-                let ankle_pos = Vec3::new(target_xz.x, 0., target_xz.y);
-                let centre = ankle_pos + fwd_foot * 0.04;
-                let shadow_y = sample_ground(centre).clamp(-0.22, 0.22);
+            // The contact shadow lies under the IK target, or under the stride
+            // once the solver has let go of the foot.
+            if let Some(mut shadow) = side.shadow.and_then(|id| bones.get_mut(id).ok()) {
+                let lifted = |ground: f32| ground.clamp(-0.22, 0.22) + 0.0006 / scale;
+                let (translation, slope, roll, plant) = if ik_w > 1e-4 {
+                    let ankle_pos = Vec3::new(target_xz.x, 0., target_xz.y);
+                    let centre = ankle_pos + fwd_foot * 0.04;
+                    let y = lifted(sample_ground(centre));
+                    (Vec3::new(centre.x, y, centre.z), slope_ik, roll_ik, plant)
+                } else {
+                    let (advance, (_, slope, roll)) = feet[i];
+                    let centre = ankle_at(&legs[i], advance) + Vec3::Z * 0.04;
+                    let y = lifted(base + relief(centre));
+                    let at = pivot_quat * Vec3::new(centre.x, y, centre.z);
+                    (at, slope, roll, shadow_plant)
+                };
                 let strength = lerp(hold, 1. - air, plant) * (1. - swings[i]);
-                shadow.translation = Vec3::new(centre.x, shadow_y + 0.0006 / scale, centre.z);
-                shadow.rotation = pivot_quat * pitch(slope_ik) * turn(Vec3::Z, roll_ik);
+                shadow.translation = translation;
+                shadow.rotation = pivot_quat * pitch(slope) * turn(Vec3::Z, roll);
                 shadow.scale = Vec3::new(0.115 * strength, 1., 0.205 * strength);
             }
         }
@@ -2732,6 +2758,7 @@ fn pose(
                 foot_deltas[i] = (m_shin_new.inverse() * m_foot_new).normalize();
             }
         }
+        let hips_parent_inv = rig.hips_parent_inv;
         let mut apply = |joint: Joint, delta: Quat, weight: f32| {
             let Ok(mut bone) = bones.get_mut(joint.entity) else {
                 return;
@@ -2742,8 +2769,7 @@ fn pose(
             bone.rotation = blend(bone.rotation, joint.rotated(delta), weight);
             if joint.entity == rig.hips.entity {
                 let offset = hips_shift + Vec3::Y * pelvis;
-                let parent = joint.model.compute_affine() * joint.rest.compute_affine().inverse();
-                let local = parent.inverse().transform_vector3(offset);
+                let local = hips_parent_inv.transform_vector3(offset);
                 if local.is_finite() {
                     bone.translation = joint.rest.translation + local;
                 }
@@ -2888,8 +2914,10 @@ pub(crate) fn test_rig(world: &mut World, actor: Entity) -> [Entity; 4] {
             rest: model,
         }
     };
+    let hips = joint(0.85);
     let skeleton = Skeleton {
-        hips: joint(0.85),
+        hips,
+        hips_parent_inv: parent_inverse(hips),
         spine: joint(1.),
         chest: None,
         neck: None,
@@ -2943,6 +2971,7 @@ pub(crate) fn fit_rig(world: &mut World, rig: Entity, at: impl Fn(&str) -> Vec3)
             (joint.entity, joint.rest)
         })
         .collect();
+    skeleton.hips_parent_inv = parent_inverse(skeleton.hips);
     for (entity, rest) in placed {
         *world.get_mut::<Transform>(entity).unwrap() = rest;
     }
@@ -3085,6 +3114,53 @@ mod tests {
                 assert!((0.004 + scale * shadow.translation.y - top).abs() < 0.001);
                 assert!(shadow.scale.x > 0.);
             }
+        }
+    }
+
+    // A foot the solver is not holding keeps the stride's shadow, sized by the
+    // linear landing weight and not by the eased one.
+    #[test]
+    fn a_landing_shadow_without_ik_follows_the_linear_plant_weight() {
+        let mut app = App::new();
+        app.insert_resource(Valley {
+            id: crate::REGION,
+            ground: crate::HeightMap::new(3, 3, 1.),
+            houses: vec![],
+        })
+        .init_resource::<ClipPose>()
+        .add_systems(Update, pose);
+        let world = app.world_mut();
+        let actor = world.spawn(Transform::from_xyz(1., 0., 1.)).id();
+        let [root, ..] = test_rig(world, actor);
+        let shadows = [0, 1].map(|_| world.spawn(Transform::default()).id());
+        for (side, shadow) in world
+            .get_mut::<Skeleton>(root)
+            .unwrap()
+            .sides
+            .iter_mut()
+            .zip(shadows)
+        {
+            side.shadow = Some(shadow);
+        }
+        let gait = &mut world.get_mut::<Response>(root).unwrap().gait;
+        (gait.speed, gait.phase, gait.air, gait.plant) = (WALK_MPS, 1., 0.5, 0.3);
+        app.update();
+        let world = app.world();
+        let gait = &world.get::<Response>(root).unwrap().gait;
+        let rig = world.get::<Skeleton>(root).unwrap();
+        let (air, plant) = (gait.air, gait.plant);
+        for (i, shadow) in shadows.into_iter().enumerate() {
+            assert!(rig.pins.ik_weights[i] <= 1e-4);
+            let swing = gait.foot_path(i, gait.phase + gait.coast, 1. - air).1;
+            let strength = lerp((1. - air).powi(4), 1. - air, plant) * (1. - swing);
+            assert!(strength > 0.);
+            let scale = world.get::<Transform>(shadow).unwrap().scale;
+            let expected = Vec3::new(0.115 * strength, 1., 0.205 * strength);
+            assert_eq!(
+                scale.to_array().map(f32::to_bits),
+                expected.to_array().map(f32::to_bits),
+                "side {i}: {scale} {expected}"
+            );
         }
     }
 

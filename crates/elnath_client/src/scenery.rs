@@ -37,10 +37,121 @@ struct PavingSlab {
 pub(crate) struct Paving {
     slabs: Vec<PavingSlab>,
     pool: Vec<(Circle, Vec3)>,
+    /// Built by `finalize`. Without it `height` scans every slab.
+    grid: Option<PavingGrid>,
+}
+
+const PAVING_CELL_M: f32 = 4.;
+const PAVING_MAX_GRID_DIM: u32 = 64;
+/// Covers float error at the rim of a pool disk, in metres.
+const PAVING_DISK_MARGIN_M: f32 = 0.001;
+
+/// Region-local XZ index, laid out like the atmosphere's shelter grid. Each
+/// cell owns one contiguous run of slab IDs.
+struct PavingGrid {
+    /// Around every slab and pool disk. Outside it the terrain is on top.
+    bounds: Rect,
+    inv_cell: Vec2,
+    dims: UVec2,
+    offsets: Vec<usize>,
+    ids: Vec<usize>,
+}
+
+impl PavingGrid {
+    fn bake(slabs: &[PavingSlab], pool: &[(Circle, Vec3)]) -> Option<Self> {
+        let bounds = slabs
+            .iter()
+            .map(|slab| slab.rect)
+            .chain(pool.iter().map(|(disk, at)| {
+                let half = Vec2::splat(disk.radius + PAVING_DISK_MARGIN_M);
+                Rect::from_center_half_size(at.xz(), half)
+            }))
+            .reduce(|all, rect| all.union(rect))?;
+        // Widen cells on long axes instead of clipping distant slabs.
+        let span = bounds.size();
+        let dims = (span / PAVING_CELL_M)
+            .ceil()
+            .as_uvec2()
+            .clamp(UVec2::ONE, UVec2::splat(PAVING_MAX_GRID_DIM));
+        let inv_cell = (span / PAVING_MAX_GRID_DIM as f32)
+            .max(Vec2::splat(PAVING_CELL_M))
+            .recip();
+        let mut grid = Self {
+            bounds,
+            inv_cell,
+            dims,
+            offsets: Vec::new(),
+            ids: Vec::new(),
+        };
+        let cell_count = (dims.x * dims.y) as usize;
+        let mut offsets = vec![0; cell_count + 1];
+        for slab in slabs {
+            for cell in grid.cells(slab.rect) {
+                offsets[cell] += 1;
+            }
+        }
+        // Exclusive ends, filled backwards into starts to keep the input order.
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut ids = vec![0; offsets[cell_count]];
+        for (id, slab) in slabs.iter().enumerate().rev() {
+            for cell in grid.cells(slab.rect) {
+                offsets[cell] -= 1;
+                ids[offsets[cell]] = id;
+            }
+        }
+        grid.offsets = offsets;
+        grid.ids = ids;
+        Some(grid)
+    }
+
+    fn cell(&self, xz: Vec2) -> UVec2 {
+        ((xz - self.bounds.min) * self.inv_cell)
+            .as_uvec2()
+            .min(self.dims - UVec2::ONE)
+    }
+
+    fn cells(&self, rect: Rect) -> impl Iterator<Item = usize> + use<> {
+        let (a, b) = (self.cell(rect.min), self.cell(rect.max));
+        let width = self.dims.x;
+        (a.y..=b.y).flat_map(move |z| (a.x..=b.x).map(move |x| (z * width + x) as usize))
+    }
+
+    /// Slabs that may cover `xz`, which lies inside `bounds`.
+    fn candidates(&self, xz: Vec2) -> &[usize] {
+        let cell = self.cell(xz);
+        let i = (cell.y * self.dims.x + cell.x) as usize;
+        &self.ids[self.offsets[i]..self.offsets[i + 1]]
+    }
+}
+
+impl PavingSlab {
+    // The surface over `xz`, if this slab covers it.
+    fn top(&self, xz: Vec2) -> Option<f32> {
+        self.rect.contains(xz).then(|| {
+            if self.crowned {
+                self.y
+                    + street::crown_offset_m(
+                        self.rect.size(),
+                        xz - self.rect.center(),
+                        &self.flat_spans,
+                    )
+            } else {
+                self.y
+            }
+        })
+    }
 }
 
 impl Paving {
+    /// Index the finished paving. A later slab drops the index again.
+    pub(crate) fn finalize(&mut self) {
+        self.grid = PavingGrid::bake(&self.slabs, &self.pool);
+    }
+
     pub(crate) fn slab(&mut self, centre: Vec3, size: Vec2) {
+        self.grid = None;
         self.slabs.push(PavingSlab {
             rect: Rect::from_center_size(centre.xz(), size),
             y: centre.y,
@@ -50,6 +161,7 @@ impl Paving {
     }
 
     pub(crate) fn crowned_slab(&mut self, centre: Vec3, size: Vec2, flat_spans: Vec<[f32; 2]>) {
+        self.grid = None;
         self.slabs.push(PavingSlab {
             rect: Rect::from_center_size(centre.xz(), size),
             y: centre.y,
@@ -75,19 +187,17 @@ impl Paving {
 
     pub(crate) fn height(&self, xz: Vec2, terrain: f32) -> f32 {
         let mut top = terrain;
-        for slab in &self.slabs {
-            if slab.rect.contains(xz) {
-                let y = if slab.crowned {
-                    slab.y
-                        + street::crown_offset_m(
-                            slab.rect.size(),
-                            xz - slab.rect.center(),
-                            &slab.flat_spans,
-                        )
-                } else {
-                    slab.y
-                };
-                top = top.max(y);
+        match &self.grid {
+            Some(grid) if !grid.bounds.contains(xz) => return top,
+            Some(grid) => {
+                for &id in grid.candidates(xz) {
+                    top = self.slabs[id].top(xz).map_or(top, |y| top.max(y));
+                }
+            }
+            None => {
+                for slab in &self.slabs {
+                    top = slab.top(xz).map_or(top, |y| top.max(y));
+                }
             }
         }
         for (disk, at) in &self.pool {
@@ -448,6 +558,7 @@ pub fn spawn(
                 .queue(crate::water::pour(pool_water()));
         }
     }
+    surfaces.finalize();
     commands.insert_resource(surfaces);
     let [stone, brick, plaster, slate, timber, iron] = [
         Stuff::Stone,
@@ -609,25 +720,42 @@ fn furnish(
 ) {
     let props = street::dress(valley, region);
     let posts = lamp_sites(valley, centre);
+    // A swaying prop moves on its own. Still ones bake into the world.
+    let mut still = Vec::new();
     for kind in PropKind::ALL {
-        let parts = kind.model().into_iter().map(|part| {
-            let Part { finish, mesh, .. } = part;
-            (finish, meshes.add(mesh))
-        });
-        for (finish, mesh) in parts {
-            for prop in props.iter().filter(|prop| prop.kind == kind) {
+        let placed = || props.iter().filter(|prop| prop.kind == kind);
+        for part in kind.model() {
+            still.extend(
+                placed()
+                    .filter(|prop| prop.sway().is_none())
+                    .map(|prop| Part {
+                        mesh: part.mesh.clone().transformed_by(prop.pose()),
+                        ..part
+                    }),
+            );
+            let mut shared = None;
+            for prop in placed() {
+                let Some(sway) = prop.sway() else { continue };
+                let mesh = shared.get_or_insert_with(|| meshes.add(part.mesh.clone()));
                 let mut entity = commands.spawn((
                     crate::RegionVisual,
                     Name::new(kind.name()),
                     Mesh3d(mesh.clone()),
                     prop.pose(),
+                    sway,
                 ));
-                if let Some(sway) = prop.sway() {
-                    entity.insert(sway);
-                }
-                finishes.wear(&mut entity, finish);
+                finishes.wear(&mut entity, part.finish);
             }
         }
+    }
+    for part in facade::batch(still.iter()) {
+        let mut entity = commands.spawn((
+            crate::RegionVisual,
+            Name::new("still street props"),
+            Mesh3d(meshes.add(part.mesh)),
+            Transform::IDENTITY,
+        ));
+        finishes.wear(&mut entity, part.finish);
     }
     if let Some(plinths) = plinth_grounding_mesh(&props, &posts) {
         let mut entity = commands.spawn((
@@ -1359,6 +1487,76 @@ mod tests {
                 last = lux;
             }
         }
+    }
+
+    #[test]
+    fn finalized_paving_matches_the_linear_scan_in_town_and_wilds() {
+        let region = &elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let valley = Valley::new(region);
+        let mut world = World::new();
+        spawn(
+            &mut world.commands(),
+            &mut Assets::default(),
+            (&mut Assets::default(), &mut Assets::default()),
+            &valley,
+            Vec3::from_array(region.settlement.centre.metres()),
+            region,
+            &Handle::default(),
+        );
+        world.flush();
+        let mut paving = world.remove_resource::<Paving>().unwrap();
+        let grid = paving.grid.as_ref().expect("spawn finalizes the paving");
+        let bounds = grid.bounds;
+        assert!(!bounds.contains(bounds.max + Vec2::splat(1.)));
+
+        // A fine sweep of the town, a coarse one of the wilds and every edge.
+        let lattice = |low: Vec2, high: Vec2, step: f32| {
+            let n = ((high - low) / step).ceil().as_uvec2();
+            (0..=n.y).flat_map(move |z| {
+                (0..=n.x).map(move |x| low + Vec2::new(x as f32, z as f32) * step)
+            })
+        };
+        let edges = paving
+            .slabs
+            .iter()
+            .map(|slab| slab.rect)
+            .chain([bounds])
+            .flat_map(|r| {
+                [r.min, r.max, r.center(), Vec2::new(r.min.x, r.max.y)]
+                    .into_iter()
+                    .flat_map(|p| [p, p + Vec2::splat(1e-4), p - Vec2::splat(1e-4)])
+            });
+        let rims = paving.pool.iter().flat_map(|(disk, at)| {
+            [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].map(|d| at.xz() + d * disk.radius)
+        });
+        let points: Vec<Vec2> = lattice(bounds.min - 8., bounds.max + 8., 0.23)
+            .chain(lattice(bounds.min - 300., bounds.max + 300., 9.7))
+            .chain(edges)
+            .chain(rims)
+            .chain([Vec2::NAN, Vec2::splat(f32::INFINITY)])
+            .collect();
+        let sample = |paving: &Paving| -> Vec<u32> {
+            points
+                .iter()
+                .flat_map(|&xz| {
+                    let terrain = if xz.is_finite() {
+                        valley.point(xz).y
+                    } else {
+                        0.
+                    };
+                    [terrain, f32::MIN].map(|t| paving.height(xz, t).to_bits())
+                })
+                .collect()
+        };
+        let indexed = sample(&paving);
+        paving.grid = None;
+        assert_eq!(indexed, sample(&paving));
+        // The sweep has to meet paving as well as open ground.
+        let paved = points
+            .iter()
+            .filter(|&&xz| paving.height(xz, f32::MIN) > f32::MIN)
+            .count();
+        assert!(paved > 1000 && paved < points.len() - 1000, "{paved}");
     }
 
     #[test]
