@@ -1363,16 +1363,16 @@ fn paint_expression(
     mut materials: ResMut<Assets<Silk>>,
 ) {
     for (portrait, handle) in &parts {
-        let Ok(weights) = roots.get(portrait.root) else {
-            continue;
-        };
+        // A rig that drops its weights, or omits a channel, reads as neutral
+        // instead of holding the last pose.
+        let weights = roots.get(portrait.root).ok();
         let get = |name: &str| {
             weights
-                .0
-                .get(name)
+                .and_then(|weights| weights.0.get(name))
                 .copied()
                 .filter(|v| v.is_finite())
                 .unwrap_or_default()
+                .clamp(0., 1.)
         };
         let Some(part) = materials.get(&handle.0) else {
             continue;
@@ -1383,21 +1383,17 @@ fn paint_expression(
                 Vec4::new(get("oh"), 0., get("happy"), get("relaxed")),
             )
         } else {
-            let wink = match portrait.side {
-                Some(EyeSide::Left) => get("blinkLeft"),
-                Some(EyeSide::Right) => get("blinkRight"),
+            // Each eye closes by the stronger of the shared blink and its own.
+            let eye = |side: &str| get("blink").max(get(side));
+            let blink = match portrait.side {
+                Some(EyeSide::Left) => eye("blinkLeft"),
+                Some(EyeSide::Right) => eye("blinkRight"),
                 // A single mesh spanning both eyes has only one uniform.
-                Some(EyeSide::Both) | None => 0.5 * (get("blinkLeft") + get("blinkRight")),
+                Some(EyeSide::Both) | None => 0.5 * (eye("blinkLeft") + eye("blinkRight")),
             };
-            let blink = get("blink").max(wink).clamp(0., 1.);
             (
                 Vec4::ZERO,
-                Vec4::new(
-                    0.,
-                    blink,
-                    get("happy").clamp(0., 1.),
-                    get("relaxed").clamp(0., 1.),
-                ),
+                Vec4::new(0., blink, get("happy"), get("relaxed")),
             )
         };
         if (part.vowels != vowels || part.expression != expression)
@@ -3744,7 +3740,10 @@ mod tests {
                 "SUN_SPECULAR_LIMIT * (0.25 + 0.75 * max(f0, vec3<f32>(0.0)))",
                 "SUN_SPECULAR_LIMIT",
             ),
-            ("vec3<f32>(LAMP_SPECULAR_LIMIT)", "LAMP_SPECULAR_LIMIT"),
+            (
+                "LAMP_SPECULAR_LIMIT / max(peak, 0.001)",
+                "LAMP_SPECULAR_LIMIT",
+            ),
         ] {
             assert_eq!(shader.matches(limit).count(), 1);
             assert!((0.5..=1.5).contains(&shader_f32(name)));
@@ -5798,7 +5797,7 @@ mod tests {
             "const FACE_MAP_AO_WEIGHT: f32 = ",
             "let lid_drop = 0.58 * blink;",
             "let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);",
-            "let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);",
+            "let glint_vis = lid_catch(blink, in.uv.y);",
         ] {
             assert!(shader.contains(snippet), "silk.wesl missing: {snippet}");
         }
@@ -6294,7 +6293,7 @@ mod tests {
     fn relief_moves_into_roughness_only_as_its_detail_fades() {
         let shader = include_str!("silk.wesl");
         for snippet in [
-            "return relief_variance(silk.kind) * (1.0 - detail_fade(uv, silk.fabric.w));",
+            "return relief_variance(silk.kind) * (1.0 - relief_fade(uv, silk.fabric.w));",
             "let spread = min(normal_spread(n) + unresolved_relief(grain_uv(in.uv)), SPREAD_LIMIT);",
             "if silk.fabric.w <= 0.0 {",
             // Leather draws its grain on the UVs its relief fades by.
@@ -6361,7 +6360,7 @@ mod tests {
             "let hole = 1.0 - smoothstep(rim - aa, rim + aa, radius);",
             "return mix(EYELET_OPEN, hole, detail_fade(uv, cycles));",
             // An eyelet shows the opaque layer below. It never cuts the mesh.
-            "color = mix(color, under, eyelets(uv));",
+            "color = mix(color, under, opening);",
         ] {
             assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
         }
@@ -6412,6 +6411,225 @@ mod tests {
             }
             last = contrast;
         }
+    }
+
+    #[test]
+    fn animated_lips_erase_only_the_painted_smile() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let drop = p.y - (1.0 - 5.0 * smile * smile);",
+            "let erase = (1.0 - smoothstep(16.5, 19.0, abs(p.x)))",
+            "* smoothstep(-4.5, -3.0, drop) * (1.0 - smoothstep(5.0, 6.5, drop));",
+            "let painted = mix(base, skin, erase);",
+            "let mouth = mix(lip, painted, smoothstep(1.0-aa, 1.0+aa, radius));",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        let erase = |p: Vec2| {
+            let smile = p.x / 14.;
+            let drop = p.y - (1. - 5. * smile * smile);
+            (1. - smoothstep(16.5, 19., p.x.abs()))
+                * smoothstep(-4.5, -3., drop)
+                * (1. - smoothstep(5., 6.5, drop))
+        };
+        // Judge the mask against the portrait that ships.
+        let image = Image::from_buffer(
+            include_bytes!("../../../assets/textures/face.png"),
+            bevy::image::ImageType::Extension("png"),
+            bevy::image::CompressedImageFormats::NONE,
+            true,
+            bevy::image::ImageSampler::default(),
+            bevy::asset::RenderAssetUsages::default(),
+        )
+        .unwrap();
+        let data = image.data.as_ref().unwrap();
+        let texel =
+            |x: usize, y: usize| -> [u8; 3] { data[4 * (512 * y + x)..][..3].try_into().unwrap() };
+        let (mut stroke, mut kept) = (0, 0);
+        for y in 421 - 18..421 + 18 {
+            // The clean column `portrait` fills the stroke from.
+            let clean = texel(220, y);
+            for x in 256 - 25..256 + 25 {
+                let p = Vec2::new(x as f32 + 0.5 - 256., y as f32 + 0.5 - 421.);
+                let off = (0..3)
+                    .map(|c| texel(x, y)[c].abs_diff(clean[c]))
+                    .max()
+                    .unwrap();
+                if off > 24 {
+                    assert_eq!(erase(p), 1., "painted mouth survives at {p}");
+                    stroke += 1;
+                }
+                kept += usize::from(erase(p) == 0.);
+            }
+        }
+        assert!(stroke > 80, "{stroke}");
+        // Most of the box that used to be repainted keeps its own paint.
+        assert!(kept > 50 * 36 / 2, "{kept}");
+    }
+
+    #[test]
+    fn bright_colored_lamps_keep_their_hue_at_the_specular_limit() {
+        let shader = include_str!("silk.wesl");
+        for snippet in [
+            "let peak = max(glow.r, max(glow.g, glow.b));",
+            "return glow * min(1.0, LAMP_SPECULAR_LIMIT / max(peak, 0.001));",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        assert!(!shader.contains("min(glow, vec3<f32>(LAMP_SPECULAR_LIMIT))"));
+        let limit = shader_f32("LAMP_SPECULAR_LIMIT");
+        let held = |glow: Vec3| glow * (limit / glow.max_element().max(0.001)).min(1.);
+        assert_eq!(held(Vec3::ZERO), Vec3::ZERO);
+        let dim = Vec3::new(0.5, 0.3, 0.1);
+        assert_eq!(held(dim), dim);
+        for hue in [Vec3::new(1., 0.6, 0.2), Vec3::new(0.3, 0.5, 1.)] {
+            for scale in [2., 10., 1000.] {
+                let out = held(hue * scale);
+                assert!((out.max_element() - limit).abs() < 1e-4, "{out}");
+                assert!(
+                    out.abs_diff_eq(hue * (limit / hue.max_element()), 1e-4),
+                    "{out}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lace_reflects_from_its_threads_and_not_its_eyelets() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "var opening = 0.0;\n    if silk.kind == LACE {\n        opening = eyelets(uv);",
+            "specular *= 1.0 - opening;",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        // Coverage applies before the highlight joins the lit color.
+        let cover = shader.find("specular *= 1.0 - opening;").unwrap();
+        assert!(cover < shader.find("* lamp_color + specular + glint;").unwrap());
+        // Mid eyelet shows none of it, a thread all of it, and far away the
+        // net settles to its thread share.
+        assert_eq!(1. - eyelet(Vec2::splat(0.5), 0.), 0.);
+        assert_eq!(1. - eyelet(Vec2::ZERO, 0.), 1.);
+        let open = shader_f32("EYELET_OPEN");
+        assert!((1. - eyelet(Vec2::splat(0.5), 8.) - (1. - open)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn satin_floats_filter_along_their_own_axis() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let footprint = (abs(dpdx(u)) + abs(dpdy(u))) * cycles;",
+            "if silk.kind == SATIN {\n        return float_fade(uv.x, cycles);",
+            "let thread = 0.03 * sin(uv.x * cycles * TAU) * float_fade(uv.x, cycles);",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        // `du` holds the screen x and y derivatives of U alone.
+        let float_fade = |du: Vec2| 1. - smoothstep(0.25, 0.5, du.x.abs() + du.y.abs());
+        // A grazing view packs V. The floats along U are still resolved.
+        let (du, dv) = (Vec2::new(0.1, 0.), Vec2::new(0., 3.));
+        assert_eq!(float_fade(du), 1.);
+        assert_eq!(detail_fade(du, dv)[1], 0.);
+        // Turned any way, nothing is left at two pixels per float.
+        for degrees in (0..360).step_by(5) {
+            for step in 1..=100 {
+                let du = step as f32 * 0.02 * Vec2::from_angle((degrees as f32).to_radians());
+                if du.abs().max_element() >= 0.5 {
+                    assert!(float_fade(du) < 1e-6, "{du}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eyelids_cover_catchlights_smoothly_from_the_top() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let lid_drop = 0.58 * blink;\n    return (1.0 - smoothstep(0.20, 0.88, blink)) * smoothstep(lid_drop - 0.12, lid_drop, v);",
+            "let glint_vis = lid_catch(blink, in.uv.y);",
+            // Aster's painted catchlight follows the same closure as its lids.
+            "* lid_catch(blink, in.uv.y);",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        assert_eq!(
+            shader
+                .matches("dot(silk.expression.zw, vec2<f32>(0.26, 0.18))")
+                .count(),
+            2
+        );
+        let catch = |blink: f32, v: f32| {
+            let drop = 0.58 * blink;
+            (1. - smoothstep(0.20, 0.88, blink)) * smoothstep(drop - 0.12, drop, v)
+        };
+        for row in 0..=50 {
+            let v = row as f32 / 50.;
+            assert_eq!(catch(0., v), 1., "{v}");
+            let mut last = 1.;
+            for step in 0..=1000 {
+                let next = catch(step as f32 / 1000., v);
+                assert!(next <= last && last - next < 0.02, "{v} {step}");
+                last = next;
+            }
+            assert_eq!(last, 0.);
+        }
+        // Half closed, the top of the eye is covered before the bottom.
+        assert_eq!(catch(0.5, 0.1), 0.);
+        assert!(catch(0.5, 0.32) > catch(0.5, 0.2));
+    }
+
+    #[test]
+    fn blinks_average_each_eye_and_recover_from_missing_channels() {
+        let mut app = dressing_app();
+        app.add_systems(PostUpdate, paint_expression.after(dress));
+        let world = app.world_mut();
+        let root = world
+            .spawn((CustomAvatar, EffectiveExpressionWeights::default()))
+            .id();
+        let eyes = ["eye left", "eye right", "Eyes_L_R"].map(|mesh| {
+            let handle = world
+                .resource_mut::<Assets<MToonMaterial>>()
+                .add(MToonMaterial::default());
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName("CS.iris".into()),
+                    GltfMeshName(mesh.into()),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id()
+        });
+        app.update();
+        type Row<'a> = (&'a [(&'a str, f32)], [f32; 3]);
+        let rows: [Row; 6] = [
+            (&[("blink", 0.5), ("blinkLeft", 1.)], [1., 0.5, 0.75]),
+            (&[("blinkLeft", 3.)], [1., 0., 0.5]),
+            (&[("blink", 0.6)], [0.6, 0.6, 0.6]),
+            (&[("blinkRight", 1.)], [0., 1., 0.5]),
+            // Every optional channel gone: the eyes open again.
+            (&[], [0., 0., 0.]),
+            (&[("blink", 1.)], [1., 1., 1.]),
+        ];
+        let read = |app: &App| eyes.map(|eye| dressed(app, eye).expression.y);
+        for (channels, closed) in rows {
+            let mut weights = app
+                .world_mut()
+                .get_mut::<EffectiveExpressionWeights>(root)
+                .unwrap();
+            weights.0.clear();
+            for (name, value) in channels {
+                weights.0.insert((*name).into(), *value);
+            }
+            app.update();
+            assert_eq!(read(&app), closed, "{channels:?}");
+        }
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<EffectiveExpressionWeights>();
+        app.update();
+        assert_eq!(read(&app), [0.; 3]);
     }
 
     #[test]
