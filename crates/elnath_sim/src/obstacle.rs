@@ -75,13 +75,15 @@ impl Footprint {
     fn detour(&self, from: Point, to: Point) -> Option<Point> {
         let (lo, hi) = self.bounds(CLEARANCE_MM);
         let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+        // Each corner's sight of `to` answers for itself and both neighbours.
+        let sees = corners.map(|corner| !self.blocks(corner, to));
         let onward = |i: usize| {
-            if !self.blocks(corners[i], to) {
+            if sees[i] {
                 return Some(distance(corners[i], to));
             }
             [(i + 1) % 4, (i + 3) % 4]
                 .into_iter()
-                .filter(|&j| !self.blocks(corners[j], to))
+                .filter(|&j| sees[j])
                 .map(|j| distance(corners[i], corners[j]) + distance(corners[j], to))
                 .min()
         };
@@ -231,6 +233,49 @@ mod tests {
         assert!(closest >= 350, "came within {closest}");
         let (_, closest, _) = walk(&obstacles, [19_000, 20_000], [19_000, 1_000], 38);
         assert!(closest >= 350, "came within {closest}");
+    }
+
+    #[test]
+    fn detours_match_testing_each_sight_line_as_it_is_needed() {
+        fn reference(f: &Footprint, from: Point, to: Point) -> Option<Point> {
+            let (lo, hi) = f.bounds(CLEARANCE_MM);
+            let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+            let onward = |i: usize| {
+                if !f.blocks(corners[i], to) {
+                    return Some(distance(corners[i], to));
+                }
+                [(i + 1) % 4, (i + 3) % 4]
+                    .into_iter()
+                    .filter(|&j| !f.blocks(corners[j], to))
+                    .map(|j| distance(corners[i], corners[j]) + distance(corners[j], to))
+                    .min()
+            };
+            (0..4)
+                .filter(|&i| distance(from, corners[i]) > AT_CORNER_MM)
+                .filter(|&i| !f.blocks(from, corners[i]))
+                .filter_map(|i| Some((distance(from, corners[i]) + onward(i)?, i)))
+                .min()
+                .map(|(_, i)| corners[i])
+        }
+
+        let f = house([10_000, 10_000], [2_500, 3_000]);
+        // Around, along and inside the walls, both clearances and the corners.
+        let lines = [
+            0, 6_550, 7_000, 7_050, 7_500, 9_000, 10_000, 12_500, 12_950, 13_000, 13_450, 20_000,
+        ];
+        let points: Vec<Point> = lines
+            .iter()
+            .flat_map(|&x| lines.iter().map(move |&z| [x, z]))
+            .collect();
+        let mut turned = 0;
+        for &from in &points {
+            for &to in &points {
+                let corner = f.detour(from, to);
+                assert_eq!(corner, reference(&f, from, to), "{from:?} to {to:?}");
+                turned += usize::from(corner.is_some());
+            }
+        }
+        assert!(turned > 0);
     }
 
     #[test]

@@ -718,6 +718,13 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - Face shade. `max_step` is now the largest of three 99.9th percentiles: both axes together and each diagonal, over at most the same distance. It can only be equal to or higher than before. `MAX_FACE_STEP` is unchanged and has not been re-measured on a GPU.
 - Half turns. A `--motion-qa` step within rounding of 180 degrees has no direction, so its change from the neighbouring step is read the shorter way round. Quaternion signs no longer alter the score. Steps short of a half turn keep their direction.
 
+### [Engine Stream 21: shore, sight line, sanctuary and story arc rework cuts](evidence/2026-12-30-shore-obstacle-sanctuary-arc-perf.md)
+
+- Shore. `Shore::submerged` and `Shore::water_depth_mm` share `scaled_depth`, the unrounded depth times the spacing. Only the depth divides. Classification is unchanged: rounding up already kept sub-millimetre water submerged. `water_depth_mm` has no production caller.
+- Sight lines. `Footprint::detour` tests the four corner-to-target lines once each, up front, and reuses them for a corner and its neighbours. A call whose corners are all blocked from the walker now pays for those four tests too. Chosen corners are unchanged.
+- Sanctuary. `Sanctuary` keeps the sorted ends of its rectangles' X and Z intervals, each grown by the 8 m margin. A coordinate that no interval holds on either axis is outside without a rectangle scan. It is derived and unsaved, so saves and replay are unchanged.
+- Story arcs. `ActiveArc::start` passes the clue graph report to `validate_against`, which `validate` also calls. `validate`, decoding and `RegionArcSlot::set_active` still validate the graph.
+
 ### [Engine Stream 11: eviction selection, seller settlement and flood seeding](evidence/2026-12-30-sim-eviction-market-hydrology.md)
 
 - Eviction. `Atlas::trim` calls `eviction_victims`, which partitions the victims off and sorts only them. The dormant list is about `DORMANT_LOADED_MAX` long in play, so no speedup is claimed.
