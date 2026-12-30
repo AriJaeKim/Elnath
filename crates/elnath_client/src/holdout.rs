@@ -660,6 +660,7 @@ mod tests {
             exposed_vertices: exposed,
             ratio: 1. - exposed as f32 / 100.,
             passed: exposed == 0,
+            exposed_regions: None,
         };
         // Forehead between two parted locks, under a covered scalp.
         for y in 21..28 {

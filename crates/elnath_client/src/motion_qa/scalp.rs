@@ -56,8 +56,8 @@ pub(crate) struct Part {
 
 #[derive(Default)]
 pub(crate) struct Scalp {
-    head: Vec<(Vec3, Vec3)>,
-    skin: Vec<(Vec3, Vec3)>,
+    head: Vec<(Vec3, Vec3, Region)>,
+    skin: Vec<(Vec3, Vec3, Region)>,
     cover: Vec<[Vec3; 3]>,
 }
 
@@ -69,6 +69,51 @@ pub(crate) struct Coverage {
     /// The vertex counts add both up.
     pub ratio: f32,
     pub passed: bool,
+    /// Where the exposed vertices sit on the head. Absent when none are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposed_regions: Option<Regions>,
+}
+
+/// Exposed vertices of both roles by place on the bind pose, adding up to
+/// `exposed_vertices`. Left and right are the character's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub(crate) struct Regions {
+    pub crown: usize,
+    pub front: usize,
+    pub back: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Region {
+    Crown,
+    Front,
+    Back,
+    Left,
+    Right,
+}
+
+/// Share of the cranium's height above which a vertex counts as crown.
+const CROWN_FROM: f32 = 0.6;
+
+/// `at` is measured from the middle of the cranium's floor, in half-widths
+/// across and front to back and in cranium heights upwards.
+fn region(at: Vec3) -> Region {
+    if at.y >= CROWN_FROM {
+        Region::Crown
+    } else if at.z.abs() >= at.x.abs() {
+        // VRM 1.0 avatars face +Z, so their left is +X.
+        if at.z >= 0. {
+            Region::Front
+        } else {
+            Region::Back
+        }
+    } else if at.x > 0. {
+        Region::Left
+    } else {
+        Region::Right
+    }
 }
 
 impl Scalp {
@@ -125,9 +170,14 @@ impl Scalp {
         let reach = (right.x - left.x) / 2. * SKIN_HALF_WIDTH;
         let rear = (low.z + high.z) / 2.;
         skin.retain(|v| v.rest.y >= cut && v.rest.z <= rear && (v.rest.x - middle).abs() <= reach);
+        let floor = Vec3::new(middle, cut, rear);
+        let size = Vec3::new((right.x - left.x) / 2., high.y - cut, (high.z - low.z) / 2.)
+            .max(Vec3::splat(1e-6));
         let sample = |vertices: Vec<&Vertex>| {
-            let pairs = vertices.into_iter().map(|v| (v.position, v.normal));
-            pairs.collect()
+            let placed = vertices
+                .into_iter()
+                .map(|v| (v.position, v.normal, region((v.rest - floor) / size)));
+            placed.collect()
         };
         Some(Self {
             head: sample(head),
@@ -159,10 +209,10 @@ impl Scalp {
         let skin = self.skin.iter().map(|v| (v, Role::Skin));
         let mut points: Vec<_> = head
             .chain(skin)
-            .filter(|((p, n), _)| n.dot((eye - *p).normalize_or_zero()) > MIN_FACING)
-            .filter_map(|(&(p, _), role)| {
+            .filter(|((p, n, _), _)| n.dot((eye - *p).normalize_or_zero()) > MIN_FACING)
+            .filter_map(|(&(p, _, region), role)| {
                 let (at, inverse) = project(p)?;
-                Some((at, 1. / (1. / inverse + TOLERANCE_M), false, role))
+                Some((at, 1. / (1. / inverse + TOLERANCE_M), false, role, region))
             })
             .collect();
         points.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
@@ -177,7 +227,7 @@ impl Scalp {
             let low = a.0.min(b.0).min(c.0);
             let high = a.0.max(b.0).max(c.0);
             let start = points.partition_point(|p| p.0.x < low.x);
-            for (p, farthest, covered, _) in &mut points[start..] {
+            for (p, farthest, covered, ..) in &mut points[start..] {
                 if p.x > high.x {
                     break;
                 }
@@ -203,11 +253,22 @@ impl Scalp {
             .filter(|(visible, _)| *visible > 0)
             .map(|&(visible, exposed)| 1. - exposed as f32 / visible as f32)
             .reduce(f32::min)?;
+        let mut regions = Regions::default();
+        for point in points.iter().filter(|p| !p.2) {
+            *match point.4 {
+                Region::Crown => &mut regions.crown,
+                Region::Front => &mut regions.front,
+                Region::Back => &mut regions.back,
+                Region::Left => &mut regions.left,
+                Region::Right => &mut regions.right,
+            } += 1;
+        }
         Some(Coverage {
             visible_vertices: roles.iter().map(|r| r.0).sum(),
             exposed_vertices: roles.iter().map(|r| r.1).sum(),
             ratio,
             passed: ratio >= MIN_COVERAGE,
+            exposed_regions: (regions != Regions::default()).then_some(regions),
         })
     }
 }
@@ -316,5 +377,89 @@ impl Meshes<'_, '_> {
             });
         }
         (!out.is_empty()).then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    /// One head vertex per region, all turned to the yaw 0 eye, plus a chin
+    /// that only sets the head's height.
+    fn head() -> Part {
+        let places = [
+            Vec3::new(0., 1., 0.),
+            Vec3::new(0., 0.6, 1.),
+            Vec3::new(0., 0.6, -1.),
+            Vec3::new(1., 0.6, 0.),
+            Vec3::new(-1., 0.6, 0.),
+            Vec3::new(-1., 0.6, -0.1),
+            Vec3::new(0., -1., 0.),
+        ];
+        let vertices = places
+            .map(|at| Vertex {
+                rest: at,
+                position: at * 0.1,
+                normal: Vec3::new(0., 0.5, 0.866),
+                on_head: true,
+            })
+            .into();
+        Part {
+            role: Role::Head,
+            vertices,
+            triangles: vec![[0, 1, 2], [3, 4, 5], [6, 6, 6]],
+        }
+    }
+
+    #[test]
+    fn exposed_vertices_are_counted_by_region() {
+        let scalp = Scalp::new(&[head()]).unwrap();
+        let bald = scalp.at_yaw(Quat::IDENTITY, 0).unwrap();
+        let expected = Regions {
+            crown: 1,
+            front: 1,
+            back: 1,
+            left: 1,
+            right: 2,
+        };
+        assert_eq!(bald.exposed_regions, Some(expected));
+        assert_eq!(bald.exposed_vertices, 6);
+        let json = serde_json::to_value(&bald).unwrap();
+        assert_eq!(json["exposed_regions"]["right"], 2);
+        assert_eq!(json["exposed_vertices"], 6);
+    }
+
+    #[test]
+    fn a_covered_head_reports_no_regions() {
+        let corners = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ];
+        let shell = Part {
+            role: Role::Cover,
+            vertices: corners
+                .map(|at| Vertex {
+                    rest: at,
+                    position: at,
+                    normal: at,
+                    on_head: true,
+                })
+                .into(),
+            triangles: [0, 1]
+                .into_iter()
+                .flat_map(|x| [2, 3].map(|y| [x, y, 4]))
+                .collect(),
+        };
+        let scalp = Scalp::new(&[head(), shell]).unwrap();
+        let covered = scalp.at_yaw(Quat::IDENTITY, 0).unwrap();
+        assert!(covered.passed, "{covered:?}");
+        assert_eq!(covered.exposed_vertices, 0);
+        assert_eq!(covered.exposed_regions, None);
+        let json = serde_json::to_value(&covered).unwrap();
+        assert!(json.get("exposed_regions").is_none());
     }
 }
