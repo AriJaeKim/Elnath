@@ -135,6 +135,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] W27-2 (Pass 34 E67) verified `shore_seams_select_the_positive_cell_before_taking_maximum` in `crates/elnath_sim/src/shore.rs`. Two water layouts cover depth and submersion at nine positions around intersecting seams.
 - [x] W27-3 (Pass 34 E68) verified `moisture_rounds_rain_and_shade_separately_before_gap_closure` in `crates/elnath_core/src/agronomy.rs`. Ten one-day cases cover independent rounding and input clamping.
 
+### [Wave 26: Pass 33 expired notice reservations, same-slot bid refunds and Civics Escape priority rollup](evidence/2026-12-30-rollup-183-wave26.md)
+
+- [x] W26-1 (Pass 33 F76) verified `preserving_expired_notices_keeps_ids_and_capacity_reserved` in `crates/elnath_core/src/notice.rs`. Four candidates exercise both posting modes on a full board with one expiring card.
+- [x] W26-2 (Pass 33 E65) verified `same_slot_actor_and_resident_cancel_only_their_own_bids` in `crates/elnath_sim/src/market.rs`. Both cancellation orders cover ownership checks, exact refunds and repeated attempts.
+- [x] W26-3 (Pass 33 E66) verified `escape_preempts_panel_chords_only_from_civics` in `crates/elnath_client/src/live/input_owner.rs`. The 320 cases cover panel priority with and without Escape in both key orders.
+
 ### [Wave 25: Pass 32 crossed hits, transform stillness and the two-hand offer hold rollup](evidence/2026-12-30-rollup-181-wave25.md)
 
 - [x] W25-1 (Pass 32 F74) Verify `crossed_hits_keep_remaining_freeze_and_longer_flinch` in `crates/elnath_sim/src/action_fsm.rs` for both strike orders with zero or one tick between hits and a full countdown to idle.

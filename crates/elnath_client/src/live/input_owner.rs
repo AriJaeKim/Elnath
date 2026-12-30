@@ -163,6 +163,58 @@ mod tests {
     use elnath_core::CLASS_BLADESMITH;
     use elnath_sim::RegionIntent;
 
+    #[test]
+    fn escape_preempts_panel_chords_only_from_civics() {
+        const G: Owner = Owner::Gameplay;
+        const C: Owner = Owner::InteractivePanel(PanelId::Civics);
+        const Y: Owner = Owner::InteractivePanel(PanelId::Plots);
+        const P: Owner = Owner::InteractivePanel(PanelId::Focus);
+        const X: Owner = Owner::InteractivePanel(PanelId::Forge);
+
+        for mask in 0..16 {
+            // Columns follow the starting owners G, C, Y, P, X.
+            let (plain, escaped) = match mask {
+                0 => ([G, C, Y, P, X], [G, G, Y, G, G]),
+                1 => ([X, X, X, X, G], [X, G, X, X, G]),
+                2..=3 => ([P, P, P, G, P], [P, G, P, G, P]),
+                4..=7 => ([Y, Y, G, Y, Y], [Y, G, G, Y, Y]),
+                _ => ([C, G, C, C, C], [C, G, C, C, C]),
+            };
+            for with_escape in [false, true] {
+                let expected = if with_escape { escaped } else { plain };
+                for (current, want) in [G, C, Y, P, X].into_iter().zip(expected) {
+                    for reversed in [false, true] {
+                        let owner = InputOwner {
+                            current,
+                            ..InputOwner::default()
+                        };
+                        let mut keys = ButtonInput::<KeyCode>::default();
+                        let mut presses = [
+                            (mask & 8 != 0, KeyB),
+                            (mask & 4 != 0, KeyY),
+                            (mask & 2 != 0, KeyP),
+                            (mask & 1 != 0, KeyX),
+                            (with_escape, Escape),
+                        ];
+                        if reversed {
+                            presses.reverse();
+                        }
+                        for (active, key) in presses {
+                            if active {
+                                keys.press(key);
+                            }
+                        }
+                        assert_eq!(
+                            owner.next(&keys, false, false, false, None),
+                            want,
+                            "{mask:04b} {current:?} with_escape={with_escape} reversed={reversed}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn photo_client() -> App {
         let mut app = client();
         crate::framing::register(&mut app);
