@@ -175,6 +175,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] One flood fill yields island IDs and cell counts (`single_pass_labels_match_two_passes_over_seeds_and_grids`). Landmark validation labels the grid once for an imported bake and solves the dry spawn once.
 - [ ] Time these paths. No speedup is measured.
 
+### Engine Stream 22: speaking-smile corners, tongue filtering and dusk fireflies
+
+- [x] The painted-mouth box grows with a wide smiling vowel, so both corners stay inside it (`speaking_smiles_keep_their_corners_inside_the_paint_box`).
+- [x] The tongue highlight softens by the pixel width and fades out before it is sub-pixel (`distant_tongue_highlight_fades_without_a_step`). The clean-skin donor samples the centre of the column the test judges (`animated_lips_erase_only_the_painted_smile`).
+- [x] After dusk in Clear or Breeze, some gold motes hand over to hovering, flashing fireflies (`fireflies_signal_only_after_dusk_in_calm_air`, `firefly_drift_and_flash_stay_bounded_and_repeat_from_the_clock`, `dusk_hands_some_gold_motes_to_fireflies_and_midday_takes_them_back`).
+- [ ] Compile and capture the mouth and the fireflies on a GPU, and review speech, camera retreat and dusk in motion.
+
 ### Engine Stream 15: blink stream, vowel input, bow arms and hammer seating
 
 - [x] A gaze jump that loses its saccade roll leaves the idle blink schedule alone (`rejected_gaze_jumps_leave_the_idle_blink_schedule_alone`).

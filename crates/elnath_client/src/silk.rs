@@ -5600,8 +5600,13 @@ mod tests {
         let lid_drop = 0.58 * blink;
         let lid_shadow = 0.81 + 0.19 * smoothstep(0.08 + lid_drop, 0.43 + lid_drop, uv_y);
         let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
-        let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
-        (lid_shadow * lid_close, glint_vis)
+        (lid_shadow * lid_close, lid_catch(blink, uv_y))
+    }
+
+    /// Mirror of `lid_catch`.
+    fn lid_catch(blink: f32, v: f32) -> f32 {
+        let drop = 0.58 * blink;
+        (1. - smoothstep(0.20, 0.88, blink)) * smoothstep(drop - 0.12, drop, v)
     }
 
     /// Mirror of `corneal_refraction`: bent tangent and the cosine inside the eye.
@@ -6432,6 +6437,14 @@ mod tests {
                 * smoothstep(-4.5, -3., drop)
                 * (1. - smoothstep(5., 6.5, drop))
         };
+        // The skin comes from the centre of the very column judged clean below.
+        const DONOR: usize = 220;
+        for snippet in [
+            "const SKIN_DONOR_U: f32 = 220.5 / 512.0;",
+            "textureSampleGrad(paint, brush, vec2<f32>(SKIN_DONOR_U, uv.y), duv_x, duv_y)",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
         // Judge the mask against the portrait that ships.
         let image = Image::from_buffer(
             include_bytes!("../../../assets/textures/face.png"),
@@ -6448,7 +6461,7 @@ mod tests {
         let (mut stroke, mut kept) = (0, 0);
         for y in 421 - 18..421 + 18 {
             // The clean column `portrait` fills the stroke from.
-            let clean = texel(220, y);
+            let clean = texel(DONOR, y);
             for x in 256 - 25..256 + 25 {
                 let p = Vec2::new(x as f32 + 0.5 - 256., y as f32 + 0.5 - 421.);
                 let off = (0..3)
@@ -6465,6 +6478,71 @@ mod tests {
         assert!(stroke > 80, "{stroke}");
         // Most of the box that used to be repainted keeps its own paint.
         assert!(kept > 50 * 36 / 2, "{kept}");
+    }
+
+    #[test]
+    fn speaking_smiles_keep_their_corners_inside_the_paint_box() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let reach = max(20.0, width + 1.0);",
+            "let region = (1.0 - smoothstep(reach, reach + 5.0, abs(p.x))) * (1.0 - smoothstep(13.0, 18.0, abs(p.y)));",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        let mut widest = 0.0_f32;
+        // `vowels` is aa, ih, ou, ee. Oh is separate, and only narrows the mouth.
+        for vowel in [Vec4::ZERO, Vec4::X, Vec4::Y, Vec4::Z, Vec4::W] {
+            for oh in [0., 0.5, 1.] {
+                for step in 0..=20 {
+                    let mood = step as f32 / 20.;
+                    let width =
+                        (14. + vowel.dot(Vec4::new(1., 2., -7., 4.)) - oh * 5. + mood * 6.).max(1.);
+                    widest = widest.max(width);
+                    let reach = (width + 1.).max(20.);
+                    let corner = Vec2::new(width, -(3.6 + 8. * mood));
+                    for p in [corner, corner * Vec2::new(-1., 1.)] {
+                        let region = (1. - smoothstep(reach, reach + 5., p.x.abs()))
+                            * (1. - smoothstep(13., 18., p.y.abs()));
+                        assert_eq!(region, 1., "{vowel} {oh} {mood} {p}");
+                    }
+                    // A mouth within the old box keeps the old box.
+                    assert!(width > 19. || reach == 20.);
+                }
+            }
+        }
+        // The old fixed box began to fade at 20, inside the widest mouth.
+        assert!(widest > 20., "{widest}");
+    }
+
+    #[test]
+    fn distant_tongue_highlight_fades_without_a_step() {
+        let shader = include_str!("silk.wesl").replace("\r\n", "\n");
+        for snippet in [
+            "let bed = y - 0.75 * x*x;\n    let grain = fwidth(bed);",
+            "smoothstep(0.16 - 0.5 * grain, 0.42 + 0.5 * grain, bed) * smoothstep(2.0, 6.0, height)",
+            "* (1.0 - smoothstep(0.4, 1.0, grain));",
+        ] {
+            assert_eq!(shader.matches(snippet).count(), 1, "{snippet}");
+        }
+        let tongue = |bed: f32, grain: f32| {
+            smoothstep(0.16 - 0.5 * grain, 0.42 + 0.5 * grain, bed)
+                * (1. - smoothstep(0.4, 1.0, grain))
+        };
+        for step in 0..=100 {
+            let bed = step as f32 / 100.;
+            // Up close the highlight is the painted ramp itself.
+            assert_eq!(tongue(bed, 0.), smoothstep(0.16, 0.42, bed), "{bed}");
+            let mut last = tongue(bed, 0.);
+            for far in 1..=200 {
+                let now = tongue(bed, far as f32 / 100.);
+                assert!(
+                    (0. ..=1.).contains(&now) && (now - last).abs() < 0.08,
+                    "{bed} {far}"
+                );
+                last = now;
+            }
+            assert_eq!(last, 0., "{bed}");
+        }
     }
 
     #[test]
@@ -6558,10 +6636,7 @@ mod tests {
                 .count(),
             2
         );
-        let catch = |blink: f32, v: f32| {
-            let drop = 0.58 * blink;
-            (1. - smoothstep(0.20, 0.88, blink)) * smoothstep(drop - 0.12, drop, v)
-        };
+        let catch = lid_catch;
         for row in 0..=50 {
             let v = row as f32 / 50.;
             assert_eq!(catch(0., v), 1., "{v}");
