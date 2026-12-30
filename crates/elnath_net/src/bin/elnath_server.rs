@@ -541,23 +541,28 @@ fn log_drain_phase(zone: Res<ZoneServer>, mut last: Local<Option<DrainPhase>>) {
     *last = Some(phase);
 }
 
-fn log_metrics(zone: Res<ZoneServer>, mut previous: Local<u64>) {
+fn log_metrics(mut zone: ResMut<ZoneServer>, mut previous: Local<u64>) {
     let tick = zone.atlas().tick();
     if tick.saturating_sub(*previous) >= 5 * u64::from(elnath_core::TICKS_PER_SECOND) {
         *previous = tick;
+        let peaks = zone.take_traffic_peaks();
         let m = zone.metrics();
         let digest_tick = m
             .digest_tick
             .map_or_else(|| "unknown".to_owned(), |t| t.to_string());
         println!(
-            "tick={tick} digest_tick={digest_tick} clients={} revoked={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={}",
+            "tick={tick} digest_tick={digest_tick} clients={} revoked={} tick_us p50={} p95={} max={} tx_B/s={} rx_B/s={} peak_tx_B/s={} peak_rx_B/s={} peak_tx_B/frame={} peak_rx_B/frame={}",
             m.connected_clients,
             m.revoked_connections,
             m.p50_us,
             m.p95_us,
             m.max_us,
             m.sent_bytes_per_second,
-            m.received_bytes_per_second
+            m.received_bytes_per_second,
+            peaks.sent_bytes_per_second,
+            peaks.received_bytes_per_second,
+            peaks.sent_bytes_per_frame,
+            peaks.received_bytes_per_frame
         );
     }
 }

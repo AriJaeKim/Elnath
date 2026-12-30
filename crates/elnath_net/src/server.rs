@@ -1076,6 +1076,10 @@ impl ZoneServer {
             ..self.meter.snapshot(connected)
         }
     }
+    /// Traffic peaks since the previous call. See [`crate::TrafficPeaks`].
+    pub fn take_traffic_peaks(&mut self) -> crate::TrafficPeaks {
+        self.meter.take_peaks()
+    }
     /// Read only the simulation where this actor actually stands.
     pub fn sim(&self, slot: usize) -> Option<&Simulation> {
         self.atlas.region(self.atlas.whereabouts(slot)?.0)

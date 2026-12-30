@@ -167,6 +167,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Shade a picture rail and dado, an inlaid parquet border and a plaster ceiling oval inside `room.wesl` windows.
 - [ ] Compile and capture both shaders on a GPU, and review the rings and the rooms in motion.
 
+### [Engine Stream 23: traffic peaks, prefetch ranking and border runs](evidence/2026-12-30-server-traffic-atlas-prefetch-nav-borders.md)
+
+- [x] Report peak per-frame and per-second server traffic between log lines.
+- [x] Rank only the planned prefetch regions, with the same order as a full sort.
+- [x] Export contiguous reachable border runs from navigation bakes.
+- [ ] Use the border runs for cross-region stitching. No caller does yet.
+
 ### Engine Stream 19: market settlement, gossip strength, headline ranking and navigation labels
 
 - [x] A trade drains each resting order once and a sale compacts the seller's items in one pass, with the previous fills, balances and item order (`compaction_matches_descending_removal_for_every_slot_subset`, `multi_ask_buy_keeps_fill_order_balances_and_clears_filled_asks`, `multi_bid_sell_compacts_the_seller_and_clears_filled_bids`).
