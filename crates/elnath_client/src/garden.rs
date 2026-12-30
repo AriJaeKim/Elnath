@@ -47,13 +47,19 @@ impl Brush {
 
     // Tapered branch or petal. The end rings are perpendicular to the stem.
     fn tier(&mut self, a: Vec3, b: Vec3, lo: f32, hi: f32, rgb: u32) {
+        self.fluted_tier(a, b, [lo; 2], hi, rgb);
+    }
+
+    // As `tier`, with the lower ring's even and odd points at their own radii.
+    fn fluted_tier(&mut self, a: Vec3, b: Vec3, lo: [f32; 2], hi: f32, rgb: u32) {
         let axis = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
         let rim = |i: usize| axis * fluted(i);
         for i in 0..14 {
             let (u, v) = (rim(i), rim(i + 1));
-            self.triangle([a + u * lo, a + v * lo, b + u * hi], rgb);
+            let (below_u, below_v) = (a + u * lo[i % 2], a + v * lo[(i + 1) % 2]);
+            self.triangle([below_u, below_v, b + u * hi], rgb);
             if hi > 0. {
-                self.triangle([a + v * lo, b + v * hi, b + u * hi], rgb);
+                self.triangle([below_v, b + v * hi, b + u * hi], rgb);
             }
         }
     }
@@ -66,17 +72,14 @@ impl Brush {
         }
     }
 
-    // Five open petals on the end of a grass blade.
+    // Five open petals on the end of a grass blade, with a gap between each.
     fn flower(&mut self, tip: Vec3) {
         for j in 0..5 {
             let t = j as f32 * TAU / 5.;
-            let petal = Vec3::new(t.cos(), 0., t.sin()) * 0.085;
+            let corner = |t: f32| tip + Vec3::new(t.cos(), 0.45, t.sin()) * PETAL_M;
             self.triangle(
-                [
-                    tip,
-                    tip + petal + Vec3::Y * 0.052,
-                    tip + petal.cross(Vec3::Y) * 0.84,
-                ],
+                // Wound to face up, or the sun never lights the petal.
+                [tip, corner(t + PETAL_HALF_RAD), corner(t - PETAL_HALF_RAD)],
                 FLOWER,
             );
         }
@@ -84,6 +87,10 @@ impl Brush {
 
     // One leaf and its bloom, both closed. `lean` runs from foot to tip.
     fn sprig(&mut self, foot: Vec3, lean: Vec3, bloom: u32) {
+        self.sized_sprig(foot, lean, bloom, BLOOM_M);
+    }
+
+    fn sized_sprig(&mut self, foot: Vec3, lean: Vec3, bloom: u32, radius: f32) {
         const LEAF: u32 = 0x398058;
         let tip = foot + lean;
         let (left, right) = (foot - Vec3::X * 0.09, foot + Vec3::X * 0.09);
@@ -96,10 +103,11 @@ impl Brush {
         ] {
             self.triangle(face, LEAF);
         }
-        let cup = tip - Vec3::Y * 0.065;
-        self.base(cup, 0.03, bloom);
-        self.tier(cup, tip, 0.03, 0.084, bloom);
-        self.tier(tip, tip + Vec3::Y * 0.076, 0.084, 0., bloom);
+        let scale = radius / BLOOM_M;
+        let cup = tip - Vec3::Y * 0.065 * scale;
+        self.base(cup, 0.03 * scale, bloom);
+        self.tier(cup, tip, 0.03 * scale, radius, bloom);
+        self.tier(tip, tip + Vec3::Y * 0.076 * scale, radius, 0., bloom);
     }
 }
 
@@ -120,6 +128,11 @@ const JOINT_TIER: usize = 3;
 const JOINT_T: f32 = JOINT_TIER as f32 / TRUNK_TIERS as f32;
 /// Bark inside the lower trunk that covers the crease of a turned joint.
 const SLEEVE_M: f32 = 0.1;
+/// Widening of the buried foot ring: seven root ridges and the bark between.
+const ROOT_FLARE: [f32; 2] = [1.75, 1.3];
+/// How far the flared ring sits below the trunk's foot, along the trunk, as a
+/// share of its first tier. This keeps the open ring under ground on a slope.
+const ROOT_SINK: f32 = 0.6;
 
 /// One tree rooted at the origin, in the parts that move separately.
 pub(crate) struct Tree {
@@ -151,13 +164,14 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
         } else {
             &mut brush
         };
-        part.tier(
-            trunk(t),
-            trunk(t + 0.125),
-            0.27 - t * 0.19,
-            0.25 - t * 0.19,
-            bark,
-        );
+        let (mut a, b) = (trunk(t), trunk(t + 0.125));
+        let (mut lo, hi) = ([0.27 - t * 0.19; 2], 0.25 - t * 0.19);
+        if i == 0 {
+            // Widening the sunk ring too would swell the impostor's bounds.
+            lo = ROOT_FLARE.map(|k| lo[0] * k);
+            a -= (b - a) * ROOT_SINK;
+        }
+        part.fluted_tier(a, b, lo, hi, bark);
     }
 
     let mut crown = Brush::default();
@@ -173,14 +187,18 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
         let t = i as f32 / 10.;
         let root = trunk(0.39 + t * 0.55);
         let reach = if evergreen { 1.3 } else { 1.68 };
+        // Fir sprays shrink towards the top to draw a cone.
+        let taper = if evergreen { 1. - 0.55 * t } else { 1. };
         let elbow = root + along * reach * (1. - t) * 0.72 + Vec3::Y * 0.41;
         let tip = root + along * reach * (1. - t) + Vec3::Y * (1.15 + t * 0.4);
         brush.tier(root, elbow, 0.13, 0.085, bark);
         brush.tier(elbow, tip, 0.09, 0.045, bark);
         for j in 0..6 {
             let a = j as f32 * 2.4 + angle;
-            let offset = Vec3::new(a.sin(), 0., a.cos()) * if j == 0 { 0. } else { 0.68 };
-            let center = tip + offset + Vec3::Y * if j == 0 { 0.54 } else { 0.21 * a.sin() };
+            let spread = if j == 0 { 0. } else { 0.68 * taper };
+            let offset = Vec3::new(a.sin(), 0., a.cos()) * spread;
+            let lift = if j == 0 { 0.54 * taper } else { 0.21 * a.sin() };
+            let center = tip + offset + Vec3::Y * lift;
             // Cross three sprays per bough. Tilt the cards for overhead views
             // and shade them as a crown rather than three flat planes.
             for k in 0..3 {
@@ -188,7 +206,7 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
                 let out = Vec3::new(theta.sin(), 0., theta.cos());
                 let right = out.cross(Vec3::Y);
                 let up = Vec3::Y + out * 0.54;
-                let radius = 1.04 + 0.19 * theta.sin();
+                let radius = (1.04 + 0.19 * theta.sin()) * taper;
                 let [_, r, g, b] = palette[if j == 0 {
                     2
                 } else if k == 0 {
@@ -223,6 +241,13 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
 }
 
 const FLOWER: u32 = 0xffe588;
+const PETAL_M: f32 = 0.09;
+/// Half the angle of one meadow petal. Five of 44 degrees leave 28 between.
+const PETAL_HALF_RAD: f32 = 22. * std::f32::consts::PI / 180.;
+/// Bloom radius of a posy sprig, and the smaller one that keeps the window
+/// box's close-set heads apart.
+const BLOOM_M: f32 = 0.084;
+const BOX_BLOOM_M: f32 = 0.052;
 /// Two blade colours and the warm tip of meadow grass.
 const GRASS: [u32; 3] = [0x41604a, 0x74854f, 0x9da06a];
 
@@ -290,8 +315,10 @@ pub(crate) fn flower_box() -> Mesh {
     for i in 0..15 {
         let x = i as f32 * 0.075 - 0.53;
         let foot = Vec3::X * x;
-        let lean = Vec3::new(0.02, 0.21 + 0.07 * (14. * x).cos(), 0.08);
-        box_mesh.sprig(foot, lean, BLOOMS[i % 3]);
+        // Neighbours alternate between a tall back row and a low front one.
+        let (depth, height) = [(-0.07, 0.3), (0.03, 0.25)][i % 2];
+        let lean = Vec3::new(0.02, height + 0.03 * (14. * x).cos(), 0.08);
+        box_mesh.sized_sprig(foot + Vec3::Z * depth, lean, BLOOMS[i % 3], BOX_BLOOM_M);
     }
     box_mesh.finish()
 }
@@ -1115,6 +1142,135 @@ mod tests {
         let edge = Sward::new(&west, PositionMm([span_mm, 0, 7_310]));
         west.id.x += 1;
         assert_eq!(edge, Sward::new(&west, PositionMm([0, 0, 7_310])));
+    }
+
+    #[test]
+    fn trunk_roots_flare_where_they_meet_the_ground() {
+        for evergreen in [false, true] {
+            let trunk_points = points(&tree(evergreen).trunk);
+            assert_eq!(trunk_points.len(), JOINT_TIER * 14 * 6);
+            let foot = trunk(0.);
+            let reach = |p: &Vec3| (p.xz() - foot.xz()).length();
+            let (ring, above): (Vec<_>, Vec<_>) =
+                trunk_points[..14 * 6].iter().partition(|p| p.y < 0.);
+            // The whole widened ring stays buried, so no root edge floats.
+            assert_eq!(ring.len(), 14 * 3);
+            let wide = ring.iter().map(reach).fold(0., f32::max);
+            let narrow = ring.iter().map(reach).fold(f32::MAX, f32::min);
+            assert!(wide > 0.4 && wide > narrow * 1.4, "{narrow} {wide}");
+            let shaft = above.iter().map(&reach).fold(0., f32::max);
+            assert!(wide > shaft * 1.2, "{shaft} {wide}");
+        }
+    }
+
+    #[test]
+    fn root_ring_stays_buried_on_sloped_terrain() {
+        // The open foot ring: both ends and the middle of each of its edges.
+        let ring: Vec<_> = points(&tree(false).trunk)[..14 * 6]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+            .filter(|edge| edge.iter().all(|p| p.y < 0.))
+            .flat_map(|[a, b]| [a, a.midpoint(b), b])
+            .collect();
+        assert_eq!(ring.len(), 14 * 3);
+        let (mut sites, mut clearance) = (0, f32::MAX);
+        for seed in 0..32 {
+            for (x, z) in [(0, 0), (1, 0), (-2, 3), (5, -4)] {
+                let id = elnath_core::RegionId { seed, x, z };
+                let region = elnath_worldgen::generate(id).unwrap().region;
+                let valley = Valley::new(&region);
+                for site in tree_sites(&region) {
+                    sites += 1;
+                    let pose = site.pose();
+                    for &p in &ring {
+                        let p = pose.transform_point(p);
+                        let depth = valley.point(p.xz()).y - p.y;
+                        assert!(depth > 0., "{id:?} {:?}: {depth}", site.at);
+                        clearance = clearance.min(depth);
+                    }
+                }
+            }
+        }
+        println!("roots: {sites} trees, least ring depth {clearance:.3} m");
+        assert!(sites > 1_000);
+    }
+
+    #[test]
+    fn only_the_evergreen_crown_tapers_to_a_point() {
+        let [blossom, fir] = [false, true].map(|kind| points(&tree(kind).crown));
+        assert_eq!([blossom.len(), fir.len()], [1_080; 2]);
+        // Cards of one bough stay together: 6 sprays of 3 crossed quads.
+        let spread = |cards: &[Vec3]| {
+            let centre = cards.iter().sum::<Vec3>() / cards.len() as f32;
+            cards
+                .iter()
+                .map(|p| (p.xz() - centre.xz()).length())
+                .fold(0., f32::max)
+        };
+        let widths: Vec<_> = fir.chunks(108).map(spread).collect();
+        assert!(widths.windows(2).all(|w| w[1] < w[0]), "{widths:?}");
+        assert!(widths[9] < widths[0] * 0.6, "{widths:?}");
+        let widths: Vec<_> = blossom.chunks(108).map(spread).collect();
+        // Blossom boughs differ by their own angles, not by height.
+        assert!(widths[9] > widths[0] * 0.8, "{widths:?}");
+    }
+
+    #[test]
+    fn meadow_petals_leave_a_gap_between_neighbours() {
+        let tip = Vec3::new(0.3, 0.2, -0.1);
+        let mut brush = Brush::default();
+        brush.flower(tip);
+        let flower = points(&brush.finish());
+        assert_eq!(flower.len(), 15);
+        let mut sectors: Vec<_> = flower
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[root, a, b]| {
+                assert_eq!(root, tip);
+                assert!((a - root).cross(b - root).y > 0., "a petal faces down");
+                // Wound to face up, so the second corner leads in plan.
+                let [a, b] = [b, a].map(|p| (p - tip).xz());
+                assert!(a.angle_to(b) > 0.);
+                (a.to_angle().rem_euclid(TAU), a.angle_to(b))
+            })
+            .collect();
+        sectors.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for i in 0..5 {
+            let ((start, width), (next, _)) = (sectors[i], sectors[(i + 1) % 5]);
+            let gap = (next - start).rem_euclid(TAU) - width;
+            assert!(gap > 0.4, "petal {i}: {gap}");
+        }
+    }
+
+    #[test]
+    fn window_box_blooms_stand_apart() {
+        let window = points(&flower_box());
+        assert_eq!(window.len(), 15 * 180);
+        let heads: Vec<_> = window
+            .as_chunks::<180>()
+            .0
+            .iter()
+            .map(|sprig| {
+                let bloom = &sprig[12..];
+                let (low, high) = bloom.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| {
+                    (lo.min(p), hi.max(p))
+                });
+                let centre = (low + high) / 2.;
+                let radius = bloom
+                    .iter()
+                    .map(|p| (p.xz() - centre.xz()).length())
+                    .fold(0., f32::max);
+                (centre.xz(), radius)
+            })
+            .collect();
+        for (i, a) in heads.iter().enumerate() {
+            for b in &heads[i + 1..] {
+                assert!(a.0.distance(b.0) > a.1 + b.1, "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
