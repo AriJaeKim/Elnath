@@ -31,6 +31,11 @@ const MIN_AVATAR_PX: usize = 2000;
 const MAX_CLIPPED_PCT: f64 = 1.;
 const MAX_BLACK_PCT: f64 = 15.;
 const MIN_FACE_CONTRAST: f64 = 1.5;
+/// Fewest pixels of face, and of backdrop, that a portrait is judged on.
+const MIN_PORTRAIT_PX: usize = 2000;
+/// A backdrop darker than this is black, under one 8-bit step of display light,
+/// and nothing can be divided by it.
+const MIN_BACKDROP: f64 = 1e-4;
 /// How far a highlight must slide along the ground when the eye moves.
 const MIN_SLIDE_M: f32 = 0.15;
 /// Mean lamplight on its brightest paving that counts as none.
@@ -518,18 +523,50 @@ struct Contrast {
     face: f64,
     background: f64,
     face_px: usize,
+    background_px: usize,
+    /// Face pixels that are white in every channel.
+    blown_px: usize,
+    /// Every face pixel is the same colour.
+    flat: bool,
+}
+
+impl Contrast {
+    /// Face light over backdrop light, or why the portrait cannot say.
+    fn ratio(&self) -> Result<f64, &'static str> {
+        if self.face_px < MIN_PORTRAIT_PX {
+            Err("too few face pixels")
+        } else if self.background_px < MIN_PORTRAIT_PX {
+            Err("too few backdrop pixels")
+        } else if self.background < MIN_BACKDROP {
+            Err("black backdrop")
+        } else if 2 * self.blown_px > self.face_px {
+            Err("face mostly blown out")
+        } else if self.flat {
+            Err("flat face")
+        } else {
+            Ok(self.face / self.background)
+        }
+    }
 }
 
 /// `frames` hold the avatar, its face alone and neither. A face pixel is one
 /// the face paints and no hair or cloth covers. Bloom stays under the threshold.
 fn contrast(frames: [&RgbImage; 3]) -> Contrast {
     let [mut face, mut background] = [(0., 0); 2];
+    let (mut blown_px, mut first, mut flat) = (0, None, true);
+    // Zipped pixels of unlike frames would pair up the wrong places.
+    let alike = frames
+        .iter()
+        .all(|f| f.dimensions() == frames[0].dimensions());
     for ((all, face_only), empty) in frames[0]
         .pixels()
         .zip(frames[1].pixels())
         .zip(frames[2].pixels())
+        .take(if alike { usize::MAX } else { 0 })
     {
         let sum = if moved(face_only, empty) && !moved(all, face_only) {
+            blown_px += usize::from(all.0.iter().all(|&c| c >= 254));
+            flat &= *first.get_or_insert(*all) == *all;
             &mut face
         } else if moved(all, empty) {
             continue;
@@ -543,6 +580,9 @@ fn contrast(frames: [&RgbImage; 3]) -> Contrast {
         face: mean(face),
         background: mean(background),
         face_px: face.1,
+        background_px: background.1,
+        blown_px,
+        flat,
     }
 }
 
@@ -650,16 +690,23 @@ pub(crate) fn judge(stills: &[Still], site: &Site) -> (Value, Vec<String>) {
     for body in [false, true] {
         let frames = [0, 1, 2].map(|hidden| &find(Look::Portrait { body, hidden }).frame);
         let read = contrast(frames);
-        let ratio = read.face / read.background;
-        if read.face_px < 2000 || ratio.is_nan() || ratio < MIN_FACE_CONTRAST {
-            failures.push(format!(
+        let view = if body { "Body" } else { "Face" };
+        let ratio = read.ratio();
+        match ratio {
+            Ok(ratio) if ratio >= MIN_FACE_CONTRAST => {}
+            Ok(ratio) => failures.push(format!(
                 "face {ratio:.2} times its background over {} pixels",
                 read.face_px
-            ));
+            )),
+            Err(why) => failures.push(format!(
+                "{view} portrait contrast unsupported: {why} ({} face, {} backdrop pixels)",
+                read.face_px, read.background_px
+            )),
         }
         portraits.push(json!({
-            "view": if body { "Body" } else { "Face" }, "ratio": ratio, "face": read.face,
-            "background": read.background, "face_px": read.face_px,
+            "view": view, "ratio": ratio.ok(), "rejected": ratio.err(),
+            "face": read.face, "background": read.background,
+            "face_px": read.face_px, "background_px": read.background_px,
         }));
     }
     let report = json!({
@@ -1079,6 +1126,54 @@ mod tests {
         assert!((read.face - luminance(&image::Rgb([200; 3]))).abs() < 1e-9);
         assert!((read.background - luminance(&image::Rgb([40; 3]))).abs() < 1e-9);
         assert_eq!(exposure(&paint(255, 5)), [10., 30.]);
+    }
+
+    #[test]
+    fn unsupported_portraits_have_no_contrast() {
+        // A face in the left 30 columns, shaded unless one value is given, then a
+        // backdrop.
+        let portrait = |face: fn(u32) -> u8, backdrop: u8| {
+            let shown = RgbImage::from_fn(100, 100, |x, y| {
+                image::Rgb([if x < 30 { face(y) } else { backdrop }; 3])
+            });
+            // Differs from every face pixel, so the whole face counts.
+            let empty = RgbImage::from_pixel(100, 100, image::Rgb([backdrop; 3]));
+            contrast([&shown, &shown, &empty])
+        };
+        let shaded: fn(u32) -> u8 = |y| 180 + (y % 40) as u8;
+        let good = portrait(shaded, 40);
+        assert_eq!((good.face_px, good.background_px), (3000, 7000));
+        assert!(good.ratio().unwrap() > MIN_FACE_CONTRAST);
+        // A dim face is measured and left to the limit.
+        assert!(portrait(|y| 60 + (y % 4) as u8, 40).ratio().is_ok());
+
+        assert_eq!(portrait(shaded, 0).ratio(), Err("black backdrop"));
+        assert_eq!(portrait(|_| 200, 40).ratio(), Err("flat face"));
+        assert_eq!(
+            portrait(|y| if y < 60 { 255 } else { 200 }, 40).ratio(),
+            Err("face mostly blown out")
+        );
+        assert!(
+            portrait(|y| if y < 40 { 255 } else { 200 }, 40)
+                .ratio()
+                .is_ok()
+        );
+
+        let few = Contrast {
+            face_px: MIN_PORTRAIT_PX - 1,
+            ..good
+        };
+        assert_eq!(few.ratio(), Err("too few face pixels"));
+        let crowded = Contrast {
+            face_px: 3000,
+            background_px: 0,
+            background: 0.,
+            ..few
+        };
+        assert_eq!(crowded.ratio(), Err("too few backdrop pixels"));
+        let other = flat(40);
+        let unlike = contrast([&other, &RgbImage::new(100, 100), &other]);
+        assert_eq!(unlike.ratio(), Err("too few face pixels"));
     }
 
     #[test]

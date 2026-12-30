@@ -868,7 +868,8 @@ struct FaceShade {
 }
 
 /// How far each face pixel is from open sun (0) to full shade (1), and the
-/// largest change of that across 5% of the face height. Skin tone and cel
+/// largest change of that across 5% of the face height, along the axes and both
+/// diagonals. Skin tone and cel
 /// bands cancel out. The 99.9th percentile ignores stray silhouette pixels.
 fn fraction(open: &RgbImage, cast: &RgbImage, blocked: &RgbImage) -> Option<FaceShade> {
     const MIN_RANGE: f64 = 0.04;
@@ -894,27 +895,49 @@ fn fraction(open: &RgbImage, cast: &RgbImage, blocked: &RgbImage) -> Option<Face
         }
     }
     let reach = (bottom.checked_sub(top)? / 20).max(1);
-    let mut steps = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let here = shade[(y * w + x) as usize];
-            for (i, j) in [(reach, 0), (0, reach)] {
-                if x + i < w && y + j < h {
-                    let step = (here - shade[((y + j) * w + x + i) as usize]).abs();
-                    if step.is_finite() {
-                        steps.push(step);
+    // The same distance along both diagonals, rounded down so that a fade is
+    // never measured over more than the axis steps are.
+    let slant = (f64::from(reach) * std::f64::consts::FRAC_1_SQRT_2) as i64;
+    let reach = i64::from(reach);
+    let step = |offsets: &[(i64, i64)]| {
+        let mut steps = Vec::new();
+        for y in 0..i64::from(h) {
+            for x in 0..i64::from(w) {
+                let here = shade[(y * i64::from(w) + x) as usize];
+                for &(i, j) in offsets {
+                    let (i, j) = (x + i, y + j);
+                    if (0..i64::from(w)).contains(&i) && j < i64::from(h) {
+                        let step = (here - shade[(j * i64::from(w) + i) as usize]).abs();
+                        if step.is_finite() {
+                            steps.push(step);
+                        }
                     }
                 }
             }
         }
+        steps.sort_by(f64::total_cmp);
+        let at = steps.len().checked_sub(1)? * 999 / 1000;
+        Some(steps[at])
+    };
+    // Each diagonal has its own percentile, so that neither thins out the other
+    // or the axes. A face too small to hold a diagonal step has the axes alone.
+    let mut largest = step(&[(reach, 0), (0, reach)]);
+    if slant > 0 {
+        for diagonal in [(slant, slant), (-slant, slant)] {
+            largest = largest
+                .into_iter()
+                .chain(step(&[diagonal]))
+                .reduce(f64::max);
+        }
     }
-    steps.sort_by(f64::total_cmp);
-    let valid: Vec<_> = shade.into_iter().filter(|s| s.is_finite()).collect();
-    (valid.len() >= 2000 && !steps.is_empty()).then(|| FaceShade {
-        mean: valid.iter().sum::<f64>() / valid.len() as f64,
-        step: steps[(steps.len() - 1) * 999 / 1000],
-        pixels: valid.len(),
-    })
+    let valid: Vec<_> = shade.iter().copied().filter(|s| s.is_finite()).collect();
+    largest
+        .filter(|_| valid.len() >= 2000)
+        .map(|step| FaceShade {
+            mean: valid.iter().sum::<f64>() / valid.len() as f64,
+            step,
+            pixels: valid.len(),
+        })
 }
 
 /// A straight walk toward the back wall of the nearest house whose far end
@@ -1989,6 +2012,36 @@ mod tests {
         assert!(soft.step < 0.1, "{}", soft.step);
         assert!((soft.mean - 0.5).abs() < 0.02);
         assert!(fraction(&open, &open, &open).is_none());
+    }
+
+    #[test]
+    fn face_fraction_finds_a_diagonal_break_and_passes_a_diagonal_fade() {
+        let open = frame(|_, _| 220);
+        let blocked = frame(|_, _| 90);
+        let [lit, dark] = [&open, &blocked].map(|f| luminance(&f[(0, 0)]));
+        let (w, h) = open.dimensions();
+        // The reach that `fraction` takes from the shaded rows.
+        let reach = f64::from((h - 7) / 20);
+        // Shade ramping from none to full over `width` pixels across a 45 degree
+        // line, leaning either way.
+        let ramp = |width: f64, lean: f64| {
+            frame(move |x, y| {
+                let across = (lean * (f64::from(x) - f64::from(w) / 2.) + f64::from(y)
+                    - f64::from(h) / 2.)
+                    / std::f64::consts::SQRT_2;
+                let light = (lit + (dark - lit) * (across / width + 0.5).clamp(0., 1.)) as f32;
+                (Color::linear_rgb(light, light, light).to_srgba().red * 255.).round() as u8
+            })
+        };
+        // Across the axes alone this break reads 0.71 of `reach / width`.
+        let width = reach / (MAX_FACE_STEP * 1.2);
+        for lean in [1., -1.] {
+            let broken = fraction(&open, &ramp(width, lean), &blocked).unwrap();
+            assert!(broken.step > MAX_FACE_STEP, "{lean}: {}", broken.step);
+            assert!(broken.step < 0.7, "{lean}: {}", broken.step);
+            let smooth = fraction(&open, &ramp(8. * reach, lean), &blocked).unwrap();
+            assert!(smooth.step < 0.2, "{lean}: {}", smooth.step);
+        }
     }
 
     #[test]

@@ -710,6 +710,12 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 - `music_bus` mirrors 12 samples and skips limiter filtering only for a bounded quiet window. `sound` routes environment, movement, crafting and warnings to F2–F5. Music and dialogue remain master-only. The session controls lack an in-game hint and device listening tests remain open.
 - `input_owner` routes Civics focus, independent selectors and four-row notice pages to `live::panels::civics`. Up to 16 cards retain selection by identity. Browsing sends no action. Confirmation still uses `QueuedIntent` and Protocol 14. English and Japanese commission headings are unit-neutral.
 
+### [Engine Stream 17: portrait contrast, diagonal face shade and half-turn continuity](evidence/2026-12-30-look-render-motion-qa-hardening.md)
+
+- Portrait contrast. `--render-qa` `look` gives no ratio, and fails with the reason, for under 2,000 face or backdrop pixels, a black backdrop (linear light under `1e-4`), a face more than half white in every channel, or a face of one colour. Stills of unlike sizes count no pixels. `render_report.json` adds `rejected` and `background_px`, and `ratio` is null when rejected.
+- Face shade. `max_step` is now the largest of three 99.9th percentiles: both axes together and each diagonal, over at most the same distance. It can only be equal to or higher than before. `MAX_FACE_STEP` is unchanged and has not been re-measured on a GPU.
+- Half turns. A `--motion-qa` step within rounding of 180 degrees has no direction, so its change from the neighbouring step is read the shorter way round. Quaternion signs no longer alter the score. Steps short of a half turn keep their direction.
+
 ### [Engine Stream 11: eviction selection, seller settlement and flood seeding](evidence/2026-12-30-sim-eviction-market-hydrology.md)
 
 - Eviction. `Atlas::trim` calls `eviction_victims`, which partitions the victims off and sorts only them. The dormant list is about `DORMANT_LOADED_MAX` long in play, so no speedup is claimed.

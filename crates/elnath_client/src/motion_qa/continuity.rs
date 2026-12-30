@@ -1,5 +1,5 @@
 //! Pop and loop-seam checks over local joint rotations. No renderer or clock.
-use bevy::math::Quat;
+use bevy::math::{Quat, Vec3};
 use bevy_vrm1::prelude::{RestGlobalTransform, RestTransform, RestWorldTransform};
 use serde::Serialize;
 
@@ -118,6 +118,30 @@ pub(crate) struct Continuity {
     pub(crate) passed: bool,
 }
 
+/// A step with `|w|` this small is a half turn to within rounding.
+const HALF_TURN_W: f32 = 1e-6;
+
+/// The shortest rotation from `a` to `b` as a scaled axis, and whether it is a
+/// half turn. Both ways round a half turn are equally short, so the sign of the
+/// axis then says nothing.
+fn turn(a: Quat, b: Quat) -> (Vec3, bool) {
+    let delta = b * a.inverse();
+    // Shortest arc: q and -q are the same pose.
+    let delta = if delta.w < 0. { -delta } else { delta };
+    (delta.to_scaled_axis(), delta.w.abs() <= HALF_TURN_W)
+}
+
+/// How much the step changes. A half turn is read the way round that changes
+/// the least, whichever way its quaternions happen to be signed.
+fn change((a, a_half): (Vec3, bool), (b, b_half): (Vec3, bool)) -> f32 {
+    let same = (b - a).length();
+    if a_half || b_half {
+        same.min((b + a).length())
+    } else {
+        same
+    }
+}
+
 /// `looped` frames cover one period without repeating the first frame, so the
 /// last-to-first transition is measured like every other one.
 pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit) -> Continuity {
@@ -156,22 +180,17 @@ pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit
         }
     };
     for (j, &(name, _)) in frames[0].iter().enumerate() {
-        // Shortest arc: q and -q are the same pose.
-        let step = |i: usize| {
-            let delta = frames[(i + 1) % n][j].1 * frames[i % n][j].1.inverse();
-            let delta = if delta.w < 0. { -delta } else { delta };
-            delta.to_scaled_axis()
-        };
+        let step = |i: usize| turn(frames[i % n][j].1, frames[(i + 1) % n][j].1);
         for i in 0..steps {
-            let speed = step(i) / dt_s;
+            let here = step(i);
             let peak = |frame, radps| Peak {
                 joint: name,
                 frame,
                 radps,
             };
-            raise(&mut out.peak_speed, peak(i, speed.length()));
+            raise(&mut out.peak_speed, peak(i, here.0.length() / dt_s));
             if looped || i + 1 < steps {
-                let jump = (step(i + 1) / dt_s - speed).length();
+                let jump = change(here, step(i + 1)) / dt_s;
                 let group = if leg(name) {
                     &mut out.peak_jump.legs
                 } else {
@@ -181,7 +200,7 @@ pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit
             }
         }
         if looped {
-            let seam = step(n - 1).length().to_degrees();
+            let seam = step(n - 1).0.length().to_degrees();
             out.seam_step_deg = Some(out.seam_step_deg.map_or(seam, |s| s.max(seam)));
         }
     }
@@ -198,4 +217,76 @@ pub(crate) fn check(frames: &[Vec<Joint>], dt_s: f32, looped: bool, limit: Limit
     }
     out.passed = out.errors.is_empty();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    const DT: f32 = 1. / 60.;
+
+    /// One joint turned about +Y by each angle, in degrees. `flip` negates the
+    /// quaternions of the frames it picks, which leaves every pose as it was.
+    fn yaws(angles: &[f32], flip: impl Fn(usize) -> bool) -> Vec<Vec<Joint>> {
+        angles
+            .iter()
+            .enumerate()
+            .map(|(i, degrees)| {
+                let q = Quat::from_rotation_y(degrees.to_radians());
+                vec![("hips", if flip(i) { -q } else { q })]
+            })
+            .collect()
+    }
+
+    fn scored(angles: &[f32], signs: u32) -> (f32, f32) {
+        let frames = yaws(angles, |i| signs & (1 << i) != 0);
+        let out = check(&frames, DT, false, IDLE);
+        let speed = out.peak_speed.unwrap().radps;
+        let jump = out.peak_jump.body.unwrap().radps;
+        assert!(speed.is_finite() && jump.is_finite());
+        (speed, jump)
+    }
+
+    #[test]
+    fn antipodal_quaternions_are_one_pose() {
+        let (speed, jump) = scored(&[37.; 4], 0b0101);
+        assert!(speed < 1e-3 && jump < 1e-3, "{speed} {jump}");
+    }
+
+    #[test]
+    fn a_half_turn_scores_the_same_for_every_quaternion_sign() {
+        for angles in [
+            [0., 180., 360., 540.],
+            [0., 0., 180., 180.],
+            [0., 180., 0., 180.],
+            [10., 190., 369., 549.],
+            [0., -180., -181., -182.],
+        ] {
+            let first = scored(&angles, 0);
+            for signs in 1..16 {
+                let next = scored(&angles, signs);
+                assert!((next.0 - first.0).abs() < 1e-2, "{angles:?} {signs}");
+                assert!((next.1 - first.1).abs() < 1e-2, "{angles:?} {signs}");
+            }
+        }
+        // Steady half turns have no jump. A stop after one is a full pop.
+        assert!(scored(&[0., 180., 360., 540.], 0b0110).1 < 1e-2);
+        let (speed, jump) = scored(&[0., 180., 180., 180.], 0);
+        assert!((speed - PI / DT).abs() < 1e-2 && (jump - PI / DT).abs() < 1e-2);
+    }
+
+    #[test]
+    fn steps_near_a_half_turn_keep_their_direction() {
+        // Steady turning just short of a half turn has no jump.
+        assert!(scored(&[0., 179.9, 359.8, 539.7], 0b1010).1 < 0.1);
+        // Reversing there is nearly a whole turn of change, mirrored or not.
+        let want = (2. * 179.9_f32).to_radians() / DT;
+        for side in [1., -1.] {
+            for signs in [0, 0b0010] {
+                let jump = scored(&[179.9 * side, 0., 179.9 * side], signs).1;
+                assert!((jump - want).abs() < 0.1, "{jump}");
+            }
+        }
+    }
 }
