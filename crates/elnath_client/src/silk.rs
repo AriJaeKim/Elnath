@@ -332,7 +332,7 @@ pub(crate) const ATTRIBUTE_HULL_NORMAL: MeshVertexAttribute = MeshVertexAttribut
 const HULL_NORMAL_LOCATION: u32 = 11;
 /// Spatial weld tolerance for coincident seam vertices (0.1 mm).
 const HULL_DEDUP_QUANT_M: f32 = 1e-4;
-const HULL_NORMAL_EPS_SQ: f32 = 1e-12;
+pub(crate) const HULL_NORMAL_EPS_SQ: f32 = 1e-12;
 /// Cosine threshold above which two normals in the same position bucket count as identical.
 const HULL_DUPLICATE_COS: f32 = 0.9999;
 

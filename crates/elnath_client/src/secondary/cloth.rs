@@ -225,7 +225,8 @@ impl Layer {
 }
 
 // Each outer layer with those it hangs outside of. An inner layer never
-// yields, so its own body contact stands. The sleeve is outermost and last.
+// yields to a push, so its own body contact stands. Only the swept pass's
+// put-back moves inner nodes. The sleeve is outermost and last.
 const ORDER: [(Layer, &[Layer]); 3] = [
     (Layer::Scarf, &[Layer::Skirt]),
     (Layer::Jacket, &[Layer::Skirt]),
@@ -516,6 +517,15 @@ struct Presented {
     panels: usize,
 }
 
+// What a swept pass does with a pair that crossed.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Response {
+    #[default]
+    Push,
+    PutBackFree,
+    PutBackAll,
+}
+
 #[derive(Default)]
 pub(super) struct Cloth {
     nodes: Vec<Node>,
@@ -542,12 +552,38 @@ pub(super) struct Cloth {
     // and the last inner face that queried it.
     from: Vec<Vec3>,
     queried: Vec<u32>,
+    // Whether the current swept pass found a crossing, and whether it puts
+    // crossing pairs back instead of pushing them.
+    crossing: bool,
+    response: Response,
+    // Whether the current pass has put a node back.
+    put_back: bool,
     // Query and count, but leave the nodes where they are.
     #[cfg(test)]
     sweep_dry: bool,
     // Crossings still there at the end of a substep.
     #[cfg(test)]
     ccd_left: usize,
+    // Free nodes and pins put back at the start of their substep.
+    #[cfg(test)]
+    put_backs: [usize; 2],
+    // Farthest a put-back left a pin behind its anchor path, m.
+    #[cfg(test)]
+    pin_lag_m: f32,
+    // Each pin's last held substep and its run of consecutive ones. A test
+    // that wants the runs sizes it, so the solver never allocates it.
+    #[cfg(test)]
+    pin_holds: Vec<[usize; 2]>,
+    // Swept substeps, the longest pin hold in substeps, the most rollback
+    // passes in one substep and the slowest swept pass, s.
+    #[cfg(test)]
+    swept_substeps: usize,
+    #[cfg(test)]
+    longest_hold: usize,
+    #[cfg(test)]
+    most_rollbacks: usize,
+    #[cfg(test)]
+    slowest_sweep_s: f64,
     // The benchmark times only what a player's build runs.
     #[cfg(test)]
     unaudited: bool,
@@ -1831,7 +1867,9 @@ impl Cloth {
         self.sweep_layers(scale);
         #[cfg(test)]
         {
-            self.sweep_s += began.elapsed().as_secs_f64();
+            let took = began.elapsed().as_secs_f64();
+            self.sweep_s += took;
+            self.slowest_sweep_s = self.slowest_sweep_s.max(took);
         }
         #[cfg(test)]
         if !self.unaudited {
@@ -2095,9 +2133,48 @@ impl Cloth {
 
     // Continuous layer contact over one substep. `separate` and `order_layers`
     // only see where nodes are now, so a fast node can pass clean through a
-    // face. Only a pair that changed sides reaches the tight-inclusion query,
-    // and only the outer layer of `ORDER` yields.
+    // face. Only a pair that changed sides reaches the tight-inclusion query.
+    // One pass pushes, and only the outer layer of `ORDER` yields to it. A push
+    // can fall short or carry a node through another face, so the free nodes of
+    // pairs that still cross are then put back where the substep started, at
+    // rest. Where that leaves a crossing the pins carried in, they go back too.
+    // A pin's next substep starts where it was held and heads for its anchor
+    // again, so it lags while the crossing persists, over several substeps in a
+    // row if need be. A node that has not moved cannot have changed sides, so
+    // this ends with no crossing.
     fn sweep_layers(&mut self, scale: f32) {
+        #[cfg(test)]
+        {
+            self.swept_substeps += 1;
+        }
+        #[cfg(test)]
+        let mut rollbacks = 0;
+        self.response = Response::Push;
+        self.sweep_pass(scale);
+        #[cfg(test)]
+        if self.sweep_dry {
+            return;
+        }
+        for response in [Response::PutBackFree, Response::PutBackAll] {
+            self.response = response;
+            // Each repeat follows a pass that put back a node for the first time.
+            let mut moving = self.crossing;
+            while moving {
+                self.put_back = false;
+                #[cfg(test)]
+                {
+                    rollbacks += 1;
+                    self.most_rollbacks = self.most_rollbacks.max(rollbacks);
+                }
+                self.sweep_pass(scale);
+                moving = self.put_back;
+            }
+        }
+        self.response = Response::Push;
+    }
+
+    fn sweep_pass(&mut self, scale: f32) {
+        self.crossing = false;
         let max_push_m = MAX_TRAVEL_M * scale;
         self.bounds.clear();
         for i in 0..self.faces.len() {
@@ -2152,7 +2229,7 @@ impl Cloth {
     fn audit_sweep(&mut self, scale: f32) {
         let kept = (self.ccd_calls, self.ccd_hits);
         let dry = std::mem::replace(&mut self.sweep_dry, true);
-        self.sweep_layers(scale);
+        self.sweep_pass(scale);
         self.sweep_dry = dry;
         self.ccd_left += self.ccd_hits.iter().sum::<usize>() - kept.1.iter().sum::<usize>();
         (self.ccd_calls, self.ccd_hits) = kept;
@@ -2170,8 +2247,10 @@ impl Cloth {
         // Both ends of the substep, facing out of the inner layer.
         let out = self.normals(under);
         // Outer vertices that went behind the inner face.
+        // Pins too: no push moves one, but its crossing has to be seen for the
+        // put-back and the audit.
         for v in outer {
-            if !self.nodes[v].free || self.queried[v] == i as u32 + 1 {
+            if self.queried[v] == i as u32 + 1 {
                 continue;
             }
             let height = [
@@ -2272,6 +2351,7 @@ impl Cloth {
             ccd::edge_edge_ccd
         };
         let hit = query(from, to, 0., CCD_TOL_M, CCD_ITERS).is_some();
+        self.crossing |= hit;
         #[cfg(test)]
         {
             self.ccd_calls[kind] += 1;
@@ -2308,15 +2388,45 @@ impl Cloth {
         depth: f32,
         max_push_m: f32,
     ) {
+        #[cfg(test)]
+        if self.sweep_dry {
+            return;
+        }
+        if self.response != Response::Push {
+            let pins = self.response == Response::PutBackAll;
+            for i in ids {
+                let start = self.from[i];
+                let n = &mut self.nodes[i];
+                if (n.free || pins) && n.p != start {
+                    #[cfg(test)]
+                    if !n.free {
+                        self.pin_lag_m = self.pin_lag_m.max(n.p.distance(start));
+                        // `lift` can also be called without a swept substep.
+                        if let Some([last, run]) = self.pin_holds.get_mut(i) {
+                            *run = if *last + 1 == self.swept_substeps {
+                                *run + 1
+                            } else {
+                                1
+                            };
+                            *last = self.swept_substeps;
+                            self.longest_hold = self.longest_hold.max(*run);
+                        }
+                    }
+                    (n.p, n.prev) = (start, start);
+                    self.put_back = true;
+                    #[cfg(test)]
+                    {
+                        self.put_backs[usize::from(!n.free)] += 1;
+                    }
+                }
+            }
+            return;
+        }
         let yields: [f32; 4] =
             std::array::from_fn(|k| weights[k].max(0.) * f32::from(self.nodes[ids[k]].free));
         let denom: f32 = yields.iter().map(|w| w * w).sum();
         let finite = weights.iter().all(|w| w.is_finite()) && normal.is_finite();
         if !(finite && depth.is_finite() && denom >= 1e-6) {
-            return;
-        }
-        #[cfg(test)]
-        if self.sweep_dry {
             return;
         }
         // The other side's travel at the contact.
@@ -3069,7 +3179,9 @@ impl Cloth {
             hull[node] = (Vec3::from(hull[node]) + Vec3::from(normal)).to_array();
         }
         for row in hull.iter_mut() {
-            *row = Vec3::from(*row).normalize_or_zero().to_array();
+            let sum = Vec3::from(*row);
+            let welded = sum.length_squared() > silk::HULL_NORMAL_EPS_SQ;
+            *row = if welded { sum.normalize() } else { Vec3::ZERO }.to_array();
         }
         if let Some(VertexAttributeValues::Float32x3(rows)) =
             mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
@@ -5107,7 +5219,7 @@ mod tests {
         let length = c.nodes[node].p.distance(c.nodes[pin].p);
         c.tethers = vec![Tether { node, pin, length }];
         let at: Vec<Vec3> = c.nodes.iter().map(|n| n.p).collect();
-        c.sweep_layers(1.);
+        c.sweep_pass(1.);
         assert!(c.stats.self_hits > 0, "no contact reached the response");
         for (i, (n, &p)) in c.nodes.iter().zip(&at).enumerate() {
             // Depth over weight would be metres. The push is near depth / 5.
@@ -5167,7 +5279,7 @@ mod tests {
     fn a_lone_free_node_is_never_pushed_past_one_step_of_travel() {
         let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
         let mut c = two_faces(from, to);
-        c.sweep_layers(0.5);
+        c.sweep_pass(0.5);
         let moved = c.nodes[3].p.distance(to[3]);
         assert!((moved - MAX_TRAVEL_M * 0.5).abs() < 1e-6, "{moved}");
     }
@@ -5297,29 +5409,46 @@ mod tests {
     fn swept_contact_on_moving_layers() {
         const FRAMES: u32 = 240;
         for sweep in [Sweep::Walk, Sweep::KneeLift, Sweep::ArmRun, Sweep::ArmDodge] {
-            let run = |dry: bool| {
+            // The unaudited run times a step as a player's build takes it.
+            let run = |dry: bool, unaudited: bool| {
                 let mut c = Cloth::pattern();
                 c.sweep_dry = dry;
+                c.unaudited = unaudited;
+                c.pin_holds = vec![[0; 2]; c.nodes.len()];
                 c.reseed(&swept(sweep, 0.));
+                let mut slowest_step_s = 0_f64;
                 for i in 1..=FRAMES {
-                    assert!(c.step(&swept(sweep, i as f32 * H)));
+                    let pose = swept(sweep, i as f32 * H);
+                    let began = std::time::Instant::now();
+                    assert!(c.step(&pose));
+                    slowest_step_s = slowest_step_s.max(began.elapsed().as_secs_f64());
                 }
-                c
+                (c, slowest_step_s)
             };
-            let (off, on) = (run(true), run(false));
+            let ((off, _), (on, _)) = (run(true, false), run(false, false));
+            let (timed, slowest_step_s) = run(false, true);
             let found = off.ccd_left;
             let per_step = |x: f64| x / f64::from(FRAMES);
             println!(
-                "{sweep:?}: substep crossings {found} -> {}; per step: {:.1} CCD calls, {:.1} us",
+                "{sweep:?}: substep crossings {found} -> {}; per step: {:.1} CCD calls, {:.2} free and {:.2} pins put back, {:.1} us",
                 on.ccd_left,
                 per_step(on.ccd_calls.iter().sum::<usize>() as f64),
-                per_step(on.sweep_s * 1e6),
+                per_step(on.put_backs[0] as f64),
+                per_step(on.put_backs[1] as f64),
+                per_step(timed.sweep_s * 1e6),
             );
-            if matches!(sweep, Sweep::Walk) {
-                assert_eq!((found, on.ccd_left), (0, 0), "{sweep:?}");
-            } else {
-                assert!(on.ccd_left < found, "{sweep:?}: {found} {}", on.ccd_left);
-            }
+            // Only walk never brings the layers into each other.
+            assert_eq!(found > 0, !matches!(sweep, Sweep::Walk), "{sweep:?}");
+            assert_eq!(on.ccd_left, 0, "{sweep:?}");
+            println!(
+                "{sweep:?}: pin lag {:.1} mm, longest hold {} of {} substeps, most rollback passes {}, slowest swept pass {:.0} us, slowest step {:.0} us",
+                on.pin_lag_m * 1000.,
+                on.longest_hold,
+                on.swept_substeps,
+                on.most_rollbacks,
+                timed.slowest_sweep_s * 1e6,
+                slowest_step_s * 1e6,
+            );
             assert!(on.nodes.iter().all(|n| n.p.is_finite()));
         }
     }
@@ -5972,37 +6101,119 @@ mod tests {
     }
 
     #[test]
-    fn authored_hull_normals_stay_welded_across_a_hard_edge() {
-        // Two faces at a right angle that share an edge with split vertices.
-        let positions = [
-            Vec3::ZERO,
-            Vec3::X,
-            Vec3::NEG_Y,
-            Vec3::ZERO,
-            Vec3::X,
-            Vec3::NEG_Z,
-        ];
-        let normals = [Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Y, Vec3::Y, Vec3::Y];
-        let pins = [true, true, false, true, true, false];
-        let t = Topology::new(
-            &positions,
-            Some(&normals),
-            &[0, 2, 1, 3, 4, 5],
-            &pins,
-            |p| p,
-        )
-        .unwrap();
+    fn a_crossing_no_push_can_undo_is_put_back() {
+        // An inner corner comes out through a jacket face that is all pins.
+        // The inner layer never yields to a push, and pins cannot.
+        let [a, b, c] = INNER;
+        let [d, e, f] = INNER.map(|p| p * 3. + Vec3::Z * 0.01);
+        let from = [a, b, c, d, e, f];
+        let mut to = from;
+        to[2].z = 0.02;
+        let mut cloth = two_faces(from, to);
+        for n in &mut cloth.nodes[3..] {
+            n.free = false;
+        }
+        cloth.sweep_pass(1.);
+        assert!(cloth.crossing && cloth.nodes[2].p == to[2], "not pushable");
+        cloth.sweep_layers(1.);
+        assert_eq!((cloth.nodes[2].p, cloth.nodes[2].prev), (from[2], from[2]));
+        for (n, p) in cloth.nodes.iter().zip(to).skip(3) {
+            assert_eq!(n.p, p, "a pin moved");
+        }
+        cloth.audit_sweep(1.);
+        assert_eq!(cloth.ccd_left, 0);
+    }
+
+    #[test]
+    fn a_pinned_outer_vertex_crossing_a_face_is_seen_and_put_back() {
+        // Node 3 is a pin and passes through the inside of a stationary skirt
+        // face, so no edge pair crosses and no push can act.
+        let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+        let mut c = two_faces(from, to);
+        c.nodes[3].free = false;
+        c.audit_sweep(1.);
+        assert!(c.ccd_left > 0, "the audit missed the pin");
+        assert_eq!(c.nodes[3].p, to[3], "the audit moved a node");
+        c.ccd_left = 0;
+        c.sweep_layers(1.);
+        assert_eq!((c.nodes[3].p, c.nodes[3].prev), (from[3], from[3]));
+        assert_eq!(c.put_backs, [0, 1]);
+        c.audit_sweep(1.);
+        assert_eq!(c.ccd_left, 0);
+    }
+
+    #[test]
+    fn put_back_moves_pins_only_once_free_nodes_are_not_enough() {
+        let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -0.02));
+        let mut to = to;
+        to[0].z = 0.001;
+        let mut c = two_faces(from, to);
+        c.nodes[3].free = false;
+        let lift =
+            |c: &mut Cloth| c.lift([3, 0, 1, 2], [1., -0.5, -0.25, -0.25], Vec3::Z, 0.01, 1.);
+        c.sweep_dry = true;
+        for response in [Response::Push, Response::PutBackFree, Response::PutBackAll] {
+            c.response = response;
+            lift(&mut c);
+            assert_eq!((c.nodes[0].p, c.nodes[3].p), (to[0], to[3]), "dry moved");
+        }
+        c.sweep_dry = false;
+        c.response = Response::PutBackFree;
+        lift(&mut c);
+        assert_eq!((c.nodes[0].p, c.nodes[3].p), (from[0], to[3]));
+        assert_eq!(c.put_backs, [1, 0]);
+        c.response = Response::PutBackAll;
+        lift(&mut c);
+        assert_eq!((c.nodes[3].p, c.nodes[3].prev), (from[3], from[3]));
+        assert_eq!(c.put_backs, [1, 1]);
+    }
+
+    #[test]
+    fn double_sided_authored_hull_normals_do_not_normalize_rounding() {
+        // A tilted, gently curved sheet, drawn again with rotated winding.
+        const SIDE: usize = 5;
+        let grid: Vec<Vec3> = (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, y) = ((i % SIDE) as f32 * 0.0137, (i / SIDE) as f32 * 0.0171);
+                Vec3::new(x + 0.31 * y, -y, 0.43 * x + 0.27 * y + 2. * x * y)
+            })
+            .collect();
+        let count = grid.len();
+        let positions = [grid.as_slice(), &grid].concat();
+        let normals = [vec![Vec3::Z; count], vec![Vec3::NEG_Z; count]].concat();
+        let pins: Vec<bool> = (0..2 * count).map(|i| i % count < SIDE).collect();
+        let mut indices = Vec::new();
+        for i in (0..count - SIDE).filter(|i| i % SIDE < SIDE - 1) {
+            for [a, b, c] in [[i, i + SIDE, i + 1], [i + 1, i + SIDE, i + SIDE + 1]] {
+                indices.extend([a, b, c, c + count, b + count, a + count]);
+            }
+        }
+        let t = Topology::new(&positions, Some(&normals), &indices, &pins, |p| p).unwrap();
+        let (flat, hull) = uploaded_normals(t);
+        let mut residues = 0;
+        for v in 0..count {
+            let (front, back) = (flat[v], flat[v + count]);
+            assert!(front.dot(back) < -0.999, "{v}: {front} {back}");
+            residues += usize::from(front + back != Vec3::ZERO);
+            assert_eq!((hull[v], hull[v + count]), (front, back), "{v}");
+        }
+        assert!(residues > 0, "the sheet must leave something to reject");
+    }
+
+    // The shading and hull normals written for one garment at its rest shape.
+    fn uploaded_normals(t: Topology) -> (Vec<Vec3>, Vec<Vec3>) {
         let mut c = Cloth::tailored([(Layer::Jacket, 1, &t)]);
         c.old = Some(threadfit::envelope(&standing(), &c.shifts));
         c.display = c.nodes.iter().map(|n| n.local).collect();
+        let count = t.node_of.len();
         let mut meshes = Assets::<Mesh>::default();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; 6]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0_f32; 3]; 6]);
-        mesh.insert_attribute(silk::ATTRIBUTE_HULL_NORMAL, vec![[0_f32; 3]; 6]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0_f32; 3]; count]);
+        mesh.insert_attribute(silk::ATTRIBUTE_HULL_NORMAL, vec![[0_f32; 3]; count]);
         let surface = Surface {
             draws: vec![],
             mesh: meshes.add(mesh),
@@ -6025,10 +6236,34 @@ mod tests {
                 .and_then(VertexAttributeValues::as_float3);
             rows.unwrap().iter().copied().map(Vec3::from).collect()
         };
-        let (flat, hull) = (
+        (
             rows(Mesh::ATTRIBUTE_NORMAL.id),
             rows(silk::ATTRIBUTE_HULL_NORMAL.id),
-        );
+        )
+    }
+
+    #[test]
+    fn authored_hull_normals_stay_welded_across_a_hard_edge() {
+        // Two faces at a right angle that share an edge with split vertices.
+        let positions = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::NEG_Y,
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::NEG_Z,
+        ];
+        let normals = [Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Y, Vec3::Y, Vec3::Y];
+        let pins = [true, true, false, true, true, false];
+        let t = Topology::new(
+            &positions,
+            Some(&normals),
+            &[0, 2, 1, 3, 4, 5],
+            &pins,
+            |p| p,
+        )
+        .unwrap();
+        let (flat, hull) = uploaded_normals(t);
         for (a, b) in [(0, 3), (1, 4)] {
             assert!(flat[a].dot(flat[b]).abs() < 1e-6);
             assert_eq!(hull[a], hull[b]);
