@@ -275,7 +275,7 @@ const JEWEL: u32 = 5;
 const LASH: u32 = 6;
 const SCLERA: u32 = 7;
 const LEATHER: u32 = 8;
-const SKIN: u32 = 9;
+pub(crate) const SKIN: u32 = 9;
 pub(crate) const CLOTH: u32 = 10;
 const TIGHTS: u32 = 11;
 const SATIN: u32 = 12;
@@ -548,6 +548,53 @@ pub(crate) fn material_tokens(name: &str) -> impl DoubleEndedIterator<Item = &st
         .filter(|word| !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Owner labels often join words (`CS_LowerLash_L`). Yield each camelCase
+/// part, preceded by the whole token so joined names (`BaseLayer`) still match.
+fn label_tokens(label: &str) -> impl Iterator<Item = &str> {
+    fn boundary(word: &str) -> Option<usize> {
+        let bytes = word.as_bytes();
+        (1..bytes.len()).find(|&i| {
+            bytes[i].is_ascii_uppercase()
+                && (bytes[i - 1].is_ascii_lowercase()
+                    || bytes[i - 1].is_ascii_uppercase()
+                        && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+        })
+    }
+    material_tokens(label).flat_map(|word| {
+        let mut rest = word;
+        let parts = std::iter::from_fn(move || {
+            let (part, tail) = rest.split_at(boundary(rest).unwrap_or(rest.len()));
+            rest = tail;
+            (!part.is_empty()).then_some(part)
+        });
+        boundary(word).map(|_| word).into_iter().chain(parts)
+    })
+}
+
+/// Clothing words. They never cover the scalp and count as garment evidence.
+const CLOTHING: &[&str] = &[
+    "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts", "garment", "suit", "sleeve",
+    "sleeves", "cape", "vest", "apron", "collar", "glove", "gloves", "sock", "socks",
+];
+
+/// Trim, layer and body words that also mark an owner as not being an eye.
+const TRIM: &[&str] = &[
+    "body",
+    "outfit",
+    "clothes",
+    "clothing",
+    "boot",
+    "boots",
+    "ribbon",
+    "bow",
+    "pique",
+    "baselayer",
+    "basetrim",
+    "headgear",
+    "outerwear",
+    "accessories",
+];
+
 /// Hair and headgear cover the scalp. Clothing borrowing a hair paint and
 /// alpha-tested layers with unknown holes must not mask a bald patch in QA.
 pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::scalp::Role {
@@ -597,13 +644,7 @@ pub(crate) fn scalp_role(name: &str, kind: Option<u32>) -> crate::motion_qa::sca
             .iter()
             .any(|item| word.eq_ignore_ascii_case(item))
             && !(headgear && kind == Some(LEATHER)))
-            || [
-                "coat", "skirt", "shirt", "blouse", "dress", "pants", "shorts", "garment", "suit",
-                "sleeve", "sleeves", "cape", "vest", "apron", "collar", "glove", "gloves", "sock",
-                "socks",
-            ]
-            .iter()
-            .any(|item| word.eq_ignore_ascii_case(item))
+            || CLOTHING.iter().any(|item| word.eq_ignore_ascii_case(item))
             || paint_token(word).is_some_and(|paint| paint.kind == TIGHTS)
             || word
                 .get(.."padlock".len())
@@ -707,6 +748,7 @@ pub(crate) struct Fabrics<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
     yura: Local<'s, YuraMaps>,
+    owners: Query<'w, 's, &'static Name>,
 }
 
 /// Strong handles survive separate scene spawns and split eye primitives.
@@ -851,11 +893,15 @@ fn part_paint(name: &str) -> Option<Paint> {
     let mut words = material_tokens(name).skip_while(|word| word.eq_ignore_ascii_case("cs"));
     let word = words.next()?;
     let &name = BARE.iter().find(|part| word.eq_ignore_ascii_case(part))?;
-    words.next().is_none().then_some(Paint {
-        name,
-        kind: CLOTH,
-        outline: true,
-    })
+    // A side suffix (`CS / Lower_L`) says nothing about the surface.
+    let sides = ["l", "r", "left", "right"];
+    words
+        .all(|word| sides.iter().any(|side| word.eq_ignore_ascii_case(side)))
+        .then_some(Paint {
+            name,
+            kind: CLOTH,
+            outline: true,
+        })
 }
 
 /// Owner tokens override misleading paints (notably CS.Teeth.ivory).
@@ -910,21 +956,103 @@ fn custom_surface(name: &str) -> (u32, bool) {
     named_surface(name).map_or((0, true), |paint| (paint.kind, paint.outline))
 }
 
+/// A bare `CS / Lower` or `CS / Crease` part whose labels could not say whether
+/// it is eye or garment. It keeps the cloth paint until someone inspects it.
+#[derive(Component)]
+pub(crate) struct AmbiguousPaint;
+
+/// The skin fallback shade resolved at dress time, so a palette reset restores it.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct SkinShade(pub LinearRgba);
+
+/// `lower` and `crease` name no surface by themselves, so the mesh, primitive and
+/// owning node labels decide. `None` means they say nothing or disagree.
+fn owned_surface<'a>(part: &str, labels: impl IntoIterator<Item = &'a str>) -> Option<(u32, bool)> {
+    let [mut lash, mut line, mut eyelid, mut eye, mut garment] = [false; 5];
+    for label in labels {
+        let mut previous = "";
+        for word in label_tokens(label) {
+            let is = |words: &[&str]| words.iter().any(|w| word.eq_ignore_ascii_case(w));
+            lash |= is(&["lash", "lashes", "eyelash", "eyelashes", "brow"]);
+            // A lid crease is a painted line, unlike the eyelid skin around it.
+            line |= is(&["waterline", "lidcrease"])
+                || (previous.eq_ignore_ascii_case("lid") && is(&["crease"]));
+            eyelid |= is(&["eyelid", "eyelids"]);
+            eye |= is(&["eye", "eyes", "head", "face"]);
+            garment |= is(CLOTHING)
+                || is(TRIM)
+                || paint_token(word).is_some_and(|paint| {
+                    matches!(paint.kind, CLOTH | SATIN | LACE | LEATHER | TIGHTS)
+                });
+            previous = word;
+        }
+    }
+    match (lash || line || eyelid || eye, garment) {
+        (false, true) => Some((CLOTH, true)),
+        (true, false) if lash => Some((LASH, false)),
+        (true, false) if line => Some((DETAIL, false)),
+        (true, false) if eyelid => Some((FACE, true)),
+        // On an eye, `lower` is the lower lash line and `crease` a painted line.
+        (true, false) if part == "lower" => Some((LASH, false)),
+        (true, false) => Some((DETAIL, false)),
+        _ => None,
+    }
+}
+
 fn custom_outline(source: &MToonMaterial) -> bool {
     source.outline.mode == OutlineWidthMode::WorldCoordinates
         && source.outline.width_factor.is_finite()
         && source.outline.width_factor > 0.0
 }
 
+/// Stands in for an unset (white or black) shade on everything but skin.
+const UNSET_SHADE: LinearRgba = LinearRgba::rgb(0.54, 0.48, 0.75);
+
+fn unset_shade(shade: LinearRgba) -> bool {
+    shade == LinearRgba::WHITE || shade == LinearRgba::BLACK
+}
+
+/// A warm or neutral skin shade exactly as bright as `UNSET_SHADE`. The hue
+/// follows the rig's authored skin shade, bounded to red >= green >= blue.
+pub(crate) fn skin_fallback(authored: Option<LinearRgba>) -> LinearRgba {
+    let (green, blue) = authored.map_or((0.82, 0.76), |c| {
+        let red = c.red.max(f32::EPSILON);
+        let green = (c.green / red).clamp(0.75, 1.0);
+        (green, (c.blue / red).clamp(0.65, green))
+    });
+    let hue = LinearRgba::rgb(1.0, green, blue);
+    let scale = UNSET_SHADE.luminance() / hue.luminance();
+    LinearRgba::rgb(scale, scale * green, scale * blue)
+}
+
+/// First authored shade on a rig's skin parts, or on its face when no skin part
+/// has one.
+fn skin_shade<'a>(paints: impl IntoIterator<Item = (&'a str, LinearRgba)>) -> Option<LinearRgba> {
+    let mut face = None;
+    for (name, shade) in paints {
+        if unset_shade(shade) || !Vec3::new(shade.red, shade.green, shade.blue).is_finite() {
+            continue;
+        }
+        match custom_surface(name).0 {
+            SKIN => return Some(shade),
+            FACE => face = face.or(Some(shade)),
+            _ => {}
+        }
+    }
+    face
+}
+
+/// `skin` is the rig's `skin_fallback`, used only for unset shades on skin.
 pub(crate) fn custom_colors(
     source: &MToonMaterial,
     kind: u32,
+    skin: LinearRgba,
 ) -> (LinearRgba, LinearRgba, LinearRgba) {
     let shade = source.shade.color;
-    let shade = if shade == LinearRgba::WHITE || shade == LinearRgba::BLACK {
-        LinearRgba::rgb(0.54, 0.48, 0.75)
-    } else {
-        shade
+    let shade = match kind {
+        _ if !unset_shade(shade) => shade,
+        FACE | SKIN => skin,
+        _ => UNSET_SHADE,
     };
     let highlight = match kind {
         HAIR => LinearRgba::rgb(0.17, 0.13, 0.21),
@@ -979,10 +1107,12 @@ pub(crate) fn dress(
         mut images,
         mut meshes,
         mut yura,
+        owners,
     } = fabrics;
     // Split primitives and both eyes can share one imported sheet.
     let mut eye_maps = std::collections::HashMap::new();
     let mut skins = std::collections::HashMap::new();
+    let mut shades = std::collections::HashMap::new();
     // Update existing outfits only while the hour or weather changes. Streamed
     // rigs inherit the current pair on creation, even in a steady sky.
     if rim.is_changed() {
@@ -1010,38 +1140,75 @@ pub(crate) fn dress(
         // bevy_vrm1 splits mixed head/body primitives for first-person views.
         // The head sibling shares its MToon handle but loses GltfMaterialName.
         let mut name = part.name;
+        let mut mesh_name = part.mesh_name;
+        let mut primitive_name = part.primitive_name;
         if custom
             && part.head_copy
             && name.is_none()
             && let Ok(parent) = parents.get(part.entity).map(ChildOf::parent)
         {
-            name = parts.iter().find_map(|sibling| {
-                (sibling.material.0 == part.material.0
+            let named = parts.iter().find(|sibling| {
+                sibling.name.is_some()
+                    && sibling.material.0 == part.material.0
                     && parents
                         .get(sibling.entity)
-                        .is_ok_and(|p| p.parent() == parent))
-                .then_some(sibling.name)
-                .flatten()
+                        .is_ok_and(|p| p.parent() == parent)
             });
+            if let Some(sibling) = named {
+                name = sibling.name;
+                mesh_name = mesh_name.or(sibling.mesh_name);
+                primitive_name = primitive_name.or(sibling.primitive_name);
+            }
             if let Some(name) = name {
                 commands.entity(part.entity).insert(name.clone());
             }
         }
         let name = name.map_or("", |n| n.0.as_str());
-        let (kind, outline) = if custom {
+        let (mut kind, mut outline) = if custom {
             custom_surface(name)
         } else {
             surface(name)
         };
+        let bare = paint_name(name);
+        if custom && matches!(bare, "lower" | "crease") {
+            let owner = parents
+                .get(part.entity)
+                .ok()
+                .filter(|parent| parent.parent() != root)
+                .and_then(|parent| owners.get(parent.parent()).ok());
+            let labels = [
+                mesh_name.map(|n| n.0.as_str()),
+                primitive_name.map(Name::as_str),
+                owner.map(Name::as_str),
+            ];
+            if let Some(owned) = owned_surface(bare, labels.into_iter().flatten()) {
+                (kind, outline) = owned;
+            } else {
+                warn!(
+                    "Material {name:?} could be an eye or a garment part, so it stays cloth for inspection"
+                );
+                commands.entity(part.entity).insert(AmbiguousPaint);
+            }
+        }
         // `ice` and `rose` ask for the default shading and carry no outline.
         if custom && kind == 0 && outline {
             warn!("Material {name:?} names no known surface, so it gets the default shading");
         }
         let (color, shade, highlight) = if custom {
-            commands
-                .entity(part.entity)
-                .insert(crate::fitting::OriginalPaint(part.material.0.clone()));
-            custom_colors(source, kind)
+            let fallback = *shades.entry(root).or_insert_with(|| {
+                skin_fallback(skin_shade(parts.iter().filter_map(|p| {
+                    let shade = sources.get(&p.material.0)?.shade.color;
+                    parents
+                        .iter_ancestors(p.entity)
+                        .any(|e| e == root)
+                        .then_some((p.name?.0.as_str(), shade))
+                })))
+            });
+            commands.entity(part.entity).insert((
+                crate::fitting::OriginalPaint(part.material.0.clone()),
+                SkinShade(fallback),
+            ));
+            custom_colors(source, kind, fallback)
         } else {
             (source.base_color.to_linear(), default(), default())
         };
@@ -2207,6 +2374,9 @@ mod tests {
             }
         }
         assert_eq!(custom_surface("B01|Pearl"), (JEWEL, false));
+        for name in ["CS / Lower_L", "CS_Crease_R", "cs_lower_left.001"] {
+            assert_eq!(custom_surface(name), (CLOTH, true), "{name}");
+        }
 
         // Boots stay clothing under a hair prefix, but may paint headgear like `boot`.
         for (name, role) in [
@@ -2268,6 +2438,164 @@ mod tests {
             }
         });
         assert_eq!(allocations, 0);
+    }
+
+    #[test]
+    fn bare_lower_and_crease_follow_their_owning_labels() {
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let mut source = MToonMaterial::default();
+        source.outline.mode = OutlineWidthMode::WorldCoordinates;
+        source.outline.width_factor = 0.001;
+        let opaque = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(source.clone());
+        source.alpha_mode = AlphaMode::Blend;
+        let blend = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+        let root = world.spawn(CustomAvatar).id();
+        let mut spawn = |material: &str, mesh: &str, node: &str, handle: &Handle<MToonMaterial>| {
+            let node = world
+                .spawn((ChildOf(root), Name::new(node.to_owned())))
+                .id();
+            world
+                .spawn((
+                    ChildOf(node),
+                    GltfMaterialName(material.into()),
+                    GltfMeshName(mesh.into()),
+                    Name::new(format!("{mesh}.{material}")),
+                    Mesh3d::default(),
+                    SkinnedMesh::default(),
+                    MeshMaterial3d(handle.clone()),
+                ))
+                .id()
+        };
+        let mut cases = Vec::new();
+        for (lower, crease) in [
+            ("CS / Lower", "CS / Crease"),
+            ("cs_lower.001", "cs_crease.001"),
+        ] {
+            for (material, on_eye) in [(lower, LASH), (crease, DETAIL)] {
+                for (mesh, node, kind, unresolved) in [
+                    ("Eye_L", "Node", on_eye, false),
+                    ("Mesh", "Head", on_eye, false),
+                    ("Skirt", "Node", CLOTH, false),
+                    ("Mesh", "Body", CLOTH, false),
+                    ("Mesh", "Node", CLOTH, true),
+                    ("Eye_Patch_Cloth", "Node", CLOTH, true),
+                    ("Lash_L", "Node", LASH, false),
+                    ("Waterline", "Node", DETAIL, false),
+                    ("Eyelid", "Node", FACE, false),
+                    ("CS_LowerLash_L", "Node", LASH, false),
+                    ("CS_UpperLash_R", "Node", LASH, false),
+                    ("CS_LidCrease_L", "Node", DETAIL, false),
+                    ("Mesh", "CS_LidCrease_R", DETAIL, false),
+                    ("Coat", "Node", CLOTH, false),
+                    ("Coat", "Head", CLOTH, true),
+                    ("Head_Bow", "Node", CLOTH, true),
+                    ("HeadBow", "Node", CLOTH, true),
+                    ("Head_Ribbon", "Node", CLOTH, true),
+                    ("Mesh", "HeadBow", CLOTH, true),
+                    // The mesh and the owning node disagree.
+                    ("Eye_L", "Body", CLOTH, true),
+                ] {
+                    let part = spawn(material, mesh, node, &opaque);
+                    cases.push((part, material, mesh, kind, unresolved));
+                }
+            }
+        }
+        for (material, kind) in [
+            ("CS.lower.lash", LASH),
+            ("CS.crease.lip", DETAIL),
+            ("CS.Eyelid", FACE),
+        ] {
+            let part = spawn(material, "Mesh", "Node", &opaque);
+            cases.push((part, material, "Mesh", kind, false));
+        }
+        for (material, mesh, kind, unresolved) in [
+            ("CS / Lower_L", "Eye_L", LASH, false),
+            ("CS_Crease_R", "Eye_R", DETAIL, false),
+            ("CS / Lower_Left", "Coat", CLOTH, false),
+            ("CS_Crease_R", "Mesh", CLOTH, true),
+        ] {
+            let part = spawn(material, mesh, "Node", &opaque);
+            cases.push((part, material, mesh, kind, unresolved));
+        }
+        let glass = spawn("CS / Lower", "Eye_L", "Node", &blend);
+        // A first-person head copy has no labels and takes its sibling's.
+        let named = spawn("CS / Lower", "Eye_L", "Node", &opaque);
+        let world = app.world_mut();
+        let node = world.get::<ChildOf>(named).unwrap().parent();
+        let copy = world
+            .spawn((
+                ChildOf(node),
+                bevy_vrm1::prelude::VrmHeadOnly,
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(opaque.clone()),
+            ))
+            .id();
+        cases.push((copy, "CS / Lower", "head copy", LASH, false));
+        app.update();
+        assert!(app.world().get::<MeshMaterial3d<Silk>>(glass).is_none());
+        assert!(
+            app.world()
+                .get::<MeshMaterial3d<MToonMaterial>>(glass)
+                .is_some()
+        );
+        for (part, material, mesh, kind, unresolved) in cases {
+            let case = format!("{material} on {mesh}");
+            assert_eq!(dressed(&app, part).kind, kind, "{case}");
+            let flagged = app.world().get::<AmbiguousPaint>(part).is_some();
+            assert_eq!(flagged, unresolved, "{case}");
+            let hulls = app.world().get::<Children>(part).map_or(0, |c| c.len());
+            let outlined = !matches!(kind, LASH | DETAIL);
+            assert_eq!(hulls, usize::from(outlined), "{case}");
+        }
+    }
+
+    #[test]
+    fn unset_skin_shades_fall_back_warm_at_the_same_brightness() {
+        let authored = LinearRgba::rgb(0.86, 0.60, 0.50);
+        let baseline = UNSET_SHADE.luminance();
+        // Cool, extreme and black-channel hues are all bounded to warm or neutral.
+        for hint in [
+            None,
+            Some(authored),
+            Some(LinearRgba::rgb(0.2, 0.3, 0.9)),
+            Some(LinearRgba::rgb(0.0, 1.0, 1.0)),
+            Some(LinearRgba::rgb(1.0, 0.0, 0.0)),
+        ] {
+            let skin = skin_fallback(hint);
+            assert!(
+                skin.red >= skin.green && skin.green >= skin.blue,
+                "{skin:?}"
+            );
+            assert!(skin.red <= 1.0 && skin.alpha == 1.0, "{skin:?}");
+            assert!((skin.luminance() / baseline - 1.0).abs() < 0.02, "{skin:?}");
+            let mut source = MToonMaterial::default();
+            for kind in [FACE, SKIN, CLOTH] {
+                for unset in [LinearRgba::WHITE, LinearRgba::BLACK] {
+                    source.shade.color = unset;
+                    let want = if kind == CLOTH { UNSET_SHADE } else { skin };
+                    assert_eq!(custom_colors(&source, kind, skin).1, want);
+                }
+                source.shade.color = authored.with_alpha(0.4);
+                assert_eq!(
+                    custom_colors(&source, kind, skin).1,
+                    authored.with_alpha(0.4)
+                );
+            }
+        }
+        let other = LinearRgba::rgb(0.7, 0.6, 0.5);
+        let paints = [
+            ("cloth", other),
+            ("face", other),
+            ("skin", LinearRgba::WHITE),
+            ("body.skin", authored),
+        ];
+        assert_eq!(skin_shade(paints), Some(authored));
+        assert_eq!(skin_shade(paints[..3].iter().copied()), Some(other));
+        assert_eq!(skin_shade(paints[..1].iter().copied()), None);
     }
 
     #[test]
