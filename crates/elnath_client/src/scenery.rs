@@ -403,6 +403,10 @@ const POOL_FLOOR_M: f32 = 1.79;
 /// Inner edge of the rim, tucked just under the water.
 const POOL_RIM_INNER_M: f32 = 1.74;
 const POOL_RIM_LIFT_M: f32 = 0.003;
+/// The groove engraved between the two brass copings. The floor shows in it.
+const POOL_GROOVE_M: [f32; 2] = [1.773, 1.787];
+/// Rise of the outer coping over the inner one.
+const POOL_STEP_M: f32 = 0.003;
 const POOL_WATER_LIFT_M: f32 = 0.006;
 
 /// Still water in a shallow basin. The defaults suit a lake shore: their foam
@@ -417,7 +421,7 @@ fn pool_water() -> WaterOptics {
 }
 
 /// The dry parts of the pool, facing +Z: the tiled surround, the basin floor
-/// and the brass rim. The first two share a plane and never overlap.
+/// and the brass copings. The first two share a plane and never overlap.
 fn basin() -> [Mesh; 3] {
     [
         Annulus::new(POOL_FLOOR_M, POOL_SURROUND_M)
@@ -425,15 +429,51 @@ fn basin() -> [Mesh; 3] {
             .resolution(80)
             .build(),
         Circle::new(POOL_FLOOR_M).mesh().resolution(80).build(),
-        Annulus::new(POOL_RIM_INNER_M, POOL_RIM_M)
-            .mesh()
-            .resolution(80)
-            .build(),
+        copings(),
     ]
     .map(|mut mesh| {
         clad(&mut mesh, false);
         mesh
     })
+}
+
+/// Two brass rings stepped up from the water, as one indexed mesh facing +Z.
+/// Walls reach down to the stone under the rim's lift.
+fn copings() -> Mesh {
+    const SIDES: u32 = 80;
+    let [groove_in, groove_out] = POOL_GROOVE_M;
+    let foot = -POOL_RIM_LIFT_M;
+    // (radius, height) faces, the first one up. Each normal is to the left of
+    // travel, so walls face out of their ring.
+    let faces = [
+        [(POOL_RIM_INNER_M, 0.), (groove_in, 0.)],
+        [(groove_in, 0.), (groove_in, foot)],
+        [(groove_out, foot), (groove_out, POOL_STEP_M)],
+        [(groove_out, POOL_STEP_M), (POOL_RIM_M, POOL_STEP_M)],
+        [(POOL_RIM_M, POOL_STEP_M), (POOL_RIM_M, foot)],
+    ];
+    let (mut points, mut normals, mut indices) = (vec![], vec![], vec![]);
+    for [from, to] in faces {
+        let out = Vec2::new(from.1 - to.1, to.0 - from.0).normalize();
+        let first = points.len() as u32;
+        for i in 0..SIDES {
+            let (sin, cos) = (TAU * i as f32 / SIDES as f32).sin_cos();
+            for (radius, z) in [from, to] {
+                points.push([radius * cos, radius * sin, z]);
+                normals.push([out.x * cos, out.x * sin, out.y]);
+            }
+            let [a, b] = [0, 1].map(|k| first + 2 * i + k);
+            let [d, c] = [0, 1].map(|k| first + 2 * ((i + 1) % SIDES) + k);
+            indices.extend([a, b, c, a, c, d]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 pub fn spawn(
@@ -536,7 +576,7 @@ pub fn spawn(
             // Feet stand on the highest of these.
             for (radius, lift) in [
                 (POOL_SURROUND_M, 0.),
-                (POOL_RIM_M, POOL_RIM_LIFT_M),
+                (POOL_RIM_M, POOL_RIM_LIFT_M + POOL_STEP_M),
                 (POOL_WATER_M, POOL_WATER_LIFT_M),
             ] {
                 surfaces
@@ -1289,7 +1329,7 @@ mod tests {
         let mut app = crate::live::tests::client();
         let world = app.world_mut();
         let pool = world.resource::<Paving>().pool.clone();
-        let [(surround, low), (rim, _), (water, top)] = pool[..] else {
+        let [(surround, low), (rim, rim_at), (water, top)] = pool[..] else {
             panic!("one pool of three discs")
         };
         assert!(water.radius < rim.radius && rim.radius < surround.radius);
@@ -1336,14 +1376,64 @@ mod tests {
         );
         let light = |m: &StandardMaterial| m.base_color.to_linear().to_vec3().element_sum();
         assert!(light(&floor.3) < light(&tile.3) * 0.4);
-        // The brass is a ring that shows 6 cm, its inner edge just submerged.
+        // The brass spans 8 cm, of which 6 show, its inner edge just submerged.
         assert!(brass.3.base_color_texture.is_none() && brass.3.metallic > 0.5);
         assert!(brass.0 > water.radius - 0.03 && brass.0 < water.radius);
         assert!((brass.1 - rim.radius).abs() < 1e-4);
+        // Feet stand on top of the outer coping, not down in it.
+        assert!((rim_at.y - (brass.2 + POOL_STEP_M)).abs() < 1e-5);
         // The surround starts where the floor ends, hidden by the brass.
         assert!((tile.0 - floor.1).abs() < 1e-4 && tile.2 == floor.2);
         assert!(tile.0 > brass.0 && tile.0 < brass.1);
         assert!((tile.1 - surround.radius).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pool_copings_are_two_stepped_rings_clear_of_the_water() {
+        use crate::masonry::tests::floats;
+        let mesh = copings();
+        let points: Vec<_> = floats::<3>(&mesh, Mesh::ATTRIBUTE_POSITION)
+            .into_iter()
+            .map(Vec3::from)
+            .collect();
+        let normals = floats::<3>(&mesh, Mesh::ATTRIBUTE_NORMAL);
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        assert_eq!(indices.len(), 5 * 80 * 6);
+        let [groove_in, groove_out] = POOL_GROOVE_M;
+        let mut tops = vec![];
+        for face in indices.as_chunks::<3>().0 {
+            let [a, b, c] = face.map(|i| points[i]);
+            let normal = Vec3::from(normals[face[0]]);
+            assert!(normal.is_normalized());
+            // Winding agrees with the shading normal.
+            assert!((b - a).cross(c - a).normalize().dot(normal) > 0.99);
+            let radius = (a.xy() + b.xy() + c.xy()).length() / 3.;
+            // Nothing covers the groove.
+            let corners = [a, b, c].map(|p| p.xy().length());
+            assert!(
+                corners.iter().all(|&r| r < groove_in + 1e-4)
+                    || corners.iter().all(|&r| r > groove_out - 1e-4)
+            );
+            if normal.z > 0.5 {
+                tops.push((radius < groove_in, a.z));
+            } else {
+                // Walls face away from the middle of their own ring.
+                let middle = if radius < 1.78 {
+                    (POOL_RIM_INNER_M + groove_in) / 2.
+                } else {
+                    (groove_out + POOL_RIM_M) / 2.
+                };
+                let centroid = (a + b + c).xy() / 3.;
+                assert!(normal.xy().dot(centroid) * (radius - middle) > 0.);
+            }
+        }
+        assert_eq!(tops.len(), 2 * 80 * 2);
+        for (inner, z) in tops {
+            assert_eq!(z, if inner { 0. } else { POOL_STEP_M });
+        }
+        // The inner coping is 3 mm under the water. The outer one is past it.
+        const { assert!(POOL_WATER_LIFT_M - POOL_RIM_LIFT_M > 0.002) };
+        assert!(groove_out > POOL_WATER_M + 0.02);
     }
 
     #[test]

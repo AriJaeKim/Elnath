@@ -247,6 +247,7 @@ const AMBER: u32 = 0xffc35d;
 pub(crate) const BRICK: u32 = 0x8f5647;
 const LEAF: u32 = 0x4f6f4a;
 const SHUTTER: u32 = 0x2f5552;
+const SHUTTER_PANEL: u32 = 0x3d6864;
 const TILE: u32 = 0x34505c;
 const SLATE: u32 = 0x44474f;
 const SLATES: [u32; 3] = [SLATE, 0x4d5058, 0x3b3e47];
@@ -1617,13 +1618,25 @@ fn room(kit: &mut Kit, wall: Transform, opening: Opening, shelf: Option<u64>, se
 }
 
 fn shutters(kit: &mut Kit, wall: Transform, opening: Opening) {
+    let [height, middle] = [opening.top - opening.sill, opening.sill + opening.top];
+    let middle = middle / 2.;
     for side in [-0.666, 0.666] {
+        let x = opening.x + side;
         kit.solid(
             ("shutters", Finish::Timber, SHUTTER),
             wall,
-            [opening.x + side, (opening.sill + opening.top) / 2., 0.06],
-            [0.25, opening.top - opening.sill, 0.08],
+            [x, middle, 0.06],
+            [0.25, height, 0.08],
         );
+        // Two raised fields per leaf, seated 2 mm into it. Near mesh only.
+        for half in [-1., 1.] {
+            kit.solid(
+                ("shutter panels", Finish::Timber, SHUTTER_PANEL),
+                wall,
+                [x, middle + half * height / 4., 0.107],
+                [0.16, height / 2. - 0.11, 0.018],
+            );
+        }
     }
 }
 
@@ -3716,6 +3729,29 @@ pub(crate) mod tests {
             checked += 1;
         }
         assert!(checked >= 1);
+    }
+
+    #[test]
+    fn shutter_panels_stand_proud_of_their_leaf_in_the_near_mesh_only() {
+        assert!(!DISTANT.contains(&"shutter panels"));
+        for house in houses() {
+            let parts = pieces(house);
+            let named = |name| parts.iter().filter(move |part| part.name == name);
+            let leaves: Vec<_> = named("shutters").map(bounds).collect();
+            let panels: Vec<_> = named("shutter panels").map(bounds).collect();
+            assert_eq!(leaves.len(), if two_storeys(house) { 6 } else { 4 });
+            assert_eq!(panels.len(), 2 * leaves.len());
+            for (pair, [lo, hi]) in panels.as_chunks::<2>().0.iter().zip(&leaves) {
+                for [a, b] in pair {
+                    assert!(a.x > lo.x + 0.03 && b.x < hi.x - 0.03);
+                    assert!(a.y > lo.y + 0.03 && b.y < hi.y - 0.03);
+                    // Seated in the leaf and raised more than a centimetre.
+                    assert!(a.z < hi.z && b.z > hi.z + 0.01);
+                }
+                // A rail shows between the two fields.
+                assert!(pair[1][0].y - pair[0][1].y > 0.05);
+            }
+        }
     }
 
     // Every part's bounds must join a chain of touching bounds down to the ground.
