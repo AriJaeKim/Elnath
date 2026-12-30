@@ -33,8 +33,36 @@ fn strip(x: f32, centre: f32, half_width: f32) -> f32 {
     return 1.0 - smoothstep(-room.feather, room.feather, abs(x - centre) - half_width);
 }
 
+// Widens the trim's soft edges with view distance, in room coordinates.
+const TRIM_SOFT_PER_M = 0.001;
+const TRIM_MAX_SOFT = 0.03;
+
+fn band(x: f32, centre: f32, half_width: f32, soft: f32) -> f32 {
+    return 1.0 - smoothstep(-soft, soft, abs(x - centre) - half_width);
+}
+
+// Coverage of the rear-wall mouldings, the floor border and the ceiling ovals.
+// Their height ranges never meet, so at most one is above zero.
+fn trim(q: vec3<f32>, soft: f32) -> vec3<f32> {
+    let u = q.x;
+    let v = q.y;
+    let rear = 1.0 - smoothstep(0.0, 0.18, q.z);
+    // Picture rail, and the shadow under the dado rail.
+    let moulding = rear * max(band(v, 0.862, 0.01, soft), band(v, 0.316, 0.008, soft));
+    // A parquet border with a pale stringing line inlaid along it.
+    let d = min(min(u, 1.0 - u), min(q.z, 1.0 - q.z));
+    let parquet = (1.0 - smoothstep(0.0, 0.02, v)) * band(d, 0.09, 0.025, soft)
+        * (1.0 - 0.6 * band(d, 0.09, 0.006, soft));
+    // Plaster cornice oval and the medallion inside it.
+    let oval = length((q.xz - vec2<f32>(0.5)) / vec2<f32>(0.34, 0.26));
+    let wide = soft / 0.26;
+    let ceiling = smoothstep(0.98, 1.0, v)
+        * max(band(oval, 1.0, 0.05, wide), band(oval, 0.3, 0.06, wide));
+    return vec3<f32>(moulding, parquet, ceiling);
+}
+
 // One continuous field on the box, including where two exit faces meet.
-fn interior(q: vec3<f32>) -> f32 {
+fn interior(q: vec3<f32>, soft: f32) -> f32 {
     let u = q.x;
     let v = q.y;
     let rear = 1.0 - smoothstep(0.0, 0.18, q.z);
@@ -47,8 +75,9 @@ fn interior(q: vec3<f32>) -> f32 {
     let s = rear * strip(u, 0.32, 0.14) * strip(v, 0.48, 0.017);
     let b = rear * strip(u, 0.31, 0.102) * strip(v, 0.56, 0.064)
         * (0.74 + 0.26 * cos(228.0 * u));
+    let t = vec3<f32>(1.0) - vec3<f32>(0.28, 0.3, 0.18) * trim(q, soft);
     return (0.72 + 0.24 * l) * (1.0 - 0.32 * w) * (1.0 - 0.35 * r)
-        * (1.0 - 0.68 * c) * (1.0 - 0.72 * s) * (1.0 - 0.52 * b);
+        * (1.0 - 0.68 * c) * (1.0 - 0.72 * s) * (1.0 - 0.52 * b) * t.x * t.y * t.z;
 }
 
 // A gilded leaf on one study pane: the right-hand ground-floor window of the house
@@ -127,7 +156,8 @@ fn through_glass(paper: vec3<f32>, base: vec3<f32>, p: vec3<f32>, ray: vec3<f32>
     // The leaf lies on the pane at p. The room behind it follows q.
     let leaf = LEAF_GILT * hour();
     let mask = leaf_mask(base, p, normal, half_m.x, span.x, ray_m);
-    return mix(mix(paper * interior(q), leaf, mask), sky, f);
+    let soft = clamp(TRIM_SOFT_PER_M * ray_m, room.feather, TRIM_MAX_SOFT);
+    return mix(mix(paper * interior(q, soft), leaf, mask), sky, f);
 }
 
 @fragment

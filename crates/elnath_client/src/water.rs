@@ -84,6 +84,23 @@ const RIPPLE_OCTAVE_2_SPEED: f32 = -1.37;
 const RIPPLE_RAIN_BOOST: f32 = 0.35;
 
 #[cfg(test)]
+const RING_CELLS_A: f32 = 3.0;
+#[cfg(test)]
+const RING_CELLS_B: f32 = 5.0;
+#[cfg(test)]
+const RING_GROWTH: f32 = 0.24;
+#[cfg(test)]
+const RING_WAVE: f32 = 40.0;
+#[cfg(test)]
+const RING_TIGHTNESS: f32 = 600.0;
+#[cfg(test)]
+const RING_SLOPE: f32 = 0.3;
+#[cfg(test)]
+const RING_AA_START: f32 = 0.03;
+#[cfg(test)]
+const RING_AA_END: f32 = 0.08;
+
+#[cfg(test)]
 const CAUSTIC_SCALE_A: f32 = 0.85;
 #[cfg(test)]
 const CAUSTIC_SCALE_B: f32 = 1.31;
@@ -573,13 +590,17 @@ impl WaterOptics {
         let rain = u.ripple_and_rain.w;
         let night = u.climate_and_snow.x;
 
-        let normal = analytic_ripple_normal(
-            sample.world_xz,
-            sample.time_s,
-            u.ripple_and_rain.x,
-            u.ripple_and_rain.y,
-            u.ripple_and_rain.z,
-            rain,
+        // The reference has no screen, so its pixel is infinitely small.
+        let normal = tilted_normal(
+            analytic_ripple_normal(
+                sample.world_xz,
+                sample.time_s,
+                u.ripple_and_rain.x,
+                u.ripple_and_rain.y,
+                u.ripple_and_rain.z,
+                rain,
+            ),
+            rain_ring_slope(sample.world_xz, sample.time_s, rain, 0.0),
         );
         let transmittance = beer_lambert_transmittance(depth_m, u.extinction_and_foam.truncate());
         let foam = shore_foam_mask(depth_m, u.extinction_and_foam.w);
@@ -889,6 +910,53 @@ fn voronoi_edge(p: Vec2) -> f32 {
     }
     let edge = (d2 - d1).clamp(0.0, 1.0);
     1.0 - smoothstep(0.0, CAUSTIC_EDGE_WIDTH, edge)
+}
+
+/// Height gradient of expanding raindrop rings; zero when dry.
+#[cfg(test)]
+fn rain_ring_slope(world_xz: Vec2, time_s: f32, rain: f32, footprint_m: f32) -> Vec2 {
+    let wet = sanitize_clamp(rain, 0.0, 0.0, 1.0);
+    let mut slope = Vec2::ZERO;
+    if wet <= 0.0 {
+        return slope;
+    }
+    let xz = wrap_world_xz(world_xz);
+    let t = wrap_period(time_s, TIME_WRAP_PERIOD_S);
+    for (layer, cells) in [(0.0_f32, RING_CELLS_A), (1.0, RING_CELLS_B)] {
+        let near = 1.0 - smoothstep(RING_AA_START, RING_AA_END, footprint_m * cells);
+        if near <= 0.0 {
+            continue;
+        }
+        let q = xz * cells + Vec2::splat(0.5 * layer);
+        let cell = q.floor();
+        // Hash the cell's index within the world wrap, so both sides agree.
+        let span = cells * TIME_WRAP_PERIOD_S;
+        let id = Vec2::new(wrap_period(cell.x, span), wrap_period(cell.y, span));
+        let seed = voronoi_hash2(id + Vec2::splat(19.0 * layer));
+        let beat = t * (0.9 + 0.5 * seed.x) + seed.y * 7.0;
+        let turn = beat.floor();
+        let age = beat - turn;
+        let drop = Vec2::splat(0.3)
+            + 0.4 * voronoi_hash2(id + Vec2::new(wrap_period(turn, 61.0), 37.0 * layer + 5.0));
+        let offset = q - cell - drop;
+        let reach = offset.length();
+        let front = reach - RING_GROWTH * age;
+        let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
+        let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.3, reach));
+        let wave = (front * RING_WAVE).sin() * (-RING_TIGHTNESS * front * front).exp();
+        slope += offset / reach.max(MIN_DENOM) * (wave * envelope * window * near);
+    }
+    slope * (RING_SLOPE * wet)
+}
+
+/// Adds a height gradient to a surface normal. A flat gradient changes nothing.
+#[cfg(test)]
+fn tilted_normal(n: Vec3, slope: Vec2) -> Vec3 {
+    if slope == Vec2::ZERO {
+        return n;
+    }
+    let base = n.xz() / n.y.max(0.05);
+    safe_normalize(Vec3::new(base.x - slope.x, 1.0, base.y - slope.y), n)
 }
 
 /// Stylized dual-layer Voronoi/interference shore caustics projected by world
@@ -1979,6 +2047,92 @@ mod tests {
                 "snow_sss_and_alpha",
             ]
         );
+        assert_eq!(src.matches("@binding(").count(), 3);
+        assert_eq!(WaterOptics::min_size().get(), 96);
+    }
+
+    // Points and times that cover many cells, both signs and the world wrap.
+    fn ring_samples() -> impl Iterator<Item = (Vec2, f32)> {
+        (-60..60).flat_map(|x| {
+            (-60..60).map(move |z| {
+                let p = Vec2::new(x as f32 * 0.037, z as f32 * 0.041);
+                (p, (x * 7 + z) as f32 * 0.013 + 20.0)
+            })
+        })
+    }
+
+    #[test]
+    fn dry_water_has_no_raindrop_rings() {
+        let ripple = analytic_ripple_normal(Vec2::new(1.3, -0.4), 2., 0.045, 2.4, 1.6, 0.);
+        for (p, t) in ring_samples() {
+            for rain in [0., -1., f32::NAN] {
+                let slope = rain_ring_slope(p, t, rain, 0.);
+                assert_eq!(slope, Vec2::ZERO);
+                assert_eq!(tilted_normal(ripple, slope), ripple);
+            }
+        }
+    }
+
+    #[test]
+    fn raindrop_rings_stay_bounded_finite_and_scale_with_rain() {
+        let mut peak = 0.0_f32;
+        for (p, t) in ring_samples() {
+            let storm = rain_ring_slope(p, t, 1., 0.);
+            assert!(storm.is_finite() && storm.length() <= 2. * RING_SLOPE);
+            assert!((rain_ring_slope(p, t, 0.5, 0.) - 0.5 * storm).length() < 1e-6);
+            assert_eq!(rain_ring_slope(p, t, 9., 0.), storm);
+            let n = tilted_normal(Vec3::Y, storm);
+            assert!((n.length() - 1.).abs() < 1e-5 && n.y > 0.8, "{n}");
+            // Distant water loses the rings before they can alias.
+            assert_eq!(rain_ring_slope(p, t, 1., 0.03), Vec2::ZERO);
+            peak = peak.max(storm.length());
+        }
+        assert!(peak > 0.08, "rings are not visible: {peak}");
+        for (p, t) in [
+            (Vec2::splat(f32::MAX), f32::MAX),
+            (Vec2::new(f32::NAN, f32::INFINITY), f32::NAN),
+            (Vec2::splat(-1.0e12), -1.0e12),
+        ] {
+            let slope = rain_ring_slope(p, t, 1., 0.);
+            assert!(slope.is_finite() && slope.length() <= 2. * RING_SLOPE);
+        }
+    }
+
+    #[test]
+    fn raindrop_rings_are_continuous_across_cells_and_the_world_wrap() {
+        for x in [0.0_f32, 1. / 3., 0.4, 1.0, 72.0] {
+            for i in 0..200 {
+                let (z, t) = (i as f32 * 0.017, i as f32 * 0.11);
+                let at = |x| rain_ring_slope(Vec2::new(x, z), t, 1., 0.);
+                let jump = (at(x - 5e-5) - at(x + 5e-5)).length();
+                assert!(jump < 0.01, "x={x} z={z} jump={jump}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shader_uses_the_tested_rings_without_new_uniforms() {
+        let src = include_str!("water.wesl").replace('\r', "");
+        for (name, value) in [
+            ("CELLS_A", RING_CELLS_A),
+            ("CELLS_B", RING_CELLS_B),
+            ("GROWTH", RING_GROWTH),
+            ("WAVE", RING_WAVE),
+            ("TIGHTNESS", RING_TIGHTNESS),
+            ("SLOPE", RING_SLOPE),
+            ("AA_START", RING_AA_START),
+            ("AA_END", RING_AA_END),
+        ] {
+            let line = format!("const RING_{name}: f32 = {value:?};");
+            assert!(src.lines().any(|l| l == line), "{line}");
+        }
+        for needle in [
+            "let pixel_m = fwidth(world_pos.xz);",
+            "rain_ring_slope(world_pos.xz, globals.time, rain, max(pixel_m.x, pixel_m.y)),",
+            "if wet <= 0.0 {",
+        ] {
+            assert!(src.contains(needle), "water.wesl missing `{needle}`");
+        }
         assert_eq!(src.matches("@binding(").count(), 3);
         assert_eq!(WaterOptics::min_size().get(), 96);
     }
