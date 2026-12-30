@@ -129,6 +129,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 29: Pass 36 older news ticks, conflicting trade reports and independent PCM cursors rollup](evidence/2026-12-30-rollup-185-wave29.md)
+
+- [x] W29-1 (Pass 36 F80) verified `older_heard_ticks_close_the_current_delivery_without_rewinding_it` in `crates/elnath_sim/src/routine.rs`. An older heard tick closes the current news delivery and keeps the newer tick.
+- [x] W29-2 (Pass 36 E71) verified `conflicting_trade_reports_keep_the_first_payload_per_memory_key` in `crates/elnath_sim/src/npc_memory.rs`. Both insertion orders keep the first trade payload for a repeated memory key.
+- [x] W29-3 (Pass 36 E72) verified `pcm_decoders_preserve_signed_endpoints_and_independent_cursors` in `crates/elnath_client/src/voice.rs`. Two decoders of one clip advance independently through signed 16-bit endpoints.
+
 ### [Wave 28: Pass 35 barter slot reversal, smithing temper during cooling and resident stamps rollup](evidence/2026-12-30-rollup-184-wave28.md)
 
 - [x] W28-1 (Pass 35 F78) Verify `reversing_barter_slots_restarts_progress_but_preserves_settlement` in `crates/elnath_sim/src/craft.rs` for both uninterrupted orders and both reversals after 59 ticks.
