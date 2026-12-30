@@ -939,6 +939,10 @@ pub(crate) fn react(
             let Ok((player, resident)) = actors.get(parent.parent()) else {
                 continue;
             };
+            // The addressed resident says the line, as `expression` does.
+            if resident.is_some_and(|r| r.slot == cue.slot) {
+                response.gait.gestures.talk(&cue.line);
+            }
             if player || resident.is_some_and(|r| r.slot == cue.slot) {
                 response.gait.gestures.ask(match (cue.happy, player) {
                     (false, _) => Take::Wave,
@@ -1293,6 +1297,8 @@ impl Gait {
             run,
         };
         self.hands.advance(&action, STEP_S);
+        let talking = self.hands.free_hands(&action, self.tea);
+        self.gestures.converse(talking.map(|hand| hand && free));
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
@@ -2887,6 +2893,21 @@ fn pose(
                 wrists[i] = Some((gesture.weight, wrist));
             }
         }
+        // Speech takes the arms and hands that nothing above has claimed.
+        let speech = gait.gestures.speaking();
+        for (side, hand) in rig.sides.iter().zip(speech) {
+            let Some(hand) = hand else {
+                continue;
+            };
+            for (joint, delta, weight) in [
+                (side.arm, hand.upper, hand.weights[0]),
+                (side.elbow, hand.lower, hand.weights[1]),
+            ] {
+                repose(joint.entity, &|posed| {
+                    blend(posed, joint.rotated(delta), weight)
+                });
+            }
+        }
         gait.combat.apply(&rig, |joint, delta, weight| {
             repose(joint.entity, &|posed| {
                 blend(posed, joint.rotated(delta), weight)
@@ -2895,7 +2916,8 @@ fn pose(
         let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
         let bundle = bundle.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
         rig.hands
-            .blend_hands(&gait.hands, bundle, wrists, tea, repose);
+            .blend_hands(&gait.hands, bundle, wrists, tea, &mut repose);
+        rig.hands.blend_speech(speech, repose);
         if let (Some(support), Some(_)) = (props.as_deref_mut(), bundle) {
             support.0 = Some(entity);
         }

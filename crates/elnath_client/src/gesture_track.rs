@@ -1,6 +1,7 @@
 //! Presentation only. Picks the coordinated gesture of one avatar from what it
 //! is doing and fades it in and out over the gait. Reads no clock or journal.
 use super::{STEP_S, settle};
+use crate::ajian_gestures::conversational_hands::{self, Hand, Phrase};
 use crate::ajian_gestures::{Bone, GestureKind, GesturePose, GestureState, Legs, sample_gesture};
 use bevy::prelude::*;
 use elnath_sim::Task;
@@ -87,10 +88,26 @@ struct Act {
     live: bool,
 }
 
+/// The line being spoken and how much of each hand it has.
+#[derive(Debug)]
+struct Talk {
+    phrase: Phrase,
+    time_s: f32,
+    stroke: usize,
+    /// Chosen as each stroke starts, among the hands that are free then.
+    lead: usize,
+    gain: [f32; 2],
+    gain_rate: [f32; 2],
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Gestures {
     act: Option<Act>,
     asked: Option<Take>,
+    talk: Option<Talk>,
+    /// A line that waits for the hands of the one before it to drop, and the
+    /// seconds the mouth has already been saying it.
+    next: Option<(Phrase, f32)>,
 }
 
 /// One frame of the gesture, ready to lay over the gait.
@@ -104,6 +121,79 @@ pub(super) struct Overlay {
 impl Gestures {
     pub(super) fn ask(&mut self, take: Take) {
         self.asked = Some(take);
+    }
+
+    /// The avatar starts to say `line`. A line too short to gesture to still
+    /// ends the gestures of the one before.
+    pub(super) fn talk(&mut self, line: &str) {
+        self.next = Some((conversational_hands::plan(line), 0.));
+    }
+
+    /// One pose tick of the speech. `free` marks the hands that hold nothing and
+    /// have no other pose. A hand that is taken fades out and may come back.
+    pub(super) fn converse(&mut self, free: [bool; 2]) {
+        let arms = self.act.as_ref().map_or([false; 2], |act| act.cue.arms());
+        let free = [0, 1].map(|side| free[side] && !arms[side]);
+        let replaced = self.next.is_some();
+        if let Some(talk) = &mut self.talk {
+            talk.time_s += STEP_S;
+            let strokes = talk.phrase.strokes();
+            while strokes
+                .get(talk.stroke)
+                .is_some_and(|s| talk.time_s >= s.until)
+            {
+                talk.stroke += 1;
+                talk.lead = usize::from(free[1]);
+            }
+            for (side, &free) in free.iter().enumerate() {
+                settle(
+                    &mut talk.gain[side],
+                    &mut talk.gain_rate[side],
+                    f32::from(free && !replaced),
+                    RELEASE_RATE,
+                );
+            }
+            let over = talk.time_s >= talk.phrase.end_s();
+            if over || (replaced && talk.gain.iter().all(|&g| g < GONE)) {
+                self.talk = None;
+            }
+        }
+        if self.talk.is_none()
+            && let Some((phrase, time_s)) = self.next.take()
+            && time_s < phrase.end_s()
+        {
+            let stroke = phrase.strokes().iter().take_while(|s| time_s >= s.until);
+            // A stroke that starts on time rises from rest, so the gain need
+            // not. A late one may be under way and fades in.
+            self.talk = Some(Talk {
+                phrase,
+                time_s,
+                stroke: stroke.count(),
+                lead: usize::from(free[1]),
+                gain: free.map(|free| f32::from(free && time_s == 0.)),
+                gain_rate: [0.; 2],
+            });
+        }
+        // The mouth does not wait, so neither does the clock of a waiting line.
+        if let Some((_, age_s)) = &mut self.next {
+            *age_s += STEP_S;
+        }
+    }
+
+    /// The hands of this frame that follow the speech. The stroke is sampled at
+    /// its own time and only the gain is damped, so a short accent survives.
+    pub(super) fn speaking(&self) -> [Option<Hand>; 2] {
+        let Some(talk) = &self.talk else {
+            return [None; 2];
+        };
+        let Some(stroke) = talk.phrase.strokes().get(talk.stroke) else {
+            return [None; 2];
+        };
+        let mut hands = conversational_hands::sample(stroke, talk.lead, talk.time_s);
+        for (hand, gain) in hands.iter_mut().zip(talk.gain) {
+            *hand = hand.filter(|_| gain >= GONE).map(|hand| hand.faded(gain));
+        }
+        hands
     }
 
     /// One pose tick. `free` is false while the feet or the arms have something
@@ -423,6 +513,179 @@ mod tests {
                 }
                 track.advance(tick % 130 != 0, (tick > 300).then_some(Hold::Craft));
                 std::hint::black_box(weight(&track));
+            }
+        });
+        assert_eq!(count, 0);
+    }
+
+    const LINE: &str = "Welcome to the valley! Come and meet the others.";
+
+    fn shown(track: &Gestures) -> [f32; 2] {
+        track
+            .speaking()
+            .map(|hand| hand.map_or(0., |h| h.weights[0]))
+    }
+
+    #[test]
+    fn speech_moves_a_free_hand_and_ends_at_rest() {
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        let (mut peak, mut last) = ([0_f32; 2], [0.; 2]);
+        for tick in 0..600 {
+            track.converse([true; 2]);
+            let now = shown(&track);
+            for side in 0..2 {
+                assert!((now[side] - last[side]).abs() < 0.1, "tick {tick}");
+                peak[side] = peak[side].max(now[side]);
+            }
+            last = now;
+        }
+        assert!(peak[1] > 0.99 && peak[0] == 0., "{peak:?}");
+        assert!(track.talk.is_none() && last == [0.; 2]);
+    }
+
+    #[test]
+    fn an_unfiltered_stroke_reaches_the_screen_on_its_own_frame() {
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        let phrase = conversational_hands::plan(LINE);
+        for tick in 0..200 {
+            track.converse([true; 2]);
+            let Some(talk) = &track.talk else { break };
+            let stroke = phrase.strokes()[talk.stroke];
+            let pure = conversational_hands::sample(&stroke, 1, tick as f32 * STEP_S);
+            let near = |a: Option<Hand>, b: Option<Hand>| match (a, b) {
+                (Some(a), Some(b)) => {
+                    a.lower.angle_between(b.lower) < 1e-2
+                        && (a.weights[1] - b.weights[1]).abs() < 1e-3
+                }
+                (a, b) => a.or(b).is_none_or(|h| h.weights[1] < 1e-3),
+            };
+            assert!(near(track.speaking()[1], pure[1]), "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn a_taken_hand_yields_smoothly_and_the_other_leads() {
+        // A grip on the right from the start: the left hand speaks.
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        let mut peak = [0_f32; 2];
+        for _ in 0..90 {
+            track.converse([true, false]);
+            peak = [0, 1].map(|side| peak[side].max(shown(&track)[side]));
+        }
+        assert!(peak[0] > 0.99 && peak[1] == 0., "{peak:?}");
+
+        // A cup arrives in mid stroke.
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        for _ in 0..40 {
+            track.converse([true; 2]);
+        }
+        let mut last = shown(&track)[1];
+        assert!(last > 0.99);
+        for tick in 0..40 {
+            track.converse([false; 2]);
+            let now = shown(&track)[1];
+            assert!(now <= last && last - now < 0.2, "tick {tick}");
+            last = now;
+        }
+        assert_eq!(track.speaking(), [None; 2]);
+    }
+
+    #[test]
+    fn a_waving_arm_is_never_spoken_with() {
+        let mut track = Gestures::default();
+        track.ask(Take::Wave);
+        track.talk(LINE);
+        let mut left = 0_f32;
+        for _ in 0..120 {
+            track.advance(true, None);
+            track.converse([true; 2]);
+            assert_eq!(track.speaking()[1], None);
+            left = left.max(shown(&track)[0]);
+        }
+        assert!(left > 0.9);
+    }
+
+    #[test]
+    fn a_new_line_waits_for_the_hands_to_drop() {
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        for _ in 0..40 {
+            track.converse([true; 2]);
+        }
+        track.talk("What lies beyond the ridge?");
+        let mut last = shown(&track)[1];
+        for tick in 0..300 {
+            track.converse([true; 2]);
+            let now = shown(&track)[1];
+            assert!((now - last).abs() < 0.2, "tick {tick}");
+            last = now;
+        }
+        assert!(track.talk.is_none() && track.next.is_none());
+    }
+
+    #[test]
+    fn an_interrupted_reply_keeps_time_with_the_speech() {
+        const REPLY: &str = "What lies beyond the ridge? Tell me all you know of it.";
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        for _ in 0..40 {
+            track.converse([true; 2]);
+        }
+        track.talk(REPLY);
+        let phrase = conversational_hands::plan(REPLY);
+        let (mut last, mut waited) = (shown(&track)[1], 0);
+        for tick in 0..120 {
+            track.converse([true; 2]);
+            let now = shown(&track)[1];
+            assert!((now - last).abs() < 0.2, "tick {tick}");
+            last = now;
+            match &track.talk {
+                Some(talk) if talk.phrase == phrase => {
+                    let spoken = tick as f32 * STEP_S;
+                    assert!((talk.time_s - spoken).abs() < 1e-4, "tick {tick}");
+                }
+                _ => waited += 1,
+            }
+        }
+        assert!((10..60).contains(&waited), "{waited}");
+        // Once faded in, the hand is where a reply never held back would be.
+        let talk = track.talk.as_ref().unwrap();
+        let stroke = phrase.strokes()[talk.stroke];
+        let pure = conversational_hands::sample(&stroke, talk.lead, 119. * STEP_S)[1];
+        let pure = pure.unwrap().weights[0];
+        assert!(pure > 0.1 && (last - pure).abs() < 1e-3, "{last} {pure}");
+    }
+
+    #[test]
+    fn a_reply_that_ran_out_while_waiting_is_dropped() {
+        let mut track = Gestures::default();
+        track.talk(LINE);
+        for _ in 0..40 {
+            track.converse([true; 2]);
+        }
+        track.talk("What lies beyond the ridge?");
+        let (phrase, age_s) = track.next.as_mut().unwrap();
+        *age_s = phrase.end_s();
+        for _ in 0..60 {
+            track.converse([true; 2]);
+        }
+        assert!(track.talk.is_none() && track.next.is_none());
+    }
+
+    #[test]
+    fn speaking_never_allocates() {
+        let mut track = Gestures::default();
+        let count = crate::heap::allocs(|| {
+            for tick in 0..400 {
+                if tick % 90 == 0 {
+                    track.talk(LINE);
+                }
+                track.converse([tick % 130 != 0, true]);
+                std::hint::black_box(track.speaking());
             }
         });
         assert_eq!(count, 0);

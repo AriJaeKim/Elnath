@@ -1389,6 +1389,56 @@ fn moving_jumping_or_dodging_out_of_a_gesture_never_snaps() {
 }
 
 #[test]
+fn a_spoken_line_moves_the_speakers_hand_and_releases_it() {
+    use bevy::ecs::system::RunSystemOnce;
+    // The left arm and forearm of a resident, one pose tick at a time. An
+    // unhappy reply also waves with the right hand, so the left one speaks.
+    let posed = |line: &str| {
+        let mut rig = Rig::built(0., &YURA);
+        rig.hang_arms();
+        let world = rig.app.world_mut();
+        world
+            .entity_mut(rig.actor)
+            .remove::<Player>()
+            .insert(Resident { slot: 3 });
+        world.init_resource::<Messages<Reply>>();
+        world.init_resource::<Messages<crate::sound::Cue>>();
+        world.write_message(Reply {
+            slot: 3,
+            line: line.into(),
+            happy: false,
+        });
+        world.run_system_once(react).unwrap();
+        let side = world.get::<Skeleton>(rig.root).unwrap().sides[0];
+        (0..420)
+            .map(|_| {
+                rig.gait().advance(Vec3::ZERO, Vec3::ZERO, 0., STEP_S, None);
+                rig.app.update();
+                [side.arm, side.elbow].map(|joint| {
+                    let bone = rig.app.world().get::<Transform>(joint.entity);
+                    bone.unwrap().rotation
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let silent = posed("");
+    let spoken = posed("What lies beyond the ridge, past the old mill?");
+    let apart = |tick: usize| {
+        [0, 1]
+            .map(|joint| silent[tick][joint].angle_between(spoken[tick][joint]))
+            .into_iter()
+            .fold(0., f32::max)
+    };
+    let peak = (0..420).map(apart).fold(0., f32::max);
+    assert!(peak > 0.4, "{peak}");
+    assert!(apart(0) < 0.05 && apart(419) < 1e-3, "{}", apart(419));
+    for tick in 1..420 {
+        let step = (apart(tick) - apart(tick - 1)).abs();
+        assert!(step < 0.15, "tick {tick} {step}");
+    }
+}
+
+#[test]
 fn a_gesture_adds_no_allocations_to_the_pose_tick() {
     let mut rig = Rig::built(0., &YURA);
     let still = Vec3::ZERO;
