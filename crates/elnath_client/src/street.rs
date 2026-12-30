@@ -31,7 +31,10 @@ pub(crate) const CURB_WIDTH_M: f32 = 0.16;
 pub(crate) const CURB_HEIGHT_M: f32 = 0.045;
 /// Below-grade grounding depth for curbstones so slopes never open a gap beneath them.
 pub(crate) const CURB_SKIRT_M: f32 = 0.06;
-const CROWN_SEGMENTS: usize = 8;
+const CROWN_SEGMENTS: usize = 16;
+/// Mesh stations per taper length. With `CROWN_SEGMENTS`, the flat triangles
+/// stay within 0.3 mm of `crown_offset_m`, which places feet on the road.
+const TAPER_STEPS: usize = 10;
 
 /// Longitudinal envelope in `[0, 1]` that eases a street crown to `0` at both ends
 /// and across every intersecting road or plaza span in `flat_spans`.
@@ -68,6 +71,33 @@ pub(crate) fn crown_offset_m(size: Vec2, local_xz: Vec2, flat_spans: &[[f32; 2]]
     CROWN_CAMBER_M * (1. - u * u) * crown_envelope(along, half_l, flat_spans)
 }
 
+/// Sorted cross-section positions along the street: every taper subdivided, and
+/// the peak of each open stretch, where the envelope from its two ends meets.
+fn crown_stations(half_len: f32, flat_spans: &[[f32; 2]]) -> Vec<f32> {
+    let mut spans = flat_spans.to_vec();
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut stations = vec![-half_len, half_len];
+    let mut start = -half_len;
+    // The road end closes the last open stretch.
+    for [lo, hi] in spans.into_iter().chain([[half_len; 2]]) {
+        let end = lo.min(half_len);
+        if end >= start {
+            let mid = (start + end) / 2.;
+            stations.extend([start, mid, end]);
+            for i in 1..=TAPER_STEPS {
+                let d = CROWN_TAPER_M * i as f32 / TAPER_STEPS as f32;
+                if d < mid - start {
+                    stations.extend([start + d, end - d]);
+                }
+            }
+        }
+        start = start.max(hi);
+    }
+    stations.sort_by(f32::total_cmp);
+    stations.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    stations
+}
+
 /// Builds a crowned cobblestone carriageway mesh with metre-scale UVs, analytic
 /// normals, and orthogonal tangents. Smoothly flattens across `flat_spans`.
 pub(crate) fn crowned_road(size: Vec2, flat_spans: &[[f32; 2]]) -> Mesh {
@@ -77,28 +107,7 @@ pub(crate) fn crowned_road(size: Vec2, flat_spans: &[[f32; 2]]) -> Mesh {
     } else {
         (size.x / 2., size.y / 2.)
     };
-    let mut stations = vec![
-        -half_l,
-        (-half_l + CROWN_TAPER_M * 0.5).min(half_l),
-        (-half_l + CROWN_TAPER_M).min(half_l),
-        (half_l - CROWN_TAPER_M).max(-half_l),
-        (half_l - CROWN_TAPER_M * 0.5).max(-half_l),
-        half_l,
-    ];
-    for &[lo, hi] in flat_spans {
-        for s in [
-            lo - CROWN_TAPER_M,
-            lo - CROWN_TAPER_M * 0.5,
-            lo,
-            hi,
-            hi + CROWN_TAPER_M * 0.5,
-            hi + CROWN_TAPER_M,
-        ] {
-            stations.push(s.clamp(-half_l, half_l));
-        }
-    }
-    stations.sort_by(f32::total_cmp);
-    stations.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    let stations = crown_stations(half_l, flat_spans);
 
     let cols = CROWN_SEGMENTS + 1;
     let rows = stations.len();
@@ -1200,6 +1209,42 @@ mod tests {
             };
             assert!(crown_offset_m(size, gutter, &crossings).abs() < 1e-5);
             assert!(crown_offset_m(size, Vec2::ZERO, &crossings).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn crowned_road_triangles_match_placement_height_within_0_3_mm() {
+        // Open road, one and two crossings, and stretches shorter than two tapers.
+        let cases: [(f32, f32, &[[f32; 2]]); 5] = [
+            (2.68, 23.68, &[]),
+            (2.68, 23.68, &[[-1.5, 1.5]]),
+            (4.0, 12.0, &[[-2.0, 0.0], [0.8, 2.0]]),
+            (3.68, 7.0, &[[1.7, 2.5], [-2.4, -1.1]]),
+            (1.2, 1.3, &[]),
+        ];
+        for (width, length, spans) in cases {
+            for size in [Vec2::new(width, length), Vec2::new(length, width)] {
+                let mesh = crowned_road(size, spans);
+                let points = mesh
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .and_then(|values| values.as_float3())
+                    .unwrap();
+                let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+                let (mut worst, mut area) = (0_f32, 0.);
+                for triangle in indices.as_chunks::<3>().0 {
+                    let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(points[triangle[i]]));
+                    area += (b - a).xz().perp_dot((c - a).xz()).abs() / 2.;
+                    for i in 0..=8 {
+                        for j in 0..=8 - i {
+                            let p = a + (b - a) * (i as f32 / 8.) + (c - a) * (j as f32 / 8.);
+                            worst = worst.max((p.y - crown_offset_m(size, p.xz(), spans)).abs());
+                        }
+                    }
+                }
+                assert!(worst <= 0.0003, "{size} {spans:?}: {} mm", worst * 1000.);
+                // The triangles cover the whole carriageway.
+                assert!((area - size.x * size.y).abs() < 0.01, "{size} {area}");
+            }
         }
     }
 

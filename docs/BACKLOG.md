@@ -131,6 +131,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### Engine Stream 7: road crown parity, tea cup seating and porcelain ring-out
+
+- [x] `street::crowned_road` stays within 0.3 mm of `crown_offset_m` over the whole carriageway (`crowned_road_triangles_match_placement_height_within_0_3_mm`).
+- [x] The held cup rests on the saucer well within 0.1 mm while the tea things scale in (`the_cup_base_rests_on_the_saucer_well_within_0_1_mm`).
+- [x] The tea clink closes on an exponential release over 15,360 samples (`porcelain_rings_out_in_continuous_exponential_decay`).
+- [ ] Look at the road and the tea break in a GPU run and listen to the clink.
+
 ### [Wave 29: Pass 36 older news ticks, conflicting trade reports and independent PCM cursors rollup](evidence/2026-12-30-rollup-185-wave29.md)
 
 - [x] W29-1 (Pass 36 F80) verified `older_heard_ticks_close_the_current_delivery_without_rewinding_it` in `crates/elnath_sim/src/routine.rs`. An older heard tick closes the current news delivery and keeps the newer tick.
