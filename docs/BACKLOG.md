@@ -65,6 +65,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Share rooms across window panes, tint reflections by the hour, add wool and velvet LTC sheen and connect wet cobbles with longer amber lamp streaks.
 - [x] Skip hidden sky ridges and dry or distant lake rings. Reduce plaza Voronoi roots from nine to two per layer (0 ULP on CPU only).
 - [x] Prune grass footprint comparisons by 99.45% and sky visibility ray tests by 96.95% on the measured town. Clear 453 step footprints and tighten both tree impostor species.
+- [x] Hold each morph target's triangle orientation through LOD collapses, ease the tree card normal toward the camera where coverage thins and skip the fade noise on whole surfaces. [Evidence](evidence/2026-12-30-mesh-lod-impostor-fade.md). Partial and combined morph weights, a GPU run and human review are open.
 - [x] Toggle Face 120mm with Studio key 5 or its button. Keep 0.25 m terrain clearance during spring recovery.
 - [x] Test tight-inclusion vertex–face and edge–edge queries on 20,000 seeded sweeps.
 - [ ] Integrate CCD into cloth separation and measure contact quality and solver cost.

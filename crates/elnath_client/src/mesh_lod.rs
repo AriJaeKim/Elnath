@@ -656,6 +656,32 @@ impl Shape {
             let vertex = self.faces[f as usize][i];
             swap.iter().any(|(from, _)| *from == vertex)
                 && after.dot(before) > MIN_TURN_COS * after.length() * before.length()
+                && self.morphs_hold(points, moved, before, after)
+        })
+    }
+
+    /// Whether the moved triangle also keeps its side with any one morph target
+    /// fully on. A target that already turns the triangle over, or flattens it,
+    /// is the source's own shape and is not held. Partial and combined weights
+    /// are not checked.
+    fn morphs_hold(&self, from: [u32; 3], to: [u32; 3], before: DVec3, after: DVec3) -> bool {
+        let targets = self.morph.len() / self.at.len();
+        let delta = |p: u32, t: usize| self.morph[p as usize * targets + t];
+        let normal = |face: [u32; 3], t| {
+            let [a, b, c] = face.map(|p| self.at[p as usize] + delta(p, t).as_dvec3());
+            (b - a).cross(c - a)
+        };
+        (0..targets).all(|t| {
+            // A target that moves no corner leaves the check above.
+            if from.iter().chain(&to).all(|&p| delta(p, t) == Vec3::ZERO) {
+                return true;
+            }
+            let was = normal(from, t);
+            if was.dot(before) <= 0. {
+                return true;
+            }
+            let now = normal(to, t);
+            now.dot(after) > 0. && now.dot(was) > MIN_TURN_COS * now.length() * was.length()
         })
     }
 
@@ -2209,6 +2235,86 @@ mod tests {
         let near = shown(&app, dense);
         stand(&mut app, dense, 40.);
         assert_ne!(shown(&app, dense), near);
+    }
+
+    /// A flat sheet of 3 mm cells whose one morph target twists its middle.
+    /// Small triangles survive the twist. Wide ones can turn over.
+    fn swirl(cells: u32) -> Mesh {
+        const CELL_M: f32 = 0.003;
+        const RADIUS_M: f32 = 0.06;
+        const TWIST_RAD: f32 = 2.5;
+        let middle = Vec2::splat(cells as f32 * CELL_M * 0.5);
+        let (mut at, mut morph) = (Vec::new(), Vec::new());
+        for y in 0..=cells {
+            for x in 0..=cells {
+                let p = Vec2::new(x as f32, y as f32) * CELL_M;
+                at.push(p.extend(0.).to_array());
+                let out = p - middle;
+                let fall = (1. - out.length() / RADIUS_M).max(0.);
+                let turned = Vec2::from_angle(TWIST_RAD * fall * fall).rotate(out);
+                morph.push(MorphAttributes {
+                    position: (turned - out).extend(0.),
+                    ..default()
+                });
+            }
+        }
+        let mut corners = Vec::new();
+        for y in 0..cells {
+            for x in 0..cells {
+                let a = y * (cells + 1) + x;
+                let b = a + cells + 1;
+                corners.extend([a, a + 1, b, a + 1, b + 1, b]);
+            }
+        }
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+            .with_inserted_indices(Indices::U32(corners));
+        mesh.set_morph_targets(morph);
+        mesh
+    }
+
+    /// Triangle and target pairs where the target alone turns the triangle over.
+    fn turned_over(mesh: &Mesh) -> usize {
+        let Some(VertexAttributeValues::Float32x3(at)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions")
+        };
+        let targets = morphs(mesh).unwrap();
+        let corners = corners(mesh).unwrap();
+        targets
+            .chunks(at.len())
+            .flat_map(|target| {
+                corners.as_chunks::<3>().0.iter().filter(move |face| {
+                    let normal = |weight: f32| {
+                        let [a, b, c] = face.map(|v| {
+                            let v = v as usize;
+                            (Vec3::from(at[v]) + target[v].position * weight).as_dvec3()
+                        });
+                        (b - a).cross(c - a)
+                    };
+                    normal(1.).dot(normal(0.)) <= 0.
+                })
+            })
+            .count()
+    }
+
+    #[test]
+    fn tiers_add_no_triangle_that_a_morph_target_turns_over() {
+        let source = swirl(48);
+        assert_eq!(turned_over(&source), 0);
+        let tiers = build_tiers(&source, false).unwrap();
+        for tier in tiers.iter().flatten() {
+            assert_subset(&source, tier);
+            assert_eq!(turned_over(tier), 0);
+        }
+        // Holding the morphed shape still leaves room to simplify.
+        let far = tiers[1].as_ref().or(tiers[0].as_ref()).unwrap();
+        assert!(
+            triangles(far) * 2 < triangles(&source),
+            "{}",
+            triangles(far)
+        );
+        assert_eq!(tiers, build_tiers(&source, false).unwrap());
     }
 
     /// The bundled avatar's primitives as Bevy meshes, with every attribute.
