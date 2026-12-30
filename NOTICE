@@ -298,6 +298,12 @@ crates/elnath_client/src/ajian_gestures.rs adapts the timed gesture channels,
 wave arm angles, planted two-bone legs and rounded hip ceiling of compose.py.
 The take timing, the two-hand offer and the arm presets are original to Elnath.
 
+crates/elnath_client/src/conversational_hands.rs adapts the hand shapes, stroke
+timing and finger angles of movement/conversational_hands.py and
+movement/gesture_pose.py, with the optional dialogue gestures by Danny Raede, at
+https://github.com/Ajian-Motion/ajian-motion/tree/ce71dc312e864e397117e7a1bdfcd99e9a70f7da.
+The phrasing of a spoken line, joint limits and yielding are original to Elnath.
+
 No upstream character files, viewer, example pages, rigs, motion data or tools
 are bundled.
 

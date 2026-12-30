@@ -1,6 +1,7 @@
 //! Presentation only. Original hand presets per side, with timing keyed to
 //! Handcraft contact landmarks (see NOTICE). Never receipts, saves or replay.
 use super::{Joint, blend, smooth, turn};
+use crate::ajian_gestures::conversational_hands::Hand;
 use bevy::prelude::*;
 use bevy_vrm1::prelude::*;
 use elnath_sim::Task;
@@ -405,6 +406,14 @@ impl Layer {
         });
     }
 
+    /// Which hands speech may shape. A grip, a carried load, a greeting palm, a
+    /// fist, a cup and a saucer all come first.
+    pub(super) fn free_hands(&self, action: &Action, tea: bool) -> [bool; 2] {
+        let busy = tea || action.work.is_some() || action.striking || action.guarding;
+        self.presets(action)
+            .map(|preset| preset == Preset::Relaxed && !busy && !action.dodging)
+    }
+
     fn presets(&self, action: &Action) -> [Preset; 2] {
         use Preset::*;
         let held = self.carry.map_or([Relaxed; 2], |c| c.held.presets());
@@ -612,6 +621,37 @@ impl Hands {
         );
         measure_bends(&mut links);
         Self(links)
+    }
+
+    /// Wrists and fingers of the hands that follow speech, over the pose of
+    /// `blend_hands`. Missing bones were never bound.
+    pub(super) fn blend_speech(
+        &self,
+        speech: [Option<Hand>; 2],
+        mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
+    ) {
+        for &Link {
+            joint,
+            slot,
+            side,
+            bend,
+        } in &self.0
+        {
+            let Some(hand) = speech[side] else {
+                continue;
+            };
+            let (target, weight) = if slot == 0 {
+                (joint.rotated(hand.wrist), hand.weights[2])
+            } else {
+                let pose = Pose {
+                    wrist: 0.,
+                    digits: hand.digits,
+                };
+                let delta = pose.bounded_delta(slot, [1., -1.][side], bend);
+                (joint.rotated(delta), hand.weights[3])
+            };
+            apply(joint.entity, &|posed| blend(posed, target, weight));
+        }
     }
 
     // Passes each bound joint a map from its sampled rotation to the posed one.
@@ -1656,6 +1696,99 @@ mod tests {
         assert!((half[1].angle_between(Quat::IDENTITY) - 0.3).abs() < 1e-3);
         assert!(full[1].angle_between(turn) < 1e-3);
         assert_eq!((none[0], none[2]), (full[0], full[2]));
+    }
+
+    #[test]
+    fn explicit_grips_keep_their_hands_from_speech() {
+        use elnath_core::ItemKind::{Blade, Pot};
+        let layer = Layer::default();
+        let idle = Action::default();
+        assert_eq!(layer.free_hands(&idle, false), [true; 2]);
+        // Cup and saucer.
+        assert_eq!(layer.free_hands(&idle, true), [false; 2]);
+        // Precision and power grips, gathering, a strike, a guard and a dodge.
+        for action in [
+            Action {
+                work: Some(Task::Craft(Pot)),
+                ..idle
+            },
+            Action {
+                work: Some(Task::Craft(Blade)),
+                ..idle
+            },
+            Action {
+                work: Some(Task::Gather),
+                ..idle
+            },
+            Action {
+                striking: true,
+                ..idle
+            },
+            Action {
+                guarding: true,
+                ..idle
+            },
+            Action {
+                dodging: true,
+                ..idle
+            },
+        ] {
+            assert_eq!(layer.free_hands(&action, false), [false; 2]);
+        }
+        // A tool takes the right hand only, a bundle both.
+        for (held, free) in [(Held::Tool, [true, false]), (Held::Bundle, [false; 2])] {
+            let mut layer = Layer::default();
+            layer.carry(held);
+            assert_eq!(layer.free_hands(&idle, false), free, "{held:?}");
+        }
+        let wave = Action {
+            social: Some(Social {
+                offer: false,
+                phase: 0.5,
+            }),
+            ..idle
+        };
+        assert_eq!(layer.free_hands(&wave, false), [true, false]);
+    }
+
+    #[test]
+    fn speech_shapes_bound_joints_of_its_own_hand_only() {
+        use crate::ajian_gestures::conversational_hands::{plan, sample};
+        let mut world = World::new();
+        let [left, wrist, finger] = [(); 3].map(|_| world.spawn_empty().id());
+        // A rig with no left fingers and only one on the right.
+        let root = world
+            .spawn((
+                LeftHandBoneEntity(left),
+                RightHandBoneEntity(wrist),
+                RightIndexProximalBoneEntity(finger),
+            ))
+            .id();
+        let hands = Hands::bind(&world.entity(root), joint);
+        let stroke = plan("Welcome to the valley!").strokes()[0];
+        let speech = sample(&stroke, 1, 0.7);
+        let moved = |speech| {
+            let mut out = Vec::new();
+            hands.blend_speech(speech, |id, pose| out.push((id, pose(Quat::IDENTITY))));
+            out
+        };
+        let shaped = moved(speech);
+        assert_eq!(
+            shaped.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [wrist, finger]
+        );
+        assert!(
+            shaped
+                .iter()
+                .all(|(_, q)| q.is_finite() && q.is_normalized())
+        );
+        assert!(moved([None; 2]).is_empty());
+        let faded = speech.map(|hand| hand.map(|h| h.faded(0.)));
+        assert!(moved(faded).iter().all(|(_, q)| *q == Quat::IDENTITY));
+        // No finger or hand bones at all.
+        let bare = world.spawn_empty().id();
+        Hands::bind(&world.entity(bare), joint)
+            .blend_speech(speech, |_, _| panic!("an unbound joint was posed"));
     }
 
     #[test]

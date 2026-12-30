@@ -8,6 +8,10 @@
 
 use bevy::math::{Mat3, Quat, Vec3};
 
+/// Hand gestures for speech, laid over one arm at a time.
+#[path = "conversational_hands.rs"]
+pub(crate) mod conversational_hands;
+
 /// Share of the phase kept free for lagged joints to finish in.
 const LAG: f32 = 0.12;
 /// Each gesture fades over the clip in this many seconds at both ends.
