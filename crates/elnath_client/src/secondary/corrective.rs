@@ -79,6 +79,27 @@ fn rbf(x: f32) -> f32 {
     ((basis(x) - rest) / (basis(1.) - rest)).clamp(0., 1.)
 }
 
+// Swing-twist: what is left of `relative` once its roll about the forearm's
+// rest axis (model X in the T-pose) is taken out, as a scaled axis.
+fn hinge(relative: Quat) -> Vec3 {
+    let Quat { x, y, z, w, .. } = relative;
+    let n = x.hypot(w);
+    // A half turn across the axis has no defined roll. It is all swing.
+    let swing = if n > 1e-6 {
+        Quat::from_xyzw(0., (w * y - x * z) / n, (w * z + x * y) / n, n)
+    } else if w < 0. {
+        -relative
+    } else {
+        relative
+    };
+    swing.to_scaled_axis()
+}
+
+// Elbow flexion weight. `sign` is 1 on the left arm and -1 on the right.
+fn curl(upper: Quat, forearm: Quat, sign: f32) -> f32 {
+    rbf(-sign * hinge(upper.inverse() * forearm).y / 2.)
+}
+
 pub(super) fn targets(anchors: &[Anchor], load: [f32; 2]) -> [Vec3; 9] {
     let mut out = [Vec3::ZERO; 9];
     for side in 0..2 {
@@ -93,8 +114,7 @@ pub(super) fn targets(anchors: &[Anchor], load: [f32; 2]) -> [Vec3; 9] {
         let sign = if side == 0 { 1. } else { -1. };
         let arm = swing(anchors[0].pose.rotation, q(ARM));
         let lift = rbf(1. - (-sign * arm.z / ARM_DOWN_ROLL_RAD).clamp(0., 1.));
-        let forearm = swing(q(ARM), q(ELBOW));
-        let curl = rbf((-sign * forearm.y + 0.25 * forearm.x.abs()) / 2.);
+        let curl = curl(q(ARM), q(ELBOW), sign);
         let tension = load[side] * (0.7 * knee + 0.3 * ankle);
         // Authored millimetre deltas. Only the mapped tissue next to each
         // insertion moves. No arm/calf mask is inferred from vertex names.
@@ -113,6 +133,78 @@ pub(super) fn targets(anchors: &[Anchor], load: [f32; 2]) -> [Vec3; 9] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pure_forearm_roll_leaves_the_elbow_at_rest() {
+        for sign in [1., -1.] {
+            for deg in -90..=90 {
+                let roll = Quat::from_rotation_x((deg as f32).to_radians());
+                for q in [roll, -roll] {
+                    let weight = curl(Quat::IDENTITY, q, sign);
+                    assert!(weight <= 1e-6, "{deg}: {weight}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pure_bend_matches_the_radial_basis_and_never_falls() {
+        for sign in [1., -1.] {
+            let mut prev = 0.;
+            for deg in 0..=120 {
+                let bend = (deg as f32).to_radians();
+                let weight = curl(Quat::IDENTITY, Quat::from_rotation_y(-sign * bend), sign);
+                assert!((weight - rbf(bend / 2.)).abs() <= 1e-5, "{deg}");
+                assert!(weight >= prev, "{deg}: {weight} < {prev}");
+                prev = weight;
+            }
+            assert!(prev > 0.999);
+        }
+    }
+
+    #[test]
+    fn roll_does_not_change_the_weight_of_a_bend() {
+        let mut cases = 0;
+        for sign in [1., -1.] {
+            for upper in [
+                Quat::IDENTITY,
+                Quat::from_euler(EulerRot::XYZ, 0.7, -0.9, -sign * 1.4),
+                -Quat::from_euler(EulerRot::XYZ, -1.1, 0.4, 0.8),
+            ] {
+                for bend in (0..=120).step_by(3) {
+                    let hinge = Quat::from_rotation_y(-sign * (bend as f32).to_radians());
+                    let flat = curl(upper, upper * hinge, sign);
+                    for roll in (-90..=90).step_by(3) {
+                        let roll = Quat::from_rotation_x((roll as f32).to_radians());
+                        let weight = curl(upper, upper * hinge * roll, sign);
+                        assert!((weight - flat).abs() <= 1e-4, "{bend}: {weight} {flat}");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 2 * 3 * 41 * 61);
+    }
+
+    #[test]
+    fn singular_and_identity_forearm_poses_stay_finite() {
+        let half_turns = [
+            Quat::from_xyzw(1., 0., 0., 0.),
+            Quat::from_xyzw(0., 1., 0., 0.),
+            Quat::from_xyzw(0., 0., 1., 0.),
+            Quat::from_xyzw(0., 0.6, 0.8, 0.),
+        ];
+        for q in half_turns.into_iter().chain([Quat::IDENTITY]) {
+            for q in [q, -q] {
+                assert!(hinge(q).is_finite(), "{q:?}");
+                for sign in [1., -1.] {
+                    assert!((0.0..=1.).contains(&curl(Quat::IDENTITY, q, sign)));
+                }
+            }
+        }
+        // A half turn of roll alone is still no bend.
+        assert_eq!(hinge(Quat::from_xyzw(1., 0., 0., 0.)), Vec3::ZERO);
+    }
 
     #[test]
     fn bilateral_rest_and_return_from_flex_clear_all_channels() {
