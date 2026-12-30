@@ -174,13 +174,24 @@ fn scene_filename(time: TimeOfDay, weather: Weather, view: &str) -> String {
 }
 
 // Blink timers are staggered by entity ID. A frozen tick can otherwise hide
-// the irises for every angle in a sweep. Leave speech and gaze intact.
+// the irises for every angle in a sweep. Leave speech and gaze intact. A side
+// lid may be authored or left by the view correction, so hold those too.
 pub fn hold_eyes_open<T: Component>(
-    mut faces: Query<&mut bevy_vrm1::prelude::ExpressionOverrides, With<T>>,
+    mut faces: Query<
+        (
+            &mut bevy_vrm1::prelude::ExpressionOverrides,
+            Option<&bevy_vrm1::prelude::ExpressionSettings>,
+        ),
+        With<T>,
+    >,
 ) {
-    for mut face in &mut faces {
-        if let Some(blink) = face.0.get_mut("blink") {
-            *blink = 0.;
+    for (mut face, settings) in &mut faces {
+        for name in ["blink", "blinkLeft", "blinkRight"] {
+            if let Some(lid) = face.0.get_mut(name) {
+                *lid = 0.;
+            } else if settings.is_some_and(|settings| settings.0.contains_key(name)) {
+                face.0.insert(name.to_owned(), 0.);
+            }
         }
     }
 }
@@ -261,6 +272,48 @@ mod tests {
             world.get::<ExpressionOverrides>(external).unwrap().0["blink"],
             1.
         );
+    }
+
+    #[test]
+    fn qa_holds_every_supported_lid_open_including_missing_keys() {
+        use crate::expression::tests::view_settings as supporting;
+        use bevy_vrm1::prelude::ExpressionOverrides;
+        let face = |weights: &[(&str, f32)]| {
+            let mut face = ExpressionOverrides::default();
+            for &(name, weight) in weights {
+                face.0.insert(name.into(), weight);
+            }
+            face
+        };
+        let mut world = World::new();
+        let missing = world
+            .spawn((
+                crate::silk::Aster,
+                face(&[("aa", 0.5)]),
+                supporting(&["blink", "blinkLeft", "blinkRight", "aa"]),
+            ))
+            .id();
+        let asymmetric = world
+            .spawn((
+                crate::silk::Aster,
+                face(&[("blinkLeft", 0.07), ("blinkRight", 0.35), ("happy", 1.)]),
+                supporting(&["blinkLeft", "blinkRight"]),
+            ))
+            .id();
+        let unsupported = world
+            .spawn((crate::silk::Aster, face(&[]), supporting(&["aa"])))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_eyes_open::<crate::silk::Aster>);
+        schedule.run(&mut world);
+        let held = |id| world.get::<ExpressionOverrides>(id).unwrap().0.clone();
+        let lids = [("blink", 0.), ("blinkLeft", 0.), ("blinkRight", 0.)];
+        assert_eq!(
+            held(missing),
+            face(&[lids[0], lids[1], lids[2], ("aa", 0.5)]).0
+        );
+        assert_eq!(held(asymmetric), face(&[lids[1], lids[2], ("happy", 1.)]).0);
+        assert!(held(unsupported).is_empty());
     }
 
     #[test]
