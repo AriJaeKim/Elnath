@@ -317,6 +317,10 @@ const STACK_X_RATIO: f32 = 0.26;
 const STACK_Z_RATIO: f32 = 0.2;
 /// Rise of a gable-end chimney's brickwork above the ridge.
 const STACK_RISE_M: f32 = 0.6;
+/// How far a chimney pot's mouth sits below its rim.
+const MOUTH_DEPTH_M: f32 = 0.06;
+/// Inner radius of the collar around that mouth.
+const MOUTH_RADIUS_M: f32 = 0.068;
 const DOWNPIPE_RADIUS_M: f32 = 0.045;
 /// Pipe centre in front of the side wall. The plinth ledge covers its foot.
 const DOWNPIPE_PROUD_M: f32 = 0.08;
@@ -919,6 +923,24 @@ fn stack(
                 ],
                 foot,
                 TERRACOTTA,
+            );
+        });
+        // A collar seated just inside the pot raises a rim around its cap, so the
+        // cap reads as a sunken mouth. It stays out of the far mesh.
+        let (seat, rim) = (tall - 0.02, tall + MOUTH_DEPTH_M);
+        kit.shape("chimney mouths", Stone, |brush| {
+            turned(
+                brush,
+                &[
+                    (MOUTH_RADIUS_M, seat),
+                    (0.098, seat),
+                    (0.095, rim),
+                    (MOUTH_RADIUS_M, rim),
+                    (MOUTH_RADIUS_M, seat),
+                ],
+                foot,
+                TERRACOTTA,
+                6,
             );
         });
     }
@@ -2070,12 +2092,32 @@ fn gablet(kit: &mut Kit, face: Transform, height: f32) {
             WOOD,
         );
     });
-    kit.solid(
-        ("gablet", Timber, WOOD),
-        face,
-        [0., light.sill - 0.02, 0.07],
-        [0.5, 0.05, 0.08],
-    );
+    // The sill sheds forward, and a near-only bead under its nose throws the
+    // drip clear of the pediment. Both are (outward, up) sections swept along x.
+    let s = light.sill;
+    let across = face * Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2));
+    for (name, half, section) in [
+        (
+            "gablet",
+            0.25,
+            [(0.03, -0.045), (0.11, -0.045), (0.11, -0.008), (0.03, 0.02)],
+        ),
+        (
+            "gablet drip",
+            0.245,
+            [
+                (0.092, -0.058),
+                (0.107, -0.063),
+                (0.107, -0.042),
+                (0.092, -0.042),
+            ],
+        ),
+    ] {
+        let section = section.map(|(z, y)| Vec2::new(z, s + y));
+        kit.shape(name, Timber, |brush| {
+            extrude(brush, &section, &fan(4), [-half, half], across, |_| WOOD);
+        });
+    }
     let mut pane = light.outline(0.);
     pane.reverse();
     kit.shape("window panes", Glass, |brush| {
@@ -3567,6 +3609,113 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    fn triangle_count(parts: &[Part], name: &str) -> usize {
+        parts
+            .iter()
+            .filter(|part| part.name == name)
+            .map(|part| part.mesh.count_vertices() / 3)
+            .sum()
+    }
+
+    #[test]
+    fn chimney_mouths_sink_below_their_rims_and_face_outward() {
+        let mut checked = 0;
+        for house in samples().into_iter().flat_map(dressed) {
+            let parts = pieces(&house);
+            let named = |name| parts.iter().filter(move |part| part.name == name);
+            let pots: Vec<_> = named("chimney pots").collect();
+            let mouths: Vec<_> = named("chimney mouths").collect();
+            assert_eq!(mouths.len(), pots.len());
+            let facade = Facade::build(&house);
+            for (pot, mouth) in pots.iter().zip(mouths) {
+                let cap = bounds(pot)[1].y;
+                let [lo, hi] = bounds(mouth);
+                assert!((hi.y - cap - MOUTH_DEPTH_M).abs() < TOLERANCE_M);
+                assert!(lo.y < cap, "the collar is seated in the pot");
+                assert!(volume(&mouth.mesh).unwrap() > 0.);
+                let axis = lo.midpoint(hi).xz();
+                for face in triangles(&mouth.mesh) {
+                    let [a, b, c] = face;
+                    let normal = (b - a).cross(c - a).normalize();
+                    let middle = (a + b + c) / 3.;
+                    let out = (middle.xz() - axis).normalize();
+                    let radial = normal.xz().dot(out);
+                    let reach = face.map(|p| (p.xz() - axis).length());
+                    // No face closes the mouth above the pot's cap.
+                    assert!(reach.iter().all(|r| *r > MOUTH_RADIUS_M - TOLERANCE_M));
+                    if reach
+                        .iter()
+                        .all(|r| (r - MOUTH_RADIUS_M).abs() < TOLERANCE_M)
+                    {
+                        assert!(radial < -0.8, "the throat faces the axis");
+                    } else if reach.iter().all(|r| *r > 0.09) {
+                        assert!(radial > 0.8, "the shell faces away");
+                    } else {
+                        assert!(normal.y.abs() > 0.99);
+                        assert_eq!(normal.y > 0., middle.y > cap);
+                    }
+                }
+                checked += 1;
+            }
+            // Each pot keeps its triangles and gains a 48-triangle collar.
+            assert_eq!(triangle_count(&parts, "chimney pots"), pots.len() * 60);
+            assert_eq!(triangle_count(&parts, "chimney mouths"), pots.len() * 48);
+            assert_eq!(triangle_count(&facade.far, "chimney mouths"), 0);
+        }
+        assert!(checked >= 9);
+    }
+
+    #[test]
+    fn gablet_sills_slope_forward_over_a_drip_bead() {
+        let mut checked = 0;
+        for house in samples() {
+            let parts = pieces(house);
+            let drips: Vec<_> = parts.iter().filter(|p| p.name == "gablet drip").collect();
+            assert_eq!(drips.len(), usize::from(!two_storeys(house)));
+            let Some(drip) = drips.first() else {
+                continue;
+            };
+            let [drip_lo, drip_hi] = bounds(drip);
+            let sill = parts
+                .iter()
+                .find(|part| {
+                    let [lo, hi] = bounds(part);
+                    part.name == "gablet" && (hi.x - lo.x - 0.5).abs() < TOLERANCE_M
+                })
+                .expect("a sill half a metre wide");
+            let [lo, hi] = bounds(sill);
+            // The sill keeps the triangles of the box it replaced.
+            assert_eq!(sill.mesh.count_vertices(), 36);
+            assert_eq!(triangle_count(&parts, "gablet drip"), 12);
+            let weather = triangles(&sill.mesh)
+                .into_iter()
+                .filter_map(|[a, b, c]| {
+                    let normal = (b - a).cross(c - a).normalize();
+                    (normal.y > 0.5).then_some(normal)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(weather.len(), 2);
+            for normal in weather {
+                let slope = normal.z / normal.y;
+                assert!((slope - 0.35).abs() < 0.01, "{slope}");
+            }
+            // The bead hangs under the nose, just behind it, leaving a throat.
+            assert!(drip_lo.y < lo.y - 0.015 && drip_hi.y > lo.y);
+            assert!(drip_hi.z < hi.z && drip_lo.z > lo.z + 0.05);
+            for part in [sill, drip] {
+                assert!(volume(&part.mesh).unwrap() > 0.);
+                let [lo, hi] = bounds(part);
+                let centre = lo.midpoint(hi);
+                for [a, b, c] in triangles(&part.mesh) {
+                    let normal = (b - a).cross(c - a);
+                    assert!(normal.dot((a + b + c) / 3. - centre) > 0.);
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 1);
     }
 
     // Every part's bounds must join a chain of touching bounds down to the ground.

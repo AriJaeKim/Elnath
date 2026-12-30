@@ -63,6 +63,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 ### [Silver Palace client rollup](evidence/2026-12-28-rollup-154-silver-palace-lookdev-perf-ux.md)
 
 - [x] Share rooms across window panes, tint reflections by the hour, add wool and velvet LTC sheen and connect wet cobbles with longer amber lamp streaks.
+- [x] Order the setts after the window light, recess chimney pot mouths, slope the gablet sills over a drip bead, damp the guard's bright partials and separate the landing scuff from its settle. Open: GPU capture of the facade relief and a listening test.
 - [x] Skip hidden sky ridges and dry or distant lake rings. Reduce plaza Voronoi roots from nine to two per layer (0 ULP on CPU only).
 - [x] Prune grass footprint comparisons by 99.45% and sky visibility ray tests by 96.95% on the measured town. Clear 453 step footprints and tighten both tree impostor species.
 - [x] Hold each morph target's triangle orientation through LOD collapses, ease the tree card normal toward the camera where coverage thins and skip the fade noise on whole surfaces. [Evidence](evidence/2026-12-30-mesh-lod-impostor-fade.md). Partial and combined morph weights, a GPU run and human review are open.

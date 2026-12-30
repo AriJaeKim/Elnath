@@ -497,6 +497,13 @@ fn synth_feedback(cue: Feedback) -> Vec<f32> {
 }
 
 const FORGE_KNEE_S: f32 = 0.08;
+/// A guard's blade is stopped by the other one: from here its bright partials
+/// die faster than the low ring.
+const GUARD_KNEE_S: f32 = 0.05;
+const GUARD_DAMP_PER_S: f32 = 14.;
+/// When the body's weight arrives after a landing's first contact.
+const LAND_SETTLE_S: f32 = 0.055;
+const LAND_SETTLE_GAIN: f32 = 0.35;
 
 fn synth(cue: Cue) -> Vec<f32> {
     if cue == Step {
@@ -559,7 +566,14 @@ fn synth(cue: Cue) -> Vec<f32> {
         let sample = match cue {
             Step => unreachable!("handled above"),
             Jump => (0.15 * tone(118. + 380. * t) + 0.16 * low) * (-24. * t).exp(),
-            Land => (0.23 * tone(112. - 164. * t) + 0.32 * mid) * (-19. * t).exp(),
+            Land => {
+                // A short scuff of contact, then the body's weight settles. The
+                // swell shares the thump's carrier, so it cannot cancel it.
+                let impact = 0.32 * mid * (-42. * t).exp();
+                let dt = (t - LAND_SETTLE_S).max(0.);
+                let settle = LAND_SETTLE_GAIN * (80. * dt).min(1.) * (-22. * dt).exp();
+                impact + 0.23 * tone(112. - 164. * t) * ((-19. * t).exp() + settle)
+            }
             Gather => (mid - low) * (0.18 + 0.11 * tone(11.)) * (TAU * t / 0.68).sin(),
             Forge => {
                 // After the knee the long ring dies faster, so that repeated
@@ -591,15 +605,13 @@ fn synth(cue: Cue) -> Vec<f32> {
                     + 0.3 * mid * (-26. * t).exp()
             }
             Guard => {
-                struck(
-                    0.,
-                    [
-                        (1760., 0.15, 9.),
-                        (2894., 0.12, 13.),
-                        (4231., 0.09, 19.),
-                        (5873., 0.06, 30.),
-                    ],
-                ) + 0.12 * above * (-190. * t).exp()
+                let damp = (-GUARD_DAMP_PER_S * (t - GUARD_KNEE_S).max(0.)).exp();
+                let ring = 0.15 * tone(1760.) * (-9. * t).exp();
+                let bright: f32 = [(2894., 0.12, 13.), (4231., 0.09, 19.), (5873., 0.06, 30.)]
+                    .into_iter()
+                    .map(|(hz, gain, decay)| gain * tone(hz) * (-decay * t).exp())
+                    .sum();
+                ring + bright * damp + 0.12 * above * (-190. * t).exp()
             }
             // The cup touches its saucer, then settles.
             TeaSip => {
@@ -1852,6 +1864,85 @@ mod tests {
         assert!(light > 2. * heavy && guard > 2. * heavy && tea > guard);
         assert!(light > dodge && dodge > heavy);
         assert!(clips[1].len() < clips[2].len());
+    }
+
+    /// Amplitude of the `hz` component of `samples` under a Hann window.
+    fn partial(samples: &[f32], hz: f32) -> f32 {
+        let n = samples.len() as f32;
+        let (re, im) = samples
+            .iter()
+            .enumerate()
+            .fold((0., 0.), |(re, im), (i, x)| {
+                let hann = 0.5 - 0.5 * (TAU * i as f32 / n).cos();
+                let (sin, cos) = (TAU * hz * i as f32 / SFX_RATE_F32).sin_cos();
+                (re + x * hann * cos, im + x * hann * sin)
+            });
+        4. * f32::hypot(re, im) / n
+    }
+
+    fn window_ms(pcm: &[f32], from: usize, to: usize) -> &[f32] {
+        &pcm[SFX_RATE_USIZE * from / 1000..SFX_RATE_USIZE * to / 1000]
+    }
+
+    #[test]
+    fn a_guard_chokes_its_bright_partials_and_keeps_the_low_ring() {
+        let pcm = synth(Guard);
+        assert_eq!(pcm, synth(Guard));
+        assert!(pcm.iter().all(|x| x.is_finite() && x.abs() < 0.7));
+        assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0., 0.));
+        let ratio = |from, to| {
+            let window = window_ms(&pcm, from, to);
+            partial(window, 4231.) / partial(window, 1760.)
+        };
+        // Undamped, the two partials stand at 0.09 and 0.15 and part at 10 a second.
+        let free = |ms: f32| 0.6 * (-10. * ms / 1000.).exp();
+        let early = ratio(10, 45);
+        assert!(
+            early > 0.7 * free(27.5) && early < 1.3 * free(27.5),
+            "{early}"
+        );
+        let late = ratio(150, 210);
+        assert!(late < 0.35 * free(180.), "{late}");
+        // The low ring still follows its own decay of 9 a second.
+        let ring = partial(window_ms(&pcm, 150, 210), 1760.);
+        let expected = 0.15 * (-9_f32 * 0.18).exp();
+        assert!((ring / expected - 1.).abs() < 0.1, "{ring} {expected}");
+        let levels: Vec<f32> = window_ms(&pcm, 50, 450)
+            .chunks(SFX_RATE_USIZE / 20)
+            .map(rms)
+            .collect();
+        assert!(levels.windows(2).all(|w| w[1] < w[0]), "{levels:?}");
+    }
+
+    #[test]
+    fn a_landing_scuffs_first_and_settles_its_weight_after() {
+        let pcm = synth(Land);
+        assert_eq!(pcm, synth(Land));
+        assert!(pcm.iter().all(|x| x.is_finite() && x.abs() < 0.7));
+        assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0., 0.));
+        // First differences weigh the noise far above the low body tones.
+        let grit = |from, to| {
+            let steps: Vec<f32> = window_ms(&pcm, from, to)
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .collect();
+            rms(&steps)
+        };
+        let (contact, settling) = (grit(0, 30), grit(80, 120));
+        assert!(contact > 4. * settling, "{contact} {settling}");
+        // The settled body is louder than the thump's own decay would leave it.
+        let free: Vec<f32> = (0..pcm.len())
+            .map(|i| {
+                let t = i as f32 / SFX_RATE_F32;
+                0.23 * (TAU * (112. - 164. * t) * t).sin() * (-19. * t).exp()
+            })
+            .collect();
+        let weight = rms(window_ms(&pcm, 80, 120)) / rms(window_ms(&free, 80, 120));
+        assert!(weight > 1.4, "{weight}");
+        let levels = [(0, 55), (55, 110), (110, 165), (165, 220)]
+            .map(|(from, to)| rms(window_ms(&pcm, from, to)));
+        println!("land: grit {contact} {settling}, weight {weight}, levels {levels:?}");
+        assert!(levels.windows(2).all(|w| w[1] < w[0]), "{levels:?}");
     }
 
     #[test]
