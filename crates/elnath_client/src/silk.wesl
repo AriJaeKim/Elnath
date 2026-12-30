@@ -845,6 +845,21 @@ fn detail_fade(uv: vec2<f32>, cycles: f32) -> f32 {
     return 1.0 - smoothstep(0.25, 0.5, detail_footprint(uv, cycles));
 }
 
+// Satin floats vary along U alone. Fade them by that axis, so a surface seen at
+// a grazing angle along V keeps them.
+fn float_fade(u: f32, cycles: f32) -> f32 {
+    let footprint = (abs(dpdx(u)) + abs(dpdy(u))) * cycles;
+    return 1.0 - smoothstep(0.25, 0.5, footprint);
+}
+
+// The fade of whatever relief this fabric draws.
+fn relief_fade(uv: vec2<f32>, cycles: f32) -> f32 {
+    if silk.kind == SATIN {
+        return float_fade(uv.x, cycles);
+    }
+    return detail_fade(uv, cycles);
+}
+
 // Squared GGX alpha held by the threads, grain or brush strokes of a fabric.
 fn relief_variance(kind: u32) -> f32 {
     switch kind {
@@ -871,7 +886,7 @@ fn unresolved_relief(uv: vec2<f32>) -> f32 {
     if silk.fabric.w <= 0.0 {
         return 0.0;
     }
-    return relief_variance(silk.kind) * (1.0 - detail_fade(uv, silk.fabric.w));
+    return relief_variance(silk.kind) * (1.0 - relief_fade(uv, silk.fabric.w));
 }
 
 // Signed knit or grain relief. Zero once it can no longer be resolved.
@@ -1181,7 +1196,9 @@ fn lamp_specular(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, eye: vec3<f32
         glow += lamp.color_inverse_square_range.rgb * (0.008 * falloff * falloff / (1.6 + d2))
             * 3.1416 * ggx(n, eye, light, f0, soft);
     }
-    return min(glow, vec3<f32>(LAMP_SPECULAR_LIMIT));
+    // One gain for all channels, so a bright amber lamp stays amber.
+    let peak = max(glow.r, max(glow.g, glow.b));
+    return glow * min(1.0, LAMP_SPECULAR_LIMIT / max(peak, 0.001));
 }
 
 // There is no reflection probe, so a bright sky over dark ground stands in for
@@ -1220,7 +1237,14 @@ fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let tongue = smoothstep(0.16, 0.42, y - 0.75 * x*x) * smoothstep(2.0, 6.0, height);
     let lip = mix(vec3<f32>(0.19, 0.022, 0.05), vec3<f32>(0.85, 0.18, 0.22), tongue);
     let skin = textureSampleGrad(paint, brush, vec2<f32>(0.43, uv.y), duv_x, duv_y).rgb;
-    let mouth = mix(lip, skin, smoothstep(1.0-aa, 1.0+aa, radius));
+    // Only the painted smile and its highlight turn to clean skin. The paint
+    // around them stays, so an opening mouth never washes out the face.
+    let smile = p.x / 14.0;
+    let drop = p.y - (1.0 - 5.0 * smile * smile);
+    let erase = (1.0 - smoothstep(16.5, 19.0, abs(p.x)))
+        * smoothstep(-4.5, -3.0, drop) * (1.0 - smoothstep(5.0, 6.5, drop));
+    let painted = mix(base, skin, erase);
+    let mouth = mix(lip, painted, smoothstep(1.0-aa, 1.0+aa, radius));
     return mix(base, mouth, region * stroke_blend);
 }
 
@@ -1307,6 +1331,13 @@ fn corneal_highlights(uv: vec2<f32>, motion: vec2<f32>, light: f32) -> f32 {
     let pool = 1.0 - smoothstep(0.025 - blur, 0.082 + blur, lower);
     let caustic = clamp(0.38 * core + 0.54 * lit * pool, 0.0, CAUSTIC_LIMIT);
     return (0.75 + 1.15 * lit) * reflection + caustic;
+}
+
+// Share of a catchlight the upper lid leaves. It fades with the blink, and the
+// lid's edge sweeps down the surface (v = 0 is the top). An open eye keeps it all.
+fn lid_catch(blink: f32, v: f32) -> f32 {
+    let lid_drop = 0.58 * blink;
+    return (1.0 - smoothstep(0.20, 0.88, blink)) * smoothstep(lid_drop - 0.12, lid_drop, v);
 }
 
 // Peak of the brushed lobe: full gloss plus the crest of the grain.
@@ -1489,7 +1520,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let lid_close = 1.0 - 0.72 * smoothstep(0.55, 0.98, blink);
         key = (0.86 + 0.14 * smoothstep(-0.45, 0.48, dot(n, sun))) * lid_close;
         base *= lid_shadow * lid_close;
-        let glint_vis = 1.0 - smoothstep(0.20, 0.88, blink);
+        let glint_vis = lid_catch(blink, in.uv.y);
         if silk.kind == IRIS && silk.has_sweep != 0u {
             accent = (iris_light * (0.12 + base) + silk.highlight.rgb * cornea) * glint_vis;
         } else if silk.kind == IRIS {
@@ -1529,7 +1560,7 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         // The floats throw a pale band. Light through the thread leaves lower
         // and takes the dye.
         let cycles = silk.fabric.w;
-        let thread = 0.03 * sin(uv.x * cycles * TAU) * detail_fade(uv, cycles);
+        let thread = 0.03 * sin(uv.x * cycles * TAU) * float_fade(uv.x, cycles);
         let gloss = anisotropic_sheen(n, in.up, eye, halfway, 0.14 + thread, spread);
         let dyed = anisotropic_sheen(n, in.up, eye, halfway, -0.20 + thread, spread);
         accent = (mix(vec3<f32>(1.0), base * 2.0, 0.45) * 0.9 * gloss + base * 1.1 * dyed) * key;
@@ -1569,7 +1600,10 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let reflection = 1.0 - smoothstep(0.087-soft, 0.087+soft, spot);
         let caustic = smoothstep(0.52, 0.81, uv.y) * (1.0 - smoothstep(0.37, 0.45, length(uv-0.5)));
         base *= mix(vec3<f32>(0.53, 0.50, 0.78), vec3<f32>(1.15, 1.29, 1.36), smoothstep(0.21, 0.59, uv.y));
-        accent = 4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic;
+        // The same closure that `fit` draws the lids with.
+        let blink = saturate(silk.expression.y + dot(silk.expression.zw, vec2<f32>(0.26, 0.18)));
+        accent = (4.0 * silk.highlight.rgb * reflection + vec3<f32>(0.04, 0.27, 0.24) * caustic)
+            * lid_catch(blink, in.uv.y);
         key = 1.0;
     }
     // Daylight relative to clear noon: about 0.1 at night, 0.5 in dusk rain.
@@ -1693,12 +1727,17 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         let a = 1.0 - exp(-max(silk.fabric.x, 0.0) / 40.0);
         let coverage = 1.0 - pow(max(1.0 - a, 0.0), 1.0 / max(dot(n, eye), 0.2));
         color = mix(under, color, coverage);
-    } else if silk.kind == LACE {
-        color = mix(color, under, eyelets(uv));
+    }
+    var opening = 0.0;
+    if silk.kind == LACE {
+        opening = eyelets(uv);
+        color = mix(color, under, opening);
     }
     let portrait = silk.kind == FACE || silk.kind == IRIS || silk.kind == SCLERA;
     let wash = mix(vec3<f32>(1.0), tint, select(0.62, 0.46, portrait));
     var specular = accent * mix(wash, vec3<f32>(1.0), select(0.0, 0.86, silk.kind == IRIS)) * mix(0.35, 1.0, ao);
+    // Threads reflect. The eyelets between them don't.
+    specular *= 1.0 - opening;
     color *= mix(vec3<f32>(1.0), SCATTER_TINT, saturate(scatter));
 
     let surface_rim = rim_response(silk.kind);
