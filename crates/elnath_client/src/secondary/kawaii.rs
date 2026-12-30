@@ -131,37 +131,39 @@ impl Limits {
         outward: Option<Vec3>,
         point: &mut Vec3,
     ) {
-        let Some(axis) = rest.try_normalize() else {
-            return;
-        };
         let length = rest.length();
+        if !(length > 0. && length.is_finite()) {
+            return;
+        }
+        // Rounds like `try_normalize`, which multiplies by the reciprocal.
+        let axis = rest * (1.0 / length);
         let dir = (*point - head).try_normalize().unwrap_or(axis);
         let cone = outward.map_or(CONE_RAD, |out| cone(axis, dir, out));
-        let mut offset = if dir.dot(axis) < cone.cos() {
-            length * (axis * cone.cos() + tangent(axis, dir) * cone.sin())
+        let cos_cone = cone.cos();
+        let mut offset = if dir.dot(axis) < cos_cone {
+            length * (axis * cos_cone + tangent(axis, dir) * cone.sin())
         } else {
             length * dir
         };
-        let chest = self.chest;
-        let local = chest.rotation.inverse() * (head + offset - chest.translation);
-        let scale = chest.scale.y;
-        if let Some(side) = side
-            && local.x.abs() < 0.16 * scale
-            && (-0.21 * scale..0.055 * scale).contains(&local.y)
-        {
-            let normal = chest.rotation * Vec3::Z * side;
-            plane(
-                axis,
-                cone,
-                length,
-                normal,
-                0.075 * scale + hit - (head - chest.translation).dot(normal),
-                &mut offset,
-            );
+        if let Some(side) = side {
+            let chest = self.chest;
+            let local = chest.rotation.inverse() * (head + offset - chest.translation);
+            let scale = chest.scale.y;
+            if local.x.abs() < 0.16 * scale && (-0.21 * scale..0.055 * scale).contains(&local.y) {
+                let normal = chest.rotation * Vec3::Z * side;
+                plane(
+                    axis,
+                    cos_cone,
+                    length,
+                    normal,
+                    0.075 * scale + hit - (head - chest.translation).dot(normal),
+                    &mut offset,
+                );
+            }
         }
         plane(
             axis,
-            cone,
+            cos_cone,
             length,
             Vec3::Y,
             self.floor_y + hit - head.y,
@@ -208,7 +210,7 @@ fn cone(axis: Vec3, dir: Vec3, outward: Vec3) -> f32 {
 // The length sphere cuts the plane in a circle. On that circle the cone
 // bounds the component along the projected rest axis. Keep the nearest
 // feasible azimuth, or maximize alignment when the constraints conflict.
-fn plane(axis: Vec3, cone: f32, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3) {
+fn plane(axis: Vec3, cos_cone: f32, length: f32, normal: Vec3, distance: f32, offset: &mut Vec3) {
     if normal.dot(*offset) >= distance {
         return;
     }
@@ -216,7 +218,7 @@ fn plane(axis: Vec3, cone: f32, length: f32, normal: Vec3, distance: f32, offset
     let center = normal * h;
     let radius = (length * length - h * h).max(0.).sqrt();
     let mut radial = tangent(normal, *offset) * radius;
-    let required = length * cone.cos() - axis.dot(center);
+    let required = length * cos_cone - axis.dot(center);
     if radial.dot(axis) < required {
         let in_plane = normal.cross(axis).cross(normal);
         if let Some(along) = in_plane.try_normalize() {
@@ -270,6 +272,21 @@ mod tests {
             GlobalTransform::from_xyz(0., 1.2, 0.),
         ])
         .unwrap()
+    }
+
+    // A target on the head falls back to the rest axis, which must round like
+    // `try_normalize`: a reciprocal multiply, not a division.
+    #[test]
+    fn a_coincident_target_lands_on_the_normalized_rest_axis_bit_for_bit() {
+        let rest = Vec3::new(0.03, 0.08, 0.);
+        let mut point = Vec3::ZERO;
+        limits().project(Vec3::ZERO, rest, 0., None, None, &mut point);
+        let expected = rest.length() * rest.try_normalize().unwrap();
+        assert_eq!(
+            point.to_array().map(f32::to_bits),
+            expected.to_array().map(f32::to_bits),
+            "{point} {expected}"
+        );
     }
 
     #[test]

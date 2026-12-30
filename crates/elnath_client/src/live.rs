@@ -3925,6 +3925,14 @@ pub(crate) mod tests {
         assert_eq!(walk(60), walk(144));
     }
 
+    fn vertex_frames(mesh: &Mesh) -> impl Iterator<Item = (Vec3, Vec3)> {
+        let read = |id| mesh.attribute(id).unwrap().as_float3().unwrap();
+        read(Mesh::ATTRIBUTE_POSITION)
+            .iter()
+            .zip(read(Mesh::ATTRIBUTE_NORMAL))
+            .map(|(at, up)| (Vec3::from(*at), Vec3::from(*up)))
+    }
+
     #[test]
     fn stream_furnishes_the_streets_within_the_entity_budget() {
         use crate::{
@@ -3949,6 +3957,7 @@ pub(crate) mod tests {
             Has<NotShadowCaster>,
             Option<&crate::sway::Sway>,
         )>();
+        // Banners swing, so each keeps its own entity about its placed pose.
         for kind in PropKind::ALL {
             let placed: Vec<_> = props.iter().filter(|prop| prop.kind == kind).collect();
             assert!(!placed.is_empty(), "{kind:?}");
@@ -3956,20 +3965,70 @@ pub(crate) mod tests {
                 .iter(world)
                 .filter(|(name, ..)| name.as_str() == kind.name())
                 .collect();
+            if kind != PropKind::Banner {
+                assert!(spawned.is_empty(), "{kind:?}");
+                continue;
+            }
             let meshes: std::collections::HashSet<_> =
                 spawned.iter().map(|(_, mesh, ..)| mesh.id()).collect();
             assert_eq!(meshes.len(), kind.model().len(), "{kind:?}");
             assert_eq!(spawned.len(), placed.len() * meshes.len(), "{kind:?}");
-            for (_, _, transform, unshadowed, sway) in &spawned {
-                // A banner swings about its placed pose. Nothing else moves.
-                assert_eq!(sway.is_some(), kind == PropKind::Banner);
-                let rest = sway.map_or(**transform, |sway| sway.rest);
+            for (_, _, _, unshadowed, sway) in &spawned {
+                let rest = sway.expect("a banner sways").rest;
                 assert!(placed.iter().any(|prop| prop.pose() == rest));
-                // Lamps are all iron and glass.
-                assert_eq!(*unshadowed, kind == PropKind::Lamp);
+                assert!(!*unshadowed);
             }
             in_view += spawned.len();
         }
+        // Lamps and planters merge into one unmoving mesh per finish.
+        let meshes = world.resource::<Assets<Mesh>>();
+        let still: Vec<_> = pieces
+            .iter(world)
+            .filter(|(name, ..)| name.as_str() == "still street props")
+            .collect();
+        let mut vertices = 0;
+        for (_, mesh, transform, _, sway) in &still {
+            assert_eq!((**transform, sway.is_none()), (Transform::IDENTITY, true));
+            vertices += meshes.get(&mesh.0).unwrap().count_vertices();
+        }
+        // Each finish's vertices in merge order: kind, part, then placed prop.
+        let mut expected: Vec<Vec<(Vec3, Vec3)>> = crate::facade::Finish::ALL
+            .into_iter()
+            .map(|finish| {
+                let mut frames = Vec::new();
+                for kind in [PropKind::Lamp, PropKind::Planter] {
+                    for part in kind.model().iter().filter(|part| part.finish == finish) {
+                        for prop in props.iter().filter(|prop| prop.kind == kind) {
+                            let pose = prop.pose();
+                            frames
+                                .extend(vertex_frames(&part.mesh).map(|(at, up)| {
+                                    (pose.transform_point(at), pose.rotation * up)
+                                }));
+                        }
+                    }
+                }
+                frames
+            })
+            .filter(|frames| !frames.is_empty())
+            .collect();
+        assert_eq!(vertices, expected.iter().map(Vec::len).sum::<usize>());
+        assert_eq!(still.len(), expected.len());
+        for (_, mesh, ..) in &still {
+            let baked: Vec<_> = vertex_frames(meshes.get(&mesh.0).unwrap()).collect();
+            let found = expected.iter().position(|frames| {
+                frames.len() == baked.len()
+                    && frames.iter().zip(&baked).all(|(want, got)| {
+                        want.0.abs_diff_eq(got.0, 1e-3) && want.1.abs_diff_eq(got.1, 1e-3)
+                    })
+            });
+            expected.remove(found.expect("a merged mesh stands where its props were placed"));
+        }
+        // Only the lamps' iron and glass cast no shadow.
+        assert_eq!(
+            still.iter().filter(|piece| piece.3).count(),
+            PropKind::Lamp.model().len()
+        );
+        in_view += still.len();
 
         let ranges: Vec<_> = world.query::<&VisibilityRange>().iter(world).collect();
         let blocks = crate::facade::blocks(&world.resource::<Valley>().houses);
