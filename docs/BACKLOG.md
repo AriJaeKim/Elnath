@@ -134,6 +134,13 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Engine Stream 20: basin rain distance, settled volume writes and panel text churn](evidence/2026-12-30-audio-volume-hud-churn-perf.md)
+
+- [x] Give the plaza basin its own rain bed, carved from open rain, that fades out between 2 m and 12 m from the pool.
+- [x] Write an audio sink volume only when its target moves by more than `1e-4`, or to reach exact silence.
+- [x] Rewrite only the focus rows an XP update changes, and leave unchanged craft text untouched.
+- [ ] Listen to the basin rain on an audio device and balance its share and fade distance.
+
 ### [Engine Stream 9: forearm roll split and water glitter](evidence/2026-12-30-corrective-roll-and-water-glitter.md)
 
 - [x] Split forearm roll from elbow flexion in `secondary/corrective.rs`, so roll alone leaves the elbow corrective at rest.

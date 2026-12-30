@@ -244,8 +244,29 @@ struct PanelSnapshot {
 #[derive(Default)]
 struct RefreshCache {
     speech_tick: Option<Tick>,
-    last_open: Option<bool>,
+    /// What the row texts say now. They are left alone while closed.
     last_state: Option<PanelSnapshot>,
+}
+
+/// Whether `line` reads differently in `next` than in `prev`.
+fn row_changed(line: &Line, prev: &PanelSnapshot, next: &PanelSnapshot) -> bool {
+    let xp_of = |snapshot: &PanelSnapshot, id| {
+        MVP_DISCIPLINES
+            .iter()
+            .position(|&known| known == id)
+            .map(|i| snapshot.xp[i])
+    };
+    match *line {
+        Line::Title | Line::Close | Line::FocusHeader | Line::XpHeader => false,
+        Line::Class => prev.active_class != next.active_class,
+        Line::Target => prev.target_class != next.target_class,
+        Line::Notice => prev.pending_confirm.is_some() != next.pending_confirm.is_some(),
+        Line::Slot(slot) => {
+            prev.slots[slot] != next.slots[slot]
+                || next.slots[slot].is_some_and(|id| xp_of(prev, id) != xp_of(next, id))
+        }
+        Line::Discipline(idx) => prev.xp[idx] != next.xp[idx],
+    }
 }
 
 fn class_label(speech: &Speech, id: ClassId) -> String {
@@ -320,24 +341,16 @@ fn refresh(
     };
     plate.set_if_neq(want_vis);
 
-    let speech_tick = Some(speech.last_changed());
-    let locale_changed = cache.speech_tick != speech_tick;
-    let has_added = !added.is_empty();
-
     if !panel.open {
-        if !locale_changed && !has_added && cache.last_open == Some(false) {
-            return;
-        }
-        cache.last_open = Some(false);
         return;
     }
 
+    let speech_tick = Some(speech.last_changed());
+    // A new locale or new rows rewrite everything. Otherwise only moved rows.
+    let rewrite = cache.speech_tick != speech_tick || !added.is_empty();
     let snapshot = read_snapshot(&panel, &data);
-    if !locale_changed
-        && !has_added
-        && cache.last_open == Some(true)
-        && cache.last_state == Some(snapshot)
-    {
+    let prev = cache.last_state.filter(|_| !rewrite);
+    if prev == Some(snapshot) {
         return;
     }
 
@@ -383,6 +396,9 @@ fn refresh(
     let notice_color = if warning_active { WARN } else { Color::WHITE };
 
     for (line, mut text, mut color) in &mut lines {
+        if prev.is_some_and(|prev| !row_changed(line, &prev, &snapshot)) {
+            continue;
+        }
         let next_value = match *line {
             Line::Title => speech.label("focus-panel-title"),
             Line::Close => speech.label("focus-panel-close"),
@@ -429,7 +445,6 @@ fn refresh(
     }
 
     cache.speech_tick = speech_tick;
-    cache.last_open = Some(true);
     cache.last_state = Some(snapshot);
 }
 
@@ -823,5 +838,76 @@ pub(in crate::live) mod tests {
             0,
             "steady-state focus::refresh must allocate 0 heap"
         );
+    }
+
+    #[test]
+    fn xp_updates_rewrite_only_the_rows_that_read_differently() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::network_snapshot;
+
+        #[derive(Resource, Default)]
+        struct Written(Vec<String>);
+        fn record(changed: Query<&Line, Changed<Text>>, mut written: ResMut<Written>) {
+            written.0.extend(changed.iter().map(|line| match line {
+                Line::Slot(i) => format!("slot{i}"),
+                Line::Discipline(i) => format!("xp{i}"),
+                _ => "other".into(),
+            }));
+        }
+        fn written(app: &mut App) -> Vec<String> {
+            app.world_mut().resource_mut::<Written>().0.clear();
+            app.update();
+            let mut rows = app.world().resource::<Written>().0.clone();
+            rows.sort();
+            rows
+        }
+
+        let registry = RulesRegistry::builtin();
+        let mut snapshot = network_snapshot();
+        let mut app = panel_app();
+        app.insert_resource(snapshot.clone());
+        app.init_resource::<Written>().add_systems(Last, record);
+        register(&mut app);
+        chord(&mut app, &[KeyCode::KeyP]);
+        app.update();
+        assert!(written(&mut app).is_empty(), "settled");
+
+        snapshot
+            .owner
+            .disciplines
+            .practise(DISCIPLINE_COMBAT, 1, registry)
+            .unwrap();
+        app.insert_resource(snapshot.clone());
+        let combat = MVP_DISCIPLINES
+            .iter()
+            .position(|&id| id == DISCIPLINE_COMBAT)
+            .unwrap();
+        assert_eq!(written(&mut app), [format!("xp{combat}")]);
+
+        // Closed: nothing is written. Reopened: only what moved meanwhile.
+        chord(&mut app, &[KeyCode::KeyP]);
+        snapshot
+            .owner
+            .disciplines
+            .practise(DISCIPLINE_FORAGING, 1, registry)
+            .unwrap();
+        app.insert_resource(snapshot.clone());
+        assert!(written(&mut app).is_empty());
+        app.world_mut().resource_mut::<Written>().0.clear();
+        chord(&mut app, &[KeyCode::KeyP]);
+        app.update();
+        let foraging = MVP_DISCIPLINES
+            .iter()
+            .position(|&id| id == DISCIPLINE_FORAGING)
+            .unwrap();
+        assert_eq!(
+            app.world().resource::<Written>().0,
+            [format!("xp{foraging}")]
+        );
+        let text = lines(&mut app);
+        assert!(text.contains(&discipline_label(
+            app.world().resource::<Speech>(),
+            DISCIPLINE_FORAGING
+        )));
     }
 }

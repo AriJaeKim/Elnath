@@ -579,6 +579,8 @@ struct RefreshCache {
     windows: [String; 16],
     buttons: [String; 6],
     last_key: Option<RenderKey>,
+    /// Each line is formatted here first, then compared with what is shown.
+    scratch: String,
 }
 
 fn three_fields(template: &str) -> Option<(String, String, String, String)> {
@@ -677,6 +679,15 @@ fn reserve_at_least(buf: &mut String, min_cap: usize) {
     }
 }
 
+/// Sets `text` to `value`, and marks it changed only when it differs.
+fn write_text(text: &mut Mut<Text>, value: &str, cap: usize) {
+    reserve_at_least(&mut text.bypass_change_detection().0, cap);
+    if text.0 != value {
+        text.0.clear();
+        text.0.push_str(value);
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn refresh(
     data: PanelData,
@@ -763,7 +774,10 @@ fn refresh(
             StepButton::Cycle => {
                 if locale_changed || has_added {
                     let max_len = cache.choices.iter().map(String::len).max().unwrap_or(0);
-                    reserve_at_least(&mut text.0, max_len.max(cache.default_choice.len()));
+                    reserve_at_least(
+                        &mut text.bypass_change_detection().0,
+                        max_len.max(cache.default_choice.len()),
+                    );
                 }
                 selection
                     .choice
@@ -773,10 +787,7 @@ fn refresh(
             StepButton::Step(step) if locale_changed || has_added => cache.button_label(step),
             _ => continue,
         };
-        if text.0 != value {
-            text.0.clear();
-            text.0.push_str(value);
-        }
+        write_text(&mut text, value, value.len());
     }
 
     let (mut node, mut color) = fill.into_inner();
@@ -786,25 +797,23 @@ fn refresh(
     }
     color.set_if_neq(BackgroundColor(tone(view)));
 
+    let mut scratch = std::mem::take(&mut cache.scratch);
     for (line, mut text) in &mut lines {
         match line {
             Line::Title => {
                 if locale_changed || has_added {
-                    reserve_at_least(&mut text.0, cache.title.len());
-                    text.0.clear();
-                    text.0.push_str(&cache.title);
+                    write_text(&mut text, &cache.title, cache.title.len());
                 }
             }
             Line::Window => {
                 let win = cache.window_label(view.window);
-                reserve_at_least(&mut text.0, cache.max_window_len());
-                text.0.clear();
-                text.0.push_str(win);
+                write_text(&mut text, win, cache.max_window_len());
             }
             Line::Progress => {
                 let recipe_name = shown_recipe
                     .map(|id| cache.recipes[recipe_index(id)].as_str())
                     .unwrap_or("");
+                scratch.clear();
                 if active {
                     if let Some((p0, p1, p2, p3)) = &cache.progress_parts {
                         let cap = p0.len()
@@ -814,18 +823,18 @@ fn refresh(
                             + p2.len()
                             + 6
                             + p3.len();
-                        reserve_at_least(&mut text.0, cap);
-                        text.0.clear();
+                        reserve_at_least(&mut scratch, cap);
                         let _ = write!(
-                            &mut text.0,
+                            &mut scratch,
                             "{p0}{recipe_name}{p1}{progress_pct}{p2}{temp_c}{p3}"
                         );
+                        write_text(&mut text, &scratch, cap);
                     }
                 } else if let Some((pre, suf)) = &cache.idle_recipe_parts {
                     let cap = pre.len() + cache.max_recipe_len() + suf.len();
-                    reserve_at_least(&mut text.0, cap);
-                    text.0.clear();
-                    let _ = write!(&mut text.0, "{pre}{recipe_name}{suf}");
+                    reserve_at_least(&mut scratch, cap);
+                    let _ = write!(&mut scratch, "{pre}{recipe_name}{suf}");
+                    write_text(&mut text, &scratch, cap);
                 }
             }
             Line::Preview => {
@@ -836,21 +845,23 @@ fn refresh(
                         p0.len() + p1.len() + p2.len() + p3.len() + 9
                     })
                     .max(cache.preview_none.len());
-                reserve_at_least(&mut text.0, preview_cap);
-                text.0.clear();
+                scratch.clear();
+                reserve_at_least(&mut scratch, preview_cap);
                 if let (Some(score), Some(p), Some((p0, p1, p2, p3))) = (
                     view.quality_preview,
                     view.purity_preview,
                     &cache.preview_parts,
                 ) {
                     let item = quality(quantized_skill_level(score));
-                    let _ = write!(&mut text.0, "{p0}{score}{p1}{item}{p2}{p}{p3}");
+                    let _ = write!(&mut scratch, "{p0}{score}{p1}{item}{p2}{p}{p3}");
                 } else {
-                    text.0.push_str(&cache.preview_none);
+                    scratch.push_str(&cache.preview_none);
                 }
+                write_text(&mut text, &scratch, preview_cap);
             }
         }
     }
+    cache.scratch = scratch;
     cache.last_key = Some(key);
 }
 
@@ -1998,5 +2009,57 @@ pub(in crate::live) mod tests {
         app.update();
         let mut panels = app.world_mut().query::<&CraftPanel>();
         assert_eq!(panels.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn a_new_render_key_with_the_same_words_writes_no_text() {
+        #[derive(Resource, Default)]
+        struct Written(usize);
+        fn record(changed: Query<(), Changed<Text>>, mut written: ResMut<Written>) {
+            written.0 += changed.iter().count();
+        }
+
+        let (journal, valley) = forge_journal(true);
+        let mut world = World::new();
+        world.insert_resource(journal);
+        world.insert_resource(valley);
+        world.insert_resource(Controls::default());
+        world.insert_resource(Speech::new("en-US"));
+        world.init_resource::<Written>();
+        let mut startup = Schedule::default();
+        startup.add_systems(spawn);
+        startup.run(&mut world);
+        let mut update = Schedule::default();
+        update.add_systems((refresh, record).chain());
+        update.run(&mut world);
+        update.run(&mut world);
+
+        let shown = |world: &mut World| -> Vec<String> {
+            world
+                .query::<&Text>()
+                .iter(world)
+                .map(|text| text.0.clone())
+                .collect()
+        };
+        let before = shown(&mut world);
+        assert!(before.iter().any(|text| !text.is_empty()));
+        world.resource_mut::<Written>().0 = 0;
+        // Cycling moves only the option button, never the three rows.
+        let view = world
+            .resource::<RegionJournal>()
+            .sim()
+            .owner_mastery(0)
+            .unwrap()
+            .mastery;
+        world.resource_mut::<Selection>().cycle(view);
+        let cycled = world.resource::<Selection>().choice.is_some();
+        update.run(&mut world);
+        let changed = shown(&mut world)
+            .iter()
+            .zip(&before)
+            .filter(|(now, old)| now != old)
+            .count();
+        assert_eq!(changed, usize::from(cycled));
+        assert_eq!(world.resource::<Written>().0, changed);
     }
 }

@@ -14,6 +14,7 @@ use crate::{
     scenery::{Paving, Shade},
     secondary::Response,
     voice::Voice,
+    water::WaterOptics,
 };
 use bevy::{
     audio::{AddAudioSource, Volume},
@@ -185,10 +186,18 @@ enum BedKind {
     Rain,
     RainMuffled,
     Nocturne,
+    /// Rain drops on the plaza pool. It takes a share of the open-rain lane.
+    Basin,
 }
 
 impl BedKind {
-    const ALL: [Self; 4] = [Self::Wind, Self::Rain, Self::RainMuffled, Self::Nocturne];
+    const ALL: [Self; 5] = [
+        Self::Wind,
+        Self::Rain,
+        Self::RainMuffled,
+        Self::Nocturne,
+        Self::Basin,
+    ];
 }
 
 // Footstep clip lengths in milliseconds.
@@ -265,6 +274,17 @@ const NIGHT_NOCTURNE_GAIN: f32 = 0.30;
 const RAIN_NOCTURNE_DUCK: f32 = 0.60;
 const STORM_NOCTURNE_DUCK: f32 = 0.45;
 const SHELTER_NOCTURNE_DUCK: f32 = 0.55;
+
+/// Share of the open-rain gain that moves to the pool bed beside the basin.
+const BASIN_SHARE: f32 = 0.45;
+/// Horizontal distance from the pool centre with the full share, about the rim.
+const BASIN_NEAR_M: f32 = 2.;
+/// Beyond this distance the pool is not heard.
+const BASIN_FAR_M: f32 = 12.;
+/// Proximity change per second, so a region change or teleport never jumps.
+const BASIN_SLEW_PER_S: f32 = 2.;
+/// Volume changes no larger than this are not written to a sink.
+const VOLUME_EPSILON: f32 = 1e-4;
 
 #[inline]
 fn next_white(seed: &mut u32) -> f32 {
@@ -504,6 +524,33 @@ const GUARD_DAMP_PER_S: f32 = 14.;
 /// When the body's weight arrives after a landing's first contact.
 const LAND_SETTLE_S: f32 = 0.055;
 const LAND_SETTLE_GAIN: f32 = 0.35;
+
+/// Sparse decaying droplet rings, each a short upward chirp, over a faint hiss.
+fn synth_rain_basin() -> Vec<f32> {
+    let len = SFX_RATE_USIZE * BED_DURATION_MS / 1000;
+    let overlap = BED_OVERLAP_SAMPLES;
+    let mut pcm = vec![0_f32; len + overlap];
+    let mut seed = 9273_u32 + Rain as u32 + 202;
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
+    for sample in &mut pcm {
+        *sample = 0.006 * next_white(&mut seed) * psd_gain;
+    }
+    let mut unit = || next_white(&mut seed) * 0.5 + 0.5;
+    let drop_len = SFX_RATE_USIZE * 40 / 1000;
+    // About 25 drops a second.
+    for _ in 0..25 * BED_DURATION_MS / 1000 {
+        let start = (unit() * (len + overlap - drop_len) as f32) as usize;
+        let hz = 900. + 1700. * unit();
+        let gain = 0.025 + 0.055 * unit();
+        for (i, sample) in pcm[start..start + drop_len].iter_mut().enumerate() {
+            let t = i as f32 / SFX_RATE_F32;
+            let attack = (t * 1000.).min(1.);
+            *sample += gain * attack * (-140. * t).exp() * (TAU * hz * (1. + 4. * t) * t).sin();
+        }
+    }
+    blend_loop(&mut pcm, len, overlap);
+    pcm
+}
 
 fn synth(cue: Cue) -> Vec<f32> {
     if cue == Step {
@@ -977,6 +1024,16 @@ fn target_gains(weather: Weather, time: TimeOfDay, shelter: f32) -> Vec4 {
     )
 }
 
+/// 1 beside the pool, easing to 0 at `BASIN_FAR_M`. Height is ignored.
+fn basin_proximity(listener: Vec3, pool: Vec3) -> f32 {
+    let distance = listener.xz().distance(pool.xz());
+    if !distance.is_finite() {
+        return 0.;
+    }
+    let t = ((distance - BASIN_NEAR_M) / (BASIN_FAR_M - BASIN_NEAR_M)).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
+}
+
 const CROSSFADE_PER_S: f32 = 0.7;
 const MUTE_FADE_PER_S: f32 = 5.;
 /// A stalled frame advances the fades by no more than this, so gain never jumps.
@@ -987,6 +1044,8 @@ struct Fade {
     /// Bed gains `[wind, rain, rain_muffled, nocturne]` move on a straight line and arrive together.
     beds: Vec4,
     level: f32,
+    /// Smoothed `basin_proximity` of the listener.
+    basin: f32,
 }
 
 impl Fade {
@@ -1008,6 +1067,18 @@ impl Fade {
 
     fn gains(&self) -> Vec4 {
         self.beds * self.level
+    }
+
+    fn approach_basin(&mut self, proximity: f32, elapsed: Duration) {
+        let step = BASIN_SLEW_PER_S * elapsed.min(MAX_FADE_STEP).as_secs_f32();
+        self.basin += (proximity - self.basin).clamp(-step, step);
+    }
+
+    /// `[open rain, pool]`. Their sum is the open-rain lane.
+    fn split_rain(&self) -> Vec2 {
+        let open = self.gains().y;
+        let pool = open * BASIN_SHARE * self.basin;
+        Vec2::new(open - pool, pool)
     }
 
     fn silent(&self, muted: bool) -> bool {
@@ -1041,6 +1112,7 @@ struct Bank {
     steps: [Clip; Surface::ALL.len()],
     rain_muffled: Handle<Voice>,
     nocturne: Handle<Voice>,
+    rain_basin: Handle<Voice>,
 }
 
 #[derive(Component)]
@@ -1390,12 +1462,14 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
     });
     let rain_muffled = assets.add(Voice::pcm(synth_rain_muffled(), SFX_RATE_HZ));
     let nocturne = assets.add(Voice::pcm(synth_nocturne(), SFX_RATE_HZ));
+    let rain_basin = assets.add(Voice::pcm(synth_rain_basin(), SFX_RATE_HZ));
     let bank = Bank {
         cues,
         feedback: FEEDBACK.map(|cue| Clip::add(&mut assets, synth_feedback(cue), cue.bus())),
         steps,
         rain_muffled,
         nocturne,
+        rain_basin,
     };
     for kind in BedKind::ALL {
         let clip = match kind {
@@ -1403,6 +1477,7 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
             BedKind::Rain => bank.cues[Rain as usize].voice.clone(),
             BedKind::RainMuffled => bank.rain_muffled.clone(),
             BedKind::Nocturne => bank.nocturne.clone(),
+            BedKind::Basin => bank.rain_basin.clone(),
         };
         voices.play(
             &mut commands,
@@ -1528,11 +1603,28 @@ pub fn confirmed_work(old: &OwnerState, new: &OwnerState, cues: &mut MessageWrit
 
 type MasterSink<'a, S> = (&'a mut S, Option<&'a Bed>, Has<Music>);
 
+/// The plaza pool is the only mesh with water optics.
+type PoolFilter = With<MeshMaterial3d<WaterOptics>>;
+
+/// Writes only a real change, so a settled sink is left untouched. Silence is
+/// always written exactly.
+fn write_volume<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
+    sink: &mut Mut<S>,
+    gain: f32,
+) {
+    let current = sink.volume().to_linear();
+    if (current - gain).abs() > VOLUME_EPSILON || (gain == 0. && current != 0.) {
+        sink.set_volume(Volume::Linear(gain));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mix: Res<Mix>,
     sky: Res<Sky>,
     time: Res<Time>,
     player: Query<&Transform, With<Player>>,
+    pools: Query<&Transform, PoolFilter>,
     valley: Option<Res<Valley>>,
     mut fade: Local<Fade>,
     mut sinks: Query<MasterSink<S>, Without<EffectPlayer>>,
@@ -1543,20 +1635,28 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     };
     if sinks.iter().any(|(_, bed, music)| music || bed.is_some()) {
         fade.advance(sky.0.weather, sky.0.time, shelter, mix.muted, time.delta());
+        let proximity = player.single().ok().map_or(0., |at| {
+            pools.iter().fold(0_f32, |near, pool| {
+                near.max(basin_proximity(at.translation, pool.translation))
+            })
+        });
+        fade.approach_basin(proximity, time.delta());
     }
     let gains = fade.gains();
+    let rain = fade.split_rain();
     for (mut sink, bed, music) in &mut sinks {
         let silent = if let Some(bed) = bed {
             let gain = match bed.0 {
                 BedKind::Wind => gains.x,
-                BedKind::Rain => gains.y,
+                BedKind::Rain => rain.x,
                 BedKind::RainMuffled => gains.z,
                 BedKind::Nocturne => gains.w,
+                BedKind::Basin => rain.y,
             };
-            sink.set_volume(Volume::Linear(gain * mix.gain(AudioBus::Environmental)));
+            write_volume(&mut sink, gain * mix.gain(AudioBus::Environmental));
             fade.silent(mix.muted)
         } else if music {
-            sink.set_volume(Volume::Linear(fade.level));
+            write_volume(&mut sink, fade.level);
             fade.silent(mix.muted)
         } else {
             mix.muted
@@ -1987,6 +2087,7 @@ mod tests {
         Fade {
             beds: target_gains(weather, TimeOfDay::Midday, 0.),
             level: 1.,
+            basin: 0.,
         }
     }
 
@@ -2075,6 +2176,7 @@ mod tests {
         let mut fade = Fade {
             beds: target_gains(Weather::Storm, TimeOfDay::Night, 0.),
             level: 1.,
+            basin: 0.,
         };
         for _ in 0..200 {
             let old = fade.gains();
@@ -2476,7 +2578,10 @@ mod tests {
             }
             live::frame(&mut app, 16);
             let governor = &app.world().resource::<Voices>().governor;
-            assert_eq!(governor.active_count(), 5 + cues.len() + feedback.len());
+            assert_eq!(
+                governor.active_count(),
+                BedKind::ALL.len() + 1 + cues.len() + feedback.len()
+            );
             for &cue in cues {
                 assert!(
                     governor
@@ -2495,7 +2600,10 @@ mod tests {
             app.world_mut().resource_mut::<Mix>().bus_mut(bus).muted = true;
             live::frame(&mut app, 16);
             assert!(heard::<OneShot>(&mut app).is_empty());
-            assert_eq!(app.world().resource::<Voices>().governor.active_count(), 5);
+            assert_eq!(
+                app.world().resource::<Voices>().governor.active_count(),
+                BedKind::ALL.len() + 1
+            );
         }
     }
 
@@ -2542,7 +2650,7 @@ mod tests {
             assert_eq!(app.world().resource::<Mix>().gain(bus), 0.0);
             assert_eq!(heard::<With<Music>>(&mut app), [1.0]);
             if bus == Environmental {
-                assert_eq!(heard::<With<Bed>>(&mut app), [0.0; 4]);
+                assert_eq!(heard::<With<Bed>>(&mut app), [0.0; BedKind::ALL.len()]);
             }
             edit(&mut app, &[key]);
             assert_eq!(app.world().resource::<Mix>().gain(bus), 0.95);
@@ -2561,7 +2669,7 @@ mod tests {
             }
             live::frame(&mut app, 16);
         }
-        assert_eq!(heard::<()>(&mut app), [0.0; 5]);
+        assert_eq!(heard::<()>(&mut app), [0.0; 1 + BedKind::ALL.len()]);
         edit(&mut app, &[KeyM]);
         edit(&mut app, &[Insert, Delete, F4]);
         assert!(heard::<OneShot>(&mut app).is_empty());
@@ -2666,7 +2774,10 @@ mod tests {
                 .level = level;
             live::frame(&mut app, 16);
             assert_eq!(heard::<OneShot>(&mut app).len(), 4);
-            assert_eq!(app.world().resource::<Voices>().governor.active_count(), 9);
+            assert_eq!(
+                app.world().resource::<Voices>().governor.active_count(),
+                BedKind::ALL.len() + 1 + 4
+            );
         }
     }
 
@@ -2707,7 +2818,7 @@ mod tests {
                 .level = level;
             live::frame(&mut app, 16);
             let clips = effects(&mut app);
-            assert_eq!(clips.len(), 11);
+            assert_eq!(clips.len(), MAX_ACTIVE_VOICES - BedKind::ALL.len() - 1);
             let peak = mixed_peak(&clips);
             assert!(peak <= EFFECTS_BUDGET + 1e-6);
             assert!((peak - EFFECTS_BUDGET * f32::from(level) / 100.0).abs() < 1e-5);
@@ -2722,7 +2833,7 @@ mod tests {
         mix.bus_mut(Movement).muted = false;
         app.world_mut().write_message(Step);
         live::frame(&mut app, 16);
-        assert_eq!(slots(&app).len(), 7);
+        assert_eq!(slots(&app).len(), BedKind::ALL.len() + 1 + 2);
         let world = app.world();
         let step = world
             .resource::<Voices>()
@@ -3125,7 +3236,7 @@ mod tests {
             assert!(now <= last && last - now < 0.081);
             last = now;
         }
-        assert_eq!(heard::<()>(&mut app), [0.; 1 + 4]);
+        assert_eq!(heard::<()>(&mut app), [0.; 1 + BedKind::ALL.len()]);
         let world = app.world_mut();
         assert!(
             world
@@ -3315,7 +3426,10 @@ mod tests {
             let voices = world.resource::<Voices>();
             assert_eq!(voices.governor.active_count(), players);
             assert_eq!(voices.players.iter().flatten().count(), players);
-            assert_eq!(world.query::<&Bed>().iter(world).count(), 4);
+            assert_eq!(
+                world.query::<&Bed>().iter(world).count(),
+                BedKind::ALL.len()
+            );
             assert_eq!(world.query::<&Music>().iter(world).count(), 1);
             players
         };
@@ -3434,5 +3548,116 @@ mod tests {
                 "sound: mixer frame, idle"
             });
         }
+    }
+
+    #[derive(Resource, Default)]
+    struct SinkWrites(usize);
+
+    fn count_sink_writes(changed: Query<(), Changed<FakeSink>>, mut writes: ResMut<SinkWrites>) {
+        writes.0 += changed.iter().count();
+    }
+
+    fn writes_over(app: &mut App, frames: usize) -> usize {
+        app.world_mut().resource_mut::<SinkWrites>().0 = 0;
+        for _ in 0..frames {
+            live::frame(app, 16);
+        }
+        app.world().resource::<SinkWrites>().0
+    }
+
+    #[test]
+    fn settled_volumes_are_not_written_again() {
+        let mut app = fake_mixer();
+        app.init_resource::<SinkWrites>()
+            .add_systems(Last, count_sink_writes);
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Storm;
+        assert!(writes_over(&mut app, 4) > 0, "a fade writes");
+        writes_over(&mut app, 200);
+        assert_eq!(writes_over(&mut app, 60), 0);
+        tap_mute(&mut app);
+        writes_over(&mut app, 40);
+        assert_eq!(writes_over(&mut app, 60), 0, "muted and silent");
+        assert!(
+            app.world_mut()
+                .query::<&FakeSink>()
+                .iter(app.world())
+                .all(|sink| sink.volume.to_linear() == 0.)
+        );
+    }
+
+    #[test]
+    fn basin_proximity_eases_from_rim_to_silence() {
+        let pool = Vec3::new(3., 0., -4.);
+        let at = |d: f32| basin_proximity(pool + Vec3::new(d, 5., 0.), pool);
+        assert_eq!(at(0.), 1.);
+        assert_eq!(at(BASIN_NEAR_M), 1.);
+        assert_eq!(at(BASIN_FAR_M), 0.);
+        assert_eq!(at(100.), 0.);
+        assert_eq!(basin_proximity(Vec3::splat(f32::NAN), pool), 0.);
+        let mut last = 1.;
+        for i in 0..=200 {
+            let next = at(i as f32 * 0.1);
+            assert!(next <= last && last - next < 0.02, "{i}: {last} -> {next}");
+            last = next;
+        }
+    }
+
+    #[test]
+    fn basin_rain_takes_a_share_of_open_rain_and_fades_with_distance() {
+        let mut fade = settled(Weather::Rain);
+        let open = fade.gains().y;
+        assert_eq!(fade.split_rain(), Vec2::new(open, 0.));
+        for _ in 0..100 {
+            let old = fade.split_rain();
+            fade.approach_basin(1., FRAME);
+            assert!(fade.split_rain().distance(old) < 0.02);
+            assert!((fade.split_rain().element_sum() - open).abs() < 1e-6);
+        }
+        assert_eq!(fade.basin, 1.);
+        assert!((fade.split_rain().y - open * BASIN_SHARE).abs() < 1e-6);
+        let stalled = fade.basin;
+        fade.approach_basin(0., Duration::MAX);
+        assert!(stalled - fade.basin <= BASIN_SLEW_PER_S * MAX_FADE_STEP.as_secs_f32() + 1e-6);
+        assert_eq!(settled(Weather::Clear).split_rain(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_pool_bed_follows_the_player_and_settles_without_writes() {
+        let mut app = fake_mixer();
+        app.init_resource::<SinkWrites>()
+            .add_systems(Last, count_sink_writes);
+        app.world_mut().resource_mut::<Sky>().0.weather = Weather::Rain;
+        app.world_mut().spawn((
+            MeshMaterial3d(Handle::<WaterOptics>::default()),
+            Transform::default(),
+        ));
+        let player = app.world_mut().spawn((Player, Transform::default())).id();
+        let pool_gain = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<(&Bed, &FakeSink)>()
+                .iter(world)
+                .find(|(bed, _)| bed.0 == BedKind::Basin)
+                .map(|(_, sink)| sink.heard())
+                .unwrap()
+        };
+        writes_over(&mut app, 200);
+        let beside = pool_gain(&mut app);
+        assert!(beside > 0.2, "{beside}");
+        assert_eq!(writes_over(&mut app, 60), 0);
+        let mut last = beside;
+        for step in 1..=14 {
+            app.world_mut()
+                .get_mut::<Transform>(player)
+                .unwrap()
+                .translation
+                .x = step as f32;
+            writes_over(&mut app, 30);
+            let next = pool_gain(&mut app);
+            assert!(next <= last, "{step}: {last} -> {next}");
+            last = next;
+        }
+        assert_eq!(last, 0.);
+        assert_eq!(writes_over(&mut app, 60), 0);
     }
 }
