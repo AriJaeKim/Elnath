@@ -10,7 +10,6 @@ use bevy::math::DVec3;
 
 /// Each pose is [vertex, a, b, c]. Interpolating a..b by u, then toward c
 /// by v covers the closed triangle, including collapsed faces, on a square.
-#[cfg_attr(not(test), expect(dead_code, reason = "pending cloth integration"))]
 pub(crate) fn vertex_face_ccd<V: Into<DVec3>>(
     start: [V; 4],
     end: [V; 4],
@@ -25,7 +24,6 @@ pub(crate) fn vertex_face_ccd<V: Into<DVec3>>(
 
 /// Each pose is [a, b, c, d] for segments ab and cd. The two interpolation
 /// parameters are independent, even for parallel or zero-length segments.
-#[cfg_attr(not(test), expect(dead_code, reason = "pending cloth integration"))]
 pub(crate) fn edge_edge_ccd<V: Into<DVec3>>(
     start: [V; 4],
     end: [V; 4],
