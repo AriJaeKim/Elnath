@@ -100,6 +100,17 @@ pub struct LotReachability {
     pub bench_reachable: bool,
 }
 
+/// Contiguous runs of one island's samples along each region edge, as
+/// half-open sample ranges in ascending order. North and south run along X,
+/// east and west along Z. A corner sample belongs to both of its edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BorderRuns {
+    pub north: Vec<Range<usize>>,
+    pub south: Vec<Range<usize>>,
+    pub east: Vec<Range<usize>>,
+    pub west: Vec<Range<usize>>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReachabilityReport {
     pub origin: Point,
@@ -109,6 +120,8 @@ pub struct ReachabilityReport {
     pub south: bool,
     pub east: bool,
     pub west: bool,
+    /// The border samples reachable from `origin`.
+    pub borders: BorderRuns,
 }
 
 pub(super) fn neighbours(i: usize, side: usize) -> impl Iterator<Item = usize> {
@@ -605,6 +618,38 @@ impl NavBake {
         None
     }
 
+    /// The border runs of one island of [`Self::components`]. Island zero, the
+    /// obstacles, has none, and neither does a grid of the wrong size. Verify
+    /// imported grids first.
+    pub fn border_runs(&self, component: u32) -> BorderRuns {
+        let side = self.side;
+        if component == 0
+            || !valid_grid(side, self.spacing_mm)
+            || self.components.len() != side * side
+        {
+            return BorderRuns::default();
+        }
+        let runs = |first: usize, step: usize| {
+            let mut runs: Vec<Range<usize>> = Vec::new();
+            for i in 0..side {
+                if self.components[first + i * step] != component {
+                    continue;
+                }
+                match runs.last_mut() {
+                    Some(run) if run.end == i => run.end = i + 1,
+                    _ => runs.push(i..i + 1),
+                }
+            }
+            runs
+        };
+        BorderRuns {
+            north: runs(0, 1),
+            south: runs(side * (side - 1), 1),
+            east: runs(side - 1, side),
+            west: runs(0, side),
+        }
+    }
+
     /// Sample the plaza (settlement centre in wilderness), +Z door and +X
     /// workplace bench. Never substitute a reachable cell for a blocked target.
     ///
@@ -652,13 +697,15 @@ impl NavBake {
                 bench_reachable: reachable(bench),
             });
         }
+        let borders = self.border_runs(source);
         Ok(ReachabilityReport {
             origin,
             buildings,
-            north: (0..side).any(|x| reachable([x, 0])),
-            south: (0..side).any(|x| reachable([x, side - 1])),
-            east: (0..side).any(|z| reachable([side - 1, z])),
-            west: (0..side).any(|z| reachable([0, z])),
+            north: !borders.north.is_empty(),
+            south: !borders.south.is_empty(),
+            east: !borders.east.is_empty(),
+            west: !borders.west.is_empty(),
+            borders,
         })
     }
 }
@@ -746,6 +793,71 @@ mod tests {
                     })
                     .collect();
                 assert_eq!(label(&cells, side), two_pass_labels(&cells, side));
+            }
+        }
+    }
+
+    #[test]
+    fn border_runs_split_at_blocked_samples_and_other_islands() {
+        let mut nav = open_grid();
+        let side = 5;
+        nav.side = side;
+        // North is split, south is blocked, and the east run belongs to island 2.
+        nav.components = [
+            [1, 1, 0, 1, 1],
+            [1, 0, 0, 0, 0],
+            [0, 0, 0, 0, 2],
+            [1, 0, 0, 0, 2],
+            [0, 0, 0, 0, 0],
+        ]
+        .concat();
+        let one = nav.border_runs(1);
+        assert_eq!(one.north, [0..2, 3..5]);
+        assert_eq!(one.south, []);
+        assert_eq!(one.east, vec![0..1; 1]);
+        assert_eq!(one.west, [0..2, 3..4]);
+        let two = nav.border_runs(2);
+        assert_eq!(two.east, std::iter::once(2..4).collect::<Vec<_>>());
+        assert!(two.north.is_empty() && two.south.is_empty() && two.west.is_empty());
+        assert_eq!(nav.border_runs(0), BorderRuns::default());
+        assert_eq!(nav.border_runs(3), BorderRuns::default());
+        nav.components.pop();
+        assert_eq!(nav.border_runs(1), BorderRuns::default());
+        nav.components = vec![1; side * side];
+        let whole: Vec<_> = std::iter::once(0..side).collect();
+        let all = nav.border_runs(1);
+        assert_eq!(
+            [all.north, all.south, all.east, all.west],
+            [whole.clone(), whole.clone(), whole.clone(), whole]
+        );
+    }
+
+    #[test]
+    fn reported_border_runs_match_a_sample_scan_of_generated_regions() {
+        for seed in 0..8 {
+            let bundle = crate::generate(RegionId { seed, x: 0, z: 0 }).unwrap();
+            let nav = NavBake::bake(&bundle).unwrap();
+            let report = nav.reachability_report(&bundle.region).unwrap();
+            let side = nav.side;
+            let source = nav.components[report.origin[1] * side + report.origin[0]];
+            let at = |x: usize, z: usize| nav.components[z * side + x];
+            let row = |z| (0..side).map(|x| at(x, z)).collect::<Vec<_>>();
+            let column = |x| (0..side).map(|z| at(x, z)).collect::<Vec<_>>();
+            let b = &report.borders;
+            let edges = [
+                (&b.north, report.north, row(0)),
+                (&b.south, report.south, row(side - 1)),
+                (&b.east, report.east, column(side - 1)),
+                (&b.west, report.west, column(0)),
+            ];
+            for (runs, open, ids) in edges {
+                let expected: Vec<_> = (0..side)
+                    .filter(|&i| source != 0 && ids[i] == source)
+                    .collect();
+                let listed: Vec<_> = runs.iter().cloned().flatten().collect();
+                assert_eq!(listed, expected, "seed {seed}");
+                assert!(runs.windows(2).all(|pair| pair[0].end < pair[1].start));
+                assert_eq!(open, !expected.is_empty());
             }
         }
     }

@@ -415,7 +415,8 @@ impl Atlas {
     /// listed again until they are staged.
     pub fn prefetch_candidates(&self, actor: usize, horizon_mm: i32) -> Vec<RegionId> {
         let mut near = self.approached([actor], horizon_mm);
-        near.retain(|&at| self.wants(at) && !self.mismatched.contains(&at));
+        near.retain(|&(_, at)| self.wants(at) && !self.mismatched.contains(&at));
+        let near = nearest_first(near, usize::MAX);
         near.into_iter().map(|at| self.id(at)).collect()
     }
 
@@ -435,8 +436,7 @@ impl Atlas {
         actors: impl IntoIterator<Item = usize>,
         horizon_mm: i32,
     ) -> PrefetchPlan {
-        let mut near = self.missing(actors, horizon_mm);
-        near.truncate(PREFETCH_CACHE_MAX);
+        let mut near = self.missing(actors, horizon_mm, PREFETCH_CACHE_MAX);
         let missing = near.len();
         near.retain(|&at| !self.is_staged(at));
         PrefetchPlan {
@@ -445,13 +445,13 @@ impl Atlas {
         }
     }
 
-    /// Neighbours within `horizon_mm` of any of `actors`, nearest first, then
-    /// in coordinate order.
+    /// Neighbours within `horizon_mm` of any of `actors`, each with its
+    /// smallest border gap, in no useful order. See [`nearest_first`].
     fn approached(
         &self,
         actors: impl IntoIterator<Item = usize>,
         horizon_mm: i32,
-    ) -> Vec<RegionCoord> {
+    ) -> Vec<(i32, RegionCoord)> {
         let mut gaps = BTreeMap::<RegionCoord, i32>::new();
         for actor in actors {
             let Some((from, position)) = self.whereabouts(actor) else {
@@ -477,21 +477,20 @@ impl Atlas {
                 }
             }
         }
-        let mut near: Vec<_> = gaps.into_iter().map(|(at, gap)| (gap, at)).collect();
-        near.sort_unstable();
-        near.into_iter().map(|(_, at)| at).collect()
+        gaps.into_iter().map(|(at, gap)| (gap, at)).collect()
     }
 
     /// Regions one of `actors` approaches that a crossing would have to
-    /// generate, staged or not, nearest first.
+    /// generate, staged or not. The `keep` nearest, nearest first.
     fn missing(
         &self,
         actors: impl IntoIterator<Item = usize>,
         horizon_mm: i32,
+        keep: usize,
     ) -> Vec<RegionCoord> {
         let mut near = self.approached(actors, horizon_mm);
-        near.retain(|at| self.needs(*at) && !self.mismatched.contains(at));
-        near
+        near.retain(|(_, at)| self.needs(*at) && !self.mismatched.contains(at));
+        nearest_first(near, keep)
     }
 
     fn id(&self, [x, z]: RegionCoord) -> RegionId {
@@ -567,7 +566,8 @@ impl Atlas {
             }
         }
         if self.staged.len() > PREFETCH_CACHE_MAX {
-            let near = self.missing(actors, horizon_mm);
+            // A staged region can rank past the cache size, so rank them all.
+            let near = self.missing(actors, horizon_mm, usize::MAX);
             let rank = |bundle: &VerifiedBundle| {
                 let RegionId { x, z, .. } = bundle.region.id;
                 let place = near.iter().position(|&at| at == [x, z]);
@@ -1122,6 +1122,18 @@ impl Atlas {
     }
 }
 
+/// The `keep` nearest regions, by gap and then coordinate. Coordinates are
+/// unique, so the order is total. The rest are partitioned off in O(N) and
+/// never sorted.
+fn nearest_first(mut near: Vec<(i32, RegionCoord)>, keep: usize) -> Vec<RegionCoord> {
+    if keep < near.len() {
+        near.select_nth_unstable(keep);
+        near.truncate(keep);
+    }
+    near.sort_unstable();
+    near.into_iter().map(|(_, at)| at).collect()
+}
+
 /// The dormant regions to evict so that `keep` remain, oldest tick first and
 /// then lowest coordinate. Coordinates are unique, so the order is total. Only
 /// the victims are sorted; the rest are partitioned off in O(N).
@@ -1142,6 +1154,31 @@ mod tests {
     use elnath_worldgen::generate;
 
     mod dormant;
+
+    #[test]
+    fn partial_prefetch_ranking_matches_a_full_sort() {
+        let mut state = 0x9e37_79b9_u32;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for len in [0, 1, 7, 8, 9, 40, 200] {
+            for _ in 0..32 {
+                // Few distinct gaps, so ties fall to the unique coordinates.
+                let near: Vec<(i32, RegionCoord)> = (0..len)
+                    .map(|i| ((random() % 4) as i32, [(random() % 9) as i32 - 4, i]))
+                    .collect();
+                let mut sorted = near.clone();
+                sorted.sort();
+                for keep in [0, 1, PREFETCH_CACHE_MAX, len as usize, usize::MAX] {
+                    let expected: Vec<_> = sorted.iter().take(keep).map(|&(_, at)| at).collect();
+                    assert_eq!(nearest_first(near.clone(), keep), expected, "{len} {keep}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn post_tick_atlas_rejects_empty_subsystems_and_invalid_memories() {

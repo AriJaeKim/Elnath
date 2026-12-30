@@ -30,11 +30,26 @@ pub struct ServerMetrics {
     pub total_received_bytes: u64,
 }
 
+/// The largest transport payloads seen since the previous take, so a burst that
+/// ends before the next log line is still reported.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct TrafficPeaks {
+    /// Most bytes in one app frame, not averaged.
+    pub sent_bytes_per_frame: u64,
+    pub received_bytes_per_frame: u64,
+    /// Highest rate of any interval completed since the previous take.
+    pub sent_bytes_per_second: u64,
+    pub received_bytes_per_second: u64,
+}
+
 pub(crate) struct Meter {
     durations: [u64; WINDOW],
     next: usize,
     elapsed: Duration,
     baseline: [u64; 2],
+    /// Sent and received totals at the end of the previous frame.
+    frame: [u64; 2],
+    peaks: TrafficPeaks,
     metrics: ServerMetrics,
 }
 
@@ -45,6 +60,8 @@ impl Default for Meter {
             next: 0,
             elapsed: Duration::ZERO,
             baseline: [0; 2],
+            frame: [0; 2],
+            peaks: TrafficPeaks::default(),
             metrics: ServerMetrics::default(),
         }
     }
@@ -70,7 +87,21 @@ impl Meter {
         m
     }
 
+    /// Returns the peaks and starts over. The interval still open counts
+    /// toward the next take.
+    pub fn take_peaks(&mut self) -> TrafficPeaks {
+        std::mem::take(&mut self.peaks)
+    }
+
     fn finish_frame(&mut self, delta: Duration) {
+        let total = [
+            self.metrics.total_sent_bytes,
+            self.metrics.total_received_bytes,
+        ];
+        let p = &mut self.peaks;
+        p.sent_bytes_per_frame = p.sent_bytes_per_frame.max(total[0] - self.frame[0]);
+        p.received_bytes_per_frame = p.received_bytes_per_frame.max(total[1] - self.frame[1]);
+        self.frame = total;
         self.elapsed += delta;
         if self.elapsed >= Duration::from_secs(1) {
             let m = &mut self.metrics;
@@ -78,7 +109,10 @@ impl Meter {
                 |bytes: u64| (u128::from(bytes) * 1_000_000_000 / self.elapsed.as_nanos()) as u64;
             m.sent_bytes_per_second = rate(m.total_sent_bytes - self.baseline[0]);
             m.received_bytes_per_second = rate(m.total_received_bytes - self.baseline[1]);
-            self.baseline = [m.total_sent_bytes, m.total_received_bytes];
+            p.sent_bytes_per_second = p.sent_bytes_per_second.max(m.sent_bytes_per_second);
+            p.received_bytes_per_second =
+                p.received_bytes_per_second.max(m.received_bytes_per_second);
+            self.baseline = total;
             self.elapsed = Duration::ZERO;
         }
     }
@@ -143,5 +177,47 @@ mod tests {
         );
         meter.finish_frame(Duration::from_secs(1));
         assert_eq!(meter.snapshot(0).received_bytes_per_second, 0);
+    }
+
+    #[test]
+    fn peaks_keep_a_burst_that_the_last_interval_averages_away() {
+        fn frame(meter: &mut Meter, sent: u64, received: u64, millis: u64) {
+            meter.metrics.total_sent_bytes += sent;
+            meter.metrics.total_received_bytes += received;
+            meter.finish_frame(Duration::from_millis(millis));
+        }
+        let mut meter = Meter::default();
+        assert_eq!(meter.take_peaks(), TrafficPeaks::default());
+        frame(&mut meter, 100, 10, 500);
+        frame(&mut meter, 9000, 700, 500);
+        frame(&mut meter, 40, 4, 1000);
+        assert_eq!(meter.snapshot(0).sent_bytes_per_second, 40);
+        assert_eq!(
+            meter.take_peaks(),
+            TrafficPeaks {
+                sent_bytes_per_frame: 9000,
+                received_bytes_per_frame: 700,
+                sent_bytes_per_second: 9100,
+                received_bytes_per_second: 710,
+            }
+        );
+        // A take resets the peaks and leaves the open interval counting.
+        assert_eq!(meter.take_peaks(), TrafficPeaks::default());
+        frame(&mut meter, 300, 30, 400);
+        assert_eq!(
+            meter.take_peaks(),
+            TrafficPeaks {
+                sent_bytes_per_frame: 300,
+                received_bytes_per_frame: 30,
+                ..TrafficPeaks::default()
+            }
+        );
+        frame(&mut meter, 0, 0, 600);
+        let peaks = meter.take_peaks();
+        assert_eq!(
+            (peaks.sent_bytes_per_second, peaks.received_bytes_per_second),
+            (300, 30)
+        );
+        assert_eq!(peaks.sent_bytes_per_frame, 0);
     }
 }

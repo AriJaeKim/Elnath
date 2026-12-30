@@ -24,8 +24,8 @@ pub use lod::{
     DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE, generate_distant_lod,
 };
 pub use nav::{
-    LotReachability, MAX_CLEARANCE_MM, NAV_SCHEMA, NavBake, NavCell, ReachabilityReport,
-    SearchScratch,
+    BorderRuns, LotReachability, MAX_CLEARANCE_MM, NAV_SCHEMA, NavBake, NavCell,
+    ReachabilityReport, SearchScratch,
 };
 pub use prefetch::{CLIENT_PREFETCH_WORKERS, Prefetcher, SERVER_PREFETCH_WORKERS};
 

@@ -25,7 +25,7 @@ pub use login_service::{
     MAX_ISSUES_PER_CLIENT, MAX_LOGIN_BODY_BYTES, MAX_TRACKED_CLIENTS, RATE_WINDOW_SECS,
     serve_login,
 };
-pub use metrics::ServerMetrics;
+pub use metrics::{ServerMetrics, TrafficPeaks};
 pub use movement::{Prediction, RemotePoses};
 pub use persistence::{
     ZoneSave, commit_worker, enable_saves, enable_zone_saves, load_atlas, load_zone,
