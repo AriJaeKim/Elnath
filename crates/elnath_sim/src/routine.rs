@@ -797,6 +797,35 @@ mod tests {
     use super::*;
     use crate::{CraftedProvenance, ItemKind, Maker, NpcId, quality};
 
+    #[test]
+    fn older_heard_ticks_close_the_current_delivery_without_rewinding_it() {
+        let mut rel = Relationship {
+            favours: 1,
+            ..Relationship::default()
+        };
+
+        for (mark, delivery, shared) in [
+            (None, None, [false; 4]),
+            (Some(300), Some((300, false)), [false; 4]),
+            (Some(299), Some((300, true)), [true, true, false, false]),
+            (Some(300), Some((300, true)), [true, true, false, false]),
+            (Some(301), Some((301, false)), [false; 4]),
+            (Some(301), Some((301, true)), [true, true, true, false]),
+            (Some(300), Some((301, true)), [true, true, true, false]),
+            (Some(302), Some((302, false)), [false; 4]),
+        ] {
+            if let Some(tick) = mark {
+                rel.mark_news_shared(tick);
+            }
+            assert_eq!(rel.last_shared_news, delivery, "mark {mark:?}");
+            assert_eq!(
+                [299, 300, 301, 302].map(|tick| rel.news_already_shared(tick)),
+                shared,
+                "mark {mark:?}"
+            );
+        }
+    }
+
     const SECOND: u64 = TICKS_PER_SECOND as u64;
 
     fn npc(personality: Personality) -> Npc {

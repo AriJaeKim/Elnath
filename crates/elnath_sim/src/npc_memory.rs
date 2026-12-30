@@ -895,6 +895,50 @@ impl ResidentMemoryBank {
 mod tests {
     use super::*;
 
+    #[test]
+    fn conflicting_trade_reports_keep_the_first_payload_per_memory_key() {
+        let actor = MemorySubject::Actor(0);
+        let pot = MemoryEvent::MarketTrade {
+            item_kind: ItemKind::Pot,
+            price_coins: 2,
+            quantity: 1,
+        };
+        let blade = MemoryEvent::MarketTrade {
+            item_kind: ItemKind::Blade,
+            price_coins: 9,
+            quantity: 3,
+        };
+        let a = EpisodicMemory::firsthand(300, actor, pot, 80).unwrap();
+        let b = EpisodicMemory::firsthand(300, actor, blade, -40).unwrap();
+        let c = EpisodicMemory::firsthand(300, MemorySubject::Resident(0), pot, 80).unwrap();
+        let d = EpisodicMemory::firsthand(300, actor, MemoryEvent::HelpedTask, 20).unwrap();
+        let e = EpisodicMemory::firsthand(301, actor, pot, 80).unwrap();
+        let f = EpisodicMemory::firsthand(300, MemorySubject::Actor(1), pot, 80).unwrap();
+        for memory in [a, b, c, d, e, f] {
+            assert_eq!(memory.recorded_tick, memory.origin_tick);
+            assert_eq!(memory.hops, 0);
+            assert_eq!(memory.source_resident, None);
+        }
+
+        for (first, conflict) in [(a, b), (b, a)] {
+            let mut ring = ResidentMemoryRing::new();
+            let expected = [first, c, d, e, f];
+            for (report, inserted, len) in [
+                (first, true, 1),
+                (conflict, false, 1),
+                (c, true, 2),
+                (d, true, 3),
+                (e, true, 4),
+                (f, true, 5),
+                (conflict, false, 5),
+            ] {
+                assert_eq!(ring.record(report), Ok(inserted));
+                assert_eq!(ring.len(), len);
+                assert_eq!(ring.iter().copied().collect::<Vec<_>>(), expected[..len]);
+            }
+        }
+    }
+
     fn pos(x_mm: i32, z_mm: i32) -> PositionMm {
         PositionMm([x_mm, 0, z_mm])
     }

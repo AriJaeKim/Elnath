@@ -171,6 +171,53 @@ mod tests {
     use bevy::asset::uuid::Uuid;
     use std::fs;
 
+    #[test]
+    fn pcm_decoders_preserve_signed_endpoints_and_independent_cursors() {
+        let mut bytes = [0u8; 800];
+        for (index, pair) in [
+            (0, [0x00, 0x80]),
+            (1, [0xFF, 0x7F]),
+            (2, [0xFF, 0xFF]),
+            (3, [0x01, 0x00]),
+            (4, [0x00, 0x40]),
+            (5, [0x00, 0xC0]),
+            (399, [0x34, 0x12]),
+        ] {
+            bytes[2 * index..2 * index + 2].copy_from_slice(&pair);
+        }
+        let clip = Voice::read(bytes.as_slice()).unwrap();
+        assert_eq!(clip.clip_duration(), Duration::from_millis(25));
+        let mut a = clip.decoder();
+        let mut b = clip.decoder();
+
+        let expected = [
+            -1.0,
+            32767.0_f32 / 32768.0,
+            -1.0 / 32768.0,
+            1.0 / 32768.0,
+            0.5,
+            -0.5,
+        ];
+        for &sample in &expected[..3] {
+            assert_eq!(a.next(), Some(sample));
+        }
+        for sample in expected {
+            assert_eq!(b.next(), Some(sample));
+        }
+        for &sample in &expected[3..] {
+            assert_eq!(a.next(), Some(sample));
+        }
+
+        for decoder in [&mut a, &mut b] {
+            for _ in 0..393 {
+                assert_eq!(decoder.next(), Some(0.0));
+            }
+            assert_eq!(decoder.next(), Some(4660.0 / 32768.0));
+            assert_eq!(decoder.next(), None);
+            assert_eq!(decoder.next(), None);
+        }
+    }
+
     fn vowel_frame() -> Vec<u8> {
         (0..FRAME)
             .flat_map(|i| {
