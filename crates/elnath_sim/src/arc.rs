@@ -289,6 +289,12 @@ impl fmt::Display for ArcError {
 
 impl std::error::Error for ArcError {}
 
+#[cfg(test)]
+thread_local! {
+    /// Clue graph validation passes made by this test thread.
+    static GRAPH_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Validate a clue graph against the **Three-Clue Rule** with zero heap
 /// allocations:
 /// - `1..=MAX_ARC_CLUES` clues with nonzero, unique [`ClueId`]s and nonzero
@@ -300,6 +306,8 @@ impl std::error::Error for ArcError {}
 /// - Independent twist clues span at least [`MIN_TWIST_CHANNELS`] (`2`)
 ///   distinct [`ClueChannel`]s.
 pub fn validate_three_clue_graph(clues: &[ClueSpec]) -> Result<ThreeClueReport, ArcError> {
+    #[cfg(test)]
+    GRAPH_VALIDATIONS.set(GRAPH_VALIDATIONS.get() + 1);
     if clues.is_empty() {
         return Err(ArcError::EmptyClueGraph);
     }
@@ -523,7 +531,7 @@ impl ActiveArc {
             clues,
             permitted_facts,
         };
-        arc.validate()?;
+        arc.validate_against(&report)?;
         Ok(arc)
     }
 
@@ -546,6 +554,12 @@ impl ActiveArc {
         }
 
         let report = validate_three_clue_graph(&self.clues)?;
+        self.validate_against(&report)?;
+        Ok(report)
+    }
+
+    /// The invariants that follow the clue graph's, given its `report`.
+    fn validate_against(&self, report: &ThreeClueReport) -> Result<(), ArcError> {
         let max_allowed = report.independent_twist_clues.min(MIN_TWIST_CLUES) as u8;
         if self.min_clues_for_twist == 0 || self.min_clues_for_twist > max_allowed {
             return Err(ArcError::InvalidTwistThreshold {
@@ -622,7 +636,7 @@ impl ActiveArc {
             }
         }
 
-        Ok(report)
+        Ok(())
     }
 
     /// Number of twist-unlocking clues discovered so far.
@@ -1513,6 +1527,77 @@ mod tests {
                 unlocks_twist: true,
             },
         ]
+    }
+
+    #[test]
+    fn starting_an_arc_validates_its_clue_graph_once() {
+        let start = |clues| ActiveArc::start(1, [0, 0], 4, clues, ResolutionPath::ALL_MASK, 2, &[]);
+        let before = GRAPH_VALIDATIONS.get();
+        let arc = start(valid_three_clues()).unwrap();
+        assert_eq!(GRAPH_VALIDATIONS.get() - before, 1);
+        assert_eq!(
+            arc.validate(),
+            validate_three_clue_graph(&valid_three_clues())
+        );
+
+        // Each rejected graph fails the same way when started, held or decoded.
+        let change = |edit: fn(&mut Vec<ClueSpec>)| {
+            let mut clues = valid_three_clues();
+            edit(&mut clues);
+            clues
+        };
+        let invalid = [
+            (change(|c| c.clear()), ArcError::EmptyClueGraph),
+            (
+                change(|c| c[1].id = ClueId(1)),
+                ArcError::DuplicateClueId(ClueId(1)),
+            ),
+            (
+                change(|c| c[0].prerequisite = Some(ClueId(1))),
+                ArcError::PrerequisiteCycle(ClueId(1)),
+            ),
+            (
+                change(|c| {
+                    c[0].prerequisite = Some(ClueId(2));
+                    c[1].prerequisite = Some(ClueId(1));
+                }),
+                ArcError::PrerequisiteCycle(ClueId(1)),
+            ),
+            (
+                change(|c| c[2].prerequisite = Some(ClueId(9))),
+                ArcError::UnknownPrerequisite {
+                    clue: ClueId(3),
+                    prerequisite: ClueId(9),
+                },
+            ),
+            (
+                change(|c| c[2].prerequisite = Some(ClueId(1))),
+                ArcError::InsufficientIndependentTwistClues {
+                    found: 2,
+                    required: MIN_TWIST_CLUES,
+                },
+            ),
+        ];
+        for (clues, error) in invalid {
+            assert_eq!(validate_three_clue_graph(&clues), Err(error));
+            assert_eq!(start(clues.clone()), Err(error));
+            let mut held = arc.clone();
+            held.clues = clues;
+            assert_eq!(held.validate(), Err(error));
+            let json = serde_json::to_string(&held).unwrap();
+            assert_eq!(ActiveArc::from_json(&json), Err(error));
+        }
+
+        // The checks ahead of the graph still answer first.
+        let cyclic = change(|c| c[0].prerequisite = Some(ClueId(1)));
+        assert_eq!(
+            ActiveArc::start(0, [0, 0], 4, cyclic.clone(), 0, 2, &[]),
+            Err(ArcError::ZeroArcId)
+        );
+        assert_eq!(
+            ActiveArc::start(1, [0, 0], 4, cyclic, 0, 2, &[]),
+            Err(ArcError::NoPeacefulResolutionPaths)
+        );
     }
 
     #[test]

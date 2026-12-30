@@ -31,9 +31,24 @@ impl Shore {
     /// `self.water_depth_mm(at) > 0` if and only if `self.submerged(at)`.
     /// Uses widened integer arithmetic (`i64`/`i128`) so extreme coordinates,
     /// elevations, and water levels never overflow.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no production caller reads a depth")
+    )]
     pub fn water_depth_mm(&self, at: [i32; 2]) -> i64 {
-        if self.side < 2 || self.spacing_mm <= 0 {
+        let Some((scaled, spacing)) = self.scaled_depth(at) else {
             return 0;
+        };
+        // Ceiling division preserves strict `> 0` parity even for
+        // sub-millimetre depths along shallow shorelines.
+        ((scaled + spacing - 1) / spacing).min(i64::MAX as i128) as i64
+    }
+
+    /// The unrounded depth of submerged ground at `[x, z]`, in millimetres
+    /// times the spacing, with that spacing. `None` on dry ground.
+    fn scaled_depth(&self, at: [i32; 2]) -> Option<(i128, i128)> {
+        if self.side < 2 || self.spacing_mm <= 0 {
+            return None;
         }
         let s = i64::from(self.spacing_mm);
         let max_cell = (self.side - 2) as i64;
@@ -41,9 +56,7 @@ impl Shore {
         let [fx, fz] = [0, 1].map(|k| i128::from((i64::from(at[k]) - cell[k] * s).clamp(0, s)));
         let near = cell[1] as usize * self.side + cell[0] as usize;
         let corners = [near, near + 1, near + self.side, near + self.side + 1];
-        let Some(level) = corners.iter().filter_map(|&k| self.water_mm[k]).max() else {
-            return 0;
-        };
+        let level = corners.iter().filter_map(|&k| self.water_mm[k]).max()?;
         // The physics heightfield splits each cell between its +X and +Z
         // corners. Scaled by the spacing in i128, the height on it stays exact
         // and overflow-free across the entire i32 range.
@@ -55,20 +68,15 @@ impl Shore {
             h11 * s128 + (h01 - h11) * (s128 - fx) + (h10 - h11) * (s128 - fz)
         };
         let diff_scaled = i128::from(level) * s128 - ground;
-        if diff_scaled <= 0 {
-            0
-        } else {
-            // Ceiling division preserves strict `> 0` parity even for
-            // sub-millimetre depths along shallow shorelines.
-            ((diff_scaled + s128 - 1) / s128).min(i64::MAX as i128) as i64
-        }
+        (diff_scaled > 0).then_some((diff_scaled, s128))
     }
 
     /// Whether the ground at `[x, z]` is below the water drawn over its cell.
     /// A cell holds water when any corner does, up to where the bank rises
-    /// through the surface.
+    /// through the surface. Classified on the unrounded depth, so it never
+    /// pays for the division that rounds a depth to millimetres.
     pub fn submerged(&self, at: [i32; 2]) -> bool {
-        self.water_depth_mm(at) > 0
+        self.scaled_depth(at).is_some()
     }
 
     /// Dry points at least `margin_mm` from every edge, nearest to `from`
@@ -275,6 +283,29 @@ mod tests {
         assert_eq!(shallow.water_depth_mm([1_999, 0]), 1);
         assert!(!shallow.submerged([2_000, 0]));
         assert_eq!(shallow.water_depth_mm([2_000, 0]), 0);
+    }
+
+    #[test]
+    fn submerged_ground_is_classified_before_the_depth_is_rounded() {
+        // Water 100 mm over ground that rises 1 mm across the cell.
+        let shore = Shore {
+            side: 2,
+            spacing_mm: 2_000,
+            heights_mm: vec![99, 100, 99, 100],
+            water_mm: vec![Some(100), None, None, None],
+        };
+        for (x, scaled, depth) in [
+            (0, Some(2_000), 1),
+            (1, Some(1_999), 1),
+            (1_999, Some(1), 1),
+            (2_000, None, 0),
+        ] {
+            let at = [x, 0];
+            assert_eq!(shore.scaled_depth(at).map(|(d, _)| d), scaled, "{at:?}");
+            assert_eq!(shore.submerged(at), scaled.is_some(), "{at:?}");
+            assert_eq!(shore.water_depth_mm(at), depth, "{at:?}");
+            assert_eq!(shore.submerged(at), reference_submerged(&shore, at));
+        }
     }
 
     #[test]

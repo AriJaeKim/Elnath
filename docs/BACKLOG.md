@@ -146,6 +146,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] A buy checks each seller's own net proceeds against the coin limit (`buy_fills_check_each_sellers_own_proceeds_at_the_coin_limit`).
 - [x] Perimeter-only flood seeding matches the previous flood (`perimeter_seeding_matches_the_full_scan_on_generated_regions`).
 
+### [Engine Stream 21: shore, sight line, sanctuary and story arc rework cuts](evidence/2026-12-30-shore-obstacle-sanctuary-arc-perf.md)
+
+- [x] `Shore::submerged` classifies the unrounded depth and skips the rounding division (`submerged_ground_is_classified_before_the_depth_is_rounded`).
+- [x] `Footprint::detour` tests each corner's sight of the target once (`detours_match_testing_each_sight_line_as_it_is_needed`).
+- [x] `Sanctuary::contains` rejects a miss on either axis by interval counts before scanning rectangles (`contains_matches_a_scan_of_every_rectangle`).
+- [x] `ActiveArc::start` validates its clue graph once (`starting_an_arc_validates_its_clue_graph_once`).
+- [ ] Time the four paths. No speedup has been measured.
+
 ### [Engine Stream 18: plaza raindrop rings and room trim](evidence/2026-12-30-water-raindrops-room-interior.md)
 
 - [x] Ring the plaza pool with expanding raindrops in `water.wesl`, scaled by wetness and faded out before they alias.

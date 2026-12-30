@@ -82,6 +82,38 @@ impl SanctuaryRect {
 pub(crate) struct Sanctuary {
     rects: Vec<SanctuaryRect>,
     flooded_road: Option<SanctuaryRect>,
+    /// The X and Z intervals of `rects`, each grown by the margin.
+    spans: [Spans; 2],
+}
+
+/// Closed intervals along one axis, as separately sorted ends.
+#[derive(Clone, Debug, Default)]
+struct Spans {
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+}
+
+impl Spans {
+    fn new(rects: &[SanctuaryRect], axis: usize) -> Self {
+        let margin = i64::from(SANCTUARY_MARGIN_MM);
+        let mut starts: Vec<_> = rects
+            .iter()
+            .map(|rect| i64::from(rect.min[axis]) - margin)
+            .collect();
+        let mut ends: Vec<_> = rects
+            .iter()
+            .map(|rect| i64::from(rect.max[axis]) + margin)
+            .collect();
+        starts.sort_unstable();
+        ends.sort_unstable();
+        Self { starts, ends }
+    }
+
+    /// Whether any interval holds `v`: more have started than have ended.
+    fn covers(&self, v: i32) -> bool {
+        let v = i64::from(v);
+        self.starts.partition_point(|&start| start <= v) > self.ends.partition_point(|&end| end < v)
+    }
 }
 
 impl Sanctuary {
@@ -125,16 +157,27 @@ impl Sanctuary {
             rect
         });
 
+        Self::from_rects(rects, flooded_road)
+    }
+
+    /// Every rectangle has `min <= max` on both axes.
+    fn from_rects(rects: Vec<SanctuaryRect>, flooded_road: Option<SanctuaryRect>) -> Self {
+        let spans = [0, 1].map(|axis| Spans::new(&rects, axis));
         Self {
             rects,
             flooded_road,
+            spans,
         }
     }
 
     pub(crate) fn contains(&self, at: [i32; 2]) -> bool {
-        self.rects
-            .iter()
-            .any(|rect| rect.within_margin(at, SANCTUARY_MARGIN_MM))
+        // A point within the margin of a rectangle lies in both of its grown
+        // intervals, so an axis that none covers is a miss.
+        (0..2).all(|axis| self.spans[axis].covers(at[axis]))
+            && self
+                .rects
+                .iter()
+                .any(|rect| rect.within_margin(at, SANCTUARY_MARGIN_MM))
     }
 
     pub(crate) fn flooded_road(&self) -> Option<SanctuaryRect> {
@@ -155,5 +198,90 @@ impl Simulation {
     /// or `None` in non-origin regions.
     pub fn flooded_road_footprint(&self) -> Option<SanctuaryRect> {
         self.sanctuary.flooded_road()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn every_rect(sanctuary: &Sanctuary, at: [i32; 2]) -> bool {
+        sanctuary
+            .rects
+            .iter()
+            .any(|rect| rect.within_margin(at, SANCTUARY_MARGIN_MM))
+    }
+
+    #[test]
+    fn interval_counts_keep_every_edge_and_reject_the_gaps() {
+        let sanctuary = Sanctuary::from_rects(
+            vec![
+                SanctuaryRect::from_centre_size([0, 0], [2_000, 2_000]),
+                SanctuaryRect::point([40_000, 40_000]),
+            ],
+            None,
+        );
+        let edge = 1_000 + SANCTUARY_MARGIN_MM;
+        for (at, inside) in [
+            ([edge, 0], true),
+            ([edge + 1, 0], false),
+            ([0, -edge], true),
+            ([0, -edge - 1], false),
+            // Inside both grown intervals, outside the rounded corner.
+            ([edge, edge], false),
+            // Each axis is covered, by two different rectangles.
+            ([0, 40_000], false),
+            ([40_000, 48_000], true),
+            ([20_000, 20_000], false),
+            ([i32::MIN, i32::MAX], false),
+        ] {
+            assert_eq!(sanctuary.contains(at), inside, "{at:?}");
+            assert_eq!(every_rect(&sanctuary, at), inside, "{at:?}");
+        }
+        assert!(!Sanctuary::default().contains([0, 0]));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn contains_matches_a_scan_of_every_rectangle(
+            boxes in prop::collection::vec(
+                (
+                    prop::array::uniform2(prop_oneof![-60_000i32..=60_000, Just(i32::MIN), Just(i32::MAX)]),
+                    prop::array::uniform2(0u32..=20_000),
+                ),
+                0..12,
+            ),
+            points in prop::collection::vec(
+                prop::array::uniform2(prop_oneof![-80_000i32..=80_000, Just(i32::MIN), Just(i32::MAX)]),
+                64,
+            ),
+        ) {
+            let rects: Vec<_> = boxes
+                .into_iter()
+                .map(|(centre, size)| SanctuaryRect::from_centre_size(centre, size))
+                .collect();
+            // Random points mostly miss, so also try each grown edge.
+            let margin = SANCTUARY_MARGIN_MM;
+            let edges: Vec<_> = rects
+                .iter()
+                .flat_map(|rect| {
+                    [-1, 0, 1].into_iter().flat_map(move |step| {
+                        [
+                            [rect.min[0].saturating_sub(margin).saturating_add(step), rect.min[1]],
+                            [rect.max[0].saturating_add(margin).saturating_add(step), rect.max[1]],
+                            [rect.min[0], rect.min[1].saturating_sub(margin).saturating_add(step)],
+                            [rect.max[0], rect.max[1].saturating_add(margin).saturating_add(step)],
+                        ]
+                    })
+                })
+                .collect();
+            let sanctuary = Sanctuary::from_rects(rects, None);
+            for at in points.into_iter().chain(edges) {
+                prop_assert_eq!(sanctuary.contains(at), every_rect(&sanctuary, at), "{:?}", at);
+            }
+        }
     }
 }
