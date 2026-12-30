@@ -139,11 +139,11 @@ fn fragment(in: Card) -> @location(0) vec4<f32> {
     let v = safe_normalize(eye, vec3<f32>(0.0, 0.0, 1.0));
     let distance_m = length(eye);
     let bent = nearest.rgb * 2.0 - 1.0;
-    // Blended coverage can reach past the nearest frame. Face the camera there.
-    var n = v;
-    if dot(bent, bent) > 0.01 {
-        n = safe_normalize(turn(bent, in.yaw), v);
-    }
+    // Blended coverage can reach past the nearest frame, where the premultiplied
+    // normal is short. Ease toward the camera there; a hard switch flickers.
+    let trust = smoothstep(0.02, 0.2, length(bent));
+    let baked = safe_normalize(turn(bent, in.yaw), v);
+    let n = safe_normalize(mix(v, baked, trust), v);
     let sun = lights.directional_lights[0].direction_to_light;
     var shadow = 1.0;
     if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {

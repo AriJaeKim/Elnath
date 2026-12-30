@@ -166,6 +166,14 @@ mod tests {
         assert_eq!(far.end_margin, f32::MAX..f32::MAX);
     }
 
+    #[test]
+    fn a_whole_surface_returns_before_the_noise() {
+        let shader = include_str!("fade.wgsl");
+        let body = shader.split("fn faded(").nth(1).unwrap();
+        let early = body.find("if level == 0 {").expect("whole-coverage path");
+        assert!(early < body.find("gradient_noise(pixel)").unwrap());
+    }
+
     /// A pass that skips the fade writes depth the color pass never fills.
     #[test]
     fn every_pass_of_a_fading_material_uses_the_same_noise() {

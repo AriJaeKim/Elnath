@@ -865,6 +865,25 @@ mod tests {
     }
 
     #[test]
+    fn impostor_normal_eases_toward_the_camera_without_a_step() {
+        let shader = include_str!("impostor.wesl");
+        assert!(shader.contains("let trust = smoothstep(0.02, 0.2, length(bent));"));
+        assert!(shader.contains("safe_normalize(mix(v, baked, trust), v)"));
+        // The same curve: an empty texel's rounding residue gets no say, a
+        // covered one full say, and no short step in length moves it far.
+        let trust = |length: f32| {
+            let t = ((length - 0.02) / 0.18).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let empty = Vec3::splat(128. / 255. * 2. - 1.).length();
+        assert_eq!((trust(empty), trust(0.2), trust(1.)), (0., 1., 1.));
+        for i in 0..1000 {
+            let step = trust((i + 1) as f32 * 0.001) - trust(i as f32 * 0.001);
+            assert!((0. ..0.01).contains(&step), "{i}: {step}");
+        }
+    }
+
+    #[test]
     fn impostor_shader_discards_before_normal_lookup_without_redundant_fifth_fetch() {
         let shader = include_str!("impostor.wesl");
         let frag = shader

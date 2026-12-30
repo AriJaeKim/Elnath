@@ -16,6 +16,10 @@ fn gradient_noise(pixel: vec2<f32>) -> f32 {
 // out. The surface going out at level l and the one coming in at l - 16 share
 // the pixels between them: each is drawn by exactly one.
 fn faded(pixel: vec2<f32>, level: i32) -> bool {
+    // A whole surface keeps every pixel, so it needs no noise.
+    if level == 0 {
+        return false;
+    }
     let noise = gradient_noise(pixel);
     if level < 0 {
         return noise >= f32(level + FADE_LEVELS) / f32(FADE_LEVELS);
