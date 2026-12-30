@@ -44,6 +44,8 @@ const SACCADE_BLINK_COOLDOWN_S: f32 = 0.65;
 const SACCADE_BLINK_MIN_PROB: f32 = 0.7;
 const SACCADE_BLINK_MAX_PROB: f32 = 0.95;
 const SACCADE_BLINK_SPAN_DEG: f32 = 45.;
+/// Separates the saccade stream from the idle blink stream of the same actor.
+const SACCADE_STREAM: u32 = 0x5eed_b11c;
 /// Subtle bilateral FACS AU6 (orbicularis oculi cheek-raise / eye-smile)
 /// coupled to `happy`. Clamped safely below full closure so eyes stay readable.
 const AU6_CHEEK_RATIO: f32 = 0.22;
@@ -276,6 +278,9 @@ impl Passes {
 #[derive(Component)]
 pub struct Performance {
     seed: u32,
+    /// Own LCG stream, so a gaze jump that loses its roll cannot move the idle
+    /// blink schedule.
+    saccade_seed: u32,
     // Reuse released override names without masking authored idle tracks.
     blink_key: String,
     vowel_keys: [String; viseme::NAMES.len()],
@@ -315,6 +320,7 @@ impl Performance {
     pub(crate) fn seeded(seed: u32) -> Self {
         let mut face = Self {
             seed,
+            saccade_seed: seed ^ SACCADE_STREAM,
             blink_key: "blink".to_owned(),
             vowel_keys: default(),
             preview_keys: default(),
@@ -341,9 +347,9 @@ impl Performance {
         face
     }
 
-    fn next_unit(&mut self) -> f32 {
-        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        self.seed as f32 / u32::MAX as f32
+    fn next_unit(seed: &mut u32) -> f32 {
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *seed as f32 / u32::MAX as f32
     }
 
     pub fn say(&mut self, line: &str, happy: bool) {
@@ -361,7 +367,7 @@ impl Performance {
     }
 
     fn next_blink_delay_s(&mut self) -> f64 {
-        f64::from(2.1 + 3.7 * self.next_unit())
+        f64::from(2.1 + 3.7 * Self::next_unit(&mut self.seed))
     }
 
     /// Triggers a deterministic LCG saccadic blink on rapid `> 22°` gaze jumps,
@@ -376,7 +382,7 @@ impl Performance {
                 && self.blink_s < 0.
             {
                 let prob = saccade_blink_probability(jump_deg);
-                if self.next_unit() < prob {
+                if Self::next_unit(&mut self.saccade_seed) < prob {
                     self.blink_s = 0.;
                     self.saccade_cooldown_s = SACCADE_BLINK_COOLDOWN_S;
                     triggered = true;
@@ -1643,7 +1649,7 @@ pub(crate) mod tests {
         // and the refractory cooldown prevents strobing on rapid follow-up jumps.
         let run_trace = |seed: u32| {
             let mut face = Performance::seeded(0);
-            face.seed = seed;
+            face.saccade_seed = seed;
             face.blink_s = -10.;
             let mut out = Vec::new();
             let mut w = ExpressionOverrides::default();
@@ -1676,7 +1682,7 @@ pub(crate) mod tests {
 
         // Once the cooldown expires, a fresh >22 deg jump can trigger again.
         let mut face = Performance::seeded(0);
-        face.seed = seed;
+        face.saccade_seed = seed;
         face.blink_s = -10.;
         assert!(!face.check_saccade_blink(Some(seen(-35., 0.).normalize()), 1. / 60.));
         assert!(face.check_saccade_blink(Some(seen(35., 0.).normalize()), 1. / 60.));
@@ -1688,14 +1694,15 @@ pub(crate) mod tests {
             !face.check_saccade_blink(Some(seen(-35., 0.).normalize()), SACCADE_BLINK_COOLDOWN_S)
         );
         assert_eq!(face.saccade_cooldown_s, 0.);
-        face.seed = seed;
+        face.saccade_seed = seed;
         assert!(face.check_saccade_blink(Some(seen(35., 0.).normalize()), 1. / 60.));
     }
 
     #[test]
     fn missing_gaze_defers_the_first_saccadic_blink() {
         let [z, x] = [Some(Vec3::Z), Some(Vec3::X)];
-        let (u, v) = (1013904223, 1196435762);
+        let u = Performance::seeded(0).saccade_seed;
+        let v = u.wrapping_mul(1664525).wrapping_add(1013904223);
         for (directions, triggers, cooldowns_s, seeds) in [
             (
                 [z, z, x, z],
@@ -1720,9 +1727,50 @@ pub(crate) mod tests {
                     "{directions:?} call {i}: {}",
                     face.saccade_cooldown_s
                 );
-                assert_eq!(face.seed, seeds[i], "{directions:?} call {i}");
+                assert_eq!(face.saccade_seed, seeds[i], "{directions:?} call {i}");
             }
         }
+    }
+
+    #[test]
+    fn rejected_gaze_jumps_leave_the_idle_blink_schedule_alone() {
+        // Ten idle seconds at 60 Hz while the gaze flips 70 degrees every
+        // `period` frames. Counts the lost rolls.
+        let trace = |seed: u32, period: usize| {
+            let mut face = Performance::seeded(seed);
+            let mut lost = 0;
+            let mut accepted = 0;
+            let blinks: Vec<u32> = (0..600)
+                .map(|i| {
+                    let yaw = if (i / period).is_multiple_of(2) {
+                        -35.
+                    } else {
+                        35.
+                    };
+                    let gaze = seen(yaw, 0.).try_normalize();
+                    let before = face.saccade_seed;
+                    let triggered = face.check_saccade_blink(gaze, 1. / 60.);
+                    accepted += usize::from(triggered);
+                    lost += usize::from(!triggered && before != face.saccade_seed);
+                    face.blink(1. / 60.).to_bits()
+                })
+                .collect();
+            (blinks, lost, accepted)
+        };
+        let mut checked = 0;
+        // Neighboring seeds draw nearly the same first roll, so spread them out.
+        for seed in (0..256_u32).map(|i| i.wrapping_mul(0x9e37_79b9)) {
+            let (still, ..) = trace(seed, usize::MAX);
+            let (jumping, lost, accepted) = trace(seed, 300);
+            if accepted == 0 && lost > 0 {
+                assert_eq!(jumping, still, "seed {seed}");
+                checked += 1;
+            } else if accepted > 0 {
+                // A genuine saccade still blinks.
+                assert_ne!(jumping, still, "seed {seed}");
+            }
+        }
+        assert!(checked > 0, "no run lost every roll");
     }
 
     #[test]

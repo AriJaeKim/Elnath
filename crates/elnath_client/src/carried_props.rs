@@ -140,12 +140,14 @@ fn bundle(brush: &mut Brush) {
     }
 }
 
-// A smith's hammer. The handle passes through the socket across the palm.
+// A smith's hammer. The handle passes through the socket across the palm, and
+// both ends stop inside their fittings: the butt cap and the middle of the head.
+// The ferrule ends where the head's collar starts.
 fn tool(brush: &mut Brush) {
     for (z, size, color) in [
-        (0.052, [0.026, 0.026, 0.31], 0x824728),
+        (0.042, [0.026, 0.026, 0.264], 0x824728),
         (-0.09, [0.033, 0.033, 0.014], TRIM),
-        (0.134, [0.034, 0.034, 0.024], TRIM),
+        (0.13225, [0.034, 0.034, 0.0205], TRIM),
         (0.174, [0.14, 0.052, 0.057], IRON),
         (0.174, [0.048, 0.055, 0.063], 0x697587),
     ] {

@@ -528,7 +528,8 @@ fn bow(state: &GestureState) -> Body {
     let u = state.phase;
     let leg = state.legs.thigh_m + state.legs.shin_m;
     let [hinge, follow, dip] = [0., 0.04, 0.08].map(|lag| state.amount * gate(u, lag, BOW_RAMP));
-    let arms = HANG.mix(BOW_ARMS, gate(u, 0.02, BOW_RAMP));
+    // The hands travel as far as the trunk bows, so a nod barely moves them.
+    let arms = HANG.mix(BOW_ARMS, state.amount * gate(u, 0.02, BOW_RAMP));
     Body {
         root_m: Vec3::new(0., -BOW_DROP_LEGS, -BOW_BACK_LEGS) * hinge * leg,
         pelvis_deg: Vec3::X * BOW_DEG * BOW_HINGE * hinge,
@@ -1027,7 +1028,7 @@ mod tests {
         let head = between(Quat::IDENTITY, body.head).x;
         assert!(hinge > 0.25 && head > 1.8 * hinge, "{hinge} {head}");
         assert!(pose.root_m.z < -0.05);
-        assert!(body.hands[0].x < 0.13, "{:?}", body.hands);
+        assert!(body.hands[0].x < 0.135, "{:?}", body.hands);
 
         let state = GestureState::new(GestureKind::TwoHandOffer, 0);
         let low = at(state, 0.33);
@@ -1078,6 +1079,38 @@ mod tests {
                     pose.drop_m
                 );
                 assert!(pose.root_m.y <= expected_y, "{case}: {}", pose.root_m);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shallow_bow_moves_the_arms_less_than_a_deep_one() {
+        for side in [0, 1] {
+            // Hand travel and arm joint turns from the stand to mid-bow.
+            let travel = |amount: f32| {
+                let state = GestureState {
+                    amount,
+                    ..GestureState::new(GestureKind::Bow, side)
+                };
+                let rest = at(state, 0.);
+                let pose = at(state, 0.45);
+                assert!(pose.root_m.is_finite());
+                assert!(pose.turns.iter().all(|q| q.is_normalized()));
+                [0, 1].map(|arm| {
+                    [Bone::UpperArm(arm), Bone::LowerArm(arm), Bone::Hand(arm)].map(|bone| {
+                        let turn = between(rest.turn(bone), pose.turn(bone)).length();
+                        assert!(turn < std::f32::consts::FRAC_PI_2, "{bone:?} {turn}");
+                        turn
+                    })
+                })
+            };
+            let [still, shallow, deep] = [0., 0.25, 1.].map(travel);
+            for arm in [0, 1] {
+                // The upper arm is relative to a chest that also bows, so
+                // compare the elbow, whose travel is the arm's own.
+                assert!(still[arm][1] < 1e-4, "{still:?}");
+                assert!(shallow[arm][1] > 0., "{shallow:?}");
+                assert!(deep[arm][1] > 3. * shallow[arm][1], "{shallow:?} {deep:?}");
             }
         }
     }
