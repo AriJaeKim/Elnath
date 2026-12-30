@@ -129,6 +129,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Wave 28: Pass 35 barter slot reversal, smithing temper during cooling and resident stamps rollup](evidence/2026-12-30-rollup-184-wave28.md)
+
+- [x] W28-1 (Pass 35 F78) Verify `reversing_barter_slots_restarts_progress_but_preserves_settlement` in `crates/elnath_sim/src/craft.rs` for both uninterrupted orders and both reversals after 59 ticks.
+- [x] W28-2 (Pass 35 E69) Verify `temper_peak_survives_cooling_while_soak_and_softening_diverge` in `crates/elnath_core/src/craft_session.rs` across 11 steps covering peak color, soak, stress and phase changes.
+- [x] W28-3 (Pass 35 E70) Verify `resident_stamps_require_whole_seconds_positive_streak_and_stall_wares` in `crates/elnath_core/src/craft.rs` for two makers, four item kinds, two streak values and seven ticks.
+
 ### [Wave 27: Pass 34 D8 slope margins, shore seam maxima and tea plot moisture rounding rollup](evidence/2026-12-30-rollup-182-wave27.md)
 
 - [x] W27-1 (Pass 34 F77) verified `d8_one_unit_squared_slope_margins_survive_rotation` in `crates/elnath_worldgen/src/hydrology.rs`. All eight direction pairs preserve the winner at squared margins of +1 and −1.
