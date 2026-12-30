@@ -73,6 +73,19 @@ const RIPPLE_OCTAVE_2_FREQ: f32 = 1.73;
 const RIPPLE_OCTAVE_2_SPEED: f32 = -1.37;
 const RIPPLE_RAIN_BOOST: f32 = 0.35;
 
+// Raindrop rings: two grids of one drop per cell, lengths in cells. A ring is
+// gone 0.3 cells from its drop, which is never nearer than that to an edge, so
+// cells meet without seams. Whole-number cells per metre keep the world wrap.
+const RING_CELLS_A: f32 = 3.0;
+const RING_CELLS_B: f32 = 5.0;
+const RING_GROWTH: f32 = 0.24;
+const RING_WAVE: f32 = 40.0;
+const RING_TIGHTNESS: f32 = 600.0;
+const RING_SLOPE: f32 = 0.3;
+// A grid fades out as one pixel spans this much of a cell.
+const RING_AA_START: f32 = 0.03;
+const RING_AA_END: f32 = 0.08;
+
 const CAUSTIC_SCALE_A: f32 = 0.85;
 const CAUSTIC_SCALE_B: f32 = 1.31;
 const CAUSTIC_SPEED_A: vec2<f32> = vec2<f32>(0.14, 0.09);
@@ -228,6 +241,53 @@ fn voronoi_edge(p: vec2<f32>) -> f32 {
     return 1.0 - smoothstep(0.0, CAUSTIC_EDGE_WIDTH, edge);
 }
 
+// Height gradient (dh/dx, dh/dz) of expanding raindrop rings, zero when dry.
+// `footprint_m` is the world length under one pixel.
+fn rain_ring_slope(world_xz: vec2<f32>, time_s: f32, rain: f32, footprint_m: f32) -> vec2<f32> {
+    let wet = clamp(rain, 0.0, 1.0);
+    var slope = vec2<f32>(0.0);
+    if wet <= 0.0 {
+        return slope;
+    }
+    let xz = wrap_world_xz(world_xz);
+    let t = wrap_time(time_s);
+    for (var layer = 0; layer < 2; layer = layer + 1) {
+        let l = f32(layer);
+        let cells = select(RING_CELLS_A, RING_CELLS_B, layer == 1);
+        let near = 1.0 - smoothstep(RING_AA_START, RING_AA_END, footprint_m * cells);
+        if near <= 0.0 {
+            continue;
+        }
+        let q = xz * cells + vec2<f32>(0.5 * l);
+        let cell = floor(q);
+        // Hash the cell's index within the world wrap, so both sides agree.
+        let span = cells * TIME_WRAP_PERIOD_S;
+        let id = vec2<f32>(wrap_period(cell.x, span), wrap_period(cell.y, span));
+        let seed = voronoi_hash2(id + vec2<f32>(19.0 * l));
+        let beat = t * (0.9 + 0.5 * seed.x) + seed.y * 7.0;
+        let turn = floor(beat);
+        let age = beat - turn;
+        let drop = 0.3 + 0.4 * voronoi_hash2(id + vec2<f32>(wrap_period(turn, 61.0), 37.0 * l + 5.0));
+        let offset = q - cell - drop;
+        let reach = length(offset);
+        let front = reach - RING_GROWTH * age;
+        let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
+        let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.3, reach));
+        let wave = sin(front * RING_WAVE) * exp(-RING_TIGHTNESS * front * front);
+        slope += offset / max(reach, MIN_DENOM) * (wave * envelope * window * near);
+    }
+    return slope * (RING_SLOPE * wet);
+}
+
+// Adds a height gradient to a surface normal. A flat gradient changes nothing.
+fn tilted_normal(n: vec3<f32>, slope: vec2<f32>) -> vec3<f32> {
+    if all(slope == vec2<f32>(0.0)) {
+        return n;
+    }
+    let base = n.xz / max(n.y, 0.05);
+    return safe_normalize(vec3<f32>(base.x - slope.x, 1.0, base.y - slope.y), n);
+}
+
 // Dual-layer Voronoi/interference shore caustics faded by depth, rain, and night.
 fn shore_caustics(
     world_xz: vec2<f32>,
@@ -342,13 +402,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let rain = clamp(water.ripple_and_rain.w, 0.0, 1.0);
     let night = clamp(water.climate_and_snow.x, 0.0, 1.0);
 
-    let ripple_n = analytic_ripple_normal(
-        world_pos.xz,
-        globals.time,
-        water.ripple_and_rain.x,
-        water.ripple_and_rain.y,
-        water.ripple_and_rain.z,
-        rain,
+    let pixel_m = fwidth(world_pos.xz);
+    let ripple_n = tilted_normal(
+        analytic_ripple_normal(
+            world_pos.xz,
+            globals.time,
+            water.ripple_and_rain.x,
+            water.ripple_and_rain.y,
+            water.ripple_and_rain.z,
+            rain,
+        ),
+        rain_ring_slope(world_pos.xz, globals.time, rain, max(pixel_m.x, pixel_m.y)),
     );
     let transmittance = beer_lambert_transmittance(depth_m, water.extinction_and_foam.xyz);
     let foam = shore_foam_mask(depth_m, water.extinction_and_foam.w);

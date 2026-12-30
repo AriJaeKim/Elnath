@@ -160,6 +160,27 @@ mod tests {
         t * t * (3. - 2. * t)
     }
 
+    const TRIM_SOFT_PER_M: f32 = 0.001;
+    const TRIM_MAX_SOFT: f32 = 0.03;
+
+    fn trim(q: Vec3, soft: f32) -> Vec3 {
+        let band = |x: f32, centre: f32, half: f32, soft: f32| {
+            1. - smooth(-soft, soft, (x - centre).abs() - half)
+        };
+        let [u, v, k] = q.to_array();
+        let rear = 1. - smooth(0., 0.18, k);
+        let moulding = rear * band(v, 0.862, 0.01, soft).max(band(v, 0.316, 0.008, soft));
+        let d = u.min(1. - u).min(k.min(1. - k));
+        let parquet = (1. - smooth(0., 0.02, v))
+            * band(d, 0.09, 0.025, soft)
+            * (1. - 0.6 * band(d, 0.09, 0.006, soft));
+        let oval = ((Vec2::new(u, k) - 0.5) / Vec2::new(0.34, 0.26)).length();
+        let wide = soft / 0.26;
+        let ceiling =
+            smooth(0.98, 1., v) * band(oval, 1., 0.05, wide).max(band(oval, 0.3, 0.06, wide));
+        Vec3::new(moulding, parquet, ceiling)
+    }
+
     fn interior(q: Vec3, feather: f32) -> f32 {
         let strip = |x: f32, centre: f32, half: f32| {
             1. - smooth(-feather, feather, (x - centre).abs() - half)
@@ -176,7 +197,9 @@ mod tests {
         let s = rear * strip(u, 0.32, 0.14) * strip(v, 0.48, 0.017);
         let b =
             rear * strip(u, 0.31, 0.102) * strip(v, 0.56, 0.064) * (0.74 + 0.26 * (228. * u).cos());
-        (0.72 + 0.24 * l)
+        let t = Vec3::ONE - Vec3::new(0.28, 0.3, 0.18) * trim(q, feather);
+        t.element_product()
+            * (0.72 + 0.24 * l)
             * (1. - 0.32 * w)
             * (1. - 0.35 * r)
             * (1. - 0.68 * c)
@@ -218,6 +241,64 @@ mod tests {
             at(0.31, 0.56),
         ] {
             assert!(dark > 0. && dark < at(0.55, 0.59));
+        }
+    }
+
+    #[test]
+    fn mouldings_parquet_and_ceiling_are_bounded_and_never_overlap() {
+        let feather = window(&default()).extension.feather;
+        let mut seen = [0_usize; 3];
+        for soft in [feather, TRIM_MAX_SOFT] {
+            for x in 0..=100 {
+                for y in 0..=200 {
+                    for z in 0..=100 {
+                        let q = Vec3::new(x as f32 / 100., y as f32 / 200., z as f32 / 100.);
+                        let t = trim(q, soft);
+                        assert!(t.cmpge(Vec3::ZERO).all() && t.cmple(Vec3::ONE).all(), "{q}");
+                        let live = t.to_array().map(|c| c > 0.);
+                        assert!(live.iter().filter(|&&on| on).count() <= 1, "{q} {t}");
+                        for (count, on) in seen.iter_mut().zip(live) {
+                            *count += usize::from(on);
+                        }
+                        // The ovals and border stay off the walls, so faces join.
+                        if x == 0 || x == 100 || z == 0 {
+                            assert_eq!((t.y, t.z), (0., 0.), "{q}");
+                        }
+                        let light = interior(q, soft);
+                        assert!(light.is_finite() && (0. ..=1.).contains(&light), "{q}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
+        for (q, zone) in [
+            (Vec3::new(0.6, 0.862, 0.), Vec3::X),
+            (Vec3::new(0.6, 0.316, 0.), Vec3::X),
+            (Vec3::new(0.09, 0., 0.5), Vec3::Y * 0.4),
+            (Vec3::new(0.84, 1., 0.5), Vec3::Z),
+            (Vec3::new(0.602, 1., 0.5), Vec3::Z),
+        ] {
+            let t = trim(q, feather);
+            assert!(t.abs_diff_eq(zone, 0.05), "{q} {t}");
+        }
+    }
+
+    #[test]
+    fn the_shader_uses_the_tested_trim() {
+        let shader = include_str!("room.wesl").replace('\r', "");
+        for line in [
+            format!("const TRIM_SOFT_PER_M = {TRIM_SOFT_PER_M:?};"),
+            format!("const TRIM_MAX_SOFT = {TRIM_MAX_SOFT:?};"),
+            "let moulding = rear * max(band(v, 0.862, 0.01, soft), band(v, 0.316, 0.008, soft));"
+                .into(),
+            "let parquet = (1.0 - smoothstep(0.0, 0.02, v)) * band(d, 0.09, 0.025, soft)".into(),
+            "* (1.0 - 0.6 * band(d, 0.09, 0.006, soft));".into(),
+            "let oval = length((q.xz - vec2<f32>(0.5)) / vec2<f32>(0.34, 0.26));".into(),
+            "* max(band(oval, 1.0, 0.05, wide), band(oval, 0.3, 0.06, wide));".into(),
+            "let t = vec3<f32>(1.0) - vec3<f32>(0.28, 0.3, 0.18) * trim(q, soft);".into(),
+            "let soft = clamp(TRIM_SOFT_PER_M * ray_m, room.feather, TRIM_MAX_SOFT);".into(),
+        ] {
+            assert!(shader.contains(&line), "{line}");
         }
     }
 
@@ -585,7 +666,7 @@ mod tests {
             "select(0.42, 0.72, x > 0.0) * taper",
             "let art = vec2<f32>(-across, p.y - LEAF_HEIGHT_M) / LEAF_HALF_M;",
             "let leaf = LEAF_GILT * hour();",
-            "return mix(mix(paper * interior(q), leaf, mask), sky, f);",
+            "return mix(mix(paper * interior(q, soft), leaf, mask), sky, f);",
             "lit = vec4<f32>(mix(paper.rgb, glass, weight), paper.a);",
         ] {
             assert!(shader.contains(line), "{line}");

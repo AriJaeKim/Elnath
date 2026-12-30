@@ -146,6 +146,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] A buy checks each seller's own net proceeds against the coin limit (`buy_fills_check_each_sellers_own_proceeds_at_the_coin_limit`).
 - [x] Perimeter-only flood seeding matches the previous flood (`perimeter_seeding_matches_the_full_scan_on_generated_regions`).
 
+### [Engine Stream 18: plaza raindrop rings and room trim](evidence/2026-12-30-water-raindrops-room-interior.md)
+
+- [x] Ring the plaza pool with expanding raindrops in `water.wesl`, scaled by wetness and faded out before they alias.
+- [x] Shade a picture rail and dado, an inlaid parquet border and a plaster ceiling oval inside `room.wesl` windows.
+- [ ] Compile and capture both shaders on a GPU, and review the rings and the rooms in motion.
+
 ### Engine Stream 15: blink stream, vowel input, bow arms and hammer seating
 
 - [x] A gaze jump that loses its saccade roll leaves the idle blink schedule alone (`rejected_gaze_jumps_leave_the_idle_blink_schedule_alone`).
