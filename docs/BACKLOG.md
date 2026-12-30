@@ -107,6 +107,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Clear the `qa_suite` and `motion_qa` failures and let feet and trunk follow a half turn without a pop ([evidence](evidence/2026-12-28-fix-gpu-qa-suite-and-motion-hip-jump.md)).
 - [x] Silver Palace Rank 4: tint dusk and night shade blue slate in Hybrid, and carry the haze from street to skyline on one curve ([evidence](evidence/2026-12-28-lookdev-silver-palace-rank4-shadows-haze.md)).
 - [x] Silver Palace Rank 1: filter hair and garment edges by pixel width in Hybrid. Use SMAA Ultra at Full detail and High at Low ([evidence](evidence/2026-12-28-lookdev-silver-palace-rank1-edge-stability.md)).
+- [x] Silver Palace lookdev audit Rank 1 (face, eyelids, shade): resolve bare `CS / Lower` and `CS / Crease` from their owning labels, and replace the violet shade fallback on face and skin with a warm one ([evidence](evidence/2026-12-30-lookdev-face-eyelid-silk.md)). **Open:** GPU capture, human review.
 - [x] Pass 11 C33: show which residents share a workshop ([evidence](evidence/2026-12-28-client-holistic-pass11-c33-e32.md)).
 - [x] Pass 11 E32: place a reply beside the speaker's face, with the fixed toast as fallback ([evidence](evidence/2026-12-28-client-holistic-pass11-c33-e32.md)).
 - [x] Pass 11 A31: put a gilded leaf on one study window in the first world ([evidence](evidence/2026-12-28-client-holistic-pass11-a31-n32-f32.md)).

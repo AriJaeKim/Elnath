@@ -69,6 +69,10 @@ Silk shades opaque skinned MToon parts on `--avatar`. Silk and the palette split
 - `tights` or `hosiery` anywhere in a word selects hosiery, including `SheerTights` and `BlackHosiery_01`.
 - The `sole` token selects scuffed leather unless paired with `gold` or `jewel`. Aster's `sole` and `jacket.sole` also keep their jewel paint.
 
+A material named only `Lower` or `Crease` (an optional `CS` prefix and side suffix allowed) takes its role from the mesh, primitive and owning node names, which also split on camelCase (`CS_LowerLash_L`). Lash or brow words give a lash line, `Waterline` or `LidCrease` a painted line, and `Eyelid` face skin that follows the Studio skin colors. On a plain eye, head or face owner, `Lower` is a lash line and `Crease` a painted line. Garment and trim words give cloth. If the names say nothing or name both an eye and a garment (`Head_Bow`), the part stays cloth, logs a warning and is tagged `AmbiguousPaint`; rename the material or mesh to settle it.
+
+An unset (white or black) MToon shade falls back to violet, except on face and skin. Those get a warm tone as bright as that violet, with the hue taken from the rig's authored skin or face shade when it has one.
+
 Use `face` or `porcelain` for the face, `skin`, `bodyskin` or `concha` for skin, and `hair` or `lilac` for hair. Eyes (`iris`, `tide`, `steel`, `ivory`, `sclera`) use a top-to-bottom eye sheet with the upper lid at v=0. Without an iris map, Silk samples the original UVs and adds a moving reflection to the iris. Use `Carbon`, `cloth`, `fabric` or garment names such as `shirt`, `shorts` and `jacket.primary` for the cloth ramp. Unknown names use generic cel shading.
 
 Motion QA counts `hair` and numbered locks such as `CS.lock3.hair` as scalp cover. Headgear such as `M_Headgear Gold` also counts. Clothing such as `coat.hair` does not.

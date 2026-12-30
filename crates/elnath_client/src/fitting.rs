@@ -59,7 +59,7 @@ pub(crate) fn under(skin: Tint, authored: Option<LinearRgba>) -> Vec4 {
 
 pub(crate) fn colors(name: &str, p: AnimePalette) -> Option<(LinearRgba, LinearRgba, LinearRgba)> {
     let (base, shade, accent) = match name {
-        "face" | "skin" => (p.skin, p.skin_shadow, p.skin),
+        "face" | "skin" | "eyelid" => (p.skin, p.skin_shadow, p.skin),
         "hair" => (p.hair, p.hair_shadow, p.hair_highlight),
         "lilac" | "highlight" => (p.hair_highlight, p.hair_shadow, p.hair_highlight),
         "iris" => (p.iris, p.iris, p.catchlight),
@@ -277,6 +277,7 @@ struct Piece {
     spring: Option<&'static mut SpringJointProps>,
     rest: Option<&'static RestSpring>,
     original: Option<&'static OriginalPaint>,
+    skin_shade: Option<&'static silk::SkinShade>,
     morph: Option<&'static mut MorphWeights>,
 }
 
@@ -368,7 +369,18 @@ fn fit(
                 }
             }
             let name = part.name.map_or("", |n| n.0.as_str());
-            let paint = silk::paint_name(name);
+            let mut paint = silk::paint_name(name);
+            // `dress` may resolve a bare eye part to skin, which the name can't say.
+            if matches!(paint, "lower" | "crease")
+                && part
+                    .silk
+                    .map(|h| &h.0)
+                    .or_else(|| part.regional.map(|r| &r.silk))
+                    .and_then(|h| assets.silk.get(h))
+                    .is_some_and(|m| matches!(m.kind, silk::FACE | silk::SKIN))
+            {
+                paint = "face";
+            }
             if let (Some(mut visibility), Some(layer)) =
                 (part.visibility, Layer::from_material(name))
             {
@@ -391,7 +403,12 @@ fn fit(
                     let original = part
                         .original
                         .and_then(|o| assets.toon.get(&o.0))
-                        .map(|source| silk::custom_colors(source, mat.kind))
+                        .map(|source| {
+                            let fallback = part
+                                .skin_shade
+                                .map_or_else(|| silk::skin_fallback(None), |s| s.0);
+                            silk::custom_colors(source, mat.kind, fallback)
+                        })
                         .or_else(|| part.regional.and_then(|r| r.original));
                     if let Some(original) = original {
                         (mat.color, mat.shade, mat.highlight) = palette
@@ -621,6 +638,147 @@ mod tests {
             app.update();
             assert_eq!(material(app.world(), part), original, "{name}");
         }
+    }
+
+    #[test]
+    fn palette_reset_restores_skin_fallbacks_and_ambiguous_roles() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<Studio>()
+            .init_resource::<crate::scenery::RimLight>()
+            .init_resource::<silk::RenderStyleMode>()
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: HeightMap::new(2, 2, 1.),
+                houses: vec![],
+            })
+            .add_systems(Update, (silk::dress, fit).chain());
+        let world = app.world_mut();
+        let player = world.spawn(Player).id();
+        let root = world
+            .spawn((
+                ChildOf(player),
+                VrmHandle(default()),
+                Initialized,
+                silk::CustomAvatar,
+                Transform::default(),
+            ))
+            .id();
+        let authored = LinearRgba::rgb(0.86, 0.60, 0.50);
+        let violet = LinearRgba::rgb(0.54, 0.48, 0.75);
+        let warm = silk::skin_fallback(Some(authored));
+        // The one authored skin shade on the rig supplies the other parts' hue.
+        let parts = [
+            ("body.skin", authored, authored),
+            ("face", LinearRgba::WHITE, warm),
+            ("hand.skin", LinearRgba::BLACK, warm),
+            ("cloth", LinearRgba::WHITE, violet),
+            ("cloth.trim", authored, authored),
+            ("CS / Lower", LinearRgba::WHITE, violet),
+        ]
+        .map(|(name, shade, want)| {
+            let mut source = MToonMaterial::default();
+            source.shade.color = shade;
+            let handle = world.resource_mut::<Assets<MToonMaterial>>().add(source);
+            let part = world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName(name.into()),
+                    Mesh3d::default(),
+                    bevy::mesh::skinning::SkinnedMesh::default(),
+                    MeshMaterial3d(handle),
+                ))
+                .id();
+            (part, name, want)
+        });
+        let shade = |world: &World, part| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(part).unwrap();
+            let material = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            (material.kind, material.shade)
+        };
+        app.update();
+        let dressed = parts.map(|(part, name, want)| {
+            let got = shade(app.world(), part);
+            assert_eq!(got.1, want, "{name}");
+            got
+        });
+        app.world_mut()
+            .resource_mut::<Studio>()
+            .profile
+            .palette
+            .skin_shadow = [90, 50, 40];
+        app.update();
+        assert_eq!(shade(app.world(), parts[1].0).1, linear([90, 50, 40]));
+        app.world_mut().resource_mut::<Studio>().profile = default();
+        app.update();
+        for ((part, name, _), want) in parts.into_iter().zip(dressed) {
+            assert_eq!(shade(app.world(), part), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn studio_skin_edits_and_reset_reach_resolved_eyelids() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<MToonMaterial>>()
+            .init_resource::<Assets<Silk>>()
+            .init_resource::<Studio>()
+            .init_resource::<crate::scenery::RimLight>()
+            .init_resource::<silk::RenderStyleMode>()
+            .insert_resource(Valley {
+                id: crate::REGION,
+                ground: HeightMap::new(2, 2, 1.),
+                houses: vec![],
+            })
+            .add_systems(Update, (silk::dress, fit).chain());
+        let world = app.world_mut();
+        let player = world.spawn(Player).id();
+        let root = world
+            .spawn((
+                ChildOf(player),
+                VrmHandle(default()),
+                Initialized,
+                silk::CustomAvatar,
+                Transform::default(),
+            ))
+            .id();
+        let handle = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let parts = ["CS / Lower", "CS_Crease_R", "CS.Eyelid"].map(|name| {
+            world
+                .spawn((
+                    ChildOf(root),
+                    GltfMaterialName(name.into()),
+                    bevy::gltf::GltfMeshName("Eyelid".into()),
+                    Mesh3d::default(),
+                    bevy::mesh::skinning::SkinnedMesh::default(),
+                    MeshMaterial3d(handle.clone()),
+                ))
+                .id()
+        });
+        let paint = |world: &World, part| {
+            let handle = world.get::<MeshMaterial3d<Silk>>(part).unwrap();
+            let material = world.resource::<Assets<Silk>>().get(&handle.0).unwrap();
+            (material.kind, material.color, material.shade)
+        };
+        app.update();
+        let dressed = parts.map(|part| paint(app.world(), part));
+        let palette = &mut app.world_mut().resource_mut::<Studio>().profile.palette;
+        palette.skin = [171, 103, 84];
+        palette.skin_shadow = [90, 50, 40];
+        app.update();
+        for part in parts {
+            let want = (silk::FACE, linear([171, 103, 84]), linear([90, 50, 40]));
+            assert_eq!(paint(app.world(), part), want);
+        }
+        app.world_mut().resource_mut::<Studio>().profile = default();
+        app.update();
+        assert_eq!(parts.map(|part| paint(app.world(), part)), dressed);
     }
 
     #[test]
