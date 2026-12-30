@@ -1017,4 +1017,40 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn a_closed_panel_builds_nothing_while_data_changes_and_opens_current() {
+        use super::super::tests::{chord, panel_app};
+        use crate::live::tests::network_snapshot;
+
+        let mut app = panel_app();
+        let mut snapshot = network_snapshot();
+        app.insert_resource(snapshot.clone());
+        register(&mut app);
+        let roots = |app: &mut App| {
+            app.world_mut()
+                .query::<&PlotsPanelRoot>()
+                .iter(app.world())
+                .count()
+        };
+        let entities = |app: &App| app.world().entities().count_spawned();
+        app.update();
+        let idle = entities(&app);
+        snapshot.owner.board.plots.plots = vec![(2, TeaPlot::new(Cultivar::Gokou, 0))];
+        app.insert_resource(snapshot.clone());
+        app.update();
+        app.update();
+        assert_eq!(roots(&mut app), 0);
+        assert_eq!(entities(&app), idle, "no rows while closed");
+
+        chord(&mut app, &[KeyCode::KeyY]);
+        assert!(panel_texts(&mut app).join("\n").contains("Gokou"));
+        let built = app
+            .world_mut()
+            .query_filtered::<Entity, With<PlotsPanelRoot>>()
+            .single(app.world())
+            .unwrap();
+        app.update();
+        assert!(app.world().get_entity(built).is_ok(), "unchanged: kept");
+    }
 }
