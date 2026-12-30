@@ -70,7 +70,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Toggle Face 120mm with Studio key 5 or its button. Keep 0.25 m terrain clearance during spring recovery.
 - [x] Test tight-inclusion vertex–face and edge–edge queries on 20,000 seeded sweeps.
 - [x] Integrate CCD into cloth layer separation and measure contact quality and solver cost ([evidence](evidence/2026-12-30-cloth-ccd-integration.md)).
-- [ ] Remove the cloth layer crossings the swept pass leaves at the end of a substep (run and dodge fixtures) and measure its cost in a release build with a dressed rig.
+- [x] Remove the cloth layer crossings the swept pass leaves at the end of a substep (run and dodge fixtures) and keep rounding out of double-sided hull normals ([evidence](evidence/2026-12-31-cloth-hull-eps-and-layer-crossing.md)).
+- [ ] Measure the swept pass in a release build with a dressed rig, and judge the put-back motion on screen.
+- [ ] Bound the pin lag the put-back causes (157 mm on the arm run, a pin held 273 substeps on the arm dodge) and its slowest steps (23 to 28 ms on the arm run in an `opt-level=3` test build).
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [ ] Add in-game audio shortcut hints. Check physical controller use and device audio. Capture day/night and wet scenes, verify silhouettes and measure 1080p GPU p50/p95 before visual sign-off.
