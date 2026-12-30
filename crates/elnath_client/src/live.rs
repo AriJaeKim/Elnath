@@ -56,12 +56,9 @@ impl Plugin for RegionPlugin {
             )
             .add_systems(
                 Update,
-                (
-                    (hud::refresh, hud::fit).chain(),
-                    scenery::lighting,
-                    (paint::soak, crate::masonry::soak).after(crate::atmosphere::ease),
-                ),
+                ((hud::refresh, hud::fit).chain(), scenery::lighting),
             );
+        wet_surfaces(app);
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
             app.add_systems(Update, observe);
@@ -80,6 +77,19 @@ impl Plugin for RegionPlugin {
             crate::tea::register(app);
         }
     }
+}
+
+/// Rain on paint and stone. The setts mirror `PaneGlow`, so stone soaks after
+/// the windows are lit and never trails them by a frame.
+fn wet_surfaces(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            paint::soak,
+            crate::masonry::soak.after(crate::atmosphere::illuminate),
+        )
+            .after(crate::atmosphere::ease),
+    );
 }
 
 /// One player has at most 8 missing neighbours, and the cache holds them all.
@@ -1070,6 +1080,43 @@ pub(crate) mod tests {
     use crate::{Player, REGION, avatar, setup};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use std::time::Duration;
+
+    #[test]
+    fn window_light_is_set_before_the_setts_soak_in_the_same_frame() {
+        let mut app = App::new();
+        crate::atmosphere::register(&mut app);
+        wet_surfaces(&mut app);
+        let lit = IntoSystem::into_system(crate::atmosphere::illuminate).system_type();
+        let soak = IntoSystem::into_system(crate::masonry::soak).system_type();
+        app.world_mut()
+            .try_schedule_scope(Update, |world, schedule| {
+                schedule.initialize(world).unwrap();
+                let order: Vec<_> = schedule
+                    .systems()
+                    .unwrap()
+                    .map(|(key, system)| (system.system_type(), key))
+                    .collect();
+                let at = |wanted| order.iter().position(|&(kind, _)| kind == wanted).unwrap();
+                let (first, second) = (at(lit), at(soak));
+                assert!(
+                    first < second,
+                    "illuminate {first} must precede soak {second}"
+                );
+                // Both touch `PaneGlow`, so a missing edge shows as an ambiguity
+                // even when the executor happens to sort the pair this way.
+                let pair = [order[first].1, order[second].1];
+                assert!(
+                    !schedule
+                        .graph()
+                        .conflicting_systems()
+                        .0
+                        .iter()
+                        .any(|(a, b, _)| pair.contains(a) && pair.contains(b)),
+                    "illuminate and soak are unordered"
+                );
+            })
+            .unwrap();
+    }
 
     fn scene() -> App {
         let mut app = App::new();

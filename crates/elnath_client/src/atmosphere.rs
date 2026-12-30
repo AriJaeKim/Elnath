@@ -1073,7 +1073,7 @@ fn night_warmth(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PaneGlow(pub Vec3);
 
-fn illuminate(
+pub(crate) fn illuminate(
     (sky, glow_out): (Res<Sky>, Option<ResMut<PaneGlow>>),
     time: Res<Time>,
     suite: Option<Res<crate::qa::Suite>>,
