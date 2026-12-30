@@ -328,6 +328,35 @@ const DOWNPIPE_PROUD_M: f32 = 0.08;
 /// Pipe centre in from the rear corner, clear of the quoins and the window.
 const DOWNPIPE_INSET_M: f32 = 0.62;
 const CRESTING_PITCH_M: f32 = 0.4;
+/// Centre of each shutter leaf from the centre of its opening.
+const SHUTTER_OFFSET_M: f32 = 0.666;
+/// The tieback pivot from the opening's centre, outside the sill and flower box.
+const TIEBACK_OFFSET_M: f32 = 0.68;
+/// The tieback pivot below the foot of its leaf.
+const TIEBACK_DROP_M: f32 = 0.03;
+/// Back and front of the tieback tongue, clear of the leaf's face at 0.10 m.
+const TIEBACK_Z_M: [f32; 2] = [0.104, 0.112];
+/// The curled tongue about its pivot, latched: x away from the window, y up.
+/// The first point sees every other one, so the outline fans from it.
+const TIEBACK_TONGUE_M: [[f32; 2]; 7] = [
+    [0.006, 0.036],
+    [0.016, 0.040],
+    [0.018, 0.046],
+    [0.012, 0.048],
+    [-0.006, 0.044],
+    [-0.006, -0.006],
+    [0.006, -0.006],
+];
+/// Largest radius of the forge's split-ring mark.
+const MARK_RADIUS_M: f32 = 0.08;
+/// Clear panel left around the mark.
+const MARK_MARGIN_M: f32 = 0.012;
+/// Boot scraper centre line from the door's, outside the 1.20 m walk.
+const SCRAPER_X_M: f32 = 0.74;
+/// Clear blade between the scraper's feet, along the tread.
+const SCRAPER_SPAN_M: f32 = 0.11;
+const BRIGHT_IRON: u32 = 0x9a9ca3;
+const RESIDUE: u32 = 0x4b4036;
 
 // Stable across builds and platforms, unlike the standard hasher.
 fn variant(id: LotId) -> u64 {
@@ -830,7 +859,7 @@ fn pieces(building: &Building) -> Vec<Part> {
         Stone,
         quoins(walls, reach, [PLINTH_LEDGE_M, cornice], seed),
     );
-    shopfronts(&mut kit, front, window_x);
+    shopfronts(&mut kit, front, window_x, forge);
     downpipes(&mut kit, walls, cornice);
     roof(&mut kit, walls, [h, peak], !two, profile);
     let rise = [h, peak];
@@ -855,6 +884,10 @@ fn pieces(building: &Building) -> Vec<Part> {
         ] {
             kit.block("chimney", finish, rgb, stack + Vec3::Y * lift, size);
         }
+    }
+    let upper = openings.upper.map(|[plain, _]| plain);
+    for opening in openings.ground.into_iter().chain(upper) {
+        tiebacks(&mut kit, front, opening);
     }
     kit.0
 }
@@ -1277,7 +1310,7 @@ fn rect_ring(
 
 /// A sign board over each street window and a panelled riser under it, on the
 /// window's centre line. The width stops short of the porch hood.
-fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32) {
+fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32, forge: bool) {
     use Finish::*;
     const NAME: &str = "shopfronts";
     // Near only, so the far mesh needs no iron batch.
@@ -1316,6 +1349,147 @@ fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32) {
             [2. * half, 0.05, 0.03],
         );
     }
+    if forge {
+        // One mark, on the panel beside the door. Near only, like the ironwork.
+        let bay = front * Transform::from_xyz(-window_x, 0.5, 0.);
+        let radius = (0.4 * half - MARK_MARGIN_M).min(MARK_RADIUS_M);
+        split_ring(kit, bay * Transform::from_xyz(0.5 * half, 0., 0.), radius);
+    }
+}
+
+/// The forge's trade mark: a ring split at the top, standing 6 mm proud of a
+/// panel face at z = 0.065 and seated 1 mm into it.
+fn split_ring(kit: &mut Kit, centre: Transform, radius: f32) {
+    const STEPS: usize = 14;
+    const SPLIT: f32 = PI / 5.;
+    // Clockwise from one lip of the split to the other, as `strip` reads it.
+    let arc = |radius: f32| -> [Vec2; STEPS + 1] {
+        std::array::from_fn(|i| {
+            let turn = (TAU - SPLIT) * i as f32 / STEPS as f32;
+            let (sin, cos) = (FRAC_PI_2 - SPLIT / 2. - turn).sin_cos();
+            radius * Vec2::new(cos, sin)
+        })
+    };
+    kit.shape("forge mark", Finish::Iron, |brush| {
+        strip(
+            brush,
+            &arc(radius),
+            &arc(0.68 * radius),
+            [0.064, 0.071],
+            centre,
+            IRON,
+        );
+    });
+}
+
+/// The tieback's tongue turned `release` radians from latched, away from the
+/// window on `side`.
+fn tieback_tongue(brush: &mut Brush, pivot: Transform, side: f32, release: f32) {
+    let turn = Vec2::from_angle(-release);
+    let mut outline = TIEBACK_TONGUE_M.map(|p| {
+        let p = turn.rotate(Vec2::from(p));
+        Vec2::new(side * p.x, p.y)
+    });
+    if side < 0. {
+        // Mirroring flips the winding. Keep the fan's first point.
+        outline[1..].reverse();
+    }
+    extrude(
+        brush,
+        &outline,
+        &fan(outline.len()),
+        TIEBACK_Z_M,
+        pivot,
+        |_| IRON,
+    );
+}
+
+/// Whether any triangle's bounds reach inside the box from `lo` to `hi`.
+/// Merged courses such as the quoins span the house, so whole bounds cannot say.
+fn enters(mesh: &Mesh, [lo, hi]: [Vec3; 2]) -> bool {
+    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+        .expect("facade meshes carry positions")
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .any(|triangle| {
+            let [a, b, c] = triangle.map(Vec3::from_array);
+            a.min(b).min(c).cmplt(hi).all() && a.max(b).max(c).cmpgt(lo).all()
+        })
+}
+
+/// A wrought-iron pivot and curled tongue under each open shutter leaf. A leaf
+/// whose tongue has no room to swing gets neither.
+fn tiebacks(kit: &mut Kit, wall: Transform, opening: Opening) {
+    for side in [-1., 1.] {
+        let at = Vec3::new(
+            opening.x + side * TIEBACK_OFFSET_M,
+            opening.sill - TIEBACK_DROP_M,
+            0.,
+        );
+        let pivot = wall * Transform::from_translation(at);
+        // Everything the pin and the swinging tongue pass through, off the wall.
+        let reach = |x: f32, y: f32, z: f32| pivot.transform_point(Vec3::new(side * x, y, z));
+        // Released, the tongue hangs 18 mm below the pivot.
+        let a = reach(-0.01, -0.02, 0.001);
+        let b = reach(0.052, 0.05, TIEBACK_Z_M[1] + 0.002);
+        let [lo, hi] = [a.min(b), a.max(b)];
+        let blocked = kit
+            .0
+            .iter()
+            .filter(|part| part.name != "wall" && part.name != "shutters")
+            .any(|part| enters(&part.mesh, [lo, hi]));
+        if blocked {
+            continue;
+        }
+        // The pin runs from inside the wall to a rivet head over the tongue.
+        kit.solid(
+            ("shutter pivots", Finish::Iron, IRON),
+            pivot,
+            [0., 0., 0.052],
+            [0.016, 0.016, 0.124],
+        );
+        kit.shape("shutter tiebacks", Finish::Iron, |brush| {
+            tieback_tongue(brush, pivot, side, 0.);
+        });
+    }
+}
+
+/// A scraper on the outer end of the middle tread, its blade running out from
+/// the door, with trodden-off dirt behind its inner foot.
+fn boot_scraper(kit: &mut Kit, front: Transform, side: f32) {
+    use Finish::*;
+    const FOOT_M: Vec3 = Vec3::new(0.024, 0.062, 0.018);
+    let tread = STEP_TOP_M * (2. / 3.);
+    let pose = front * Transform::from_xyz(side * SCRAPER_X_M, tread, 0.455);
+    let foot = (SCRAPER_SPAN_M + FOOT_M.z) / 2.;
+    for z in [-foot, foot] {
+        kit.solid(
+            ("boot scraper", Iron, IRON),
+            pose,
+            [0., FOOT_M.y / 2., z],
+            FOOT_M.to_array(),
+        );
+    }
+    for (rgb, y, size) in [
+        (IRON, 0.044, [0.008, 0.024, SCRAPER_SPAN_M + 0.006]),
+        // Boots rub the top edge bright.
+        (BRIGHT_IRON, 0.0575, [0.006, 0.005, SCRAPER_SPAN_M + 0.006]),
+    ] {
+        kit.solid(("boot scraper", Iron, rgb), pose, [0., y, 0.], size);
+    }
+    // (z, y) of a low wedge banked against the house side of the inner foot.
+    let heel = -foot - FOOT_M.z / 2.;
+    let wedge = [
+        Vec2::new(heel - 0.004, 0.),
+        Vec2::new(heel + 0.006, 0.),
+        Vec2::new(heel + 0.006, 0.012),
+    ];
+    let across = pose * Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2));
+    kit.shape("scraper residue", Stone, |brush| {
+        extrude(brush, &wedge, &fan(3), [-0.016, 0.016], across, |_| RESIDUE);
+    });
 }
 
 /// Iron rainwater pipes near the rear corners, from the cornice to the plinth.
@@ -1620,7 +1794,7 @@ fn room(kit: &mut Kit, wall: Transform, opening: Opening, shelf: Option<u64>, se
 fn shutters(kit: &mut Kit, wall: Transform, opening: Opening) {
     let [height, middle] = [opening.top - opening.sill, opening.sill + opening.top];
     let middle = middle / 2.;
-    for side in [-0.666, 0.666] {
+    for side in [-SHUTTER_OFFSET_M, SHUTTER_OFFSET_M] {
         let x = opening.x + side;
         kit.solid(
             ("shutters", Finish::Timber, SHUTTER),
@@ -2321,6 +2495,8 @@ fn door(kit: &mut Kit, front: Transform, portal: Opening, forge: bool, stone: u3
         );
     }
 
+    boot_scraper(kit, front, choose([1., -1., 1.], seed, 48));
+
     // Pitched porch hood swept across the door, supported by paired timber corbel brackets.
     let section = [
         (0., PORCH_HOOD_BASE_Y_M),
@@ -2848,11 +3024,13 @@ pub(crate) mod tests {
 
     #[test]
     fn facade_overhangs_stay_bounded() {
-        const PORTED: [&str; 7] = [
+        const PORTED: [&str; 9] = [
             "porch hood",
             "porch trim",
             "porch lamp",
             "steps",
+            "boot scraper",
+            "scraper residue",
             "flower box",
             "flower box leaves",
             "flower box blooms",
@@ -3808,5 +3986,246 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    fn named<'a>(parts: &'a [Part], name: &'a str) -> impl Iterator<Item = &'a Part> {
+        parts.iter().filter(move |part| part.name == name)
+    }
+
+    fn meet([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> bool {
+        a.cmplt(d - TOLERANCE_M).all() && b.cmpgt(c + TOLERANCE_M).all()
+    }
+
+    #[test]
+    fn facade_hardware_stays_out_of_the_far_mesh() {
+        for name in [
+            "shutter pivots",
+            "shutter tiebacks",
+            "forge mark",
+            "boot scraper",
+            "scraper residue",
+        ] {
+            assert!(!DISTANT.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn shutter_tiebacks_latch_over_the_rail_and_swing_clear() {
+        const HARDWARE: [&str; 2] = ["shutter pivots", "shutter tiebacks"];
+        let [mut fitted, mut skipped] = [0, 0];
+        for house in houses() {
+            let parts = pieces(house);
+            let others: Vec<_> = parts
+                .iter()
+                .filter(|part| !["wall", "shutters"].contains(&part.name))
+                .filter(|part| !HARDWARE.contains(&part.name))
+                .collect();
+            let tongues: Vec<_> = named(&parts, "shutter tiebacks").collect();
+            let pins: Vec<_> = named(&parts, "shutter pivots").map(bounds).collect();
+            assert_eq!(tongues.len(), pins.len());
+            let front = Transform::from_xyz(0., 0., house.size_mm[2] as f32 / 2000.);
+            let openings = front_openings(house);
+            let upper = openings.upper.map(|[plain, _]| plain);
+            let mut found = 0;
+            for opening in openings.ground.into_iter().chain(upper) {
+                for side in [-1., 1.] {
+                    let at = Vec2::new(
+                        opening.x + side * TIEBACK_OFFSET_M,
+                        opening.sill - TIEBACK_DROP_M,
+                    );
+                    let pivot = front * Transform::from_translation(at.extend(0.));
+                    let Some(i) = pins
+                        .iter()
+                        .position(|[lo, hi]| lo.midpoint(*hi).xy().distance(at) < TOLERANCE_M)
+                    else {
+                        skipped += 1;
+                        continue;
+                    };
+                    found += 1;
+                    let leaf = named(&parts, "shutters")
+                        .map(bounds)
+                        .find(|[lo, hi]| {
+                            lo.x < at.x && at.x < hi.x && (lo.y - opening.sill).abs() < TOLERANCE_M
+                        })
+                        .expect("a leaf over every pivot");
+                    // The pin passes under the leaf.
+                    assert!(pins[i][1].y <= leaf[0].y - 0.003);
+                    for step in 0..=18 {
+                        let release = (5. * step as f32).to_radians();
+                        let mut brush = Brush::default();
+                        tieback_tongue(&mut brush, pivot, side, release);
+                        let mesh = brush.finish();
+                        assert!(volume(&mesh).unwrap() > 0.);
+                        let points = vectors(&mesh, Mesh::ATTRIBUTE_POSITION);
+                        let [lo, hi] = points
+                            .iter()
+                            .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[lo, hi], &p| {
+                                [lo.min(p), hi.max(p)]
+                            });
+                        assert!(lo.z - leaf[1].z >= 0.003);
+                        let overlap = (hi.y - leaf[0].y).max(0.);
+                        if step == 0 {
+                            assert!((0.01..=0.025).contains(&overlap), "{overlap}");
+                            // Over the bare rail, under the raised field.
+                            assert!(lo.x > leaf[0].x && hi.x < leaf[1].x);
+                            for panel in named(&parts, "shutter panels").map(bounds) {
+                                assert!(!meet([lo, hi], panel));
+                            }
+                            // The fitted tongue is the latched one.
+                            assert_eq!(
+                                vectors(&mesh, Mesh::ATTRIBUTE_POSITION),
+                                vectors(&tongues[i].mesh, Mesh::ATTRIBUTE_POSITION)
+                            );
+                        }
+                        if step == 18 {
+                            assert_eq!(overlap, 0.);
+                        }
+                        let swept = [lo + TOLERANCE_M, hi - TOLERANCE_M];
+                        for other in &others {
+                            assert!(!enters(&other.mesh, swept), "{release} {}", other.name);
+                        }
+                    }
+                    let pin = [pins[i][0] + TOLERANCE_M, pins[i][1] - TOLERANCE_M];
+                    for other in &others {
+                        assert!(!enters(&other.mesh, pin), "pin in {}", other.name);
+                    }
+                }
+            }
+            assert_eq!(found, pins.len());
+            fitted += found;
+        }
+        println!("tiebacks fitted {fitted}, skipped {skipped}");
+        assert!(fitted > 0 && fitted > 10 * skipped);
+    }
+
+    #[test]
+    fn a_blocked_shutter_gets_neither_pivot_nor_tongue() {
+        let opening = door_opening();
+        let mut kit = Kit::default();
+        let at = Vec3::new(TIEBACK_OFFSET_M, opening.sill - TIEBACK_DROP_M, 0.1);
+        kit.block("window sills", Finish::Stone, 0, at, Vec3::splat(0.02));
+        tiebacks(&mut kit, Transform::IDENTITY, opening);
+        let names: Vec<_> = kit.0.iter().map(|part| part.name).collect();
+        assert_eq!(
+            names,
+            ["window sills", "shutter pivots", "shutter tiebacks"]
+        );
+        assert!(bounds(&kit.0[2])[1].x < 0.);
+    }
+
+    #[test]
+    fn a_tongue_that_would_swing_into_something_below_the_pivot_is_skipped() {
+        let opening = door_opening();
+        for wall in [
+            Transform::IDENTITY,
+            Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)),
+        ] {
+            // Wholly between 10 and 18 mm below the right-hand pivot.
+            let at = Vec3::new(
+                opening.x + TIEBACK_OFFSET_M + 0.02,
+                opening.sill - TIEBACK_DROP_M - 0.014,
+                TIEBACK_Z_M[0] + 0.004,
+            );
+            let mut kit = Kit::default();
+            let at = wall.transform_point(at);
+            kit.block("window sills", Finish::Stone, 0, at, Vec3::splat(0.004));
+            tiebacks(&mut kit, wall, opening);
+            let names: Vec<_> = kit.0.iter().map(|part| part.name).collect();
+            assert_eq!(
+                names,
+                ["window sills", "shutter pivots", "shutter tiebacks"]
+            );
+            let [lo, hi] = bounds(&kit.0[2]);
+            let along = wall.rotation * Vec3::X;
+            assert!(lo.midpoint(hi).dot(along) < opening.x, "the left one fits");
+        }
+    }
+
+    #[test]
+    fn only_forges_carry_one_shallow_mark_inside_a_lower_panel() {
+        let [mut forges, mut cottages] = [0, 0];
+        for house in houses() {
+            let parts = pieces(house);
+            let marks: Vec<_> = named(&parts, "forge mark").collect();
+            if house.kind != BuildingKind::Forge {
+                assert!(marks.is_empty());
+                cottages += 1;
+                continue;
+            }
+            forges += 1;
+            let [mark] = marks[..] else {
+                panic!("one mark on each forge")
+            };
+            assert!(volume(&mark.mesh).unwrap() > 0.);
+            let [lo, hi] = bounds(mark);
+            let panel = named(&parts, "shopfronts")
+                .map(bounds)
+                .filter(|[a, b]| b.y - a.y < 0.31 && b.y < 1.)
+                .find(|[a, b]| a.x < lo.x && hi.x < b.x)
+                .expect("a panel behind the mark");
+            let margin = (lo.xy() - panel[0].xy()).min(panel[1].xy() - hi.xy());
+            assert!(margin.min_element() >= 0.01, "{margin}");
+            let relief = hi.z - panel[1].z;
+            assert!(relief > 0. && relief <= 0.008, "{relief}");
+            assert!(lo.z < panel[1].z, "seated in the panel");
+        }
+        assert!(forges > 0 && cottages > 0);
+    }
+
+    #[test]
+    fn boot_scrapers_stand_on_the_middle_tread_clear_of_the_walk() {
+        let fixture = |side| {
+            let mut kit = Kit::default();
+            boot_scraper(&mut kit, Transform::IDENTITY, side);
+            kit.0
+        };
+        let [left, right] = [-1., 1.].map(fixture);
+        assert_eq!(left.len(), right.len());
+        for (a, b) in left.iter().zip(&right) {
+            let [[a_lo, a_hi], [b_lo, b_hi]] = [a, b].map(bounds);
+            assert!(
+                (-a_hi.x - b_lo.x).abs() < TOLERANCE_M && (-a_lo.x - b_hi.x).abs() < TOLERANCE_M
+            );
+            assert!((a_lo.yz() - b_lo.yz()).length() < TOLERANCE_M);
+            assert!((a_hi.yz() - b_hi.yz()).length() < TOLERANCE_M);
+        }
+        let mut drawn = [false; 2];
+        for house in houses() {
+            let parts = pieces(house);
+            let front = house.size_mm[2] as f32 / 2000.;
+            let tread = named(&parts, "steps").map(bounds).nth(1).unwrap();
+            let above = named(&parts, "steps").map(bounds).next().unwrap();
+            let iron: Vec<_> = named(&parts, "boot scraper").map(bounds).collect();
+            let [near, far, blade, edge] = iron[..] else {
+                panic!("two feet, a blade and its edge")
+            };
+            for [lo, hi] in [near, far] {
+                assert!((lo.y - tread[1].y).abs() < TOLERANCE_M, "grounded");
+                assert!(lo.x >= tread[0].x + 0.01 && hi.x <= tread[1].x - 0.01);
+                // Ahead of the tread above, short of the middle tread's nose.
+                assert!(lo.z >= above[1].z + 0.01 && hi.z <= tread[1].z - 0.01);
+            }
+            let span = far[0].z - near[1].z;
+            assert!((0.09..=0.13).contains(&span), "{span}");
+            assert!(blade[0].y > tread[1].y + 0.02, "open under the blade");
+            assert!(edge[1].y >= blade[1].y);
+            let [residue] = named(&parts, "scraper residue").collect::<Vec<_>>()[..] else {
+                panic!("one wedge")
+            };
+            assert!(volume(&residue.mesh).unwrap() > 0.);
+            let [lo, hi] = bounds(residue);
+            for [a, b] in iron.iter().copied().chain([[lo, hi]]) {
+                assert!(a.x >= 0.6 || b.x <= -0.6, "clear of the walk");
+            }
+            // Trodden no more than 20 mm past the blade.
+            assert!(lo.x >= blade[0].x - 0.02 && hi.x <= blade[1].x + 0.02);
+            assert!(lo.z >= blade[0].z - 0.02 && hi.z <= blade[1].z + 0.02);
+            // Banked at the inner foot, well below the bright edge.
+            assert!(hi.z < near[1].z && hi.y < blade[0].y);
+            assert!((lo.y - tread[1].y).abs() < TOLERANCE_M);
+            assert!(lo.z > front);
+            drawn[usize::from(lo.x > 0.)] = true;
+        }
+        assert_eq!(drawn, [true; 2]);
     }
 }
