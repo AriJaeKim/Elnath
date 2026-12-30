@@ -566,6 +566,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Verify left/right parity for lateral, vertical, forward and breathing targets. Keep regional surfaces connected to Studio and rim lighting, restore the source on reinitialization and check shared probes.
   - [x] Add sampled regional contacts, pose-driven cage targets, opt-in procedural panels and a paired 60 Hz capture comparison.
   - [x] Check grazing sphere sweeps, opposite mask isolation and mirrored correctives. Apply Studio colors and visibility to procedural panels and verify both sidecar digests in paired captures.
+  - [x] Let a sidecar name the avatar's own garment primitives as cloth (`authored_cloth`) without generating panels. See the [evidence](evidence/2026-12-30-authored-mesh-cloth-binding.md).
+  - [ ] Review authored garments on a dressed avatar on Vulkan. Then decide on skin-weighted pins, per-garment capsule clearance, layer ordering and exporter support for `authored_cloth`.
   - [x] Normalize retained avatar weights, fit procedural panels at rest, check face clearance during stride and landing, and add fixed-step wind, cone, plane and torso limits to player chains. Keep stock as the rollback. Verify 144 Hz display clearance, mid-kick resets, joint cone and plane intersection, and head/neck contact scope.
   - [ ] Verify dense surface and garment separation, authored corrective channels and garment remapping. Compare matching poses at 30, 60 and 120 Hz and review silhouettes in motion.
   - [ ] Review residual overlap on interacting colliders, benchmark before changing defaults and keep explicit scarf cloth mapping separate.

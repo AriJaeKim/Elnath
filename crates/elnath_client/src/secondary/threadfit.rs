@@ -80,7 +80,9 @@ pub(super) fn envelope(a: &[Anchor], shifts: &Shifts) -> Body {
 
 // Carry the leading hem with a lifted knee. Weight by panel direction so
 // the opposite side stays free to swing, even when one leg is horizontal.
-pub(super) fn drape(local: Vec3, a: &[Anchor]) -> Vec3 {
+// `lowest` bounds the height factor. A negative one pulls points above
+// 0.05 m backward.
+pub(super) fn drape(local: Vec3, a: &[Anchor], lowest: f32) -> Vec3 {
     let hips = a[2].pose;
     let radial = Vec3::new(local.x, 0., local.z).normalize_or_zero();
     let mut lift = Vec3::ZERO;
@@ -99,7 +101,7 @@ pub(super) fn drape(local: Vec3, a: &[Anchor]) -> Vec3 {
         }
     }
     let rise = (lift.y - 0.5).max(0.) * 0.15;
-    local + lift * (0.05 - local.y) + Vec3::Y * rise
+    local + lift * (0.05 - local.y).max(lowest) + Vec3::Y * rise
 }
 
 // The nearest features are face/endpoint, edge/edge, vertex/axis or

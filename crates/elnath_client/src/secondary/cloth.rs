@@ -6,7 +6,7 @@
 use super::{
     ccd,
     clock::Anchor,
-    corrective::{ELBOW, HAND},
+    corrective::{ARM, ELBOW, HAND, SIDE},
     threadfit::{self, Body, Shifts},
 };
 use crate::{
@@ -17,14 +17,20 @@ use crate::{
 };
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
     gltf::GltfMaterialName,
     math::{Affine3A, Vec3A},
-    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues, skinning::SkinnedMesh},
     prelude::*,
 };
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::BTreeMap, ops::Range, sync::Mutex};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
+    ops::Range,
+    sync::Mutex,
+};
 
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
@@ -47,6 +53,7 @@ const CONTACT_ROUNDS: usize = 4;
 // Longest a fitted link may stay over its cut length, seams included.
 const MAX_SHOWN_RATIO: f32 = 1.3;
 const ROWS: usize = 8;
+const SEATS: usize = 8;
 const PANELS: usize = 8;
 // How far behind an inner face an outer one still counts as slipped through.
 // The far side of the skirt is about 0.3 m away.
@@ -132,8 +139,17 @@ impl Cadence {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layer {
+impl Node {
+    // An authored pin follows its anchor bone exactly. No contact or strain
+    // repair may move it.
+    fn rigid(&self) -> bool {
+        self.authored && !self.free
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Layer {
     Skirt,
     Scarf,
     Sleeve,
@@ -258,9 +274,15 @@ impl Reach {
 
 struct Node {
     layer: Layer,
+    // Which entry of `Cloth::seat` carries the node, and the way it faces in
+    // that frame.
+    slot: u8,
+    outward: Vec3,
     local: Vec3,
     target: Vec3,
     free: bool,
+    // Cut from an avatar's own mesh rather than the generated pattern.
+    authored: bool,
     p: Vec3,
     prev: Vec3,
 }
@@ -578,8 +600,13 @@ pub(super) struct Cloth {
     #[cfg(test)]
     normal_rebuilds: AtomicU64,
     old: Option<Body>,
-    // Layer anchors at the last fixed step, indexed by Layer.
-    seats: [Transform; LAYERS.len()],
+    // Anchors at the last fixed step, by slot. The generated pattern uses one
+    // slot per layer. Authored garments may also hang from an arm.
+    seats: [Transform; SEATS],
+    slots: usize,
+    // Authored garments keep their cut: a welded shell would push itself apart.
+    no_self: bool,
+    surfaces: Vec<Surface>,
     pub stats: Stats,
     pub gap_mm: Option<f32>,
     /// World acceleration in m/s^2, on top of gravity.
@@ -659,7 +686,7 @@ impl Cloth {
                 } else {
                     Visibility::Hidden
                 },
-                bevy::camera::visibility::NoFrustumCulling,
+                NoFrustumCulling,
             ));
             c.panels.push((handle, range));
         }
@@ -692,6 +719,7 @@ impl Cloth {
             weaves,
             clearance_m: LAYERS.map(Layer::clearance_m),
             still: Vec::with_capacity(21),
+            slots: LAYERS.len(),
             ..default()
         };
         for layer in LAYERS {
@@ -719,9 +747,12 @@ impl Cloth {
                     let i = c.nodes.len();
                     c.nodes.push(Node {
                         layer,
+                        slot: layer as u8,
+                        outward: layer.outward(local),
                         local,
                         target: Vec3::ZERO,
                         free: y != 0,
+                        authored: false,
                         p: Vec3::ZERO,
                         prev: Vec3::ZERO,
                     });
@@ -844,21 +875,43 @@ impl Cloth {
         c
     }
 
-    fn seat(layer: Layer, a: &[Anchor]) -> Transform {
-        let mut anchor = match layer {
-            Layer::Skirt => a[2].pose,
-            Layer::Scarf | Layer::Jacket => a[0].pose,
-            Layer::Sleeve => a[9 + ELBOW].pose,
+    // Slots 0 to 3 are the layer seats. 4 to 7 are left and right upper arm,
+    // then left and right forearm.
+    fn seat(slot: u8, a: &[Anchor]) -> Transform {
+        let joint = match slot {
+            0 => 2,
+            1 | 3 => 0,
+            2 | 6 => 9 + ELBOW,
+            4 => 9 + ARM,
+            5 => 9 + SIDE + ARM,
+            _ => 9 + SIDE + ELBOW,
         };
-        if layer == Layer::Sleeve {
+        let mut anchor = a[joint].pose;
+        if slot == 2 {
             anchor.translation = anchor.translation.lerp(a[9 + HAND].pose.translation, 0.85);
         }
         anchor
     }
 
+    fn seats_at(&self, a: &[Anchor]) -> [Transform; SEATS] {
+        std::array::from_fn(|slot| {
+            if slot < self.slots {
+                Self::seat(slot as u8, a)
+            } else {
+                default()
+            }
+        })
+    }
+
     fn guide(n: &Node, anchor: Transform, a: &[Anchor], shifts: &Shifts) -> Vec3 {
-        let local = if n.layer == Layer::Skirt {
-            threadfit::drape(n.local, a)
+        if n.rigid() {
+            return anchor.translation + anchor.rotation * n.local * anchor.scale.y;
+        }
+        // The knee lift is measured in the pelvis frame.
+        let local = if n.layer == Layer::Skirt && n.slot == 0 {
+            // A garment's own waist may stand above the pattern's.
+            let lowest = if n.authored { 0. } else { f32::NEG_INFINITY };
+            threadfit::drape(n.local, a, lowest)
         } else {
             n.local
         };
@@ -868,7 +921,9 @@ impl Cloth {
             let side = usize::from(local.x < 0.);
             let forward = anchor.rotation * Vec3::Z;
             match n.layer {
-                Layer::Jacket => guide += forward * shifts[side].dot(forward).max(0.),
+                Layer::Jacket if n.outward.z > 0. => {
+                    guide += forward * shifts[side].dot(forward).max(0.)
+                }
                 Layer::Skirt if local.z < 0. => {
                     // Taper to zero at the side seam. A full step there
                     // stretches the cross links and pulls the front row back.
@@ -962,8 +1017,12 @@ impl Cloth {
         let body = threadfit::envelope(a, &self.shifts);
         let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
-            n.target = Self::guide(n, Self::seat(n.layer, a), a, &self.shifts);
-            n.p = Self::fit(&body, &reach, n.target);
+            n.target = Self::guide(n, Self::seat(n.slot, a), a, &self.shifts);
+            n.p = if n.rigid() {
+                n.target
+            } else {
+                Self::fit(&body, &reach, n.target)
+            };
         }
         // Fit positions only. The pattern's cut lengths survive every reset.
         self.fit_solver(&body, &reach);
@@ -971,7 +1030,7 @@ impl Cloth {
             n.prev = n.p;
         }
         self.old = Some(body);
-        self.seats = LAYERS.map(|layer| Self::seat(layer, a));
+        self.seats = self.seats_at(a);
         self.display_gen = self.display_gen.wrapping_add(1);
     }
 
@@ -992,6 +1051,9 @@ impl Cloth {
         self.stats.body_hits += hits;
         self.moves += 1;
         for (i, p) in self.display.iter_mut().enumerate() {
+            if self.nodes[i].rigid() {
+                continue;
+            }
             // Faces stop at three quarters of the margin. Finish corners
             // that a second capsule left a few hundredths short.
             let fitted = Self::fit(body, reach, *p);
@@ -1045,8 +1107,9 @@ impl Cloth {
                         if !len.is_finite() || !correction.is_finite() {
                             continue;
                         }
-                        self.display[l.a] -= correction;
-                        self.display[l.b] += correction;
+                        let [a, b] = pin_shares(&self.nodes, l);
+                        self.display[l.a] -= correction * a;
+                        self.display[l.b] += correction * b;
                         self.moves += 1;
                         self.moved[l.a] = self.moves;
                         self.moved[l.b] = self.moves;
@@ -1066,6 +1129,9 @@ impl Cloth {
             // As in `fit_solver`, finish corners the faces left short.
             self.moves += 1;
             for (i, p) in self.display.iter_mut().enumerate() {
+                if self.nodes.get(i).is_some_and(Node::rigid) {
+                    continue;
+                }
                 let mut q = *p;
                 let mut normal = Vec3::ZERO;
                 for s in &body.shapes[..body.active] {
@@ -1192,9 +1258,9 @@ impl Cloth {
         }
         let body = threadfit::envelope(a, &self.shifts);
         let reach = Reach::new(&body, &body);
-        let carry = LAYERS.map(|layer| {
-            let from = self.seats[layer as usize];
-            let to = Self::seat(layer, a);
+        let to = self.seats_at(a);
+        let carry: [_; SEATS] = std::array::from_fn(|slot| {
+            let (from, to) = (self.seats[slot], to[slot]);
             let rotation = to.rotation * from.rotation.inverse();
             let scale = to.scale.y / from.scale.y;
             move |p: Vec3| to.translation + rotation * (p - from.translation) * scale
@@ -1202,10 +1268,15 @@ impl Cloth {
         self.display.clear();
         self.display.extend(self.nodes.iter().map(|n| {
             if n.free {
-                carry[n.layer as usize](n.p)
+                carry[usize::from(n.slot)](n.p)
             } else {
-                let seat = Self::seat(n.layer, a);
-                Self::fit(&body, &reach, Self::guide(n, seat, a, &self.shifts))
+                let seat = to[usize::from(n.slot)];
+                let guide = Self::guide(n, seat, a, &self.shifts);
+                if n.rigid() {
+                    guide
+                } else {
+                    Self::fit(&body, &reach, guide)
+                }
             }
         }));
         self.project_faces(&body, &reach, false, false);
@@ -1380,8 +1451,9 @@ impl Cloth {
                 if !len.is_finite() || !correction.is_finite() {
                     continue;
                 }
-                self.display[l.a] -= correction;
-                self.display[l.b] += correction;
+                let [a, b] = pin_shares(&self.nodes, l);
+                self.display[l.a] -= correction * a;
+                self.display[l.b] += correction * b;
                 self.moves += 1;
                 self.moved[l.a] = self.moves;
                 self.moved[l.b] = self.moves;
@@ -1442,20 +1514,31 @@ impl Cloth {
             body,
             index,
             normal,
-            n.layer.outward(n.local),
+            n.outward,
             n.layer == Layer::Skirt,
             wrap,
         );
         let end = (s.b - s.a).dot(normal).max(0.) + s.radius + THICKNESS;
         self.moves += 1;
+        let (mut pushed, mut held) = (false, false);
         for i in ids {
             let p = &mut self.display[i];
             let push = end - (*p - s.a).dot(normal);
             if push > 0. {
+                if self.nodes[i].rigid() {
+                    held = true;
+                    continue;
+                }
                 *p += normal * push;
                 self.pushed[i] += normal * push;
                 self.moved[i] = self.moves;
+                pushed = true;
             }
+        }
+        // Only pins left inside is as far as this face can go.
+        if held && !pushed {
+            self.cleared[face] = self.moves;
+            return false;
         }
         true
     }
@@ -1729,7 +1812,7 @@ impl Cloth {
                 }
             }
             self.hold_tethers(scale);
-            if index == self.cadence.substeps() && pass == iterations {
+            if !self.no_self && index == self.cadence.substeps() && pass == iterations {
                 self.separate();
             }
             // The body has the last word, but its push can overrun a tether.
@@ -1887,8 +1970,8 @@ impl Cloth {
         let settle = if settling { SETTLE_KEEP } else { 1. };
         self.before.clear();
         self.before.extend(self.nodes.iter().map(|n| n.p));
-        let seats = LAYERS.map(|layer| Self::seat(layer, a));
-        let speed_mps = Cadence::speed_mps(&self.seats, &seats, scale);
+        let seats = self.seats_at(a);
+        let speed_mps = Cadence::speed_mps(&self.seats[..self.slots], &seats[..self.slots], scale);
         self.cadence = self.cadence.at(speed_mps);
         self.seats = seats;
         let substeps = self.cadence.substeps();
@@ -1897,13 +1980,15 @@ impl Cloth {
         self.paths.clear();
         for n in &mut self.nodes {
             let last = carry(n.target);
-            n.target = Self::guide(n, seats[n.layer as usize], a, shifts);
+            n.target = Self::guide(n, seats[usize::from(n.slot)], a, shifts);
             n.p = carry(n.p);
             // History holds the travel of a whole step. Solve in shares of it.
             let travel = (n.p - carry(n.prev)).clamp_length_max(travel_m);
             n.prev = n.p - travel / count;
             self.paths.push(if n.free {
                 (last, n.target)
+            } else if n.rigid() {
+                (n.p, n.target)
             } else {
                 (n.p, Self::fit(&body, &reach, n.target))
             });
@@ -2474,6 +2559,18 @@ impl Cloth {
     }
 }
 
+// How a link's correction splits between its ends. A rigid pin gives its
+// share to the other end.
+fn pin_shares(nodes: &[Node], l: &Link) -> [f32; 2] {
+    let rigid = |i: usize| nodes.get(i).is_some_and(Node::rigid);
+    match (rigid(l.a), rigid(l.b)) {
+        (false, false) => [1., 1.],
+        (true, false) => [0., 2.],
+        (false, true) => [2., 0.],
+        (true, true) => [0., 0.],
+    }
+}
+
 // Angle-weighted vertex normals, the weighting Bevy uses.
 fn smooth_normals(rows: &mut [[f32; 3]], faces: impl Iterator<Item = (Face, [Vec3; 3])>) {
     rows.fill([0.; 3]);
@@ -2491,9 +2588,520 @@ fn smooth_normals(rows: &mut [[f32; 3]], faces: impl Iterator<Item = (Face, [Vec
     }
 }
 
+// Authored garments: the solver runs on a VRM primitive's own triangles rather
+// than a generated panel.
+
+// Welded nodes across every garment of one avatar. At this count a step costs
+// about what the generated panels do, and face indices stay well inside u16.
+pub(super) const MAX_AUTHORED_NODES: usize = 1_200;
+pub(super) const MAX_AUTHORED_VERTICES: usize = 20_000;
+// Four raw triangles a node, enough for a double-sided shell. Duplicates count,
+// so repeats cannot inflate the buffers.
+pub(super) const MAX_AUTHORED_INDICES: usize = 3 * 4 * MAX_AUTHORED_NODES;
+
+/// The solver's view of one authored primitive, checked before it is installed.
+pub(super) struct Topology {
+    // Mesh vertex to node. Vertices at one position, as on a UV seam, share one.
+    node_of: Vec<usize>,
+    // Rest position of each node in its anchor's frame at unit scale.
+    rest: Vec<Vec3>,
+    outward: Vec<Vec3>,
+    pinned: Vec<bool>,
+    faces: Vec<Face>,
+    // Triangle edges, then the pairs of corners opposite a shared edge.
+    edges: Vec<(usize, usize)>,
+    bends: Vec<(usize, usize)>,
+    // Node, its nearest pin and the rest distance to it over the edges.
+    tethers: Vec<(usize, usize, f32)>,
+    // Drawing keeps the mesh's own triangles. Vertices that share a position
+    // and a rest normal share a normal, so seams stay smooth and both sides
+    // of a shell stay apart.
+    indices: Vec<Face>,
+    group_of: Vec<usize>,
+    // The node each shading group sits on.
+    group_node: Vec<usize>,
+}
+
+impl Topology {
+    /// None unless the primitive is a finite, bounded list of triangles that
+    /// all have area, with at least one pinned and one free node.
+    pub fn new(
+        positions: &[Vec3],
+        normals: Option<&[Vec3]>,
+        indices: &[usize],
+        pins: &[bool],
+        to_anchor: impl Fn(Vec3) -> Vec3,
+    ) -> Option<Self> {
+        let count = positions.len();
+        if !(3..=MAX_AUTHORED_VERTICES).contains(&count)
+            || pins.len() != count
+            || indices.is_empty()
+            || indices.len() > MAX_AUTHORED_INDICES
+            || !indices.len().is_multiple_of(3)
+            || indices.iter().any(|&i| i >= count)
+            || positions.iter().any(|p| !p.is_finite())
+            || normals.is_some_and(|n| n.len() != count)
+        {
+            return None;
+        }
+        let bits = |v: Vec3| v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() });
+        let mut welded = BTreeMap::new();
+        let mut shared = BTreeMap::new();
+        let mut node_of = Vec::with_capacity(count);
+        let mut group_of = Vec::with_capacity(count);
+        let mut group_node = Vec::new();
+        let mut rest = Vec::new();
+        let mut pinned = Vec::new();
+        for (i, &p) in positions.iter().enumerate() {
+            let node = *welded.entry(bits(p)).or_insert_with(|| {
+                rest.push(to_anchor(p));
+                pinned.push(false);
+                rest.len() - 1
+            });
+            pinned[node] |= pins[i];
+            node_of.push(node);
+            let next = shared.len();
+            let normal = normals.map_or([0; 3], |n| bits(n[i]));
+            group_of.push(*shared.entry((node, normal)).or_insert_with(|| {
+                group_node.push(node);
+                next
+            }));
+        }
+        if rest.len() > MAX_AUTHORED_NODES || rest.iter().any(|p: &Vec3| !p.is_finite()) {
+            return None;
+        }
+        let indices: Vec<Face> = indices.as_chunks::<3>().0.to_vec();
+        let mut faces = Vec::new();
+        let mut seen = BTreeSet::new();
+        // Each edge with the corners opposite it.
+        let mut sides: BTreeMap<(usize, usize), BTreeSet<usize>> = BTreeMap::new();
+        for &ids in &indices {
+            let face = ids.map(|i| node_of[i]);
+            let [a, b, c] = face.map(|i| rest[i]);
+            // A collapsed triangle has no surface to keep or collide, yet would
+            // still be drawn, so the whole garment is refused. Extreme finite
+            // coordinates overflow here and are refused too.
+            let area = (b - a).cross(c - a).length_squared();
+            if !area.is_finite() || area <= 1e-16 {
+                return None;
+            }
+            let mut key = face;
+            key.sort_unstable();
+            if seen.insert(key) {
+                faces.push(face);
+            }
+            let [i, j, k] = face;
+            for (a, b, opposite) in [(i, j, k), (j, k, i), (k, i, j)] {
+                sides
+                    .entry((a.min(b), a.max(b)))
+                    .or_default()
+                    .insert(opposite);
+            }
+        }
+        let edges: Vec<_> = sides.keys().copied().collect();
+        let mut bends = BTreeSet::new();
+        for opposite in sides.values() {
+            for (&a, &b) in opposite.iter().zip(opposite.iter().skip(1)) {
+                if !sides.contains_key(&(a, b)) {
+                    bends.insert((a, b));
+                }
+            }
+        }
+        // Dijkstra from every pin at once. Non-negative floats order by bits.
+        let mut next = vec![Vec::new(); rest.len()];
+        for &(a, b) in &edges {
+            let length = rest[a].distance(rest[b]);
+            if !length.is_finite() {
+                return None;
+            }
+            next[a].push((b, length));
+            next[b].push((a, length));
+        }
+        let mut nearest: Vec<Option<(f32, usize)>> = vec![None; rest.len()];
+        let mut open = BinaryHeap::new();
+        for (i, _) in pinned.iter().enumerate().filter(|(_, pin)| **pin) {
+            nearest[i] = Some((0., i));
+            open.push(Reverse((0_u32, i)));
+        }
+        while let Some(Reverse((key, at))) = open.pop() {
+            let Some((distance, pin)) = nearest[at].filter(|(d, _)| d.to_bits() == key) else {
+                continue;
+            };
+            for &(to, length) in &next[at] {
+                let reach = distance + length;
+                if !reach.is_finite() {
+                    return None;
+                }
+                if nearest[to].is_none_or(|(old, _)| reach < old) {
+                    nearest[to] = Some((reach, pin));
+                    open.push(Reverse((reach.to_bits(), to)));
+                }
+            }
+        }
+        // A loose piece with no pin, such as a stray button, rides the anchor.
+        for (pin, nearest) in pinned.iter_mut().zip(&nearest) {
+            *pin |= nearest.is_none();
+        }
+        if !pinned.iter().any(|&pin| pin) || pinned.iter().all(|&pin| pin) {
+            return None;
+        }
+        let tethers = nearest
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !pinned[i])
+            .filter_map(|(i, n)| n.map(|(length, pin)| (i, pin, length)))
+            .collect();
+        let center = rest.iter().sum::<Vec3>() / rest.len() as f32;
+        let mut outward = vec![Vec3::ZERO; rest.len()];
+        for &face in &faces {
+            let [a, b, c] = face.map(|i| rest[i]);
+            for i in face {
+                outward[i] += (b - a).cross(c - a);
+            }
+        }
+        if !center.is_finite() || outward.iter().any(|n| !n.is_finite()) {
+            return None;
+        }
+        for (n, &p) in outward.iter_mut().zip(&rest) {
+            let from = p - center;
+            let normal = n.normalize_or(from.normalize_or(Vec3::Z));
+            // Either winding may come first, so face away from the middle.
+            *n = if normal.dot(from) < 0. {
+                -normal
+            } else {
+                normal
+            };
+        }
+        Some(Self {
+            group_node,
+            node_of,
+            rest,
+            outward,
+            pinned,
+            faces,
+            edges,
+            bends: bends.into_iter().collect(),
+            tethers,
+            indices,
+            group_of,
+        })
+    }
+
+    pub fn nodes(&self) -> usize {
+        self.rest.len()
+    }
+}
+
+/// One validated garment: the entity that draws it and how it hangs.
+pub(super) struct Garment {
+    pub entity: Entity,
+    pub layer: Layer,
+    /// See `Cloth::seat`.
+    pub slot: u8,
+    pub topology: Topology,
+}
+
+// What an entity held before the garment was bound.
+struct Draw {
+    entity: Entity,
+    original: Handle<Mesh>,
+    skin: Option<SkinnedMesh>,
+    add_no_culling: bool,
+}
+
+#[derive(Default)]
+struct Upload {
+    last: Option<(u64, Affine3A)>,
+    normals: Vec<[f32; 3]>,
+    // Per welded node, so the ink hull cannot crack at a hard edge.
+    hull: Vec<[f32; 3]>,
+}
+
+pub(super) struct Surface {
+    // The part, then any child that draws the same mesh, such as its ink hull.
+    draws: Vec<Draw>,
+    // A private unskinned copy. Other instances of the avatar share the loaded
+    // mesh, and a skinned one would be posed a second time.
+    mesh: Handle<Mesh>,
+    nodes: Range<usize>,
+    node_of: Vec<usize>,
+    indices: Vec<Face>,
+    group_of: Vec<usize>,
+    group_node: Vec<usize>,
+    upload: Mutex<Upload>,
+}
+
+impl Cloth {
+    /// The solver state alone, without any entity.
+    fn tailored<'a>(garments: impl IntoIterator<Item = (Layer, u8, &'a Topology)>) -> Self {
+        let mut c = Self {
+            weaves: LAYERS.map(Layer::weave),
+            still: Vec::with_capacity(21),
+            slots: SEATS,
+            no_self: true,
+            ..default()
+        };
+        for (layer, slot, t) in garments {
+            let start = c.nodes.len();
+            c.nodes.extend((0..t.rest.len()).map(|i| Node {
+                layer,
+                slot,
+                outward: t.outward[i],
+                local: t.rest[i],
+                target: Vec3::ZERO,
+                free: !t.pinned[i],
+                authored: true,
+                p: Vec3::ZERO,
+                prev: Vec3::ZERO,
+            }));
+            c.faces
+                .extend(t.faces.iter().map(|face| face.map(|i| start + i)));
+            let bend_alpha = c.weaves[layer as usize].bend_alpha;
+            for (pairs, compliance, in_plane) in
+                [(&t.edges, 0.000001, true), (&t.bends, bend_alpha, false)]
+            {
+                c.links.extend(pairs.iter().map(|&(a, b)| Link {
+                    a: start + a,
+                    b: start + b,
+                    length: t.rest[a].distance(t.rest[b]),
+                    in_plane,
+                    alpha: compliance / (H * H),
+                    lambda: 0.,
+                }));
+            }
+            c.tethers
+                .extend(t.tethers.iter().map(|&(node, pin, length)| Tether {
+                    node: start + node,
+                    pin: start + pin,
+                    length,
+                }));
+        }
+        let (nodes, faces) = (c.nodes.len(), c.faces.len());
+        c.before.reserve_exact(nodes);
+        c.from.reserve_exact(nodes);
+        c.queried.reserve_exact(nodes);
+        c.paths.reserve_exact(nodes);
+        c.solved.reserve_exact(nodes);
+        c.pushed.reserve_exact(nodes);
+        c.held.reserve_exact(nodes);
+        c.display.reserve_exact(nodes);
+        c.moved.reserve_exact(nodes);
+        c.cleared.reserve_exact(faces);
+        c.bounds.reserve_exact(faces);
+        c
+    }
+
+    /// Simulate the avatar's own garment primitives. No entity is spawned.
+    /// Each one draws a private unskinned mesh until `release`. None when no
+    /// garment can be bound.
+    pub fn bind_authored(world: &mut World, garments: Vec<Garment>) -> Option<Self> {
+        let mut bound = Vec::new();
+        let mut total = 0;
+        for garment in garments {
+            if total + garment.topology.nodes() > MAX_AUTHORED_NODES {
+                warn!("Authored cloth is over the node limit, so a garment stays skinned");
+                continue;
+            }
+            let Some((original, mut mesh)) = world
+                .get::<Mesh3d>(garment.entity)
+                .map(|h| h.0.clone())
+                .and_then(|h| {
+                    let mesh = world.resource::<Assets<Mesh>>().get(&h)?.clone();
+                    Some((h, mesh))
+                })
+            else {
+                continue;
+            };
+            total += garment.topology.nodes();
+            mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+            mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
+            let private = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            let mut entities = vec![garment.entity];
+            if let Some(children) = world.get::<Children>(garment.entity) {
+                entities.extend(
+                    children
+                        .iter()
+                        .filter(|&e| world.get::<Mesh3d>(e).is_some_and(|h| h.0 == original)),
+                );
+            }
+            let draws = entities
+                .into_iter()
+                .map(|entity| {
+                    let mut draw = world.entity_mut(entity);
+                    let skin = draw.take::<SkinnedMesh>();
+                    // The skinned bounds no longer describe what is drawn.
+                    let add_no_culling = !draw.contains::<NoFrustumCulling>();
+                    draw.insert((Mesh3d(private.clone()), NoFrustumCulling));
+                    Draw {
+                        entity,
+                        original: original.clone(),
+                        skin,
+                        add_no_culling,
+                    }
+                })
+                .collect();
+            bound.push((garment, draws, private));
+        }
+        if bound.is_empty() {
+            return None;
+        }
+        let mut c = Self::tailored(bound.iter().map(|(g, ..)| (g.layer, g.slot, &g.topology)));
+        let mut start = 0;
+        for (garment, draws, mesh) in bound {
+            let t = garment.topology;
+            let nodes = start..start + t.rest.len();
+            start = nodes.end;
+            c.surfaces.push(Surface {
+                draws,
+                mesh,
+                nodes,
+                upload: Mutex::new(Upload {
+                    last: None,
+                    normals: vec![[0.; 3]; t.group_node.len()],
+                    hull: vec![[0.; 3]; t.rest.len()],
+                }),
+                node_of: t.node_of,
+                indices: t.indices,
+                group_of: t.group_of,
+                group_node: t.group_node,
+            });
+        }
+        Some(c)
+    }
+
+    pub fn authored(&self) -> bool {
+        !self.surfaces.is_empty()
+    }
+
+    /// Hand authored entities back their loaded mesh and skinning. Nothing is
+    /// despawned: the entities belong to the avatar.
+    pub fn release(&mut self, world: &mut World) {
+        for surface in self.surfaces.drain(..) {
+            for draw in surface.draws {
+                let Ok(mut entity) = world.get_entity_mut(draw.entity) else {
+                    continue;
+                };
+                // Someone else may have redrawn it. Their mesh stays, but the
+                // skinning and culling taken at bind still go back.
+                if entity.get::<Mesh3d>().is_some_and(|h| h.0 == surface.mesh) {
+                    entity.insert(Mesh3d(draw.original));
+                }
+                if let Some(skin) = draw.skin {
+                    entity.insert_if_new(skin);
+                }
+                if draw.add_no_culling {
+                    entity.remove::<NoFrustumCulling>();
+                }
+            }
+        }
+    }
+
+    /// Write the solved positions and smooth normals into each private mesh, in
+    /// the space of the entity that draws it. UVs, tangents and materials are
+    /// left as authored. A bad pose keeps the last upload: the garment is part
+    /// of the character, so it is never hidden.
+    pub fn present_authored(
+        &self,
+        meshes: &mut Assets<Mesh>,
+        globals: &Query<&GlobalTransform>,
+        live: bool,
+    ) -> bool {
+        if !live || self.old.is_none() || self.display.len() != self.nodes.len() {
+            return false;
+        }
+        for surface in &self.surfaces {
+            let Some(inv) = surface
+                .draws
+                .first()
+                .and_then(|d| globals.get(d.entity).ok())
+                .map(|t| t.affine().inverse())
+                .filter(|m| m.is_finite())
+            else {
+                return false;
+            };
+            if !self.upload_surface(surface, meshes, inv) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn upload_surface(&self, surface: &Surface, meshes: &mut Assets<Mesh>, inv: Affine3A) -> bool {
+        let mut upload = surface.upload.lock().unwrap();
+        let resting = self.stats.asleep || self.far;
+        if let Some((gen_at, last)) = upload.last
+            && gen_at == self.display_gen
+            && (last == inv || resting && super::kawaii::still(&last, &inv))
+            && meshes.contains(&surface.mesh)
+        {
+            return true;
+        }
+        upload.last = None;
+        let Some(mut mesh) = meshes.get_mut(&surface.mesh) else {
+            return false;
+        };
+        let nodes = &self.display[surface.nodes.clone()];
+        let at = |v: usize| inv.transform_point3(nodes[surface.node_of[v]]);
+        let Some(VertexAttributeValues::Float32x3(rows)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        else {
+            return false;
+        };
+        if rows.len() != surface.node_of.len() {
+            return false;
+        }
+        for (v, row) in rows.iter_mut().enumerate() {
+            *row = at(v).to_array();
+        }
+        #[cfg(test)]
+        self.mesh_uploads.fetch_add(1, Ordering::Relaxed);
+        let Upload { normals, hull, .. } = &mut *upload;
+        debug_assert_eq!(normals.len(), surface.group_node.len());
+        smooth_normals(
+            normals,
+            surface
+                .indices
+                .iter()
+                .map(|&ids| (ids.map(|v| surface.group_of[v]), ids.map(at))),
+        );
+        hull.fill([0.; 3]);
+        for (&normal, &node) in normals.iter().zip(&surface.group_node) {
+            hull[node] = (Vec3::from(hull[node]) + Vec3::from(normal)).to_array();
+        }
+        for row in hull.iter_mut() {
+            *row = Vec3::from(*row).normalize_or_zero().to_array();
+        }
+        if let Some(VertexAttributeValues::Float32x3(rows)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+        {
+            for (row, &group) in rows.iter_mut().zip(&surface.group_of) {
+                *row = normals[group];
+            }
+        }
+        if let Some(VertexAttributeValues::Float32x3(rows)) =
+            mesh.attribute_mut(silk::ATTRIBUTE_HULL_NORMAL)
+        {
+            let ids = surface.node_of.iter().zip(&surface.group_of);
+            for (row, (&node, &group)) in rows.iter_mut().zip(ids) {
+                // As in `silk::deduplicated_hull_normals`: two sheets at one
+                // position keep their own side rather than cancel.
+                let (shared, own) = (Vec3::from(hull[node]), Vec3::from(normals[group]));
+                *row = if shared != Vec3::ZERO && shared.dot(own) >= 0. {
+                    shared.to_array()
+                } else {
+                    own.to_array()
+                };
+            }
+        }
+        upload.last = Some((self.display_gen, inv));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secondary::corrective::{FOOT, SHIN, THIGH};
 
     #[test]
     fn fitted_link_tightens_before_the_tear_check_trips() {
@@ -3902,7 +4510,7 @@ mod tests {
                         let pin = Cloth::fit(
                             &body,
                             &Reach::new(&body, &body),
-                            Cloth::guide(n, Cloth::seat(n.layer, &a), &a, &default()),
+                            Cloth::guide(n, Cloth::seat(n.slot, &a), &a, &default()),
                         );
                         error = error.max(p.distance(pin) * 1000.);
                         lag = lag.max(n.p.distance(pin) * 1000.);
@@ -5185,6 +5793,342 @@ mod tests {
         println!(
             "arm run {:.2?}",
             run(&|i| swept(Sweep::ArmRun, i as f32 * H))
+        );
+    }
+
+    // A flat, upright sheet of `side` by `side` vertices, 0.1 m apart, hung by
+    // its top row.
+    fn sheet(side: usize) -> (Vec<Vec3>, Vec<usize>, Vec<bool>) {
+        let positions = (0..side * side)
+            .map(|i| Vec3::new((i % side) as f32 * 0.1, 1. - (i / side) as f32 * 0.1, 0.3))
+            .collect();
+        let indices = (0..side - 1)
+            .flat_map(|y| (0..side - 1).map(move |x| y * side + x))
+            .flat_map(|a| [a, a + side, a + 1, a + 1, a + side, a + side + 1])
+            .collect();
+        (
+            positions,
+            indices,
+            (0..side * side).map(|i| i < side).collect(),
+        )
+    }
+
+    #[test]
+    fn authored_topology_welds_seams_and_builds_edges_bends_and_tethers() {
+        let (mut positions, mut indices, mut pins) = sheet(3);
+        let t = Topology::new(&positions, None, &indices, &pins, |p| p).unwrap();
+        assert_eq!((t.nodes(), t.faces.len()), (9, 8));
+        // 12 grid edges and 4 diagonals, with one bend across each interior edge.
+        assert_eq!((t.edges.len(), t.bends.len()), (16, 8));
+        assert!(t.bends.iter().all(|b| !t.edges.contains(b)));
+        assert_eq!(t.pinned.iter().filter(|&&p| p).count(), 3);
+        assert_eq!(t.tethers.len(), 6);
+        for &(node, pin, length) in &t.tethers {
+            assert!(t.pinned[pin] && !t.pinned[node]);
+            assert!((length - 0.1 * (node / 3) as f32).abs() < 1e-6);
+        }
+        assert!(t.outward.iter().all(|n| n.is_normalized()));
+        // A seam vertex shares its node and a loose piece rides the anchor.
+        positions.push(positions[4]);
+        pins.push(false);
+        positions.extend([Vec3::X * 5., Vec3::X * 5.1, Vec3::new(5., 0.1, 0.)]);
+        pins.extend([false; 3]);
+        indices.extend([10, 11, 12]);
+        indices[0] = 0;
+        let t = Topology::new(&positions, None, &indices, &pins, |p| p).unwrap();
+        assert_eq!((t.nodes(), t.faces.len()), (12, 9));
+        assert_eq!(t.node_of[9], t.node_of[4]);
+        assert!(t.pinned[9..].iter().all(|&p| p));
+    }
+
+    #[test]
+    fn authored_topology_rejects_what_cannot_be_simulated() {
+        let (positions, indices, pins) = sheet(3);
+        let build = |p: &[Vec3], i: &[usize], pins: &[bool]| {
+            Topology::new(p, None, i, pins, |p| p).is_some()
+        };
+        assert!(build(&positions, &indices, &pins));
+        assert!(!build(&[], &indices, &[]));
+        assert!(!build(&positions, &[], &pins));
+        assert!(!build(&positions, &indices[1..], &pins));
+        assert!(!build(&positions, &[0, 1, 9], &pins));
+        assert!(!build(&positions, &[0, 1, 2], &pins));
+        assert!(!build(&positions, &indices, &pins[1..]));
+        assert!(!build(&positions, &indices, &[true; 9]));
+        assert!(!build(&positions, &indices, &[false; 9]));
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut positions = positions.clone();
+            positions[8].x = bad;
+            assert!(!build(&positions, &indices, &pins));
+        }
+        // One collapsed triangle among good ones refuses the whole garment,
+        // whether its corners repeat, line up or weld together.
+        for collapsed in [[0, 0, 1], [0, 1, 2], [0, 4, 8]] {
+            let mixed = [indices.clone(), collapsed.to_vec()].concat();
+            assert!(!build(&positions, &mixed, &pins), "{collapsed:?}");
+        }
+        let welded = [positions.clone(), vec![positions[0]]].concat();
+        let mixed = [indices.clone(), vec![0, 9, 1]].concat();
+        assert!(!build(
+            &welded,
+            &mixed,
+            &[pins.clone(), vec![false]].concat()
+        ));
+        // Repeats of a triangle count against the raw cap.
+        let repeated = |count: usize| [0, 3, 1].repeat(count);
+        assert!(build(
+            &positions,
+            &repeated(MAX_AUTHORED_INDICES / 3),
+            &pins
+        ));
+        assert!(!build(
+            &positions,
+            &repeated(MAX_AUTHORED_INDICES / 3 + 1),
+            &pins
+        ));
+        // Finite coordinates whose lengths or areas overflow.
+        for scale in [1e20, 1e38] {
+            let positions: Vec<_> = positions.iter().map(|&p| p * scale).collect();
+            assert!(positions.iter().all(|p| p.is_finite()));
+            assert!(!build(&positions, &indices, &pins), "{scale}");
+        }
+        let normals = Some(&positions[1..]);
+        assert!(Topology::new(&positions, normals, &indices, &pins, |p| p).is_none());
+        assert!(Topology::new(&positions, None, &indices, &pins, |p| p * f32::NAN).is_none());
+        let (positions, indices, pins) = sheet(64);
+        assert!(positions.len() > MAX_AUTHORED_NODES);
+        assert!(!build(&positions, &indices, &pins));
+    }
+
+    #[test]
+    fn authored_pins_hold_their_bone_and_free_skirt_nodes_never_drape_backward() {
+        // A narrow tube around the hips. Pinned rows at 0.17 and 0.07 m stand
+        // above the drape origin, the lower one inside the pelvis capsule. A
+        // free row stands between them.
+        const SIDES: usize = 8;
+        let positions: Vec<Vec3> = (0..6 * SIDES)
+            .map(|i| {
+                let turn = (i % SIDES) as f32 / SIDES as f32 * std::f32::consts::TAU;
+                let y = 0.17 - (i / SIDES) as f32 * 0.05;
+                Vec3::new(turn.sin() * 0.1, y, turn.cos() * 0.1)
+            })
+            .collect();
+        let indices: Vec<usize> = (0..5 * SIDES)
+            .flat_map(|a| {
+                let next = a - a % SIDES + (a + 1) % SIDES;
+                [a, a + SIDES, next, next, a + SIDES, next + SIDES]
+            })
+            .collect();
+        let pins: Vec<bool> = (0..6 * SIDES).map(|i| matches!(i / SIDES, 0 | 2)).collect();
+        let t = Topology::new(&positions, None, &indices, &pins, |p| p).unwrap();
+        for degrees in [45_f32, 90.] {
+            let mut a = standing();
+            let lift = Quat::from_rotation_x(-degrees.to_radians());
+            let hip = a[9 + THIGH].pose.translation;
+            for joint in [9 + SHIN, 9 + FOOT] {
+                a[joint].pose.translation = hip + lift * (a[joint].pose.translation - hip);
+            }
+            let mut c = Cloth::tailored([(Layer::Skirt, 0, &t)]);
+            c.shifts = [Vec3::new(0., 0., -0.05); 9];
+            c.shifts[0] = Vec3::Z * 0.05;
+            c.shifts[1] = Vec3::Z * 0.05;
+            let held = |c: &Cloth, points: &[Vec3]| {
+                let anchor = Cloth::seat(0, &a);
+                for (n, &p) in c.nodes.iter().zip(points).filter(|(n, _)| !n.free) {
+                    let bone = anchor.translation + anchor.rotation * n.local * anchor.scale.y;
+                    assert!(p.distance(bone) < 1e-6, "{degrees}: {p} left {bone}");
+                }
+            };
+            let shown = |c: &Cloth| c.nodes.iter().map(|n| n.p).collect::<Vec<_>>();
+            c.reseed(&standing());
+            c.reseed(&a);
+            held(&c, &shown(&c));
+            held(&c, &c.display);
+            for _ in 0..30 {
+                assert!(c.step(&a));
+                held(&c, &shown(&c));
+                c.prepare_display(&a, true);
+                held(&c, &c.display);
+            }
+            // The leg reaches the pins, so a projection would have moved them.
+            let body = threadfit::envelope(&a, &c.shifts);
+            let reach = Reach::new(&body, &body);
+            assert!(
+                c.nodes
+                    .iter()
+                    .any(|n| !n.free && Cloth::fit(&body, &reach, n.target) != n.target)
+            );
+            let anchor = Cloth::seat(0, &a);
+            let mut above = 0;
+            for n in c.nodes.iter().filter(|n| n.free && n.local.y > 0.05) {
+                let guide = Cloth::guide(n, anchor, &a, &c.shifts);
+                let local = anchor.rotation.inverse() * (guide - anchor.translation);
+                let z = local.z / anchor.scale.y;
+                assert!(z >= n.local.z - 1e-6, "{degrees}: {z} behind {}", n.local.z);
+                above += 1;
+            }
+            assert_eq!(above, SIDES);
+        }
+    }
+
+    #[test]
+    fn authored_hull_normals_stay_welded_across_a_hard_edge() {
+        // Two faces at a right angle that share an edge with split vertices.
+        let positions = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::NEG_Y,
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::NEG_Z,
+        ];
+        let normals = [Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Y, Vec3::Y, Vec3::Y];
+        let pins = [true, true, false, true, true, false];
+        let t = Topology::new(
+            &positions,
+            Some(&normals),
+            &[0, 2, 1, 3, 4, 5],
+            &pins,
+            |p| p,
+        )
+        .unwrap();
+        let mut c = Cloth::tailored([(Layer::Jacket, 1, &t)]);
+        c.old = Some(threadfit::envelope(&standing(), &c.shifts));
+        c.display = c.nodes.iter().map(|n| n.local).collect();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0_f32; 3]; 6]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0_f32; 3]; 6]);
+        mesh.insert_attribute(silk::ATTRIBUTE_HULL_NORMAL, vec![[0_f32; 3]; 6]);
+        let surface = Surface {
+            draws: vec![],
+            mesh: meshes.add(mesh),
+            nodes: 0..t.rest.len(),
+            upload: Mutex::new(Upload {
+                last: None,
+                normals: vec![[0.; 3]; t.group_node.len()],
+                hull: vec![[0.; 3]; t.rest.len()],
+            }),
+            node_of: t.node_of,
+            indices: t.indices,
+            group_of: t.group_of,
+            group_node: t.group_node,
+        };
+        assert!(c.upload_surface(&surface, &mut meshes, Affine3A::IDENTITY));
+        let mesh = meshes.get(&surface.mesh).unwrap();
+        let rows = |id| -> Vec<Vec3> {
+            let rows = mesh
+                .attribute(id)
+                .and_then(VertexAttributeValues::as_float3);
+            rows.unwrap().iter().copied().map(Vec3::from).collect()
+        };
+        let (flat, hull) = (
+            rows(Mesh::ATTRIBUTE_NORMAL.id),
+            rows(silk::ATTRIBUTE_HULL_NORMAL.id),
+        );
+        for (a, b) in [(0, 3), (1, 4)] {
+            assert!(flat[a].dot(flat[b]).abs() < 1e-6);
+            assert_eq!(hull[a], hull[b]);
+            assert!(hull[a].abs_diff_eq((flat[a] + flat[b]).normalize(), 1e-6));
+        }
+        assert_eq!((hull[2], hull[5]), (flat[2], flat[5]));
+    }
+
+    #[test]
+    #[ignore = "benchmark: run by name with --nocapture, --release for the recorded figure"]
+    fn authored_step_cost_at_the_node_cap() {
+        const WIDE: usize = 40;
+        const HIGH: usize = MAX_AUTHORED_NODES / WIDE;
+        // A skirt tube at the pattern's size, so body contact does real work.
+        let positions: Vec<Vec3> = (0..WIDE * HIGH)
+            .map(|i| {
+                let turn = (i % WIDE) as f32 / WIDE as f32 * std::f32::consts::TAU;
+                let row = (i / WIDE) as f32 / (HIGH - 1) as f32;
+                let radius = 0.17 + 0.09 * row;
+                Vec3::new(turn.sin() * radius, 0.05 - 0.5 * row, turn.cos() * radius)
+            })
+            .collect();
+        let indices: Vec<usize> = (0..(HIGH - 1) * WIDE)
+            .flat_map(|a| {
+                let next = a - a % WIDE + (a + 1) % WIDE;
+                [a, a + WIDE, next, next, a + WIDE, next + WIDE]
+            })
+            .collect();
+        let pins: Vec<bool> = (0..WIDE * HIGH).map(|i| i < WIDE).collect();
+        let t = Topology::new(&positions, None, &indices, &pins, |p| p).unwrap();
+        assert_eq!(t.nodes(), MAX_AUTHORED_NODES);
+        let mut c = Cloth::tailored([(Layer::Skirt, 0, &t)]);
+        c.reseed(&standing());
+        const STEPS: usize = 240;
+        let (mut step, mut show, mut worst) = (0., 0., 0_f64);
+        for i in 0..STEPS {
+            let a = kicked(0.6 * (i as f32 * H * 8.).sin());
+            let began = std::time::Instant::now();
+            assert!(c.step(&a));
+            let stepped = began.elapsed().as_secs_f64();
+            c.prepare_display(&a, false);
+            let total = began.elapsed().as_secs_f64();
+            step += stepped;
+            show += total - stepped;
+            worst = worst.max(total);
+        }
+        let ms = 1000. / STEPS as f64;
+        println!(
+            "{} nodes, {} faces, {STEPS} steps: step {:.2} ms, display {:.2} ms, worst both {:.2} ms",
+            c.nodes.len(),
+            c.faces.len(),
+            step * ms,
+            show * ms,
+            worst * 1000.,
+        );
+    }
+
+    #[test]
+    fn authored_cloth_steps_stay_finite_and_tethered_without_allocating() {
+        let (positions, indices, pins) = sheet(5);
+        let t = Topology::new(&positions, None, &indices, &pins, |p| p - Vec3::Y).unwrap();
+        let run = || {
+            let mut c = Cloth::tailored([(Layer::Skirt, 0, &t), (Layer::Scarf, 1, &t)]);
+            c.reseed(&standing());
+            for i in 0..240 {
+                let a = kicked(0.6 * (i as f32 * H * 8.).sin());
+                c.wind = Vec3::new(3., 0., -6.);
+                assert!(c.step(&a));
+                c.prepare_display(&a, true);
+            }
+            c
+        };
+        let c = run();
+        assert_eq!(c.nodes.len(), 50);
+        assert!(c.display.iter().all(|p| p.is_finite()));
+        assert!(
+            c.nodes
+                .iter()
+                .any(|n| n.free && n.p.distance(n.target) > 0.001)
+        );
+        for tether in &c.tethers {
+            let length = c.display[tether.node].distance(c.display[tether.pin]);
+            assert!(length <= tether.length * 1.1 + 0.001, "{length}");
+        }
+        let bits = |c: &Cloth| -> Vec<_> {
+            c.display
+                .iter()
+                .map(|p| p.to_array().map(f32::to_bits))
+                .collect()
+        };
+        assert_eq!(bits(&c), bits(&run()), "same inputs give the same pose");
+        let mut c = c;
+        assert_eq!(
+            crate::heap::allocs(|| {
+                for _ in 0..120 {
+                    assert!(c.step(&standing()));
+                    c.prepare_display(&standing(), true);
+                }
+            }),
+            0
         );
     }
 }
