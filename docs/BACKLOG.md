@@ -95,7 +95,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Mirror house walls in wet paving and filter masonry mips in linear light ([evidence](evidence/2026-12-28-lookdev-silver-palace-wet-cobble-reflections.md)).
 - [x] Run Hybrid hair highlights along the sheet's strands ([evidence](evidence/2026-12-28-lookdev-silver-palace-hybrid-hair-sheen.md)).
 - [ ] Show the ford forecast on the desktop and the flora forecast in connected play.
-- [ ] Mirror windows, doors, roofs and lamps in wet paving.
+- [x] Silver Palace lookdev audit Rank 4: show lit front windows in wet setts ([evidence](evidence/2026-12-30-lookdev-wet-window-reflections.md)).
+- [ ] Mirror doors, roofs, lamps, oriel windows and the balcony's cover over windows in wet paving.
 - [ ] Measure 1080p GPU p50/p95 for the new street and hair shading. Review it in motion with a human player.
 - [x] Fix the 7 hidden Vulkan QA failures that predate #156 ([evidence](evidence/2026-12-28-fix-gpu-qa-suite-and-motion-hip-jump.md)).
   - `qa_suite`, 3 tests: the test replayed one region while the client loads the living atlas. It now replays the atlas.

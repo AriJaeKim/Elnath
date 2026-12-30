@@ -4,7 +4,7 @@
 //! lamp light.
 use crate::{
     RegionVisual, Valley,
-    atmosphere::{self, Air, RAIN_MASK_SIDE},
+    atmosphere::{self, Air, PaneGlow, RAIN_MASK_SIDE},
     facade, paint,
     scenery::Shade,
 };
@@ -31,6 +31,8 @@ const OPEN_SKY: Handle<Image> = uuid_handle!("5f3a8c2e-91d4-4a6b-8e57-3b2c0d9f6a
 /// Maximum opaque building wall blockers packed into the `Weathered` uniform.
 /// Covers every generated settlement (up to 4x4 = 16 buildings).
 pub(crate) const MAX_WALL_BLOCKERS: usize = 16;
+/// Front-wall glass rectangles packed per blocker (`facade::front_panes`).
+pub(crate) const PANES_PER_WALL: usize = 4;
 /// Seam epsilon (m) for distinguishing concentric plaza rings from outer cobble slabs.
 #[cfg(test)]
 pub(crate) const COBBLE_SEAM_EPS_M: f32 = 0.002;
@@ -90,6 +92,14 @@ pub(crate) struct Weathered {
     /// cannot. Kept current by [`soak`].
     #[uniform(100)]
     pub(crate) rain: f32,
+    /// Emission of the lit window paper in `.rgb`, zero by day and on anything
+    /// but setts. Kept current by [`soak`].
+    #[uniform(100)]
+    pub(crate) pane_glow: Vec4,
+    /// Front-wall glass of each blocker's house, `(min_x, min_y, max_x, max_y)` in
+    /// world metres on the face at `blocker_xz.w`.
+    #[uniform(100)]
+    pub(crate) pane_rects: [[Vec4; PANES_PER_WALL]; MAX_WALL_BLOCKERS],
     /// Where roofs keep the region dry, from `atmosphere::bake_rain_mask`.
     /// [`soak`] swaps the handle when the region changes.
     #[texture(101, sample_type = "u_int")]
@@ -276,6 +286,8 @@ impl Stuff {
             blocker_xz: [Vec4::ZERO; MAX_WALL_BLOCKERS],
             blocker_y: [Vec4::ZERO; MAX_WALL_BLOCKERS],
             rain: 0.,
+            pane_glow: Vec4::ZERO,
+            pane_rects: [[Vec4::ZERO; PANES_PER_WALL]; MAX_WALL_BLOCKERS],
             rain_mask: OPEN_SKY,
         }
     }
@@ -355,6 +367,7 @@ pub(crate) struct WallBlockers {
     pub(crate) count: u32,
     pub(crate) xz: [Vec4; MAX_WALL_BLOCKERS],
     pub(crate) y: [Vec4; MAX_WALL_BLOCKERS],
+    pub(crate) panes: [[Vec4; PANES_PER_WALL]; MAX_WALL_BLOCKERS],
 }
 
 /// Packs solid vertical wall AABBs from `buildings` into a stack-allocated uniform block.
@@ -364,6 +377,18 @@ pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>)
     if buildings.is_empty() {
         return out;
     }
+    let panes = |building: &Building| {
+        let base = Vec3::from_array(building.base.metres());
+        let shift = Vec4::new(base.x, base.y, base.x, base.y);
+        facade::front_panes(building).map(|pane| {
+            let pane = Vec4::from_array(pane);
+            if pane == Vec4::ZERO {
+                pane
+            } else {
+                pane + shift
+            }
+        })
+    };
     let to_bounds = |building: &Building| -> Option<(Vec4, Vec4, Vec2)> {
         let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
         if w <= 0. || d <= 0. || peak <= 0. {
@@ -400,6 +425,7 @@ pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>)
             if let Some((xz, y, _)) = to_bounds(building) {
                 out.xz[idx] = xz;
                 out.y[idx] = y;
+                out.panes[idx] = panes(building);
                 idx += 1;
             }
         }
@@ -423,9 +449,10 @@ pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>)
         })
         .collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    for (dst, (_, _, xz, y)) in ranked.into_iter().take(MAX_WALL_BLOCKERS).enumerate() {
+    for (dst, (_, src, xz, y)) in ranked.into_iter().take(MAX_WALL_BLOCKERS).enumerate() {
         out.xz[dst] = xz;
         out.y[dst] = y;
+        out.panes[dst] = panes(&buildings[src]);
         out.count = (dst + 1) as u32;
     }
     out
@@ -651,20 +678,44 @@ const FACADE_FOOT_SHADE: f32 = 0.55;
 const FACADE_PLASTER: Vec3 = Vec3::new(0.566, 0.491, 0.358);
 #[cfg(test)]
 const FACADE_BRICK: Vec3 = Vec3::new(0.275, 0.093, 0.063);
-
-/// CPU mirror of `facade_mirror` in `masonry.wesl`.
+/// Brightest channel of the window glow that the setts can mirror.
 #[cfg(test)]
-fn facade_mirror(origin: Vec3, ray: Vec3, rough: f32, blockers: &WallBlockers) -> Vec4 {
+const PANE_GLOW_CAP: f32 = 2.;
+
+/// CPU mirror of `pane_cover` in `masonry.wesl`.
+#[cfg(test)]
+fn pane_cover(at: Vec2, half_m: f32, panes: &[Vec4; PANES_PER_WALL]) -> f32 {
+    let mut cover = 0.;
+    for pane in panes {
+        let span = ((at + half_m).min(pane.zw()) - (at - half_m).max(pane.xy())).max(Vec2::ZERO);
+        let share = span / (2. * half_m);
+        cover += share.x * share.y;
+    }
+    cover.min(1.)
+}
+
+/// CPU mirror of `facade_mirror` in `masonry.wesl`: the walls, then the glow of
+/// their windows.
+#[cfg(test)]
+fn facade_mirror(
+    origin: Vec3,
+    ray: Vec3,
+    rough: f32,
+    blockers: &WallBlockers,
+    emission: Vec3,
+) -> (Vec4, Vec3) {
     let count = (blockers.count as usize).min(MAX_WALL_BLOCKERS);
     let (mut near, mut far) = (Vec4::ZERO, Vec4::ZERO);
     let (mut near_m, mut far_m) = (FACADE_FADE_M[1], FACADE_FADE_M[1]);
-    for (b_xz, b_y) in blockers.xz.iter().zip(&blockers.y).take(count) {
+    // Blocker index and coverage behind each of the two walls.
+    let (mut near_hit, mut far_hit) = ((0, 0.), (0, 0.));
+    for (b, (b_xz, b_y)) in blockers.xz.iter().zip(&blockers.y).take(count).enumerate() {
         let gap = (b_xz.xy() - origin.xz())
             .max(origin.xz() - b_xz.zw())
             .max(Vec2::ZERO);
         let gap2 = gap.length_squared();
         if gap2 <= 0. {
-            return Vec4::ZERO;
+            return (Vec4::ZERO, Vec3::ZERO);
         }
         if gap2 >= FACADE_FADE_M[1] * FACADE_FADE_M[1] {
             continue;
@@ -690,14 +741,31 @@ fn facade_mirror(origin: Vec3, ray: Vec3, rough: f32, blockers: &WallBlockers) -
             FACADE_PLASTER
         };
         let wall = (tint * foot).extend(1.) * cover;
+        // Glass is only in the +Z face.
+        let front = ray.z < 0. && enter <= iz[0];
+        let hit = (b, if front { cover } else { 0. });
         if enter < near_m {
-            (far, far_m) = (near, near_m);
-            (near, near_m) = (wall, enter);
+            (far, far_m, far_hit) = (near, near_m, near_hit);
+            (near, near_m, near_hit) = (wall, enter, hit);
         } else {
-            (far, far_m) = (wall, enter);
+            (far, far_m, far_hit) = (wall, enter, hit);
         }
     }
-    near + far * (1. - near.w)
+    let walls = near + far * (1. - near.w);
+    if emission.max_element() <= 0. {
+        return (walls, Vec3::ZERO);
+    }
+    let emission = emission * (PANE_GLOW_CAP / emission.max_element()).min(1.);
+    let glow = |(b, cover): (usize, f32), enter: f32| {
+        if cover <= 0. {
+            return 0.;
+        }
+        let at = origin.xy() + ray.xy() * enter;
+        let half_m = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
+        cover * pane_cover(at, half_m, &blockers.panes[b])
+    };
+    let lit = glow(near_hit, near_m) + glow(far_hit, far_m) * (1. - near.w);
+    (walls, emission * lit)
 }
 
 /// CPU mirror of `polish`, the share of `facade_mirror` that wet setts show.
@@ -774,7 +842,7 @@ fn detect_plaza(
 
 #[derive(Default)]
 pub(crate) struct SoakState {
-    weather: Option<(f32, f32, f32)>,
+    weather: Option<(f32, f32, f32, Vec3)>,
     mask: Option<Handle<Image>>,
     region: Option<RegionId>,
     plaza: Vec4,
@@ -788,7 +856,7 @@ pub(crate) struct SoakState {
 /// gaslamps, and the rain exposure mask of the region's roofs.
 /// Steady-state frames skip the material scan via change detection.
 pub(crate) fn soak(
-    shade: Res<Shade>,
+    (shade, glow): (Res<Shade>, Option<Res<PaneGlow>>),
     materials: Option<ResMut<Assets<Masonry>>>,
     valley: Option<Res<Valley>>,
     meshes: Option<Res<Assets<Mesh>>>,
@@ -799,7 +867,8 @@ pub(crate) fn soak(
     let Some(mut materials) = materials else {
         return;
     };
-    let weather = (shade.wet, shade.rain, nocturne(shade.time));
+    let glow = glow.map_or(Vec3::ZERO, |glow| glow.0);
+    let weather = (shade.wet, shade.rain, nocturne(shade.time), glow);
     let current_region = valley.as_ref().map(|v| v.id);
     let plaza_missing = last.plaza.w <= 0.
         && valley.as_ref().is_some_and(|v| !v.houses.is_empty())
@@ -839,10 +908,18 @@ pub(crate) fn soak(
         weathered.rain = weather.1;
         weathered.nocturne = weather.2;
         weathered.rain_mask = mask.clone();
-        weathered.plaza = if weathered.pooling > 0.9 {
-            plaza
+        // Only setts mirror the houses, so only they follow the windows.
+        let setts = weathered.pooling > 0.9;
+        weathered.plaza = if setts { plaza } else { Vec4::ZERO };
+        weathered.pane_glow = if setts {
+            weather.3.extend(0.)
         } else {
             Vec4::ZERO
+        };
+        weathered.pane_rects = if setts {
+            blockers.panes
+        } else {
+            [[Vec4::ZERO; PANES_PER_WALL]; MAX_WALL_BLOCKERS]
         };
         weathered.blocker_meta = UVec4::new(blockers.count, 0, 0, 0);
         weathered.blocker_xz = blockers.xz;
@@ -1126,10 +1203,10 @@ pub(crate) mod tests {
 
         // Check the actual uniform generated by Bevy's AsBindGroup derive.
         type Uniform = _WeatheredAsBindGroupUniformStructBindGroup100<'static>;
-        assert_eq!(Uniform::min_size().get(), 608);
+        assert_eq!(Uniform::min_size().get(), 1648);
         assert_eq!(
             std::array::from_fn(|i| Uniform::METADATA.offset(i)),
-            [0, 32, 36, 40, 44, 48, 64, 80, 336, 592]
+            [0, 32, 36, 40, 44, 48, 64, 80, 336, 592, 608, 624]
         );
         let (fields, binding) = include_str!("masonry.wesl")
             .split_once("struct Weathered {")
@@ -1152,6 +1229,8 @@ pub(crate) mod tests {
             "blocker_xz: array<vec4<f32>, 16>,",
             "blocker_y: array<vec4<f32>, 16>,",
             "rain: f32,",
+            "pane_glow: vec4<f32>,",
+            "pane_rects: array<array<vec4<f32>, 4>, 16>,",
         ]));
         let shader = include_str!("masonry.wesl");
         for line in [
@@ -2961,6 +3040,7 @@ pub(crate) mod tests {
                 ..WorldClock::at(42, 0)
             }))
             .insert_resource(valley)
+            .insert_resource(PaneGlow(Vec3::new(3.2, 1.08, 0.15)))
             .add_systems(
                 Update,
                 (
@@ -3033,6 +3113,10 @@ pub(crate) mod tests {
             assert_eq!(brick.plaza, Vec4::ZERO);
             assert_eq!(cobble.blocker_meta.x, house_count);
             assert_eq!(brick.blocker_meta.x, house_count);
+            assert_eq!(cobble.pane_glow, Vec4::new(3.2, 1.08, 0.15, 0.));
+            assert_ne!(cobble.pane_rects[0][0], Vec4::ZERO);
+            assert_eq!(brick.pane_glow, Vec4::ZERO);
+            assert_eq!(brick.pane_rects[0][0], Vec4::ZERO);
         }
 
         // Steady-state frames do not mark Assets<Masonry> changed and make zero heap allocations.
@@ -3108,7 +3192,8 @@ pub(crate) mod tests {
 
     /// What level water at `at` mirrors for a camera at `eye`.
     fn mirrored(eye: Vec3, at: Vec3, rough: f32, walls: &WallBlockers) -> Vec4 {
-        facade_mirror(at, (at - eye).normalize().reflect(Vec3::Y), rough, walls)
+        let ray = (at - eye).normalize().reflect(Vec3::Y);
+        facade_mirror(at, ray, rough, walls, Vec3::ZERO).0
     }
 
     #[test]
@@ -3172,7 +3257,7 @@ pub(crate) mod tests {
             // The wall colour that a ray meets at a height above the house base.
             let hue_at = |height: f32| {
                 let ray = Vec3::new(3., height, 0.).normalize();
-                let seen = facade_mirror(west, ray, 0.055, &alone);
+                let seen = facade_mirror(west, ray, 0.055, &alone, Vec3::ZERO).0;
                 assert!(seen.w > 0.99, "{height}: {seen}");
                 seen.x / seen.z
             };
@@ -3228,7 +3313,11 @@ pub(crate) mod tests {
             // Exactly parallel, then grazing the side wall from either side.
             for drift in [0., 1e-7, 1e-5, 0.001, 0.01, -0.001, -0.01, -0.1] {
                 let ray = Vec3::new(1., 0.2, drift).normalize();
-                let cover = |z: f32| facade_mirror(Vec3::Z * z, ray, rough, &walls).w;
+                let cover = |z: f32| {
+                    facade_mirror(Vec3::Z * z, ray, rough, &walls, Vec3::ZERO)
+                        .0
+                        .w
+                };
                 assert!(cover(0.) > 0.9, "{rough} {drift}");
                 assert!((cover(3.9999) - cover(4.0001)).abs() < limit(2e-4));
                 if drift >= 0. {
@@ -3247,7 +3336,9 @@ pub(crate) mod tests {
             // The eave fades the same way as a ray climbs past it.
             let climb = |i: u32| {
                 let ray = Vec3::new(4., 4. + i as f32 * 1e-4, 0.).normalize();
-                facade_mirror(Vec3::ZERO, ray, rough, &walls).w
+                facade_mirror(Vec3::ZERO, ray, rough, &walls, Vec3::ZERO)
+                    .0
+                    .w
             };
             for i in 1..=6_000 {
                 assert!((climb(i) - climb(i - 1)).abs() < limit(1e-4), "{rough} {i}");
@@ -3308,7 +3399,7 @@ pub(crate) mod tests {
                 Vec4::new(near_x, -4., near_x + 6., 4.),
                 Vec4::new(-0.5, 5., 0., 0.),
             );
-            let cover = facade_mirror(Vec3::ZERO, ray, 0.1, &walls).w;
+            let cover = facade_mirror(Vec3::ZERO, ray, 0.1, &walls, Vec3::ZERO).0.w;
             assert!(cover <= last + 1e-6 && last - cover < 0.02, "{near_x}");
             if near_x >= FACADE_FADE_M[1] {
                 assert_eq!(cover, 0.);
@@ -3321,7 +3412,8 @@ pub(crate) mod tests {
         let walls = single_blocker(Vec4::new(3., 3., 8., 8.), Vec4::new(-0.5, 5., 0., 0.));
         let turned = |angle: f32| {
             let (z, x) = angle.sin_cos();
-            facade_mirror(Vec3::ZERO, Vec3::new(x, 0.2, z).normalize(), 0.1, &walls).w
+            let ray = Vec3::new(x, 0.2, z).normalize();
+            facade_mirror(Vec3::ZERO, ray, 0.1, &walls, Vec3::ZERO).0.w
         };
         let mut last = turned(0.);
         assert_eq!(last, 0.);
@@ -3355,7 +3447,10 @@ pub(crate) mod tests {
                     for rough in [0., 0.055, 0.38, 1.] {
                         // On a wall line, beside it, and in the open.
                         for at in [Vec3::X * 4., Vec3::X * 3.999, Vec3::ZERO] {
-                            let seen = facade_mirror(at, ray, rough, &full);
+                            let glow = Vec3::splat(3.2);
+                            let (seen, lit) = facade_mirror(at, ray, rough, &full, glow);
+                            assert!(lit.is_finite() && lit.min_element() >= 0.);
+                            assert!(lit.max_element() <= PANE_GLOW_CAP);
                             assert!(seen.is_finite());
                             assert!(seen.min_element() >= 0. && seen.max_element() <= 1.);
                         }
@@ -3364,6 +3459,104 @@ pub(crate) mod tests {
             }
         });
         assert_eq!(allocated, 0);
+    }
+
+    #[test]
+    fn only_a_wet_visible_lit_pane_adds_reflected_glow() {
+        const ROUGH: f32 = 0.055;
+        let paper = Vec3::new(3.2, 1.08, 0.15);
+        let spans = Vec4::new(-0.5, 5., 0., 0.);
+        let pane = |x0: f32| Vec4::new(x0, 1., x0 + 0.8, 2.);
+        // A house facing +Z at z = -4, with a window each side of its wall.
+        let house = (
+            Vec4::new(-3., -10., 3., -4.),
+            [pane(-2.2), pane(1.4), Vec4::ZERO, Vec4::ZERO],
+        );
+        // An unglazed house behind it, or one that hides it.
+        let behind = Vec4::new(-3., -14., 3., -11.);
+        let before = Vec4::new(-3., -3., 3., -2.);
+        let (on_pane, on_wall) = (Vec3::new(-1.8, 1.5, -4.), Vec3::new(0., 1.5, -4.));
+        let cases = [(on_pane, behind), (on_wall, behind), (on_pane, before)];
+        let mut checked = 0;
+        for emission in [paper, Vec3::ZERO] {
+            for puddle in [1., 0.] {
+                for (location, (target, other)) in cases.into_iter().enumerate() {
+                    let ray = (target - Vec3::Y * 0.01).normalize();
+                    let [seen, reversed] = [false, true].map(|swap| {
+                        let mut walls = WallBlockers {
+                            count: 2,
+                            ..Default::default()
+                        };
+                        let (first, second) = if swap { (1, 0) } else { (0, 1) };
+                        walls.xz[first] = house.0;
+                        walls.panes[first] = house.1;
+                        walls.xz[second] = other;
+                        walls.y[0] = spans;
+                        walls.y[1] = spans;
+                        let (_, glow) = facade_mirror(Vec3::Y * 0.01, ray, ROUGH, &walls, emission);
+                        glow * facade_polish(1., puddle, ROUGH, ray.y)
+                    });
+                    for glow in [seen, reversed] {
+                        checked += 1;
+                        assert!(glow.is_finite());
+                        let adds = emission != Vec3::ZERO && puddle > 0. && location == 0;
+                        assert_eq!(glow.max_element() > 0., adds, "{location} {glow}");
+                        assert!(glow.min_element() >= 0.);
+                        assert!(glow.max_element() <= PANE_GLOW_CAP);
+                    }
+                    assert!((seen - reversed).abs().max_element() < 1e-5);
+                }
+            }
+        }
+        assert_eq!(checked, 24);
+    }
+
+    #[test]
+    fn mirrored_panes_fade_out_by_eighteen_metres() {
+        let mirrored = |distance: f32| {
+            let mut walls = single_blocker(
+                Vec4::new(-30., -distance - 6., 30., -distance),
+                Vec4::new(-0.5, 40., 0., 0.),
+            );
+            walls.panes[0][0] = Vec4::new(-30., 0., 30., 40.);
+            let ray = Vec3::new(0., 0.1, -1.).normalize();
+            facade_mirror(Vec3::ZERO, ray, 0.055, &walls, Vec3::ONE).1
+        };
+        assert!(mirrored(4.).max_element() > 0.99);
+        let fading = mirrored(13.5).max_element();
+        assert!(fading > 0. && fading < 0.9, "{fading}");
+        for distance in [18., 20., 40.] {
+            assert_eq!(mirrored(distance), Vec3::ZERO, "{distance}");
+        }
+    }
+
+    #[test]
+    fn packed_panes_stay_with_their_own_wall() {
+        let bundle = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        let house = Valley::new(&bundle.region).houses[0].clone();
+        // Out of distance order, so ranking has to move panes with their walls.
+        let many: Vec<Building> = (0..20)
+            .rev()
+            .map(|i| {
+                let mut b = house.clone();
+                b.base.0[0] = i * 10_000;
+                b
+            })
+            .collect();
+        for buildings in [&many[..], &many[16..]] {
+            let packed = pack_wall_blockers(buildings, Some(Vec2::ZERO));
+            for i in 0..packed.count as usize {
+                let (xz, pane) = (packed.xz[i], packed.panes[i][0]);
+                assert!(pane.x > xz.x && pane.z < xz.z, "{i}: {pane} outside {xz}");
+                let lintel = pane.w - packed.y[i].x;
+                assert!(lintel > 1. && lintel < 3.5, "{lintel}");
+            }
+        }
     }
 
     #[test]
@@ -3405,7 +3598,10 @@ pub(crate) mod tests {
             "mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter))",
             "let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);",
             "let wall = vec4<f32>(tint * foot, 1.0) * cover;",
-            "return near + far * (1.0 - near.a);",
+            "let front = ray.z < 0.0 && enter <= iz.x;",
+            "let walls = near + far * (1.0 - near.a);",
+            "let lit = pane_hit(origin, ray, rough, near_hit, near_m)",
+            "+ pane_hit(origin, ray, rough, far_hit, far_m) * (1.0 - near.a);",
         ] {
             assert_eq!(search.matches(term).count(), 1, "{term}");
         }
@@ -3416,10 +3612,21 @@ pub(crate) mod tests {
         for term in [
             "let polish = near_cobble * puddle * smoothstep(0.0, 0.05, ray.y)",
             "* (1.0 - smoothstep(FACADE_ROUGH_FADE.x, FACADE_ROUGH_FADE.y, rough));",
-            "houses = facade_mirror(p, ray, rough) * polish;",
+            "let seen = facade_mirror(p, ray, rough);",
+            "houses = seen.walls * polish;",
+            "panes = seen.glow * polish;",
             "open *= 1.0 - houses.a;",
         ] {
             assert_eq!(rest.matches(term).count(), 1, "{term}");
+        }
+        for term in [
+            format!("const PANE_GLOW_CAP = {PANE_GLOW_CAP:?};"),
+            "let span = max(min(at + half_m, pane.zw) - max(at - half_m, pane.xy), vec2<f32>(0.0));"
+                .to_owned(),
+            "lit += panes * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);"
+                .to_owned(),
+        ] {
+            assert_eq!(shader.matches(&term).count(), 1, "{term}");
         }
         // Houses take the sheet's occlusion, never the screen-space one.
         let (_, mirrored) = rest.split_once("if houses.a > 0.0 {").unwrap();

@@ -25,6 +25,7 @@ pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
     app.init_resource::<Assets<GaslampConeUniform>>()
+        .init_resource::<PaneGlow>()
         .add_systems(Last, clear_pool.run_if(resource_removed::<Valley>))
         .add_systems(
             Update,
@@ -1067,8 +1068,13 @@ fn night_warmth(time: TimeOfDay, previous: Option<f32>, dt: f32) -> f32 {
     previous.map_or(target, |old| old + (target - old).clamp(-step, step))
 }
 
+/// Linear emission of the lit window paper, which the wet setts mirror. Zero
+/// while the windows are unlit.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PaneGlow(pub Vec3);
+
 fn illuminate(
-    sky: Res<Sky>,
+    (sky, glow_out): (Res<Sky>, Option<ResMut<PaneGlow>>),
     time: Res<Time>,
     suite: Option<Res<crate::qa::Suite>>,
     mut state: Local<Option<(f32, f32)>>,
@@ -1104,12 +1110,13 @@ fn illuminate(
             light.intensity = lamp.0 * gain;
         }
     }
+    let emission =
+        crate::exposure::paper_emissive_rgba(LinearRgba::rgb(4.6 * gain, 1.55 * gain, 0.22 * gain));
+    if let Some(mut glow) = glow_out {
+        glow.set_if_neq(PaneGlow(emission.to_vec3()));
+    }
     if refresh && let Some(mut paper) = panes.get_mut(&palette.paper) {
-        paper.base.emissive = crate::exposure::paper_emissive_rgba(LinearRgba::rgb(
-            4.6 * gain,
-            1.55 * gain,
-            0.22 * gain,
-        ));
+        paper.base.emissive = emission;
         if let Some(handle) = &palette.room
             && let Some(mut window) = rooms
                 .as_deref_mut()
@@ -3141,6 +3148,7 @@ mod tests {
     fn shared_room_tracks_capped_paper_without_steady_state_writes() {
         let mut app = pool_app();
         app.init_resource::<Assets<RoomMaterial>>()
+            .init_resource::<PaneGlow>()
             .insert_resource(crate::qa::Suite::new("unused.vrm".into()))
             .add_systems(Update, illuminate);
         for hour in [TimeOfDay::Dusk, TimeOfDay::Night, TimeOfDay::Midday] {
@@ -3157,6 +3165,9 @@ mod tests {
             assert_eq!(rooms.len(), 1);
             let window = rooms.get(palette.room.as_ref().unwrap()).unwrap();
             assert_eq!(window.base.emissive, paper.emissive);
+            let glow = world.resource::<PaneGlow>().0;
+            assert_eq!(glow, paper.emissive.to_vec3());
+            assert_eq!(glow == Vec3::ZERO, hour == TimeOfDay::Midday);
             assert_eq!(window.base.base_color, paper.base_color);
             assert_eq!(window.base.alpha_mode, AlphaMode::Opaque);
             assert_eq!(room::window(paper).base.emissive, paper.emissive);
