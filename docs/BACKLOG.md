@@ -132,6 +132,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Buffer early presses in region melee, and apply flinch to fighters there.
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
+### [Engine Stream 9: forearm roll split and water glitter](evidence/2026-12-30-corrective-roll-and-water-glitter.md)
+
+- [x] Split forearm roll from elbow flexion in `secondary/corrective.rs`, so roll alone leaves the elbow corrective at rest.
+- [x] Add a bounded sun and moon glitter path to `water.wesl`, faded by rain, overcast and shadow.
+- [ ] Compile and capture the water shader on a GPU, and review the glitter and the elbow in motion.
+
 ### Engine Stream 7: road crown parity, tea cup seating and porcelain ring-out
 
 - [x] `street::crowned_road` stays within 0.3 mm of `crown_offset_m` over the whole carriageway (`crowned_road_triangles_match_placement_height_within_0_3_mm`).

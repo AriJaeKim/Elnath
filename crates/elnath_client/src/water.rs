@@ -109,6 +109,23 @@ const SKY_HORIZON_COLOR: Vec3 = Vec3::new(0.62, 0.72, 0.82);
 #[cfg(test)]
 const HAZE_LEVEL: f32 = 0.8;
 
+#[cfg(test)]
+const GLITTER_SIGMA_ALONG: f32 = 0.11;
+#[cfg(test)]
+const GLITTER_SIGMA_CROSS: f32 = 0.045;
+#[cfg(test)]
+const GLITTER_PEAK: f32 = 1.5;
+#[cfg(test)]
+const GLITTER_FRESNEL_GAIN: f32 = 40.0;
+#[cfg(test)]
+const GLITTER_RAIN_ATTEN: f32 = 0.85;
+#[cfg(test)]
+const GLITTER_MAX_VARIANCE: f32 = 0.25;
+#[cfg(test)]
+const GLITTER_HORIZON_FADE: f32 = 0.08;
+#[cfg(test)]
+const GLITTER_REFERENCE_LUX: f32 = 15500.0;
+
 /// Inserts the embedded `water.wesl` shader into `shaders` under [`SHADER`].
 pub fn insert_shader(shaders: &mut Assets<Shader>) -> bool {
     shaders
@@ -535,7 +552,8 @@ impl WaterOptics {
         self.sanitized()
     }
 
-    /// CPU reference evaluator matching `water.wesl` fragment shading.
+    /// CPU reference evaluator matching `water.wesl` fragment shading, less the
+    /// sun and moon glitter, which [`sun_glitter`] and [`glitter_light`] mirror.
     #[cfg(test)]
     pub fn evaluate_surface(&self, sample: WaterSurfaceSample) -> WaterOpticsOutput {
         self.evaluate_with_floor(sample, Vec2::ZERO, |_| masonry::SLATE_MEAN.into())
@@ -934,6 +952,41 @@ pub fn snow_sss_tint(
         sanitize_clamp(sss_rgb.z, 0.0, 0.0, MAX_TINT_CHANNEL),
     );
     tint * scatter_weight * sanitize_clamp(coverage, 0.0, 0.0, 1.0)
+}
+
+#[cfg(test)]
+fn sun_glitter(n: Vec3, v: Vec3, l: Vec3, f0: f32, footprint: f32) -> f32 {
+    let h = safe_normalize(v + l, Vec3::Y);
+    let delta = h.xz() / h.y.max(0.05) - n.xz() / n.y.max(0.05);
+    let along = safe_normalize(Vec3::new(l.x, 0.0, l.z), Vec3::X).xz();
+    let a = delta.dot(along);
+    let c = delta.y * along.x - delta.x * along.y;
+    let sigma_a = lerp(
+        GLITTER_SIGMA_CROSS,
+        GLITTER_SIGMA_ALONG,
+        l.xz().length().min(1.0),
+    );
+    let extra = footprint.clamp(0.0, GLITTER_MAX_VARIANCE);
+    let var_a = sigma_a * sigma_a + extra;
+    let var_c = GLITTER_SIGMA_CROSS * GLITTER_SIGMA_CROSS + extra;
+    let lobe = (-0.5 * (a * a / var_a + c * c / var_c)).exp()
+        * (sigma_a * GLITTER_SIGMA_CROSS / (var_a * var_c).max(MIN_DENOM * MIN_DENOM).sqrt());
+    let fresnel = (GLITTER_FRESNEL_GAIN * schlick_fresnel(v.dot(h), f0)).min(1.0);
+    let horizon = smoothstep(0.0, GLITTER_HORIZON_FADE, l.y) * smoothstep(0.0, 0.02, v.y);
+    (lobe * fresnel * horizon).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+fn glitter_light(sun_rgb: Vec3, rain: f32, shadow: f32) -> Vec3 {
+    let lux = sun_rgb.max_element();
+    if lux <= MIN_DENOM {
+        return Vec3::ZERO;
+    }
+    let hue = (sun_rgb / lux).clamp(Vec3::ZERO, Vec3::ONE);
+    let energy = (lux / GLITTER_REFERENCE_LUX).clamp(0.0, 1.0)
+        * (1.0 - GLITTER_RAIN_ATTEN * rain.clamp(0.0, 1.0))
+        * shadow.clamp(0.0, 1.0);
+    hue * (GLITTER_PEAK * energy)
 }
 
 #[cfg(test)]
@@ -1803,6 +1856,131 @@ mod tests {
         );
         assert!((n_neg - n_pos).length() < 1e-6);
         assert!((n_neg - n_shift).length() < 1e-6);
+    }
+
+    fn toward(elevation_deg: f32, azimuth_deg: f32) -> Vec3 {
+        let (up, around) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+        Vec3::new(up.cos() * around.cos(), up.sin(), up.cos() * around.sin())
+    }
+
+    #[test]
+    fn glitter_is_bounded_and_finite_at_grazing_and_degenerate_angles() {
+        let normals = [
+            Vec3::Y,
+            analytic_ripple_normal(Vec2::new(1.3, -0.4), 2., 0.5, 64., 1., 1.),
+            Vec3::X,
+            Vec3::ZERO,
+        ];
+        let angles = [-90., -5., 0., 0.001, 1., 10., 45., 89.999, 90.];
+        for n in normals {
+            for view_up in angles {
+                for sun_up in angles {
+                    for around in [0., 90., 180.] {
+                        for footprint in [0., 0.01, f32::MAX] {
+                            let v = toward(view_up, 0.);
+                            let l = toward(sun_up, around);
+                            let g = sun_glitter(n, v, l, DEFAULT_FRESNEL_F0, footprint);
+                            assert!((0.0..=1.0).contains(&g), "{n} {v} {l}: {g}");
+                            if view_up <= 0. || sun_up <= 0. {
+                                assert_eq!(g, 0.);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Opposed directions have no half vector.
+        assert_eq!(sun_glitter(Vec3::Y, Vec3::X, -Vec3::X, 1., 0.), 0.);
+        for sun in [Vec3::ZERO, Vec3::splat(f32::MAX), Vec3::new(1., 0., 0.)] {
+            let light = glitter_light(sun, -1., 2.);
+            assert!(light.min_element() >= 0. && light.max_element() <= GLITTER_PEAK);
+        }
+    }
+
+    #[test]
+    fn glitter_path_follows_the_mirror_and_stretches_toward_the_light() {
+        let sun = toward(30., 180.);
+        let lit = |v| sun_glitter(Vec3::Y, v, sun, DEFAULT_FRESNEL_F0, 0.);
+        let mirror = lit(toward(30., 0.));
+        assert!(mirror > 0.5, "{mirror}");
+        assert!(lit(toward(36., 0.)) < mirror && lit(toward(24., 0.)) <= mirror);
+        // Equal slope errors: along the light's azimuth survives, across fades.
+        let h = |dx: f32, dz: f32| {
+            let n = Vec3::new(dx, 1., dz).normalize();
+            sun_glitter(n, toward(30., 0.), sun, DEFAULT_FRESNEL_F0, 0.)
+        };
+        assert!(h(0.08, 0.) > 3. * h(0., 0.08));
+        assert!((h(0., 0.08) - h(0., -0.08)).abs() < 1e-5);
+        // A wider pixel footprint dims the peak and spreads the lobe.
+        let wide = |v| sun_glitter(Vec3::Y, v, sun, DEFAULT_FRESNEL_F0, 0.05);
+        assert!(wide(toward(30., 0.)) < mirror);
+        assert!(wide(toward(70., 0.)) > lit(toward(70., 0.)));
+    }
+
+    #[test]
+    fn glitter_fades_under_rain_overcast_night_and_shadow() {
+        use elnath_sim::Weather::*;
+        let light = |time, weather| {
+            let shade = sky(time, weather);
+            let (_, sun, lux) = crate::scenery::palette(shade);
+            glitter_light(sun * lux, shade.wet, 1.)
+        };
+        let noon = light(TimeOfDay::Midday, Clear);
+        assert!((noon.max_element() - GLITTER_PEAK).abs() < 1e-5);
+        let luma = |time, weather| luminance(light(time, weather));
+        assert!(luma(TimeOfDay::Midday, Breeze) < luminance(noon));
+        assert!(luma(TimeOfDay::Midday, Rain) < 0.35 * luminance(noon));
+        assert!(luma(TimeOfDay::Midday, Storm) < 0.1 * luminance(noon));
+        let moon = light(TimeOfDay::Night, Clear);
+        assert!(moon.z > moon.x && luminance(moon) < 0.25 * luminance(noon));
+        assert_eq!(glitter_light(Vec3::splat(15500.), 0., 0.), Vec3::ZERO);
+    }
+
+    #[test]
+    fn glitter_shader_matches_the_cpu_mirror_and_adds_no_uniforms() {
+        let src = include_str!("water.wesl").replace('\r', "");
+        for (name, value) in [
+            ("SIGMA_ALONG", GLITTER_SIGMA_ALONG),
+            ("SIGMA_CROSS", GLITTER_SIGMA_CROSS),
+            ("PEAK", GLITTER_PEAK),
+            ("FRESNEL_GAIN", GLITTER_FRESNEL_GAIN),
+            ("RAIN_ATTEN", GLITTER_RAIN_ATTEN),
+            ("MAX_VARIANCE", GLITTER_MAX_VARIANCE),
+            ("HORIZON_FADE", GLITTER_HORIZON_FADE),
+            ("REFERENCE_LUX", GLITTER_REFERENCE_LUX),
+        ] {
+            let line = format!("const GLITTER_{name}: f32 = {value:?};");
+            assert!(src.lines().any(|l| l == line), "{line}");
+        }
+        for needle in [
+            "let delta = h.xz / max(h.y, 0.05) - n.xz / max(n.y, 0.05);",
+            "let c = delta.y * along.x - delta.x * along.y;",
+            "let fresnel = min(GLITTER_FRESNEL_GAIN * schlick_fresnel(dot(v, h), f0), 1.0);",
+            "smoothstep(0.0, GLITTER_HORIZON_FADE, l.y) * smoothstep(0.0, 0.02, v.y)",
+            "shadow = fetch_directional_shadow(0u, in.world_position,",
+            "glitter_light(lights.directional_lights[0].color.rgb, rain, shadow)",
+        ] {
+            assert!(src.contains(needle), "water.wesl missing `{needle}`");
+        }
+        let from = src.find("struct WaterOptics {").expect("struct");
+        let body = &src[from..from + src[from..].find("\n}").expect("brace")];
+        let fields: Vec<&str> = body
+            .lines()
+            .filter_map(|l| l.trim().strip_suffix(": vec4<f32>,"))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "extinction_and_foam",
+                "shallow_tint_and_f0",
+                "deep_tint_and_caustics",
+                "ripple_and_rain",
+                "climate_and_snow",
+                "snow_sss_and_alpha",
+            ]
+        );
+        assert_eq!(src.matches("@binding(").count(), 3);
+        assert_eq!(WaterOptics::min_size().get(), 96);
     }
 
     #[test]

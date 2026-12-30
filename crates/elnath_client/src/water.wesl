@@ -12,6 +12,8 @@
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::{fog, globals, lights, view},
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    shadows::fetch_directional_shadow,
 };
 
 struct WaterOptics {
@@ -49,6 +51,18 @@ const MAX_RIPPLE_AMP: f32 = 0.5;
 const MAX_RIPPLE_FREQ_RAD_M: f32 = 64.0;
 const MAX_RIPPLE_SPEED_RAD_S: f32 = 64.0;
 const MAX_CAUSTIC_SCALE: f32 = 4.0;
+
+// Sun and moon glitter. The spreads are in wave slope, longer along the light's
+// azimuth than across it. The light's lux, against a clear midday, carries the
+// hour and the overcast.
+const GLITTER_SIGMA_ALONG: f32 = 0.11;
+const GLITTER_SIGMA_CROSS: f32 = 0.045;
+const GLITTER_PEAK: f32 = 1.5;
+const GLITTER_FRESNEL_GAIN: f32 = 40.0;
+const GLITTER_RAIN_ATTEN: f32 = 0.85;
+const GLITTER_MAX_VARIANCE: f32 = 0.25;
+const GLITTER_HORIZON_FADE: f32 = 0.08;
+const GLITTER_REFERENCE_LUX: f32 = 15500.0;
 
 // Non-orthogonal exact unit wave directions (3-4-5 and 7-24-25 Pythagorean triples)
 // to produce organic crossing interference without grid alignment.
@@ -276,6 +290,41 @@ fn floor_shift_m(n: vec3<f32>, v: vec3<f32>, depth_m: f32) -> vec2<f32> {
     return shift * min(1.0, cap_m / max(length(shift), MIN_DENOM));
 }
 
+// Share of the glitter peak a pixel reflects, in [0, 1]. `footprint` is the
+// slope variance inside the pixel; it widens and dims the lobe so distant
+// waves do not sparkle with aliasing.
+fn sun_glitter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: f32, footprint: f32) -> f32 {
+    let h = safe_normalize(v + l, vec3<f32>(0.0, 1.0, 0.0));
+    // Slope of the facet that mirrors the light, against the wave's own.
+    let delta = h.xz / max(h.y, 0.05) - n.xz / max(n.y, 0.05);
+    let along = safe_normalize(vec3<f32>(l.x, 0.0, l.z), vec3<f32>(1.0, 0.0, 0.0)).xz;
+    let a = dot(delta, along);
+    let c = delta.y * along.x - delta.x * along.y;
+    // An overhead light has no azimuth, so its lobe turns round.
+    let sigma_a = mix(GLITTER_SIGMA_CROSS, GLITTER_SIGMA_ALONG, min(length(l.xz), 1.0));
+    let extra = clamp(footprint, 0.0, GLITTER_MAX_VARIANCE);
+    let var_a = sigma_a * sigma_a + extra;
+    let var_c = GLITTER_SIGMA_CROSS * GLITTER_SIGMA_CROSS + extra;
+    let lobe = exp(-0.5 * (a * a / var_a + c * c / var_c))
+        * (sigma_a * GLITTER_SIGMA_CROSS / sqrt(max(var_a * var_c, MIN_DENOM * MIN_DENOM)));
+    let fresnel = min(GLITTER_FRESNEL_GAIN * schlick_fresnel(dot(v, h), f0), 1.0);
+    let horizon = smoothstep(0.0, GLITTER_HORIZON_FADE, l.y) * smoothstep(0.0, 0.02, v.y);
+    return clamp(lobe * fresnel * horizon, 0.0, 1.0);
+}
+
+// Colour of a full glint: the light's hue, at most GLITTER_PEAK per channel.
+fn glitter_light(sun_rgb: vec3<f32>, rain: f32, shadow: f32) -> vec3<f32> {
+    let lux = max(max(sun_rgb.x, sun_rgb.y), sun_rgb.z);
+    if lux <= MIN_DENOM {
+        return vec3<f32>(0.0);
+    }
+    let hue = clamp(sun_rgb / lux, vec3<f32>(0.0), vec3<f32>(1.0));
+    let energy = clamp(lux / GLITTER_REFERENCE_LUX, 0.0, 1.0)
+        * (1.0 - GLITTER_RAIN_ATTEN * clamp(rain, 0.0, 1.0))
+        * clamp(shadow, 0.0, 1.0);
+    return hue * (GLITTER_PEAK * energy);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let world_pos = in.world_position.xyz;
@@ -346,12 +395,28 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         water.climate_and_snow.w,
     );
     color = color + snow_sss * day;
+
+    var shadow = 1.0;
+    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let view_z = (view.view_from_world * in.world_position).z;
+        shadow = fetch_directional_shadow(0u, in.world_position, vec3<f32>(0.0, 1.0, 0.0), view_z, in.position.xy);
+    }
+    let slope = ripple_n.xz / max(ripple_n.y, 0.05);
+    let slope_dx = dpdx(slope);
+    let slope_dy = dpdy(slope);
+    let footprint = dot(slope_dx, slope_dx) + dot(slope_dy, slope_dy);
+    let glint = glitter_light(lights.directional_lights[0].color.rgb, rain, shadow)
+        * sun_glitter(ripple_n, view_dir, sun_dir, water.shallow_tint_and_f0.w, footprint)
+        * (1.0 - foam);
+    color = color + glint;
     let distance_m = distance(view.world_position, world_pos);
     color = mix(color, slate(fog.base_color.rgb) * HAZE_LEVEL, mist(distance_m));
 
     let avg_transmittance = (transmittance.x + transmittance.y + transmittance.z) * (1.0 / 3.0);
     let optical_alpha = clamp(1.0 - avg_transmittance + fresnel * 0.65 + foam * 0.75, 0.0, 1.0);
     let min_alpha = clamp(water.snow_sss_and_alpha.w, 0.0, 1.0);
-    let alpha = clamp(max(optical_alpha, min_alpha), 0.0, 1.0);
+    // A reflection is not thinned by clear water.
+    let glint_alpha = max(max(glint.x, glint.y), glint.z);
+    let alpha = clamp(max(max(optical_alpha, min_alpha), glint_alpha), 0.0, 1.0);
     return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);
 }
