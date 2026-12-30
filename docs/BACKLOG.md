@@ -139,6 +139,12 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Add a bounded sun and moon glitter path to `water.wesl`, faded by rain, overcast and shadow.
 - [ ] Compile and capture the water shader on a GPU, and review the glitter and the elbow in motion.
 
+### [Engine Stream 11: eviction selection, seller settlement and flood seeding](evidence/2026-12-30-sim-eviction-market-hydrology.md)
+
+- [x] Dormant eviction selects its victims in the previous order (`eviction_victims_match_a_full_sort_for_every_count_and_order`).
+- [x] A buy checks each seller's own net proceeds against the coin limit (`buy_fills_check_each_sellers_own_proceeds_at_the_coin_limit`).
+- [x] Perimeter-only flood seeding matches the previous flood (`perimeter_seeding_matches_the_full_scan_on_generated_regions`).
+
 ### Engine Stream 7: road crown parity, tea cup seating and porcelain ring-out
 
 - [x] `street::crowned_road` stays within 0.3 mm of `crown_offset_m` over the whole carriageway (`crowned_road_triangles_match_placement_height_within_0_3_mm`).

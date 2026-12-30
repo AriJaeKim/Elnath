@@ -134,3 +134,51 @@ fn crossings_restore_and_forced_unloads_replay_identically() {
         assert_eq!(atlas.digest().unwrap(), replay.digest_uncached().unwrap());
     }
 }
+
+/// The selection this replaced: sort everything, take the excess.
+fn sorted_victims(mut dormant: Vec<(u64, RegionCoord)>, keep: usize) -> Vec<(u64, RegionCoord)> {
+    dormant.sort_unstable();
+    let excess = dormant.len().saturating_sub(keep);
+    dormant.truncate(excess);
+    dormant
+}
+
+#[test]
+fn eviction_victims_cover_empty_single_ties_and_multi() {
+    assert!(eviction_victims(Vec::new(), 0).is_empty());
+    assert!(eviction_victims(Vec::new(), DORMANT_LOADED_MAX).is_empty());
+    let one = vec![(7, [3, -2])];
+    assert_eq!(eviction_victims(one.clone(), 0), one);
+    assert!(eviction_victims(one, 1).is_empty());
+    // Equal ticks break by x, then z, including negative coordinates.
+    let ties = vec![(5, [1, 0]), (5, [-1, 4]), (5, [-1, -4]), (5, [0, 0])];
+    assert_eq!(eviction_victims(ties.clone(), 3), [(5, [-1, -4])]);
+    assert_eq!(
+        eviction_victims(ties, 1),
+        [(5, [-1, -4]), (5, [-1, 4]), (5, [0, 0])]
+    );
+    // Tick beats coordinate.
+    let mixed = vec![(9, [-9, -9]), (0, [9, 9]), (u64::MAX, [0, 0]), (0, [8, 9])];
+    assert_eq!(eviction_victims(mixed, 2), [(0, [8, 9]), (0, [9, 9])]);
+}
+
+#[test]
+fn eviction_victims_match_a_full_sort_for_every_count_and_order() {
+    // Few distinct ticks force ties. 41 is a prime above every length, so the
+    // stride permutes the unique coordinates.
+    for len in 0..=40_i32 {
+        let dormant: Vec<(u64, RegionCoord)> = (0..len)
+            .map(|i| {
+                let k = (i * 41) % len;
+                ((k % 3) as u64, [k / 5 - 3, 2 - k % 5])
+            })
+            .collect();
+        let mut reversed = dormant.clone();
+        reversed.reverse();
+        for keep in 0..=len as usize + 1 {
+            let expected = sorted_victims(dormant.clone(), keep);
+            assert_eq!(eviction_victims(dormant.clone(), keep), expected);
+            assert_eq!(eviction_victims(reversed.clone(), keep), expected);
+        }
+    }
+}
