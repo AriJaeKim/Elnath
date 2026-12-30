@@ -282,6 +282,8 @@ pub(crate) const PORCH_HOOD_EAVE_Y_M: f32 = 2.22;
 pub(crate) const PORCH_HOOD_PEAK_Y_M: f32 = 2.46;
 /// Depth of the masonry wall skin and recessed window reveals.
 pub(crate) const WINDOW_RECESS_M: f32 = 0.40;
+/// The sash frame covers this much of each opening's edge.
+const PANE_GROW_M: f32 = -0.05;
 /// Depth of the recessed Victorian entry door reveal behind the front wall plane.
 pub(crate) const DOOR_RECESS_M: f32 = 0.24;
 const DOOR_OPENING_HALF_M: f32 = 0.54;
@@ -612,6 +614,89 @@ pub(crate) fn two_storeys(building: &Building) -> bool {
     building.kind == BuildingKind::Forge || wall_height(building) >= TWO_STOREY_M
 }
 
+/// The openings glazed in the plane of the front wall (+Z). The projecting
+/// oriel is not among them.
+struct Front {
+    window_x: f32,
+    /// The ground-floor pair.
+    ground: [Opening; 2],
+    /// The upper window and the balcony door of a two-storey house.
+    upper: Option<[Opening; 2]>,
+    /// Which side of the upper storey the oriel takes.
+    oriel_side: f32,
+}
+
+/// An upper window centred at `x`, under the cornice of walls `h` tall.
+fn high(h: f32, x: f32, half: f32) -> Opening {
+    // Keystones end 0.03 m below the cornice. Taller walls centre the window.
+    let head_room = h - CORNICE_DROP_M - 0.2 - 2.9;
+    let sill = 2.9 + (head_room - 1.8).max(0.) / 2.;
+    Opening {
+        x,
+        half,
+        sill,
+        top: sill + head_room.min(1.8),
+        arch_rise: None,
+    }
+}
+
+fn front_openings(building: &Building) -> Front {
+    let w = building.size_mm[0] as f32 / 1000.;
+    // Shutters reach 0.791 m from a window's centre. Keep them off the quoins.
+    let window_x = (w * 0.31).min(w / 2. - 1.045);
+    let h = wall_height(building);
+    let oriel_side = choose([1., -1., 1.], variant(building.id), 24);
+    let ground = [-window_x, window_x].map(|x| Opening {
+        x,
+        half: 0.43,
+        sill: 0.96,
+        top: 2.06,
+        arch_rise: None,
+    });
+    let upper = two_storeys(building).then(|| {
+        let french = Opening {
+            x: 0.,
+            half: 0.4,
+            sill: DECK_TOP_M,
+            top: high(h, 0., 0.4).top.min(DECK_TOP_M + 2.1),
+            arch_rise: None,
+        };
+        [high(h, -oriel_side * window_x, 0.43), french]
+    });
+    Front {
+        window_x,
+        ground,
+        upper,
+        oriel_side,
+    }
+}
+
+/// Bounds `(min_x, min_y, max_x, max_y)` of the glass in the front wall, in metres
+/// from the house's base. Unused slots are zero.
+pub(crate) fn front_panes(building: &Building) -> [[f32; 4]; 4] {
+    let front = front_openings(building);
+    let mut panes = [[0.; 4]; 4];
+    let openings = front
+        .ground
+        .into_iter()
+        .chain(front.upper.into_iter().flatten());
+    for (pane, opening) in panes.iter_mut().zip(openings) {
+        let glass = glass(opening).outline(PANE_GROW_M);
+        let low = glass.iter().copied().fold(Vec2::INFINITY, Vec2::min);
+        let high = glass.iter().copied().fold(Vec2::NEG_INFINITY, Vec2::max);
+        *pane = [low.x, low.y, high.x, high.y];
+    }
+    panes
+}
+
+/// The part of `opening` that holds glass, before [`PANE_GROW_M`].
+fn glass(opening: Opening) -> Opening {
+    Opening {
+        sill: opening.sill + 0.06,
+        ..opening
+    }
+}
+
 fn pieces(building: &Building) -> Vec<Part> {
     use Finish::*;
     let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
@@ -625,32 +710,18 @@ fn pieces(building: &Building) -> Vec<Part> {
     let cornice = h - CORNICE_DROP_M;
     let mut kit = Kit::default();
 
-    // Shutters reach 0.791 m from a window's centre. Keep them off the quoins.
-    let window_x = (w * 0.31).min(w / 2. - 1.045);
+    let openings = front_openings(building);
+    let Front {
+        window_x,
+        oriel_side,
+        ..
+    } = openings;
     let front = Transform::from_xyz(0., 0., d / 2.);
     let low = |x, half| Opening {
         x,
         half,
         sill: 0.96,
         top: 2.06,
-        arch_rise: None,
-    };
-    // Keystones end 0.03 m below the cornice. Taller walls centre the window.
-    let head_room = cornice - 0.2 - 2.9;
-    let sill = 2.9 + (head_room - 1.8).max(0.) / 2.;
-    let high = |x, half| Opening {
-        x,
-        half,
-        sill,
-        top: sill + head_room.min(1.8),
-        arch_rise: None,
-    };
-    let oriel_side = choose([1., -1., 1.], seed, 24);
-    let french = Opening {
-        x: 0.,
-        half: 0.4,
-        sill: DECK_TOP_M,
-        top: high(0., 0.4).top.min(DECK_TOP_M + 2.1),
         arch_rise: None,
     };
 
@@ -662,33 +733,32 @@ fn pieces(building: &Building) -> Vec<Part> {
         walls,
         [0., if two { STRING_M } else { h }],
         ground,
-        &[low(-window_x, 0.43), portal, low(window_x, 0.43)],
+        &[openings.ground[0], portal, openings.ground[1]],
         low(0., 0.62),
     );
-    for x in [-window_x, window_x] {
-        window(&mut kit, front, low(x, 0.43), stone, seed);
-        shutters(&mut kit, front, low(x, 0.43));
-        flowers(&mut kit, front, x);
+    for opening in openings.ground {
+        window(&mut kit, front, opening, stone, seed);
+        shutters(&mut kit, front, opening);
+        flowers(&mut kit, front, opening.x);
     }
     for wall in sides(w) {
         window(&mut kit, wall, low(0., 0.62), stone, seed >> 3);
     }
-    if two {
-        let plain = high(-oriel_side * window_x, 0.43);
-        let mut openings = [plain, french];
-        openings.sort_by(|a, b| a.x.total_cmp(&b.x));
+    if let Some([plain, french]) = openings.upper {
+        let mut wall_openings = [plain, french];
+        wall_openings.sort_by(|a, b| a.x.total_cmp(&b.x));
         shell(
             &mut kit,
             walls,
             [STRING_M, h],
             plaster,
-            &openings,
-            high(0., 0.62),
+            &wall_openings,
+            high(h, 0., 0.62),
         );
         window(&mut kit, front, plain, stone, seed >> 5);
         shutters(&mut kit, front, plain);
         for wall in sides(w) {
-            window(&mut kit, wall, high(0., 0.62), stone, seed >> 7);
+            window(&mut kit, wall, high(h, 0., 0.62), stone, seed >> 7);
         }
         kit.band(
             ("string course", Stone, stone),
@@ -697,8 +767,8 @@ fn pieces(building: &Building) -> Vec<Part> {
             [STRING_M - 0.06, STRING_M + 0.06],
         );
         let bay = front * Transform::from_xyz(oriel_side * window_x, 0., 0.);
-        oriel(&mut kit, bay, high(0., 0.28), h, stone, seed);
-        bay_crown(&mut kit, bay, high(0., 0.28).top + 0.13, stone, profile);
+        oriel(&mut kit, bay, high(h, 0., 0.28), h, stone, seed);
+        bay_crown(&mut kit, bay, high(h, 0., 0.28).top + 0.13, stone, profile);
         balcony(&mut kit, front, french, stone, seed);
     } else {
         kit.band(("belts", Timber, WOOD), walls, 0.03, [2.39, 2.55]);
@@ -1509,11 +1579,7 @@ fn room(kit: &mut Kit, wall: Transform, opening: Opening, shelf: Option<u64>, se
             extrude(brush, &drape, &fan(4), [-0.24, -0.20], wall, |_| cloth);
         });
     }
-    let inset = Opening {
-        sill: sill + 0.06,
-        ..opening
-    };
-    let mut pane = inset.outline(-0.05);
+    let mut pane = glass(opening).outline(PANE_GROW_M);
     pane.reverse();
     kit.shape("window panes", Glass, |brush| {
         extrude(
@@ -2661,6 +2727,37 @@ pub(crate) mod tests {
         }
         println!("{seen:?}");
         assert_eq!(seen.len(), 3, "both cottage heights and the forge");
+    }
+
+    #[test]
+    fn front_pane_rectangles_bound_the_actual_glass() {
+        for house in houses() {
+            let front = house.size_mm[2] as f32 / 2000.;
+            let parts = pieces(house);
+            let glass: Vec<_> = parts
+                .iter()
+                .filter(|part| part.name == "window panes")
+                .map(bounds)
+                .collect();
+            let panes = front_panes(house);
+            let count = if two_storeys(house) { 4 } else { 2 };
+            for (i, [x0, y0, x1, y1]) in panes.into_iter().enumerate() {
+                if i >= count {
+                    assert_eq!([x0, y0, x1, y1], [0.; 4]);
+                    continue;
+                }
+                assert!(x1 > x0 && y1 > y0, "{panes:?}");
+                let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+                assert!(
+                    glass.iter().any(|[lo, hi]| close(lo.x, x0)
+                        && close(lo.y, y0)
+                        && close(hi.x, x1)
+                        && close(hi.y, y1)
+                        && hi.z < front),
+                    "pane {i} of {panes:?} has no glass"
+                );
+            }
+        }
     }
 
     #[test]

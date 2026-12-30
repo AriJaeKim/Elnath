@@ -44,6 +44,10 @@ struct Weathered {
     blocker_y: array<vec4<f32>, 16>,
     // Rain falling now, from 0 to 1.
     rain: f32,
+    // Emission of the lit window paper in .rgb, zero by day.
+    pane_glow: vec4<f32>,
+    // Front-wall glass of each blocker's house (min_x, min_y, max_x, max_y).
+    pane_rects: array<array<vec4<f32>, 4>, 16>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> masonry: Weathered;
 // Per texel of the region, 0 under open sky, else the height in centimetres
@@ -235,23 +239,62 @@ const FACADE_FOOT_SHADE = 0.55;
 // Linear average of the facade kit's plaster and brick tints.
 const FACADE_PLASTER = vec3<f32>(0.566, 0.491, 0.358);
 const FACADE_BRICK = vec3<f32>(0.275, 0.093, 0.063);
+// Brightest channel of the window glow that the setts can mirror.
+const PANE_GLOW_CAP = 2.0;
+
+// Share of a square footprint, 2 * half_m wide, that a house's front glass fills.
+fn pane_cover(at: vec2<f32>, half_m: f32, b: u32) -> f32 {
+    var cover = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let pane = masonry.pane_rects[b][i];
+        let span = max(min(at + half_m, pane.zw) - max(at - half_m, pane.xy), vec2<f32>(0.0));
+        let share = span / (2.0 * half_m);
+        cover += share.x * share.y;
+    }
+    return min(cover, 1.0);
+}
+
+struct PaneHit {
+    b: u32,
+    // Coverage of the wall that carries the glass, zero off its front face.
+    cover: f32,
+}
+
+// Glass seen at a mirrored wall hit, filtered wider with roughness and travel.
+fn pane_hit(origin: vec3<f32>, ray: vec3<f32>, rough: f32, hit: PaneHit, enter: f32) -> f32 {
+    if hit.cover <= 0.0 {
+        return 0.0;
+    }
+    let at = origin.xy + ray.xy * enter;
+    let half_m = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
+    return hit.cover * pane_cover(at, half_m, hit.b);
+}
+
+struct Mirrored {
+    // Premultiplied wall colour and coverage.
+    walls: vec4<f32>,
+    // Radiance of the lit windows in those walls.
+    glow: vec3<f32>,
+}
 
 // The houses that a unit ray from the paving meets, as premultiplied wall
 // colour and coverage. It keeps the two nearest walls, so the soft outline of
 // one house opens onto the next house and not onto the sky.
-fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> vec4<f32> {
+fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> Mirrored {
     let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);
     var near = vec4<f32>(0.0);
     var far = vec4<f32>(0.0);
     var near_m = FACADE_FADE_M.y;
     var far_m = FACADE_FADE_M.y;
+    var near_hit = PaneHit(0u, 0.0);
+    var far_hit = PaneHit(0u, 0.0);
     for (var b = 0u; b < count; b++) {
         let b_xz = masonry.blocker_xz[b];
         let gap = max(max(b_xz.xy - origin.xz, origin.xz - b_xz.zw), vec2<f32>(0.0));
         let gap2 = dot(gap, gap);
         // Ground under a house mirrors no street.
         if gap2 <= 0.0 {
-            return vec4<f32>(0.0);
+            return Mirrored(vec4<f32>(0.0), vec3<f32>(0.0));
         }
         if gap2 >= FACADE_FADE_M.y * FACADE_FADE_M.y {
             continue;
@@ -277,17 +320,31 @@ fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> vec4<f32> {
         let foot = mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter));
         let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);
         let wall = vec4<f32>(tint * foot, 1.0) * cover;
+        // Glass is only in the +Z face.
+        let front = ray.z < 0.0 && enter <= iz.x;
+        let hit = PaneHit(b, select(0.0, cover, front));
         if enter < near_m {
             far = near;
             far_m = near_m;
+            far_hit = near_hit;
             near = wall;
             near_m = enter;
+            near_hit = hit;
         } else {
             far = wall;
             far_m = enter;
+            far_hit = hit;
         }
     }
-    return near + far * (1.0 - near.a);
+    let walls = near + far * (1.0 - near.a);
+    let emission = masonry.pane_glow.rgb;
+    let peak = max(emission.r, max(emission.g, emission.b));
+    if peak <= 0.0 {
+        return Mirrored(walls, vec3<f32>(0.0));
+    }
+    let lit = pane_hit(origin, ray, rough, near_hit, near_m)
+        + pane_hit(origin, ray, rough, far_hit, far_m) * (1.0 - near.a);
+    return Mirrored(walls, emission * (min(PANE_GLOW_CAP / peak, 1.0) * lit));
 }
 
 // Bevy lights a white surface facing the noon sun to 4.9 at the default
@@ -512,10 +569,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     var open = mix(0.25, 1.0, smoothstep(0.03, 0.5, ray.y)) * smoothstep(-0.25, 0.05, ray.y);
     // Smooth pooled setts near the camera mirror the houses in place of the sky.
     var houses = vec4<f32>(0.0);
+    var panes = vec3<f32>(0.0);
     let polish = near_cobble * puddle * smoothstep(0.0, 0.05, ray.y)
                * (1.0 - smoothstep(FACADE_ROUGH_FADE.x, FACADE_ROUGH_FADE.y, rough));
     if polish > 0.001 {
-        houses = facade_mirror(p, ray, rough) * polish;
+        let seen = facade_mirror(p, ray, rough);
+        houses = seen.walls * polish;
+        panes = seen.glow * polish;
         open *= 1.0 - houses.a;
     }
     let mirror = heavens(
@@ -533,6 +593,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
 
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, masonry.air);
+    // Windows glow like the lamps, so their image also follows the grade.
+    lit += panes * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);
     let lamp_gain = mix(1.0, 1.18, masonry.nocturne);
     let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);
     lit += lamps.pool * (body * 0.95 + 0.010) * lamp_gain * mix(1.0, shelter, 0.55)
