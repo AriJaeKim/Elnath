@@ -133,6 +133,10 @@ const STRAND_SLOPE: vec2<f32> = vec2<f32>(1e-6, 8e-6);
 const STRAND_SINE: vec2<f32> = vec2<f32>(0.01, 0.05);
 // Smallest UV area per pixel worth dividing by: the lower slopes times the lower sine.
 const STRAND_AREA: f32 = 1e-14;
+// How far v may leave 0..1 before a hair sheet counts as tiled.
+const ROOT_UNIT_SLACK: f32 = 0.05;
+// Head-local rise of the normal over which the ring fades in without a root.
+const CROWN_ENVELOPE: vec2<f32> = vec2<f32>(0.20, 0.65);
 // Brightest channel of the hair highlight in cast shade and in open sun.
 const HAIR_LIMIT: vec2<f32> = vec2<f32>(0.10, 1.10);
 // Skin shade: slate where no sun reaches, rose next to the terminator.
@@ -632,6 +636,49 @@ fn root_distance_m(point: vec3<f32>, uv: vec2<f32>) -> f32 {
     return uv.y * length(dpdy(point) * a.x - dpdx(point) * b.x) / area;
 }
 
+// dP/dv of the UVs on the surface: `xyz` is its direction and `w` the trust in
+// it, both zero where the UVs are singular or not finite. See `strand_tangent`.
+fn strand_read(dx: vec3<f32>, dy: vec3<f32>, du: vec2<f32>, dv: vec2<f32>, n: vec3<f32>, bone: vec3<f32>) -> vec4<f32> {
+    let det = du.x * dv.y - du.y * dv.x;
+    if bitcast<u32>(abs(det)) >= 0x7f800000u || abs(det) < STRAND_AREA {
+        return vec4<f32>(0.0);
+    }
+    let edge = (dy * du.x - dx * du.y) / det;
+    let climb = edge - n * dot(n, edge);
+    let size = max(abs(climb.x), max(abs(climb.y), abs(climb.z)));
+    if any(bitcast<vec3<u32>>(abs(climb)) >= vec3<u32>(0x7f800000u)) || size <= 1e-20 {
+        return vec4<f32>(0.0);
+    }
+    // Scale first so squaring the length cannot underflow or overflow.
+    let along = normalize(climb / size);
+    let agree = dot(along, bone);
+    let steep = min(max(abs(du.x), abs(du.y)), max(abs(dv.x), abs(dv.y)));
+    let trust = smoothstep(STRAND_ALIGN.x, STRAND_ALIGN.y, abs(agree))
+        * smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, steep)
+        * smoothstep(STRAND_SINE.x, STRAND_SINE.y, abs(det) / length(du) / length(dv));
+    return vec4<f32>(along, trust);
+}
+
+// Whether `root_distance_m` can be believed. `x` is 1 where v climbs the head,
+// so the root is at the far end of v. `y` is the trust in either direction: it
+// falls to zero as strands turn across `bone`, the head-up axis projected on the
+// surface, and where the UVs are flat, singular, tiled or not finite. It is zero
+// wherever `x` changes, so the two readings never meet in a step.
+fn root_sense(dx: vec3<f32>, dy: vec3<f32>, du: vec2<f32>, dv: vec2<f32>, n: vec3<f32>, bone: vec3<f32>, v: f32) -> vec2<f32> {
+    let read = strand_read(dx, dy, du, dv, n, bone);
+    // A sheet that runs past one tile has no single root. Ease over the pixel.
+    let slack = max(ROOT_UNIT_SLACK, min(abs(dv.x) + abs(dv.y), FOOTPRINT_LIMIT));
+    let tiled = smoothstep(0.0, slack, max(-v, v - 1.0));
+    return vec2<f32>(select(0.0, 1.0, dot(read.xyz, bone) > 0.0), read.w * (1.0 - tiled));
+}
+
+fn root_axis(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, up: vec3<f32>) -> vec2<f32> {
+    let crest_up = safe_normalize(up, vec3<f32>(0.0, 1.0, 0.0));
+    // Columns: how u, then v, change along screen x and y.
+    let slopes = transpose(mat2x2<f32>(dpdx(uv), dpdy(uv)));
+    return root_sense(dpdx(point), dpdy(point), slopes[0], slopes[1], n, crest_up - n * dot(n, crest_up), uv.y);
+}
+
 // Integral of smoothstep(0, 1, t). Beyond the ramp the slope stays one.
 fn ring_integral(t: f32) -> f32 {
     let u = saturate(t);
@@ -700,23 +747,10 @@ fn box_ramp(edge0: f32, edge1: f32, x: f32, footprint: f32) -> f32 {
 // (already projected, so shorter near the pole) as the two turn perpendicular,
 // where the sign would flip, and wherever the UVs are flat, singular or not finite.
 fn strand_tangent(dx: vec3<f32>, dy: vec3<f32>, du: vec2<f32>, dv: vec2<f32>, n: vec3<f32>, bone: vec3<f32>) -> vec3<f32> {
-    let det = du.x * dv.y - du.y * dv.x;
-    if bitcast<u32>(abs(det)) >= 0x7f800000u || abs(det) < STRAND_AREA {
-        return bone;
-    }
-    let edge = (dy * du.x - dx * du.y) / det;
-    let climb = edge - n * dot(n, edge);
-    let size = max(abs(climb.x), max(abs(climb.y), abs(climb.z)));
-    if any(bitcast<vec3<u32>>(abs(climb)) >= vec3<u32>(0x7f800000u)) || size <= 1e-20 {
-        return bone;
-    }
-    // Scale first so squaring the length cannot underflow or overflow.
-    let along = normalize(climb / size);
+    let read = strand_read(dx, dy, du, dv, n, bone);
+    let along = read.xyz;
     let agree = dot(along, bone);
-    let steep = min(max(abs(du.x), abs(du.y)), max(abs(dv.x), abs(dv.y)));
-    let trust = smoothstep(STRAND_ALIGN.x, STRAND_ALIGN.y, abs(agree))
-        * smoothstep(STRAND_SLOPE.x, STRAND_SLOPE.y, steep)
-        * smoothstep(STRAND_SINE.x, STRAND_SINE.y, abs(det) / length(du) / length(dv));
+    let trust = read.w;
     return mix(bone, select(along, -along, agree < 0.0), trust);
 }
 
@@ -733,7 +767,7 @@ fn strand_axis(point: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, up: vec3<f32>) -> 
 // and, less, with the sun. A wider one below it takes the hair's own color from
 // passing through the strands. Its locks shift separately from the ring's.
 // Hybrid gives part of the crest to Kajiya-Kay lobes that run along `strand`.
-fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32, root_m: f32, painted: f32) -> vec3<f32> {
+fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, uv: vec2<f32>, base: vec3<f32>, spread: f32, rooting: vec2<f32>, tail_m: f32, head_m: f32, painted: f32) -> vec3<f32> {
     let style = min(silk.style, ZZZ);
     // Backlight would drag the ring over the crown, so let it go there.
     let follow = RING_FOLLOW[style] * saturate(0.5 + 0.5 * dot(eye, sun));
@@ -747,8 +781,8 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     let through = ring_offset(n, up, h, uv + vec2<f32>(0.037, 0.0), SHEEN_TILT);
     let inner = ring_coverage(0.0, 0.36, through, hybrid_footprint(through));
     // The painted sheet dims the ring between locks and holds a fainter crest
-    // where the moving ring slips off it. Imported hair without a sheet keeps
-    // an unbroken ring and skips the sweep lookup.
+    // where the moving ring slips off it. Hair without a sheet skips the sweep
+    // lookup; if imported, a head-local crown envelope bounds its ring below.
     let sheet = silk.has_sweep != 0u;
     var locks = 1.0;
     var crest = 0.0;
@@ -764,7 +798,18 @@ fn hair_ring(n: vec3<f32>, up: vec3<f32>, strand: vec3<f32>, eye: vec3<f32>, sun
     let glint = mix(tone, max(tone.r, max(tone.g, tone.b)) * RING_TINT, 0.7);
     // Long hair hangs straight, so the band would cover the whole back. Keep it
     // on the crown and leave the lengths to the tinted sheen.
-    let rooted = select(1.0, 1.0 - smoothstep(0.12, 0.28, root_m), sheet && silk.custom != 0u);
+    // `head_m` is measured from v = 0 and `tail_m` from v = 1.
+    // Only imported custom hair (1) may move its root. Bundled Yura (CUSTOM_YURA)
+    // keeps the v = 0 root on every triangle, reversed ones included.
+    let imported = silk.custom == 1u;
+    let root_m = select(head_m, tail_m, imported && rooting.x > 0.5);
+    var rooted = select(1.0, 1.0 - smoothstep(0.12, 0.28, root_m), sheet && silk.custom != 0u);
+    // Imported hair without a sheet, or where its v cannot be read, keeps the ring
+    // to the top of the head by orientation alone. Bundled hair is left as it was.
+    let rise = dot(n, up);
+    let envelope = box_ramp(CROWN_ENVELOPE.x, CROWN_ENVELOPE.y, rise, min(fwidth(rise), FOOTPRINT_LIMIT));
+    let trust = select(0.0, rooting.y, sheet);
+    rooted = select(rooted, mix(envelope, rooted, trust), imported);
     let crown = mix(0.12, 1.0, smoothstep(-0.02, 0.20, dot(n, up)) * rooted);
     let keep = RING_KEEP[style];
     let band = 1.70 * glint * core + tone * (0.20 * halo + crest * (0.40 + 0.35 * core));
@@ -1501,7 +1546,9 @@ fn fragment(in: Surface, @builtin(front_facing) front: bool) -> @location(0) vec
         if silk.style == HYBRID {
             strand = strand_axis(in.point, uv, n, in.up);
         }
-        accent = hair_ring(n, in.up, strand, eye, sun, uv, base, spread, root_distance_m(in.point, uv), hair_sweep);
+        let rooting = root_axis(in.point, uv, n, in.up);
+        let tail_m = root_distance_m(in.point, vec2<f32>(uv.x, 1.0 - uv.y));
+        accent = hair_ring(n, in.up, strand, eye, sun, uv, base, spread, rooting, tail_m, root_distance_m(in.point, uv), hair_sweep);
     } else if silk.kind == IRIS && silk.custom == 0u {
         let glint = local * halfway;
         // Keep the corneal reflection below the upper lash and off the pupil.

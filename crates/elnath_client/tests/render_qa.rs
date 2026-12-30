@@ -95,4 +95,8 @@ fn hidden_stills_hold_the_noir_look() {
     assert!(look["pan_sparkle_pct"].is_number());
     assert_eq!(look["wall_foot"].as_array().unwrap().len(), 8);
     assert_eq!(look["portraits"].as_array().unwrap().len(), 2);
+    let pan = &look["avatar_pan"];
+    assert_eq!(pan["frames"], 9, "{pan}");
+    assert!(pan["pixels"].as_u64().unwrap() >= 2000, "{pan}");
+    assert!(pan["sparkle_pct"].as_f64().unwrap() >= 0., "{pan}");
 }

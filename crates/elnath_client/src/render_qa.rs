@@ -1219,7 +1219,7 @@ fn advance(
     let (player, body) = &mut *props.player;
     let isolated = match step {
         Step::Time { .. } | Step::Scene { .. } => false,
-        Step::Look(look) => matches!(look, Look::Portrait { .. }),
+        Step::Look(look) => matches!(look, Look::Portrait { .. } | Look::AvatarPan { .. }),
         _ => true,
     };
     let (effects, mut passes) = match step {
@@ -1352,6 +1352,17 @@ fn advance(
             match look {
                 Look::Exposure { heading, .. } => {
                     chase.yaw = heading as f32 * std::f32::consts::TAU / HEADINGS as f32;
+                }
+                Look::AvatarPan { turn, shown } => {
+                    run.blink = Some(0.);
+                    frame_on(View::Face, 0, 1.);
+                    let head = body.translation + Vec3::Y * View::Face.lens().0;
+                    eye.rotate_around(head, look::avatar_turn(turn));
+                    let layers: &[usize] = if shown { &[0, AVATAR, FACE] } else { &[0] };
+                    commands
+                        .entity(*camera)
+                        .insert(RenderLayers::from_layers(layers));
+                    commands.entity(*light_id).insert(Sunlight::Cast.casters());
                 }
                 Look::Portrait { body, hidden } => {
                     run.blink = Some(0.);
