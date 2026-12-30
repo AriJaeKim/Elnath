@@ -152,6 +152,14 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Shade a picture rail and dado, an inlaid parquet border and a plaster ceiling oval inside `room.wesl` windows.
 - [ ] Compile and capture both shaders on a GPU, and review the rings and the rooms in motion.
 
+### Engine Stream 19: market settlement, gossip strength, headline ranking and navigation labels
+
+- [x] A trade drains each resting order once and a sale compacts the seller's items in one pass, with the previous fills, balances and item order (`compaction_matches_descending_removal_for_every_slot_subset`, `multi_ask_buy_keeps_fill_order_balances_and_clears_filled_asks`, `multi_bid_sell_compacts_the_seller_and_clears_filled_bids`).
+- [x] Gossip works out each memory's strength once per speaker and tick (`cached_strengths_match_per_listener_evaluation`).
+- [x] Headlines are ranked in one pass over the candidates, with the previous tie breaks (`single_pass_ranking_matches_the_rescan`).
+- [x] One flood fill yields island IDs and cell counts (`single_pass_labels_match_two_passes_over_seeds_and_grids`). Landmark validation labels the grid once for an imported bake and solves the dry spawn once.
+- [ ] Time these paths. No speedup is measured.
+
 ### Engine Stream 15: blink stream, vowel input, bow arms and hammer seating
 
 - [x] A gaze jump that loses its saccade roll leaves the idle blink schedule alone (`rejected_gaze_jumps_leave_the_idle_blink_schedule_alone`).

@@ -517,6 +517,18 @@ struct OrderBookSnapshot<'a> {
 type BidKey = (Reverse<u64>, u64, OrderId);
 type AskKey = (u64, u64, OrderId);
 
+/// Drop the slots named by `ascending` (sorted and distinct) in one pass,
+/// keeping the other items in order.
+fn compact_items(items: &mut Vec<Item>, ascending: &[usize]) {
+    let (mut index, mut next) = (0, 0);
+    items.retain(|_| {
+        let sold = ascending.get(next) == Some(&index);
+        next += usize::from(sold);
+        index += 1;
+        !sold
+    });
+}
+
 /// Authoritative, deterministic, fixed-tick limit-order market board with
 /// price-time priority, integer coin units, and double-entry escrow accounting.
 #[derive(Clone, Debug)]
@@ -957,31 +969,29 @@ impl OrderBook {
             let ask_order = self.orders.get_mut(&ask_id).expect("indexed ask");
             let remove_ask = ask_order.remaining_qty == fill_qty;
             ask_order.remaining_qty -= fill_qty;
-            for _ in 0..fill_qty {
-                let item = ask_order.escrowed_items.remove(0);
-                {
-                    let buyer = self.accounts.get_mut(&owner).expect("validated buyer");
-                    buyer.escrowed_coins -= limit_price;
-                    buyer.coins += improvement_each;
-                    buyer.items.push(item);
-                }
-                {
-                    let seller_acc = self.accounts.entry(seller).or_default();
-                    seller_acc.coins += seller_net_each;
-                }
-                self.fee_sink_coins += fee_each;
-                fills.push(TradeFill {
-                    buy_order_id: order_id,
-                    sell_order_id: ask_id,
-                    buyer: owner,
-                    seller,
-                    item_kind,
-                    item,
-                    price_coins: ask_price,
-                    fee_coins: fee_each,
-                    tick,
-                });
-            }
+            // Matching leaves at least one unit per ask, and the checks above
+            // bound these per-ask products.
+            let filled = u64::from(fill_qty);
+            let buyer = self.accounts.get_mut(&owner).expect("validated buyer");
+            buyer.escrowed_coins -= limit_price * filled;
+            buyer.coins += improvement_each * filled;
+            let first = buyer.items.len();
+            buyer
+                .items
+                .extend(ask_order.escrowed_items.drain(..fill_qty as usize));
+            fills.extend(buyer.items[first..].iter().map(|&item| TradeFill {
+                buy_order_id: order_id,
+                sell_order_id: ask_id,
+                buyer: owner,
+                seller,
+                item_kind,
+                item,
+                price_coins: ask_price,
+                fee_coins: fee_each,
+                tick,
+            }));
+            self.accounts.entry(seller).or_default().coins += seller_net_each * filled;
+            self.fee_sink_coins += fee_each * filled;
             remaining_qty -= fill_qty;
             remaining_escrow -= limit_price * u64::from(fill_qty);
             if remove_ask {
@@ -1135,7 +1145,7 @@ impl OrderBook {
             return Err("Order book full");
         }
 
-        // All preconditions verified: extract items in caller order and remove in descending index order.
+        // All preconditions verified: extract items in caller order, then compact.
         let order_id = self.next_order_id;
         self.next_order_id = next_id;
         let mut selected = [Item::raw(ItemKind::Reed); MAX_ORDER_QUANTITY as usize];
@@ -1144,9 +1154,7 @@ impl OrderBook {
             for (dst, &idx) in selected[..count].iter_mut().zip(item_indices) {
                 *dst = seller.items[idx];
             }
-            for &idx in sorted[..count].iter().rev() {
-                seller.items.remove(idx);
-            }
+            compact_items(&mut seller.items, &sorted[..count]);
         }
 
         let mut next_item = 0usize;
@@ -1172,31 +1180,26 @@ impl OrderBook {
             let remove_bid = bid_order.remaining_qty == fill_qty;
             bid_order.remaining_qty -= fill_qty;
             bid_order.escrowed_coins -= bid_price * u64::from(fill_qty);
-            for _ in 0..fill_qty {
-                let item = selected[next_item];
-                next_item += 1;
-                {
-                    let buyer_acc = self.accounts.get_mut(&buyer).expect("indexed buyer");
-                    buyer_acc.escrowed_coins -= bid_price;
-                    buyer_acc.items.push(item);
-                }
-                {
-                    let seller_acc = self.accounts.get_mut(&owner).expect("validated seller");
-                    seller_acc.coins += seller_net_each;
-                }
-                self.fee_sink_coins += fee_each;
-                fills.push(TradeFill {
-                    buy_order_id: bid_id,
-                    sell_order_id: order_id,
-                    buyer,
-                    seller: owner,
-                    item_kind,
-                    item,
-                    price_coins: bid_price,
-                    fee_coins: fee_each,
-                    tick,
-                });
-            }
+            let filled = u64::from(fill_qty);
+            let sold = &selected[next_item..next_item + fill_qty as usize];
+            next_item += sold.len();
+            let buyer_acc = self.accounts.get_mut(&buyer).expect("indexed buyer");
+            buyer_acc.escrowed_coins -= bid_price * filled;
+            buyer_acc.items.extend_from_slice(sold);
+            fills.extend(sold.iter().map(|&item| TradeFill {
+                buy_order_id: bid_id,
+                sell_order_id: order_id,
+                buyer,
+                seller: owner,
+                item_kind,
+                item,
+                price_coins: bid_price,
+                fee_coins: fee_each,
+                tick,
+            }));
+            let seller_acc = self.accounts.get_mut(&owner).expect("validated seller");
+            seller_acc.coins += seller_net_each * filled;
+            self.fee_sink_coins += fee_each * filled;
             remaining_qty -= fill_qty;
             if remove_bid {
                 self.orders.remove(&bid_id);
@@ -2147,5 +2150,123 @@ mod tests {
         assert_eq!(book.account(seller).unwrap().coins, u64::MAX);
         assert_eq!(book.account(buyer).unwrap().escrowed_coins, 0);
         assert_eq!(book.check_invariants(), Ok(()));
+    }
+
+    /// `count` distinguishable pieces: the tick names each one.
+    fn pots(first: u64, count: u64) -> Vec<Item> {
+        let region = crate::RegionId {
+            seed: 7,
+            x: 0,
+            z: 0,
+        };
+        let lot = LotId { region, slot: 0 };
+        (first..first + count)
+            .map(|tick| Item::crafted(ItemKind::Pot, Maker::Resident(lot), tick, 1, 0))
+            .collect()
+    }
+
+    #[test]
+    fn compaction_matches_descending_removal_for_every_slot_subset() {
+        let items = pots(0, 10);
+        for mask in 0_u32..1 << items.len() {
+            let slots: Vec<usize> = (0..items.len()).filter(|i| mask & (1 << i) != 0).collect();
+            let mut expected = items.clone();
+            for &slot in slots.iter().rev() {
+                expected.remove(slot);
+            }
+            let mut actual = items.clone();
+            compact_items(&mut actual, &slots);
+            assert_eq!(actual, expected, "mask {mask:#b}");
+        }
+    }
+
+    #[test]
+    fn multi_ask_buy_keeps_fill_order_balances_and_clears_filled_asks() {
+        let mut book = OrderBook::default();
+        let sellers = [MarketParticipant::Actor(1), MarketParticipant::Actor(2)];
+        let buyer = MarketParticipant::Actor(0);
+        let stock = [pots(10, 3), pots(20, 4)];
+        for (&seller, items) in sellers.iter().zip(&stock) {
+            for &item in items {
+                book.deposit_item(seller, item).unwrap();
+            }
+        }
+        book.deposit_coins(buyer, 1_000).unwrap();
+        let first = book
+            .place_sell_order(sellers[0], ItemKind::Pot, 41, &[2, 0, 1], 1)
+            .unwrap();
+        let second = book
+            .place_sell_order(sellers[1], ItemKind::Pot, 43, &[0, 1, 2, 3], 2)
+            .unwrap();
+        let receipt = book
+            .place_buy_order(buyer, ItemKind::Pot, 50, 5, 3)
+            .unwrap();
+
+        let expected = [
+            stock[0][2],
+            stock[0][0],
+            stock[0][1],
+            stock[1][0],
+            stock[1][1],
+        ];
+        assert_eq!(
+            receipt.fills.iter().map(|f| f.item).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(book.account(buyer).unwrap().items, expected);
+        // Fees round up per unit: 2 on each 41 and each 43.
+        assert!(receipt.fills.iter().all(|f| f.fee_coins == 2));
+        assert_eq!(book.account(sellers[0]).unwrap().coins, 3 * 39);
+        assert_eq!(book.account(sellers[1]).unwrap().coins, 2 * 41);
+        assert_eq!(book.fee_sink_coins(), 10);
+        let account = book.account(buyer).unwrap();
+        assert_eq!((account.coins, account.escrowed_coins), (1_000 - 209, 0));
+        assert!(book.order(first.order_id).is_none());
+        let rest = book.order(second.order_id).unwrap();
+        assert_eq!(rest.remaining_qty, 2);
+        assert_eq!(rest.escrowed_items, stock[1][2..]);
+        book.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn multi_bid_sell_compacts_the_seller_and_clears_filled_bids() {
+        let mut book = OrderBook::default();
+        let seller = MarketParticipant::Actor(0);
+        let buyers = [MarketParticipant::Actor(1), MarketParticipant::Actor(2)];
+        let stock = pots(0, 7);
+        for &item in &stock {
+            book.deposit_item(seller, item).unwrap();
+        }
+        for &buyer in &buyers {
+            book.deposit_coins(buyer, 1_000).unwrap();
+        }
+        let high = book
+            .place_buy_order(buyers[0], ItemKind::Pot, 50, 2, 1)
+            .unwrap();
+        let low = book
+            .place_buy_order(buyers[1], ItemKind::Pot, 40, 3, 2)
+            .unwrap();
+        let receipt = book
+            .place_sell_order(seller, ItemKind::Pot, 40, &[5, 1, 3], 3)
+            .unwrap();
+
+        let sold = [stock[5], stock[1], stock[3]];
+        assert_eq!(
+            receipt.fills.iter().map(|f| f.item).collect::<Vec<_>>(),
+            sold
+        );
+        let account = book.account(seller).unwrap();
+        assert_eq!(account.items, [stock[0], stock[2], stock[4], stock[6]]);
+        assert_eq!(account.coins, 2 * 48 + 39);
+        assert_eq!(book.fee_sink_coins(), 5);
+        assert_eq!(book.account(buyers[0]).unwrap().items, sold[..2]);
+        assert_eq!(book.account(buyers[1]).unwrap().items, sold[2..]);
+        assert_eq!(book.account(buyers[1]).unwrap().escrowed_coins, 80);
+        assert!(book.order(high.order_id).is_none());
+        assert_eq!(book.order(low.order_id).unwrap().remaining_qty, 2);
+        assert_eq!(book.open_order_count(), 1);
+        assert_eq!(book.best_bid(ItemKind::Pot), Some(40));
+        assert!(!receipt.resting);
+        book.check_invariants().unwrap();
     }
 }

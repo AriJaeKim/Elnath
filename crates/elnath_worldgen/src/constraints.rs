@@ -646,12 +646,28 @@ pub fn solve_road_approaches(region: &Region, nav: &NavBake) -> Vec<RoadApproach
     if !grid_matches(region, nav) {
         return Vec::new();
     }
+    road_approaches(
+        region,
+        nav,
+        spawn_component(nav, solve_dry_spawn(region, nav)),
+    )
+}
+
+/// The island of a resolved spawn, or zero without one.
+fn spawn_component(nav: &NavBake, spawn: Option<SpawnResolution>) -> u32 {
+    spawn.map_or(0, |s| nav.components[s.cell[1] * nav.side + s.cell[0]])
+}
+
+/// Whether a route endpoint is walkable and on the `origin` island.
+fn reachable_from(nav: &NavBake, origin: u32, [x, z]: [usize; 2]) -> bool {
+    let i = z * nav.side + x;
+    origin != 0 && nav.cells[i] == NavCell::Walkable && nav.components[i] == origin
+}
+
+/// [`solve_road_approaches`] on a matching grid with its spawn already solved.
+fn road_approaches(region: &Region, nav: &NavBake, origin_comp: u32) -> Vec<RoadApproach> {
     let side = nav.side;
     let spacing = region.spacing_mm;
-    let origin_comp = solve_dry_spawn(region, nav)
-        .map(|s| nav.components[s.cell[1] * side + s.cell[0]])
-        .unwrap_or(0);
-
     let mut approaches = Vec::with_capacity(region.settlement.roads.len());
     for (road_index, road) in region.settlement.roads.iter().enumerate() {
         let Some((x0, x1)) = footprint_samples(road.centre.0[0], road.size_xz_mm[0], side, spacing)
@@ -698,17 +714,12 @@ pub fn solve_road_approaches(region: &Region, nav: &NavBake) -> Vec<RoadApproach
                 max_slope = max_slope.max(h.abs_diff(region.heights_mm[nz * side + nx]));
             }
         }
-        let connected = |[x, z]: [usize; 2]| {
-            origin_comp != 0
-                && nav.cells[z * side + x] == NavCell::Walkable
-                && nav.components[z * side + x] == origin_comp
-        };
         approaches.push(RoadApproach {
             road_index,
             start_cell,
             end_cell,
-            start_connected: connected(start_cell),
-            end_connected: connected(end_cell),
+            start_connected: reachable_from(nav, origin_comp, start_cell),
+            end_connected: reachable_from(nav, origin_comp, end_cell),
             max_slope_mm_per_step: max_slope,
             dry,
         });
@@ -727,9 +738,10 @@ pub fn validate_landmarks(
     if !bundle.verify() {
         return invalid_report(bundle.region.id, biome, ConstraintViolation::InvalidBundle);
     }
+    // `verify` covers the counts and components, so only the cells remain.
     if nav.verify().is_err()
         || nav.region_digest != bundle.blake3
-        || !nav.matches_region(&bundle.region, constraints.agent_clearance_mm)
+        || !nav.matches_cells(&bundle.region, constraints.agent_clearance_mm)
     {
         return invalid_report(bundle.region.id, biome, ConstraintViolation::InvalidNavBake);
     }
@@ -881,11 +893,9 @@ fn validate_landmarks_unchecked(
         }
     }
 
+    let origin_comp = spawn_component(nav, spawn);
     let mut all_lots_connected = true;
     if !town.buildings.is_empty() {
-        let origin_comp = spawn
-            .map(|s| nav.components[s.cell[1] * side + s.cell[0]])
-            .unwrap_or(0);
         const BENCH_GAP_MM: u32 = 1_000;
         for lot in &town.buildings {
             let [bx, _, bz] = lot.base.0;
@@ -901,16 +911,9 @@ fn validate_landmarks_unchecked(
                 spacing,
             )
             .zip(nearest_sample(i64::from(bz), side, spacing));
-            let door_ok = door.is_some_and(|(x, z)| {
-                origin_comp != 0
-                    && nav.cells[z * side + x] == NavCell::Walkable
-                    && nav.components[z * side + x] == origin_comp
-            });
-            let bench_ok = bench.is_some_and(|(x, z)| {
-                origin_comp != 0
-                    && nav.cells[z * side + x] == NavCell::Walkable
-                    && nav.components[z * side + x] == origin_comp
-            });
+            let reachable = |(x, z)| reachable_from(nav, origin_comp, [x, z]);
+            let door_ok = door.is_some_and(reachable);
+            let bench_ok = bench.is_some_and(reachable);
             if !door_ok || !bench_ok {
                 all_lots_connected = false;
                 violations.push(ConstraintViolation::LotDisconnected {
@@ -936,7 +939,12 @@ fn validate_landmarks_unchecked(
             Some(road_index),
         );
     }
-    let approaches = solve_road_approaches(region, nav);
+    // Reuse the spawn solved above instead of scanning the grid again.
+    let approaches = if grid_matches(region, nav) {
+        road_approaches(region, nav, origin_comp)
+    } else {
+        Vec::new()
+    };
     let mut all_road_approaches_connected = true;
     for approach in &approaches {
         max_approach_slope_mm = max_approach_slope_mm.max(approach.max_slope_mm_per_step);

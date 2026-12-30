@@ -488,6 +488,38 @@ impl ResidentMemoryRing {
     }
 }
 
+/// What a speaker could pass on this tick, before any listener is considered.
+#[derive(Clone, Copy, Debug)]
+struct Shareable {
+    priority_abs: u32,
+    next_initial: i32,
+    entry: EpisodicMemory,
+}
+
+type Shareables = [Option<Shareable>; MAX_MEMORIES_PER_RESIDENT];
+
+/// Strength depends only on the memory and the tick, so one pass serves every
+/// listener of a speaker. Keeps ring order, packed at the front.
+fn shareables(ring: &ResidentMemoryRing, tick: u64) -> Shareables {
+    let mut out = [None; MAX_MEMORIES_PER_RESIDENT];
+    let known = ring.iter().filter_map(|&entry| {
+        if entry.hops >= MAX_GOSSIP_HOPS || entry.origin_tick > tick {
+            return None;
+        }
+        let next_initial = attenuate_sentiment(entry.initial_sentiment);
+        let effective_now = decayed_sentiment(next_initial, entry.origin_tick, tick);
+        (effective_now != 0).then_some(Shareable {
+            priority_abs: effective_now.unsigned_abs(),
+            next_initial,
+            entry,
+        })
+    });
+    for (slot, shareable) in out.iter_mut().zip(known) {
+        *slot = Some(shareable);
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GossipTransfer {
     listener: usize,
@@ -742,6 +774,8 @@ impl ResidentMemoryBank {
                 continue;
             }
             let speaker_pos = position_of(speaker);
+            // Filled for the first listener in earshot, then reused.
+            let mut known: Option<Shareables> = None;
             for listener in listeners_of(speaker) {
                 if listener == speaker {
                     continue;
@@ -750,45 +784,39 @@ impl ResidentMemoryBank {
                     continue;
                 }
                 let listener_ring = residents.get(&listener);
-                let mut best: Option<(u32, EpisodicMemory, i32)> = None;
-                for &entry in ring.iter() {
-                    if entry.hops >= MAX_GOSSIP_HOPS
-                        || entry.origin_tick > tick
-                        || entry.source_resident == Some(listener)
+                let mut best: Option<Shareable> = None;
+                let known = known.get_or_insert_with(|| shareables(ring, tick));
+                for &shareable in known.iter().map_while(Option::as_ref) {
+                    let entry = shareable.entry;
+                    if entry.source_resident == Some(listener)
                         || entry.subject_actor == MemorySubject::Resident(listener)
+                        || listener_ring.is_some_and(|lr| lr.contains_key(entry.dedupe_key()))
                     {
                         continue;
                     }
-                    if listener_ring.is_some_and(|lr| lr.contains_key(entry.dedupe_key())) {
-                        continue;
-                    }
-                    let next_initial = attenuate_sentiment(entry.initial_sentiment);
-                    let effective_now = decayed_sentiment(next_initial, entry.origin_tick, tick);
-                    if effective_now == 0 {
-                        continue;
-                    }
-                    let priority = effective_now.unsigned_abs();
-                    let better = match best {
-                        None => true,
-                        Some((best_prio, best_entry, _)) => {
-                            (
-                                priority,
-                                entry.origin_tick,
-                                entry.subject_actor,
-                                entry.event.kind(),
-                            ) > (
-                                best_prio,
-                                best_entry.origin_tick,
-                                best_entry.subject_actor,
-                                best_entry.event.kind(),
-                            )
-                        }
-                    };
+                    let better = best.is_none_or(|current| {
+                        (
+                            shareable.priority_abs,
+                            entry.origin_tick,
+                            entry.subject_actor,
+                            entry.event.kind(),
+                        ) > (
+                            current.priority_abs,
+                            current.entry.origin_tick,
+                            current.entry.subject_actor,
+                            current.entry.event.kind(),
+                        )
+                    });
                     if better {
-                        best = Some((priority, entry, next_initial));
+                        best = Some(shareable);
                     }
                 }
-                if let Some((priority_abs, chosen, next_initial)) = best {
+                if let Some(Shareable {
+                    priority_abs,
+                    next_initial,
+                    entry: chosen,
+                }) = best
+                {
                     scratch.push(GossipTransfer {
                         listener,
                         speaker,
@@ -987,6 +1015,98 @@ mod tests {
             ),
             Ok(true)
         );
+    }
+
+    /// The previous choice: strength recomputed for each `(speaker, listener)`.
+    fn per_listener_choice(
+        bank: &ResidentMemoryBank,
+        speaker: usize,
+        listener: usize,
+        tick: u64,
+    ) -> Option<(MemorySubject, u64, u8, i32)> {
+        bank.ring(speaker)?
+            .iter()
+            .filter(|entry| {
+                entry.hops < MAX_GOSSIP_HOPS
+                    && entry.origin_tick <= tick
+                    && entry.source_resident != Some(listener)
+                    && entry.subject_actor != MemorySubject::Resident(listener)
+                    && !bank
+                        .ring(listener)
+                        .is_some_and(|ring| ring.contains_key(entry.dedupe_key()))
+            })
+            .filter_map(|&entry| {
+                let next = attenuate_sentiment(entry.initial_sentiment);
+                let now = decayed_sentiment(next, entry.origin_tick, tick).unsigned_abs();
+                (now != 0).then_some((now, next, entry))
+            })
+            .max_by_key(|&(now, _, entry)| {
+                (
+                    now,
+                    entry.origin_tick,
+                    entry.subject_actor,
+                    entry.event.kind(),
+                )
+            })
+            .map(|(_, next, entry)| (entry.subject_actor, entry.origin_tick, entry.hops + 1, next))
+    }
+
+    #[test]
+    fn cached_strengths_match_per_listener_evaluation() {
+        // Everyone is in earshot of the speaker. Rings overlap, so each
+        // listener skips different entries.
+        const SPEAKER: usize = 0;
+        let mut state = 0x2545_f491_u32;
+        let mut roll = |bound: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % bound
+        };
+        for _ in 0..256 {
+            let positions = [pos(0, 0), pos(100, 0), pos(200, 0), pos(300, 0)];
+            let mut bank = ResidentMemoryBank::new();
+            for _ in 0..24 {
+                let slot = roll(4) as usize;
+                let subject = if roll(2) == 0 {
+                    MemorySubject::Actor(roll(3) as usize)
+                } else {
+                    MemorySubject::Resident(roll(4) as usize)
+                };
+                let sentiment = roll(9) as i32 * 250 - 1_000;
+                bank.record_firsthand(
+                    slot,
+                    u64::from(roll(6)) * 5_000,
+                    subject,
+                    MemoryEvent::HelpedTask,
+                    sentiment,
+                )
+                .unwrap();
+            }
+            let tick = u64::from(roll(40_000));
+            let before = bank.clone();
+            bank.propagate_gossip(&positions, tick, GOSSIP_HEARING_RADIUS_MM);
+            for listener in 1..positions.len() {
+                let chosen = bank.ring(listener).and_then(|ring| {
+                    ring.iter()
+                        .find(|m| m.source_resident == Some(SPEAKER) && m.recorded_tick == tick)
+                        .map(|m| (m.subject_actor, m.origin_tick, m.hops, m.initial_sentiment))
+                });
+                let expected = per_listener_choice(&before, SPEAKER, listener, tick);
+                // The speaker sorts first among equal strengths, so another
+                // speaker can only deliver this key first with a stronger copy.
+                if let Some(expected) = expected {
+                    let delivered = bank.ring(listener).is_some_and(|ring| {
+                        ring.iter()
+                            .any(|m| (m.subject_actor, m.origin_tick) == (expected.0, expected.1))
+                    });
+                    assert!(delivered, "listener {listener} at tick {tick}");
+                }
+                if chosen.is_some() {
+                    assert_eq!(chosen, expected, "listener {listener} at tick {tick}");
+                }
+            }
+        }
     }
 
     #[test]

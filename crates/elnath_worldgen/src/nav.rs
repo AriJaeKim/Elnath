@@ -123,9 +123,14 @@ pub(super) fn neighbours(i: usize, side: usize) -> impl Iterator<Item = usize> {
     .flatten()
 }
 
-fn cell_counts(cells: &[NavCell]) -> [usize; 4] {
+/// Island IDs and `[walkable, water, slope, building]` counts from one
+/// row-major pass. The flood fill visits only walkable samples.
+fn label(cells: &[NavCell], side: usize) -> (Vec<u32>, [usize; 4]) {
+    let mut ids = vec![0; cells.len()];
     let mut counts = [0; 4];
-    for cell in cells {
+    let mut next = 0;
+    let mut stack = Vec::new();
+    for (i, &cell) in cells.iter().enumerate() {
         let index = match cell {
             NavCell::Walkable => 0,
             NavCell::Water => 1,
@@ -133,16 +138,7 @@ fn cell_counts(cells: &[NavCell]) -> [usize; 4] {
             NavCell::Building => 3,
         };
         counts[index] += 1;
-    }
-    counts
-}
-
-fn components(cells: &[NavCell], side: usize) -> Vec<u32> {
-    let mut ids = vec![0; cells.len()];
-    let mut next = 0;
-    let mut stack = Vec::new();
-    for i in 0..cells.len() {
-        if cells[i] != NavCell::Walkable || ids[i] != 0 {
+        if cell != NavCell::Walkable || ids[i] != 0 {
             continue;
         }
         next += 1;
@@ -157,7 +153,7 @@ fn components(cells: &[NavCell], side: usize) -> Vec<u32> {
             }
         }
     }
-    ids
+    (ids, counts)
 }
 
 /// Expand terrain before placing buildings so a wall cannot hide a steep step.
@@ -345,12 +341,15 @@ impl NavBake {
         // Offline walking policy: at most one millimetre up or down per two across.
         let max_slope_mm_per_step = spacing_mm / 2;
         let cells = classify(region, max_slope_mm_per_step, clearance_mm, schema);
-        let [
-            walkable_count,
-            blocked_water_count,
-            blocked_slope_count,
-            blocked_building_count,
-        ] = cell_counts(&cells);
+        let (
+            components,
+            [
+                walkable_count,
+                blocked_water_count,
+                blocked_slope_count,
+                blocked_building_count,
+            ],
+        ) = label(&cells, side);
         let mut bake = Self {
             schema,
             region_id: region.id,
@@ -359,7 +358,7 @@ impl NavBake {
             spacing_mm,
             max_slope_mm_per_step,
             agent_clearance_mm: clearance_mm,
-            components: components(&cells, side),
+            components,
             walkable_count,
             blocked_water_count,
             blocked_slope_count,
@@ -378,6 +377,25 @@ impl NavBake {
                     && self.agent_clearance_mm > CLEARANCE_MM))
     }
 
+    /// Whether the stored counts and islands are those of the stored cells.
+    fn verify_labels(&self) -> Result<(), &'static str> {
+        let (components, counts) = label(&self.cells, self.side);
+        if counts
+            != [
+                self.walkable_count,
+                self.blocked_water_count,
+                self.blocked_slope_count,
+                self.blocked_building_count,
+            ]
+        {
+            return Err("Invalid navigation counts");
+        }
+        if self.components != components {
+            return Err("Invalid navigation components");
+        }
+        Ok(())
+    }
+
     pub fn verify(&self) -> Result<(), &'static str> {
         if !self.valid_policy()
             || !valid_grid(self.side, self.spacing_mm)
@@ -392,19 +410,7 @@ impl NavBake {
         {
             return Err("Invalid navigation header or dimensions");
         }
-        if cell_counts(&self.cells)
-            != [
-                self.walkable_count,
-                self.blocked_water_count,
-                self.blocked_slope_count,
-                self.blocked_building_count,
-            ]
-        {
-            return Err("Invalid navigation counts");
-        }
-        if self.components != components(&self.cells, self.side) {
-            return Err("Invalid navigation components");
-        }
+        self.verify_labels()?;
         let mut payload = self.clone();
         payload.digest.clear();
         if digest(&payload).map_err(|_| "Cannot hash navigation grid")? != self.digest {
@@ -417,39 +423,29 @@ impl NavBake {
     /// (schema, dimensions, clearance, classified cells, counts and components)
     /// without recomputing the JSON/BLAKE3 digest.
     pub(crate) fn matches_region(&self, region: &Region, clearance_mm: u32) -> bool {
+        self.matches_cells(region, clearance_mm) && self.verify_labels().is_ok()
+    }
+
+    /// [`Self::matches_region`] without the counts and components, for callers
+    /// whose [`Self::verify`] already checked them against these cells.
+    pub(crate) fn matches_cells(&self, region: &Region, clearance_mm: u32) -> bool {
         let side = usize::from(region.side);
-        if !self.valid_policy()
-            || self.region_id != region.id
-            || !valid_grid(side, region.spacing_mm)
-            || self.side != side
-            || self.spacing_mm != region.spacing_mm
-            || self.max_slope_mm_per_step != region.spacing_mm / 2
-            || self.agent_clearance_mm != clearance_mm
-            || self.cells.len() != side * side
-            || self.components.len() != side * side
-        {
-            return false;
-        }
-        let expected_cells = classify(
-            region,
-            self.max_slope_mm_per_step,
-            clearance_mm,
-            self.schema,
-        );
-        if self.cells != expected_cells {
-            return false;
-        }
-        if cell_counts(&self.cells)
-            != [
-                self.walkable_count,
-                self.blocked_water_count,
-                self.blocked_slope_count,
-                self.blocked_building_count,
-            ]
-        {
-            return false;
-        }
-        self.components == components(&self.cells, side)
+        self.valid_policy()
+            && self.region_id == region.id
+            && valid_grid(side, region.spacing_mm)
+            && self.side == side
+            && self.spacing_mm == region.spacing_mm
+            && self.max_slope_mm_per_step == region.spacing_mm / 2
+            && self.agent_clearance_mm == clearance_mm
+            && self.cells.len() == side * side
+            && self.components.len() == side * side
+            && self.cells
+                == classify(
+                    region,
+                    self.max_slope_mm_per_step,
+                    clearance_mm,
+                    self.schema,
+                )
     }
 
     /// Four-way A* with unit costs and inclusive endpoints. Verify imported grids first.
@@ -691,6 +687,67 @@ mod tests {
         nav.cells.fill(NavCell::Walkable);
         nav.components.fill(1);
         nav
+    }
+
+    /// The previous two traversals: count, then flood fill.
+    fn two_pass_labels(cells: &[NavCell], side: usize) -> (Vec<u32>, [usize; 4]) {
+        let counts = [
+            NavCell::Walkable,
+            NavCell::Water,
+            NavCell::Slope,
+            NavCell::Building,
+        ]
+        .map(|kind| cells.iter().filter(|&&cell| cell == kind).count());
+        let mut ids = vec![0; cells.len()];
+        let mut next = 0;
+        for i in 0..cells.len() {
+            if cells[i] != NavCell::Walkable || ids[i] != 0 {
+                continue;
+            }
+            next += 1;
+            ids[i] = next;
+            let mut stack = vec![i];
+            while let Some(at) = stack.pop() {
+                for j in neighbours(at, side) {
+                    if cells[j] == NavCell::Walkable && ids[j] == 0 {
+                        ids[j] = next;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        (ids, counts)
+    }
+
+    #[test]
+    fn single_pass_labels_match_two_passes_over_seeds_and_grids() {
+        for seed in 0..16 {
+            let bundle = crate::generate(RegionId { seed, x: 0, z: 0 }).unwrap();
+            let nav = NavBake::bake(&bundle).unwrap();
+            let expected = two_pass_labels(&nav.cells, nav.side);
+            assert_eq!(label(&nav.cells, nav.side), expected, "seed {seed}");
+            assert_eq!(nav.components, expected.0, "seed {seed}");
+        }
+        // Scrambled grids reach many small islands and all four cell kinds.
+        let mut state = 0x9e37_79b9_u32;
+        for side in [3, 4, 7, 16, 65] {
+            for _ in 0..32 {
+                let cells: Vec<_> = (0..side * side)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        match state % 6 {
+                            0 => NavCell::Water,
+                            1 => NavCell::Slope,
+                            2 => NavCell::Building,
+                            _ => NavCell::Walkable,
+                        }
+                    })
+                    .collect();
+                assert_eq!(label(&cells, side), two_pass_labels(&cells, side));
+            }
+        }
     }
 
     #[test]
