@@ -526,6 +526,9 @@ pub(super) struct Cloth {
     // Crossings still there at the end of a substep.
     #[cfg(test)]
     ccd_left: usize,
+    // The benchmark times only what a player's build runs.
+    #[cfg(test)]
+    unaudited: bool,
     #[cfg(test)]
     sweep_s: f64,
     #[cfg(test)]
@@ -853,8 +856,7 @@ impl Cloth {
         anchor
     }
 
-    fn guide(n: &Node, a: &[Anchor], shifts: &Shifts) -> Vec3 {
-        let anchor = Self::seat(n.layer, a);
+    fn guide(n: &Node, anchor: Transform, a: &[Anchor], shifts: &Shifts) -> Vec3 {
         let local = if n.layer == Layer::Skirt {
             threadfit::drape(n.local, a)
         } else {
@@ -960,7 +962,7 @@ impl Cloth {
         let body = threadfit::envelope(a, &self.shifts);
         let reach = Reach::new(&body, &body);
         for n in &mut self.nodes {
-            n.target = Self::guide(n, a, &self.shifts);
+            n.target = Self::guide(n, Self::seat(n.layer, a), a, &self.shifts);
             n.p = Self::fit(&body, &reach, n.target);
         }
         // Fit positions only. The pattern's cut lengths survive every reset.
@@ -1000,9 +1002,102 @@ impl Cloth {
             }
         }
         self.mend(body, reach);
+        if material {
+            self.limit_strain(body, reach);
+        }
         for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
             n.p = p;
         }
+    }
+
+    // Contacts push after the last weave pass, and `mend` only closes links at
+    // the tear cap, so swinging arms left the sleeve and skirt drawn out.
+    // Shorten them again, pins included, and let contact answer each round. A
+    // weave that was never pulled far keeps its fit.
+    fn limit_strain(&mut self, body: &Body, reach: &Reach) {
+        // Rest-length ratios: what starts the pass, what a sweep aims for and
+        // what ends it early.
+        const TRIGGER: f32 = 1.08;
+        const CAP: f32 = 1.025;
+        const DONE: f32 = 1.08;
+        const ROUNDS: usize = 16;
+        const SWEEPS: usize = 2;
+        const RELAXATION: f32 = 0.8;
+        // Rounds between layer scans. The last round always scans, and an
+        // early exit after unscanned moves runs one more round that does.
+        const ORDER_EVERY: usize = 4;
+        let scale = body.hips.scale.y;
+        if !self.stretched(scale * TRIGGER) {
+            return;
+        }
+        let mut dirty_layers = false;
+        let mut finishing = false;
+        for round in 1..=ROUNDS {
+            let mut changed = false;
+            for _ in 0..SWEEPS {
+                for l in self.links.iter().filter(|l| l.in_plane) {
+                    let d = self.display[l.a] - self.display[l.b];
+                    let cap = l.length * scale * CAP;
+                    if d.length_squared() > cap * cap {
+                        let len = d.length();
+                        let correction = d * (RELAXATION * (1. - cap / len));
+                        // A broken endpoint must not drag the other with it.
+                        if !len.is_finite() || !correction.is_finite() {
+                            continue;
+                        }
+                        self.display[l.a] -= correction;
+                        self.display[l.b] += correction;
+                        self.moves += 1;
+                        self.moved[l.a] = self.moves;
+                        self.moved[l.b] = self.moves;
+                        changed = true;
+                    }
+                }
+            }
+            changed |= self.hold_shown(scale);
+            for face in 0..self.faces.len() {
+                changed |= self.clear_face(face, body, reach, false);
+            }
+            let scan = finishing || round % ORDER_EVERY == 0 || round == ROUNDS;
+            if scan {
+                changed |= self.order_layers(scale, false);
+                finishing = false;
+            }
+            // As in `fit_solver`, finish corners the faces left short.
+            self.moves += 1;
+            for (i, p) in self.display.iter_mut().enumerate() {
+                let mut q = *p;
+                let mut normal = Vec3::ZERO;
+                for s in &body.shapes[..body.active] {
+                    s.push(&mut q, THICKNESS, &mut normal, Vec3::Z);
+                }
+                if q != *p {
+                    self.pushed[i] += q - *p;
+                    *p = q;
+                    self.moved[i] = self.moves;
+                    changed = true;
+                }
+            }
+            dirty_layers = !scan && (dirty_layers || changed);
+            if !changed || !self.stretched(scale * DONE) {
+                // Contacts and links answer the last scan in its own round.
+                if !dirty_layers {
+                    break;
+                }
+                finishing = true;
+            }
+        }
+        // A contact can leave a node past its tether again.
+        self.mend(body, reach);
+    }
+
+    // Whether an in-plane link is drawn past `ratio` of its cut length.
+    fn stretched(&self, ratio: f32) -> bool {
+        self.links.iter().any(|l| {
+            l.in_plane
+                && self.display[l.a].distance_squared(self.display[l.b])
+                    > (l.length * ratio).powi(2)
+        })
     }
 
     // Contact can throw neighbouring nodes to opposite sides of a limb, or push
@@ -1109,7 +1204,8 @@ impl Cloth {
             if n.free {
                 carry[n.layer as usize](n.p)
             } else {
-                Self::fit(&body, &reach, Self::guide(n, a, &self.shifts))
+                let seat = Self::seat(n.layer, a);
+                Self::fit(&body, &reach, Self::guide(n, seat, a, &self.shifts))
             }
         }));
         self.project_faces(&body, &reach, false, false);
@@ -1279,7 +1375,11 @@ impl Cloth {
             let d = self.display[l.a] - self.display[l.b];
             let cap = l.length * scale * MAX_SHOWN_RATIO;
             if d.length_squared() > cap * cap {
-                let correction = d * (0.5 * (1. - cap / d.length()));
+                let len = d.length();
+                let correction = d * (0.5 * (1. - cap / len));
+                if !len.is_finite() || !correction.is_finite() {
+                    continue;
+                }
                 self.display[l.a] -= correction;
                 self.display[l.b] += correction;
                 self.moves += 1;
@@ -1298,7 +1398,8 @@ impl Cloth {
             let pin = self.display[t.pin];
             let d = self.display[t.node] - pin;
             let reach = t.length * scale * TETHER_STRETCH;
-            if d.length_squared() > (reach * (1. + TETHER_SLACK)).powi(2) {
+            if d.length_squared() > (reach * (1. + TETHER_SLACK)).powi(2) && d.length().is_finite()
+            {
                 self.display[t.node] = pin + d * (reach / d.length());
                 self.moves += 1;
                 self.moved[t.node] = self.moves;
@@ -1650,7 +1751,9 @@ impl Cloth {
             self.sweep_s += began.elapsed().as_secs_f64();
         }
         #[cfg(test)]
-        self.audit_sweep(scale);
+        if !self.unaudited {
+            self.audit_sweep(scale);
+        }
     }
 
     // Push free nodes out of the body. `held` limits it to those a tether has
@@ -1794,7 +1897,7 @@ impl Cloth {
         self.paths.clear();
         for n in &mut self.nodes {
             let last = carry(n.target);
-            n.target = Self::guide(n, a, shifts);
+            n.target = Self::guide(n, seats[n.layer as usize], a, shifts);
             n.p = carry(n.p);
             // History holds the travel of a whole step. Solve in shares of it.
             let travel = (n.p - carry(n.prev)).clamp_length_max(travel_m);
@@ -2425,6 +2528,42 @@ mod tests {
     }
 
     #[test]
+    fn strain_limit_contains_a_broken_end_and_scans_layers_on_early_exit() {
+        // Both ends start clear of the body.
+        let far = Vec3::X * 10.;
+        let body = threadfit::envelope(&standing(), &default());
+        let reach = Reach::new(&body, &body);
+        let limit = |end: Vec3| {
+            let mut c = Cloth {
+                display: vec![far, end],
+                links: vec![Link {
+                    a: 0,
+                    b: 1,
+                    length: 1.0,
+                    in_plane: true,
+                    alpha: 0.0,
+                    lambda: 0.0,
+                }],
+                moves: 1,
+                moved: vec![1, 1],
+                pushed: vec![Vec3::ZERO; 2],
+                ..Cloth::default()
+            };
+            c.limit_strain(&body, &reach);
+            c
+        };
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX] {
+            let c = limit(Vec3::new(bad, 0., 0.));
+            assert_eq!(c.display[0], far, "{bad}");
+        }
+        // One round fixes this link, well before the first scheduled scan.
+        // The exit still scans.
+        let c = limit(far + Vec3::Y * 1.2);
+        assert!(!c.stretched(1.08));
+        assert_eq!(c.layer_scans, 1);
+    }
+
+    #[test]
     fn a_pin_on_the_axis_of_overlapping_capsules_is_fitted_before_solving() {
         let a: Vec<Anchor> = (0..21).map(|_| Anchor::default()).collect();
         let body = threadfit::envelope(&a, &default());
@@ -2712,6 +2851,11 @@ mod tests {
                     data[2].push((v.length() - 1.).max(0.));
                 }
             }
+            println!(
+                "  max weft {:.6} warp {:.6}",
+                data[1].iter().copied().fold(0., f32::max),
+                data[2].iter().copied().fold(0., f32::max)
+            );
             let mut percentile = |i: usize, percent: usize| {
                 let values = &mut data[i];
                 let rank = (values.len() * percent).div_ceil(100) - 1;
@@ -2742,9 +2886,12 @@ mod tests {
 
     #[test]
     fn arm_run_reduces_strain_with_swinging_arms() {
-        // Stress trace outside the four-motion 3% elongation target.
+        // Stress trace outside the four-motion 3% elongation target. The 6%
+        // bound is on the 99th percentile of solver-state elongation pooled
+        // over all panels, not on each panel or on the displayed mesh.
         let (before, after) = material_percentiles("ArmRun", |t| swept(Sweep::ArmRun, t));
         assert!(after.into_iter().zip(before).all(|(new, old)| new < old));
+        assert!(after[1] <= 0.06 && after[2] <= 0.06, "{after:?}");
     }
 
     #[test]
@@ -3196,7 +3343,7 @@ mod tests {
             let mut c = Cloth::pattern();
             c.reseed(&kicked(pitch));
             println!("{pitch} rad: {} scans", c.layer_scans);
-            assert!(c.layer_scans <= 27, "{pitch} rad: {}", c.layer_scans);
+            assert!(c.layer_scans <= 29, "{pitch} rad: {}", c.layer_scans);
             assert_eq!(crossings(&c).0, 0, "{pitch} rad");
         }
     }
@@ -3755,7 +3902,7 @@ mod tests {
                         let pin = Cloth::fit(
                             &body,
                             &Reach::new(&body, &body),
-                            Cloth::guide(n, &a, &default()),
+                            Cloth::guide(n, Cloth::seat(n.layer, &a), &a, &default()),
                         );
                         error = error.max(p.distance(pin) * 1000.);
                         lag = lag.max(n.p.distance(pin) * 1000.);
@@ -4995,20 +5142,24 @@ mod tests {
     #[ignore = "benchmark, run in release"]
     fn cloth_cost() {
         const FRAMES: u32 = 3000;
-        let run = |rest: bool| {
+        let run = |pose: &dyn Fn(u32) -> [Anchor; 21]| {
             let mut c = Cloth::pattern();
+            c.unaudited = true;
             c.reseed(&standing());
-            let pose = |i: u32| {
-                if rest {
-                    standing()
-                } else {
-                    running(i as f32 * H, 0.6)
-                }
-            };
             for i in 0..600 {
                 assert!(c.step(&pose(i)));
             }
-            let (mut step, mut show) = ([0.; 2], [0.; 2]);
+            let mut meshes = Assets::<Mesh>::default();
+            for layer in LAYERS {
+                let start = c.nodes.iter().position(|n| n.layer == layer).unwrap();
+                let end = start + c.nodes.iter().filter(|n| n.layer == layer).count();
+                let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; end - start]);
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; end - start]);
+                c.panels.push((meshes.add(mesh), start..end));
+            }
+            let mut visibility = Visibility::Hidden;
+            let (mut step, mut show, mut upload) = ([0.; 2], [0.; 2], [0.; 2]);
             for i in 0..FRAMES {
                 let a = pose(i + 600);
                 let mut timed = |cost: &mut [f64; 2], work: &mut dyn FnMut(&mut Cloth)| {
@@ -5019,11 +5170,21 @@ mod tests {
                 };
                 timed(&mut step, &mut |c| assert!(c.step(&a)));
                 timed(&mut show, &mut |c| c.prepare_display(&a, false));
+                // A root that moves every frame, so no upload is skipped.
+                let root = GlobalTransform::from_xyz(0., 0., i as f32 * 1e-3);
+                timed(&mut upload, &mut |c| {
+                    assert!(c.present(&mut meshes, Some(&root), &mut visibility));
+                });
             }
-            (step, show, c.stats.asleep)
+            (step, show, upload, c.stats.asleep)
         };
-        println!("us and allocations, per step then per display fit");
-        println!("rest {:.2?}", run(true));
-        println!("motion {:.2?}", run(false));
+        println!("us and allocations, per step, per display fit, then per mesh upload");
+        println!("rest {:.2?}", run(&|_| standing()));
+        println!("motion {:.2?}", run(&|i| running(i as f32 * H, 0.6)));
+        // Swinging arms, the case that draws the weave out most.
+        println!(
+            "arm run {:.2?}",
+            run(&|i| swept(Sweep::ArmRun, i as f32 * H))
+        );
     }
 }

@@ -444,7 +444,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Capture RTX 2080 Ti `AvatarPan` frame time and shimmer, compare hair and face shading across rigs and inspect tailored folds in motion. Human visual review remains open.
   - [ ] Weight cloth, hair and ribbon motion.
     - [x] Limit [material-space shear](evidence/2026-12-27-client-polymath42-cloth-material-shear.md) on procedural cloth. Exercise acute angles and 144 Hz knee-lift layer crossings.
-    - [ ] Reduce ArmRun elongation and profile active cloth per motion. Check folds on rendered rigs.
+    - [x] Bring ArmRun p99 elongation under 6% with `Cloth::limit_strain` ([evidence](evidence/2026-12-30-cloth-hotpath-and-arm-run-tensile.md)).
+    - [ ] Reduce the fitting cost (`relax_weave` and `clear_face`) and the ArmRun step cost, which rose about 9%. Check folds on rendered rigs.
     - [x] Restore signed cut angles on procedural skirt, sleeve and jacket panels ([586 hinges, CPU checks](evidence/2026-12-27-client-polymath24-signed-rest-angle-cloth.md)). The light scarf keeps distance links only.
     - [x] Order the procedural jacket and scarf over the skirt, let still panels sleep and hold the drape for far cameras. CPU sweeps only.
     - [x] Keep coat, apron and skirt spring chains off the thighs and pelvis under `--secondary xpbd`. Synthetic rigs, plus Yura's apron and suit-hem chains in the hidden XPBD motion run.
