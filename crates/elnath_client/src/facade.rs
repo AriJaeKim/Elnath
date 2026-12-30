@@ -61,7 +61,7 @@ pub(crate) struct Facade {
 impl Facade {
     /// Dimensions come from the lot, and all variation comes from `building.id`.
     pub(crate) fn build(building: &Building) -> Self {
-        let parts = pieces(building);
+        let (parts, plain_tread) = assemble(building);
         let mut near = batch(parts.iter());
         if let Some(glass) = near.iter_mut().find(|part| part.finish == Finish::Glass) {
             let [w, _, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
@@ -79,9 +79,25 @@ impl Facade {
         }
         Self {
             near,
-            far: batch(parts.iter().filter(|part| DISTANT.contains(&part.name))),
+            far: batch(distant(&parts, plain_tread.as_ref())),
         }
     }
+}
+
+/// The far set's parts. A forge's cut lowest tread draws whole out there.
+fn distant<'a>(
+    parts: &'a [Part],
+    plain_tread: Option<&'a Part>,
+) -> impl Iterator<Item = &'a Part> + Clone {
+    let lowest = parts.iter().rposition(|part| part.name == "steps");
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| DISTANT.contains(&part.name))
+        .map(move |(i, part)| match plain_tread {
+            Some(plain) if Some(i) == lowest => plain,
+            _ => part,
+        })
 }
 
 fn pane_span(part: &Part, w: f32, d: f32, ceiling: f32) -> [f32; 2] {
@@ -357,6 +373,21 @@ const SCRAPER_X_M: f32 = 0.74;
 const SCRAPER_SPAN_M: f32 = 0.11;
 const BRIGHT_IRON: u32 = 0x9a9ca3;
 const RESIDUE: u32 = 0x4b4036;
+/// Pavement glass centre line from the door's, on the side away from the scraper.
+const VAULT_X_M: f32 = 0.687;
+/// Its centre in front of the wall, amid the bare part of the lowest tread.
+const VAULT_Z_M: f32 = 0.745;
+/// Square cell around each lens: two across the tread's end, four along it.
+const LENS_PITCH_M: f32 = 0.062;
+/// Circumradius of the eight-sided hole in the frame.
+const LENS_RADIUS_M: f32 = 0.022;
+/// Depth of the pocket cut in the stone for the frame.
+const VAULT_DEPTH_M: f32 = 0.02;
+/// Joint between the iron and the stone, so no two faces share a plane.
+const VAULT_JOINT_M: f32 = 0.001;
+/// How close a cell edge must come to the insert's outline to be part of it.
+const TOLERANCE_JOIN_M: f32 = 1e-4;
+const LENS_GLASS: u32 = 0xb9c4bd;
 
 // Stable across builds and platforms, unlike the standard hasher.
 fn variant(id: LotId) -> u64 {
@@ -731,7 +762,13 @@ fn glass(opening: Opening) -> Opening {
     }
 }
 
+#[cfg(test)]
 fn pieces(building: &Building) -> Vec<Part> {
+    assemble(building).0
+}
+
+/// The near set's parts, and on a forge the uncut lowest tread for the far set.
+fn assemble(building: &Building) -> (Vec<Part>, Option<Part>) {
     use Finish::*;
     let [w, peak, d] = building.size_mm.map(|mm| mm as f32 / 1000.);
     let walls = Vec2::new(w, d);
@@ -875,7 +912,7 @@ fn pieces(building: &Building) -> Vec<Part> {
         Profile::Parapet => stepped_parapet(&mut kit, walls, rise, ground, stone),
         Profile::Returns => cornice_returns(&mut kit, walls, rise, stone),
     }
-    door(&mut kit, front, portal, forge, stone, seed);
+    let plain_tread = door(&mut kit, front, portal, forge, stone, seed);
     if forge {
         let stack = Vec3::new(w * 0.28, h, -1.);
         for (finish, rgb, lift, size) in [
@@ -889,7 +926,7 @@ fn pieces(building: &Building) -> Vec<Part> {
     for opening in openings.ground.into_iter().chain(upper) {
         tiebacks(&mut kit, front, opening);
     }
-    kit.0
+    (kit.0, plain_tread)
 }
 
 fn sides(w: f32) -> [Transform; 2] {
@@ -2326,7 +2363,14 @@ fn gablet(kit: &mut Kit, face: Transform, height: f32) {
     );
 }
 
-fn door(kit: &mut Kit, front: Transform, portal: Opening, forge: bool, stone: u32, seed: u64) {
+fn door(
+    kit: &mut Kit,
+    front: Transform,
+    portal: Opening,
+    forge: bool,
+    stone: u32,
+    seed: u64,
+) -> Option<Part> {
     use Finish::*;
     let spring = portal.spring();
     let rise = portal.rise();
@@ -2485,17 +2529,23 @@ fn door(kit: &mut Kit, front: Transform, portal: Opening, forge: bool, stone: u3
         kit.solid(("porch lamp", finish, rgb), front, [0.84, y, 0.54], size);
     }
     // Lots are graded to the base height, so the treads divide a fixed rise.
+    let scraper_side = choose([1., -1., 1.], seed, 48);
+    let mut plain_tread = None;
     for tread in 0..3 {
         let top = STEP_TOP_M * (1. - tread as f32 / 3.);
-        kit.solid(
-            ("steps", Stone, stone),
-            front,
-            [0., top - 0.54, 0.16 + 0.29 * tread as f32],
-            [1.55, 1.08, 0.3],
-        );
+        let at = [0., top - 0.54, 0.16 + 0.29 * tread as f32];
+        let size = [1.55, 1.08, 0.3];
+        if forge && tread == 2 {
+            let mut plain = Kit::default();
+            plain.solid(("steps", Stone, stone), front, at, size);
+            plain_tread = plain.0.pop();
+            vault_light(kit, front, (at.into(), size.into()), -scraper_side, stone);
+        } else {
+            kit.solid(("steps", Stone, stone), front, at, size);
+        }
     }
 
-    boot_scraper(kit, front, choose([1., -1., 1.], seed, 48));
+    boot_scraper(kit, front, scraper_side);
 
     // Pitched porch hood swept across the door, supported by paired timber corbel brackets.
     let section = [
@@ -2538,6 +2588,158 @@ fn door(kit: &mut Kit, front: Transform, portal: Opening, forge: bool, stone: u3
             );
         });
     }
+    plain_tread
+}
+
+/// Corners of a level rectangle, counter-clockwise seen from above.
+fn plan_rect(centre: Vec2, half: Vec2) -> [Vec2; 4] {
+    [[1., -1.], [-1., -1.], [-1., 1.], [1., 1.]].map(|turn| centre + half * Vec2::from(turn))
+}
+
+/// Lens centres about the middle of the insert, x across the tread's end and y
+/// towards the street.
+fn lens_centres() -> [Vec2; 8] {
+    std::array::from_fn(|i| LENS_PITCH_M * Vec2::new((i % 2) as f32 - 0.5, (i / 2) as f32 - 1.5))
+}
+
+/// Forge vault lights: the lowest tread with a pocket cut in one end, an iron
+/// frame flush with its top and eight shallow glass lenses sunk in the frame.
+/// `tread` is the centre and size of the uncut stone.
+fn vault_light(kit: &mut Kit, front: Transform, (at, size): (Vec3, Vec3), side: f32, stone: u32) {
+    let top = at.y + size.y / 2.;
+    let floor = top - VAULT_DEPTH_M;
+    let centre = Vec2::new(side * VAULT_X_M, VAULT_Z_M);
+    let half = LENS_PITCH_M * Vec2::new(1., 2.);
+    let point = |p: Vec2, y: f32| front.transform_point(Vec3::new(p.x, y, p.y));
+    let quad = |brush: &mut Brush, [a, b, c, d]: [Vec3; 4], rgb: u32| {
+        brush.triangle([a, b, c], rgb);
+        brush.triangle([a, c, d], rgb);
+    };
+    kit.shape("steps", Finish::Stone, |brush| {
+        let outer = plan_rect(at.xz(), size.xz() / 2.);
+        let inner = plan_rect(centre, half + VAULT_JOINT_M);
+        let low = at.y - size.y / 2.;
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let [a, b, c, d] = [outer[i], outer[j], inner[i], inner[j]];
+            quad(
+                brush,
+                [point(a, top), point(b, top), point(d, top), point(c, top)],
+                stone,
+            );
+            quad(
+                brush,
+                [point(a, low), point(b, low), point(b, top), point(a, top)],
+                stone,
+            );
+            quad(
+                brush,
+                [
+                    point(d, floor),
+                    point(c, floor),
+                    point(c, top),
+                    point(d, top),
+                ],
+                stone,
+            );
+        }
+        quad(brush, [3, 2, 1, 0].map(|i| point(outer[i], low)), stone);
+        quad(brush, inner.map(|p| point(p, floor)), stone);
+    });
+    // The frame seats 2 mm into the pocket floor. Each cell is a square with an
+    // eight-sided hole, and only the outline's edges get an outer wall.
+    let foot = floor - 0.002;
+    let turn = |k: usize| {
+        let (sin, cos) = (TAU * (k % 8) as f32 / 8.).sin_cos();
+        Vec2::new(cos, -sin)
+    };
+    kit.shape("vault light frame", Finish::Iron, |brush| {
+        for lens in lens_centres() {
+            let cell = centre + lens;
+            let hole = |k| cell + turn(k) * LENS_RADIUS_M;
+            // The square's corners sit on the odd eighths.
+            let corner = |k| cell + turn(k).signum() * (LENS_PITCH_M / 2.);
+            let mut face = |points: [Vec2; 3]| {
+                brush.triangle(points.map(|p| point(p, top)), IRON);
+                let [a, b, c] = points.map(|p| point(p, foot));
+                brush.triangle([c, b, a], IRON);
+            };
+            for k in 0..8 {
+                face([hole(k), corner(k | 1), hole(k + 1)]);
+            }
+            for k in [1, 3, 5, 7] {
+                face([corner(k), corner(k + 2), hole(k + 1)]);
+            }
+            for k in 0..8 {
+                let [a, b] = [hole(k + 1), hole(k)];
+                let wall = [point(a, foot), point(b, foot), point(b, top), point(a, top)];
+                quad(brush, wall, IRON);
+            }
+            for k in [1, 3, 5, 7] {
+                let [a, b] = [corner(k), corner(k + 2)];
+                if ((a + b) / 2. - centre)
+                    .abs()
+                    .cmpge(half - TOLERANCE_JOIN_M)
+                    .any()
+                {
+                    let wall = [point(a, foot), point(b, foot), point(b, top), point(a, top)];
+                    quad(brush, wall, IRON);
+                }
+            }
+        }
+    });
+    // Shallow domes 5 mm below the frame's face, rims just inside its metal.
+    kit.shape("vault light lenses", Finish::Iron, |brush| {
+        let (rim, crown) = (top - 0.006, top - 0.005);
+        for lens in lens_centres() {
+            let cell = centre + lens;
+            let edge: [Vec3; 8] = std::array::from_fn(|k| {
+                let (sin, cos) = (TAU * k as f32 / 8.).sin_cos();
+                point(cell + Vec2::new(cos, -sin) * (LENS_RADIUS_M + 0.0005), rim)
+            });
+            for k in 0..8 {
+                brush.triangle([point(cell, crown), edge[k], edge[(k + 1) % 8]], LENS_GLASS);
+            }
+            for k in 1..7 {
+                brush.triangle([edge[0], edge[k + 1], edge[k]], LENS_GLASS);
+            }
+        }
+    });
+}
+
+/// Linear luminance of the pavement glass seen square on, over a square pixel
+/// `pixel_m` wide centred `at` metres from the middle of the insert.
+///
+/// Lenses under 2 px across give way to one opaque patch of the same mean, so
+/// they cannot shimmer. Larger ones resolve with a one-pixel soft rim. The
+/// facade meshes are static and pick up no camera, so nothing draws from this
+/// yet. It states the fallback that a later surface pass must match.
+#[cfg_attr(not(test), expect(dead_code))]
+fn pavement_glass_luminance(at: Vec2, pixel_m: f32) -> f32 {
+    let [stone, iron, glass] = [STONES[0], IRON, LENS_GLASS].map(luminance);
+    let half = LENS_PITCH_M * Vec2::new(1., 2.);
+    // The share of the pixel over the insert.
+    let span = (at + pixel_m / 2.).min(half) - (at - pixel_m / 2.).max(-half);
+    let insert = span.max(Vec2::ZERO).element_product() / (pixel_m * pixel_m);
+    // A circle of the eight-sided lens's area.
+    let radius = LENS_RADIUS_M * (8f32.sqrt() / PI).sqrt();
+    let lenses = if 2. * radius / pixel_m < 2. {
+        insert * 8. * PI * radius * radius / (4. * half.element_product())
+    } else {
+        // The soft rim adds area, so the disk draws that much smaller.
+        let drawn = (radius * radius - pixel_m * pixel_m / 12.).sqrt();
+        lens_centres()
+            .iter()
+            .map(|lens| (0.5 + (drawn - at.distance(*lens)) / pixel_m).clamp(0., 1.))
+            .sum()
+    };
+    stone + (iron - stone) * insert + (glass - iron) * lenses
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn luminance(rgb: u32) -> f32 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color::srgb_u8(r, g, b).to_linear().luminance()
 }
 
 #[cfg(test)]
@@ -3024,13 +3226,15 @@ pub(crate) mod tests {
 
     #[test]
     fn facade_overhangs_stay_bounded() {
-        const PORTED: [&str; 9] = [
+        const PORTED: [&str; 11] = [
             "porch hood",
             "porch trim",
             "porch lamp",
             "steps",
             "boot scraper",
             "scraper residue",
+            "vault light frame",
+            "vault light lenses",
             "flower box",
             "flower box leaves",
             "flower box blooms",
@@ -3081,7 +3285,7 @@ pub(crate) mod tests {
                 (
                     false,
                     &facade.far,
-                    batch(parts.iter().filter(|p| DISTANT.contains(&p.name))),
+                    batch(distant(&parts, assemble(house).1.as_ref())),
                 ),
             ] {
                 assert_eq!(actual.len(), original.len());
@@ -3597,10 +3801,11 @@ pub(crate) mod tests {
     fn facade_sign_repairs_leave_the_far_mesh_and_batches_alone() {
         let mut far = [0, 0];
         for house in houses() {
-            let parts = pieces(house);
+            let (parts, tread) = assemble(house);
             let facade = Facade::build(house);
             let plain = || parts.iter().filter(|part| part.name != "shopfront trim");
-            let expected = batch(plain().filter(|part| DISTANT.contains(&part.name)));
+            let expected =
+                batch(distant(&parts, tread.as_ref()).filter(|part| part.name != "shopfront trim"));
             assert_eq!(facade.far.len(), expected.len());
             for (a, b) in facade.far.iter().zip(&expected) {
                 assert_eq!(a.finish, b.finish);
@@ -3769,6 +3974,8 @@ pub(crate) mod tests {
             let built = dressed(house);
             // The oriel can swap sides, which moves the wall openings.
             let sided = |house: &Building| choose([1., -1., 1.], variant(house.id), 24);
+            // The boot scraper's side places a forge's pavement glass in a tread.
+            let scraped = |house: &Building| choose([1., -1., 1.], variant(house.id), 48);
             for other in &built {
                 assert_eq!(shelter(other), shelter(house));
                 let mut twin = house.clone();
@@ -3778,6 +3985,7 @@ pub(crate) mod tests {
                         lot.id.slot = slot;
                         Profile::of(variant(lot.id)) != Profile::of(variant(other.id))
                             && sided(&lot) == sided(other)
+                            && scraped(&lot) == scraped(other)
                     })
                     .expect("a lot with another profile and the same oriel side");
                 assert_eq!(fixed(other), fixed(&twin));
@@ -3785,7 +3993,11 @@ pub(crate) mod tests {
                 for part in pieces(other) {
                     let [lo, hi] = bounds(&part);
                     let reach = Vec2::new(w, d) / 2. + Vec2::splat(EAVE_M + TOLERANCE_M);
-                    if !["porch hood", "porch trim", "porch lamp", "steps"].contains(&part.name) {
+                    // The vault light lies flush in the lowest step.
+                    let flush = part.name.starts_with("vault light");
+                    if !flush
+                        && !["porch hood", "porch trim", "porch lamp", "steps"].contains(&part.name)
+                    {
                         assert!(lo.xz().cmpge(-reach).all(), "{}", part.name);
                         assert!(hi.xz().cmple(reach).all(), "{}", part.name);
                     }
@@ -4004,6 +4216,8 @@ pub(crate) mod tests {
             "forge mark",
             "boot scraper",
             "scraper residue",
+            "vault light frame",
+            "vault light lenses",
         ] {
             assert!(!DISTANT.contains(&name), "{name}");
         }
@@ -4138,6 +4352,243 @@ pub(crate) mod tests {
             let [lo, hi] = bounds(&kit.0[2]);
             let along = wall.rotation * Vec3::X;
             assert!(lo.midpoint(hi).dot(along) < opening.x, "the left one fits");
+        }
+    }
+
+    #[test]
+    fn only_forges_carry_one_vault_light_of_eight_lenses_clear_of_the_walk() {
+        let [mut forges, mut cottages] = [0, 0];
+        let mut sides = [false; 2];
+        for house in houses() {
+            let (parts, plain) = assemble(house);
+            let frames: Vec<_> = named(&parts, "vault light frame").collect();
+            let lenses: Vec<_> = named(&parts, "vault light lenses").collect();
+            if house.kind != BuildingKind::Forge {
+                assert!(frames.is_empty() && lenses.is_empty() && plain.is_none());
+                cottages += 1;
+                continue;
+            }
+            forges += 1;
+            let ([frame], [glass]) = (&frames[..], &lenses[..]) else {
+                panic!("one insert on each forge")
+            };
+            // Eight separate closed shells of fourteen triangles.
+            assert_eq!(glass.mesh.count_vertices(), 8 * 14 * 3);
+            assert!(volume(&glass.mesh).unwrap() > 0.);
+            assert!(volume(&frame.mesh).unwrap() > 0.);
+            let steps: Vec<_> = named(&parts, "steps").map(bounds).collect();
+            let [lo, hi] = bounds(frame);
+            let front = house.size_mm[2] as f32 / 2000.;
+            assert!(lo.x >= 0.6 || hi.x <= -0.6, "clear of the walk");
+            assert!(lo.x > steps[2][0].x && hi.x < steps[2][1].x);
+            // Ahead of the middle tread, short of the lowest nose.
+            assert!(lo.z > steps[1][1].z && hi.z < steps[2][1].z);
+            assert!((hi.y - steps[2][1].y).abs() < TOLERANCE_M, "flush");
+            let [glass_lo, glass_hi] = bounds(glass);
+            assert!(glass_hi.y <= hi.y - 0.004, "recessed");
+            assert!(glass_lo.cmpgt(lo).all() && glass_hi.cmplt(hi).all());
+            assert!(glass_lo.z > front);
+            // The other end from the scraper.
+            let scraper = named(&parts, "boot scraper").next().map(bounds).unwrap();
+            assert!(scraper[0].x * lo.x < 0.);
+            for part in ["boot scraper", "scraper residue"]
+                .into_iter()
+                .flat_map(|name| named(&parts, name))
+            {
+                assert!(!meet(bounds(part), [lo, hi]));
+            }
+            sides[usize::from(lo.x > 0.)] = true;
+        }
+        assert!(forges > 0 && cottages > 0);
+        assert_eq!(sides, [true; 2]);
+    }
+
+    #[test]
+    fn no_stone_lies_coplanar_with_or_above_the_vault_light() {
+        for house in houses().filter(|house| house.kind == BuildingKind::Forge) {
+            let parts = pieces(house);
+            let tread = named(&parts, "steps").last().unwrap();
+            assert!(volume(&tread.mesh).unwrap() > 0.);
+            let stone = triangles(&tread.mesh);
+            let iron: Vec<_> = ["vault light frame", "vault light lenses"]
+                .into_iter()
+                .flat_map(|name| named(&parts, name))
+                .flat_map(|part| triangles(&part.mesh))
+                .collect();
+            for &a in &iron {
+                assert!(!stone.iter().any(|&b| coplanar_overlap(a, b)), "{a:?}");
+            }
+            // Down through each lens the first stone is the pocket floor.
+            let [lo, hi] = bounds(named(&parts, "vault light frame").next().unwrap());
+            let top = bounds(tread)[1].y;
+            for lens in lens_centres() {
+                let p = lo.midpoint(hi).xz() + lens;
+                let under = stone
+                    .iter()
+                    .filter_map(|&[a, b, c]| {
+                        let [u, v] = [b.xz() - a.xz(), c.xz() - a.xz()];
+                        let area = u.perp_dot(v);
+                        if area.abs() < 1e-9 {
+                            return None;
+                        }
+                        let s = (p - a.xz()).perp_dot(v) / area;
+                        let t = u.perp_dot(p - a.xz()) / area;
+                        (s >= 0. && t >= 0. && s + t <= 1.)
+                            .then_some(a.y + s * (b.y - a.y) + t * (c.y - a.y))
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    (under - (top - VAULT_DEPTH_M)).abs() < TOLERANCE_M,
+                    "{under}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn vault_lights_leave_the_far_mesh_and_the_batches_alone() {
+        for house in houses().filter(|house| house.kind == BuildingKind::Forge) {
+            let (parts, plain) = assemble(house);
+            let plain = plain.unwrap();
+            let lowest = named(&parts, "steps").last().unwrap();
+            // The far set's tread is the uncut box over the cut one's extent.
+            assert_eq!(plain.mesh.count_vertices(), 36);
+            for (a, b) in bounds(&plain).into_iter().zip(bounds(lowest)) {
+                assert!(a.distance(b) < TOLERANCE_M, "{a} {b}");
+            }
+            let steps: Vec<_> = distant(&parts, Some(&plain))
+                .filter(|part| part.name == "steps")
+                .collect();
+            assert_eq!(steps.len(), 3);
+            assert_eq!(steps[2].mesh.count_vertices(), 36);
+            let without: Vec<_> = Finish::ALL
+                .into_iter()
+                .filter(|&finish| {
+                    parts
+                        .iter()
+                        .filter(|part| !part.name.starts_with("vault light"))
+                        .any(|part| part.finish == finish)
+                })
+                .collect();
+            let near: Vec<_> = Facade::build(house)
+                .near
+                .iter()
+                .map(|part| part.finish)
+                .collect();
+            assert_eq!(near, without);
+        }
+    }
+
+    #[test]
+    fn small_lenses_fall_back_to_a_patch_that_holds_still() {
+        let [stone, iron, glass] = [STONES[0], IRON, LENS_GLASS].map(luminance);
+        let radius = LENS_RADIUS_M * (8f32.sqrt() / PI).sqrt();
+        let half = LENS_PITCH_M * Vec2::new(1., 2.);
+        let scene = |p: Vec2| {
+            if lens_centres().iter().any(|c| c.distance(p) <= radius) {
+                glass
+            } else if p.abs().cmple(half).all() {
+                iron
+            } else {
+                stone
+            }
+        };
+        // The scene over one square pixel, supersampled 8×8.
+        let reference = |at: Vec2, pixel: f32| {
+            (0..64)
+                .map(|i| {
+                    let sub = Vec2::new((i % 8) as f32, (i / 8) as f32);
+                    scene(at + ((sub + 0.5) / 8. - 0.5) * pixel)
+                })
+                .sum::<f32>()
+                / 64.
+        };
+        for diameter_px in [1., 2., 4.] {
+            let pixel = 2. * radius / diameter_px;
+            let reach = (half / pixel).ceil().as_ivec2() + 2;
+            let [mut mean, mut truth, mut error, mut discrete] = [0f64; 4];
+            for offset in 0..32 {
+                let shift = Vec2::new((offset % 8) as f32, (offset / 8) as f32) * pixel / 4.;
+                for y in -reach.y..=reach.y {
+                    for x in -reach.x..=reach.x {
+                        let at = Vec2::new(x as f32, y as f32) * pixel + shift;
+                        let reference = reference(at, pixel);
+                        let shown = pavement_glass_luminance(at, pixel);
+                        mean += f64::from(shown);
+                        truth += f64::from(reference);
+                        error += f64::from((shown - reference).powi(2));
+                        discrete += f64::from((scene(at) - reference).powi(2));
+                    }
+                }
+            }
+            let drift = (mean / truth - 1.).abs();
+            let ratio = (error / discrete).sqrt();
+            println!("{diameter_px} px: mean drift {drift:.5}, rms ratio {ratio:.3}");
+            assert!(drift <= 0.03, "{diameter_px} px {drift}");
+            if diameter_px == 1. {
+                assert!(ratio <= 0.7, "{ratio}");
+                // How far each horizontal quarter-pixel step's change strays
+                // from the reference's change, filtered and as hard disks.
+                let [mut error, mut discrete] = [0f64; 2];
+                for row in 0..4 {
+                    for y in -reach.y..=reach.y {
+                        for x in -reach.x..=reach.x {
+                            let frames: [[f32; 3]; 5] = std::array::from_fn(|step| {
+                                let shift = Vec2::new(step as f32, row as f32) * pixel / 4.;
+                                let at = Vec2::new(x as f32, y as f32) * pixel + shift;
+                                [
+                                    pavement_glass_luminance(at, pixel),
+                                    reference(at, pixel),
+                                    scene(at),
+                                ]
+                            });
+                            for pair in frames.windows(2) {
+                                let [shown, truth, hard] =
+                                    std::array::from_fn(|i| pair[1][i] - pair[0][i]);
+                                error += f64::from((shown - truth).powi(2));
+                                discrete += f64::from((hard - truth).powi(2));
+                            }
+                        }
+                    }
+                }
+                let ratio = (error / discrete).sqrt();
+                println!("{diameter_px} px: temporal rms ratio {ratio:.4}");
+                assert!(ratio <= 0.7, "temporal {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn four_pixel_lenses_keep_eight_distinct_centres() {
+        let radius = LENS_RADIUS_M * (8f32.sqrt() / PI).sqrt();
+        let pixel = 2. * radius / 4.;
+        let cut = (luminance(IRON) + luminance(LENS_GLASS)) / 2.;
+        for offset in 0..32 {
+            let shift = Vec2::new((offset % 8) as f32, (offset / 8) as f32) * pixel / 4.;
+            // Bright pixels inside the frame, grouped through shared edges.
+            let half = LENS_PITCH_M * Vec2::new(1., 2.) - pixel / 2.;
+            let mut bright: Vec<IVec2> = (-20..=20)
+                .flat_map(|y| (-20..=20).map(move |x| IVec2::new(x, y)))
+                .filter(|p| {
+                    let at = p.as_vec2() * pixel + shift;
+                    at.abs().cmple(half).all() && pavement_glass_luminance(at, pixel) > cut
+                })
+                .collect();
+            let mut centres = 0;
+            while let Some(seed) = bright.pop() {
+                centres += 1;
+                let mut front = vec![seed];
+                while let Some(p) = front.pop() {
+                    bright.retain(|&q| {
+                        let near = (q - p).abs().element_sum() == 1;
+                        if near {
+                            front.push(q);
+                        }
+                        !near
+                    });
+                }
+            }
+            assert_eq!(centres, 8, "offset {offset}");
         }
     }
 
