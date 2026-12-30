@@ -1,6 +1,11 @@
 //! Validate stock inventory and optional regional bindings against the imported instance.
+use super::cloth::{Garment, Layer, MAX_AUTHORED_INDICES, MAX_AUTHORED_VERTICES, Topology};
 use super::region::{Cage, Region};
-use bevy::{gltf::Gltf, prelude::*};
+use bevy::{
+    gltf::Gltf,
+    mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+    prelude::*,
+};
 use bevy_vrm1::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -474,6 +479,11 @@ struct Manifest {
     extra_parts: Vec<PartRef>,
     #[serde(default)]
     cloth: bool,
+    /// Garment primitives of the avatar to simulate in place of the generated
+    /// panels. Each entry is an `AuthoredClothSpec`, read on its own so a bad
+    /// one is skipped without losing the rest of the sidecar.
+    #[serde(default)]
+    authored_cloth: Vec<serde_json::Value>,
     contact_pairs: [(); 0],
     corrective_deltas: [(); 0],
 }
@@ -499,6 +509,10 @@ pub(super) struct Part {
 
 pub(super) struct Binding {
     pub cloth: bool,
+    /// The manifest listed authored garments, so no panels are generated even
+    /// when every one of them was rejected.
+    pub authored_requested: bool,
+    pub authored: Vec<Garment>,
     pub part: Part,
     pub extras: Vec<Part>,
     pub cages: Vec<Cage>,
@@ -614,15 +628,13 @@ fn authored(src: &bevy::gltf::gltf::Gltf, blob: &[u8], part: &PartRef) -> Option
         .then_some(positions)
 }
 
-// The VRM first-person split compacts the body in triangle order. `decode`
-// checked every exact coincident source for identical seam weights.
-fn rendered(
-    world: &World,
+// The imported entity that draws one authored primitive with its skinning.
+fn drawn<'a>(
+    world: &'a World,
     asset: &Gltf,
     node: Entity,
     part: &PartRef,
-    rows: &Rows,
-) -> Option<Part> {
+) -> Option<(Entity, &'a Handle<Mesh>)> {
     let handle = &world
         .resource::<Assets<bevy::gltf::GltfMesh>>()
         .get(asset.meshes.get(part.mesh)?)?
@@ -633,7 +645,193 @@ fn rendered(
         .get::<Children>(node)?
         .iter()
         .find(|&e| world.get::<Mesh3d>(e).is_some_and(|h| h.0 == *handle))?;
-    world.get::<bevy::mesh::skinning::SkinnedMesh>(entity)?;
+    world.get::<SkinnedMesh>(entity)?;
+    Some((entity, handle))
+}
+
+const MAX_AUTHORED_SPECS: usize = 8;
+
+/// The bone whose frame carries a garment's pins and rest shape.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Hang {
+    Hips,
+    Chest,
+    LeftUpperArm,
+    RightUpperArm,
+    LeftLowerArm,
+    RightLowerArm,
+}
+
+/// Source vertex indices to pin, a share of the rest height measured from the
+/// top, or both.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pin {
+    #[serde(default)]
+    vertices: Vec<usize>,
+    #[serde(default)]
+    top_fraction: Option<f32>,
+}
+
+/// One garment primitive of the avatar to simulate as cloth.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthoredClothSpec {
+    part: PartRef,
+    layer: Layer,
+    #[serde(default)]
+    anchor: Option<Hang>,
+    pin: Pin,
+}
+
+struct Avatar<'a> {
+    owner: Entity,
+    asset: &'a Gltf,
+    src: &'a bevy::gltf::gltf::Gltf,
+    blob: &'a [u8],
+    bones: &'a serde_json::Value,
+    nodes: &'a HashMap<usize, Entity>,
+}
+
+fn garment(
+    world: &World,
+    avatar: &Avatar,
+    taken: &mut HashSet<Entity>,
+    spec: serde_json::Value,
+) -> Result<Garment, &'static str> {
+    let spec: AuthoredClothSpec = serde_json::from_value(spec).map_err(|_| "unreadable spec")?;
+    let part = &spec.part;
+    if !(3..=MAX_VERTICES).contains(&part.vertices) {
+        return Err("vertex count out of bounds");
+    }
+    let source = authored(avatar.src, avatar.blob, part).ok_or("primitive does not match")?;
+    let node = *avatar.nodes.get(&part.node).ok_or("node is not spawned")?;
+    let (entity, handle) =
+        drawn(world, avatar.asset, node, part).ok_or("no skinned entity draws the primitive")?;
+    if taken.contains(&entity) {
+        return Err("primitive is already simulated");
+    }
+    let mesh = world
+        .resource::<Assets<Mesh>>()
+        .get(handle)
+        .ok_or("mesh is not loaded")?;
+    // The solver moves the base shape, so live morph deltas would be added twice.
+    if !matches!(mesh.try_has_morph_targets(), Ok(false)) {
+        return Err("mesh has morph targets");
+    }
+    let drawn_indices = mesh.try_indices().map_err(|_| "mesh has no indices")?;
+    if mesh.count_vertices() > MAX_AUTHORED_VERTICES || drawn_indices.len() > MAX_AUTHORED_INDICES {
+        return Err("mesh is over the authored cloth limits");
+    }
+    let attribute = |id| -> Option<Vec<Vec3>> {
+        let rows = mesh.try_attribute(id).ok()?.as_float3()?;
+        Some(rows.iter().copied().map(Vec3::from).collect())
+    };
+    let positions = attribute(Mesh::ATTRIBUTE_POSITION.id).ok_or("mesh has no positions")?;
+    let normals = attribute(Mesh::ATTRIBUTE_NORMAL.id);
+    let indices: Vec<usize> = drawn_indices.iter().collect();
+
+    // The first-person split may renumber vertices, so pins travel by position.
+    let bits = |p: [f32; 3]| p.map(|v| if v == 0. { 0 } else { v.to_bits() });
+    let listed = spec
+        .pin
+        .vertices
+        .iter()
+        .map(|&i| source.get(i).map(|&p| bits(p)))
+        .collect::<Option<HashSet<_>>>()
+        .ok_or("pinned vertex out of range")?;
+    let (low, high) = positions
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
+            (low.min(p.y), high.max(p.y))
+        });
+    let band = match spec.pin.top_fraction {
+        Some(f) if !(f > 0. && f <= 1.) => return Err("top_fraction must be in (0, 1]"),
+        f => f.map(|f| high - f * (high - low)),
+    };
+    let pins: Vec<bool> = positions
+        .iter()
+        .map(|p| band.is_some_and(|y| p.y >= y) || listed.contains(&bits(p.to_array())))
+        .collect();
+
+    let hang = spec.anchor.unwrap_or(match spec.layer {
+        Layer::Skirt => Hang::Hips,
+        Layer::Scarf | Layer::Jacket => Hang::Chest,
+        Layer::Sleeve => Hang::LeftLowerArm,
+    });
+    let (bone, slot) = match hang {
+        Hang::Hips => ("hips", 0),
+        Hang::Chest if avatar.bones.get("upperChest").is_some() => ("upperChest", 1),
+        Hang::Chest => ("chest", 1),
+        Hang::LeftUpperArm => ("leftUpperArm", 4),
+        Hang::RightUpperArm => ("rightUpperArm", 5),
+        Hang::LeftLowerArm => ("leftLowerArm", 6),
+        Hang::RightLowerArm => ("rightLowerArm", 7),
+    };
+    let joint = avatar.bones[bone]["node"]
+        .as_u64()
+        .and_then(|i| avatar.nodes.get(&usize::try_from(i).ok()?))
+        .copied()
+        .ok_or("anchor bone is missing")?;
+    let skin = world
+        .get::<SkinnedMesh>(entity)
+        .ok_or("mesh is not skinned")?;
+    let bind = skin
+        .joints
+        .iter()
+        .position(|&j| j == joint)
+        .and_then(|i| {
+            let poses = world.get_resource::<Assets<SkinnedMeshInverseBindposes>>()?;
+            poses.get(&skin.inverse_bindposes)?.get(i).copied()
+        })
+        .ok_or("anchor bone is not a joint of the mesh")?;
+    // Decomposing a singular matrix panics in debug builds or yields NaN.
+    const BAD_BIND: &str = "anchor bind pose is not a unit-scale transform";
+    if !bind.is_finite() || bind.determinant().abs() <= 1e-6 {
+        return Err(BAD_BIND);
+    }
+    let scale = bind.to_scale_rotation_translation().0;
+    if !scale.is_finite() || (scale - Vec3::ONE).abs().max_element() > 1e-3 {
+        return Err(BAD_BIND);
+    }
+    // Cage anchors follow the bone itself. Limb anchors are measured from the
+    // bone's rest rotation, as in `corrective::Rig`.
+    let turn = if slot < 4 {
+        Quat::IDENTITY
+    } else {
+        let root = world
+            .get::<RestWorldTransform>(avatar.owner)
+            .ok_or("avatar has no rest pose")?
+            .0;
+        let rest = world
+            .get::<RestGlobalTransform>(joint)
+            .ok_or("anchor bone has no rest pose")?;
+        rest.0.reparented_to(&root).rotation
+    };
+    let topology = Topology::new(&positions, normals.as_deref(), &indices, &pins, |p| {
+        turn * bind.transform_point3(p)
+    })
+    .ok_or("mesh needs a bounded triangle list with pinned and free vertices")?;
+    taken.insert(entity);
+    Ok(Garment {
+        entity,
+        layer: spec.layer,
+        slot,
+        topology,
+    })
+}
+
+// The VRM first-person split compacts the body in triangle order. `decode`
+// checked every exact coincident source for identical seam weights.
+fn rendered(
+    world: &World,
+    asset: &Gltf,
+    node: Entity,
+    part: &PartRef,
+    rows: &Rows,
+) -> Option<Part> {
+    let (entity, handle) = drawn(world, asset, node, part)?;
     let mesh = world.resource::<Assets<Mesh>>().get(handle)?;
     let positions: Vec<Vec3> = mesh
         .try_attribute(Mesh::ATTRIBUTE_POSITION)
@@ -765,10 +963,39 @@ pub(super) fn regional(world: &World, owner: Entity, path: &Path) -> Option<Bind
         .map(|part| rendered(world, asset, *nodes.get(&part.node)?, part, &rows))
         .collect::<Option<Vec<_>>>()?
         .into_iter();
+    let part = bound.next()?;
+    let extras: Vec<Part> = bound.collect();
+    let authored_requested = !m.authored_cloth.is_empty();
+    if m.authored_cloth.len() > MAX_AUTHORED_SPECS {
+        warn!("Only {MAX_AUTHORED_SPECS} authored cloth entries are read");
+    }
+    let avatar = Avatar {
+        owner,
+        asset,
+        src,
+        blob,
+        bones: anchor_map,
+        nodes: &nodes,
+    };
+    let mut taken: HashSet<_> = extras.iter().chain([&part]).map(|p| p.entity).collect();
+    let mut authored = Vec::new();
+    for (i, spec) in m
+        .authored_cloth
+        .into_iter()
+        .take(MAX_AUTHORED_SPECS)
+        .enumerate()
+    {
+        match garment(world, &avatar, &mut taken, spec) {
+            Ok(garment) => authored.push(garment),
+            Err(reason) => warn!("Authored cloth entry {i} rejected: {reason}"),
+        }
+    }
     Some(Binding {
         cloth: m.cloth,
-        part: bound.next()?,
-        extras: bound.collect(),
+        authored_requested,
+        authored,
+        part,
+        extras,
         cages,
         table_sha256: m.table_sha256,
         manifest_sha256: sha(&manifest),
@@ -789,7 +1016,11 @@ pub(super) mod sidecar_tests {
     use super::*;
     use bevy::{
         gltf::{GltfMaterialName, GltfMesh, GltfPrimitive},
-        mesh::{Indices, skinning::SkinnedMesh},
+        mesh::{
+            Indices,
+            morph::MorphAttributes,
+            skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+        },
     };
     use serde_json::json;
 
@@ -1087,5 +1318,141 @@ pub(super) mod sidecar_tests {
         assert!(decode(&torn, &[first, second]).is_none());
         assert!(decode(&shared[..48], &[first, second]).is_none());
         assert!(decode(&shared, &[first]).is_none());
+    }
+
+    /// An authored entry for the second primitive, a tights-like triangle whose
+    /// upper two vertices are A and B.
+    pub fn garment_spec() -> Value {
+        json!({"part":{"vertex_sha256":sha(position_bytes(1)),"index_sha256":sha(index_bytes()),
+                "node":6,"mesh":1,"primitive":0,"skin":0,"material":1,"vertices":3},
+            "layer":"skirt","pin":{"top_fraction":0.5}})
+    }
+
+    /// Skin an imported primitive to the five joints at an identity bind pose.
+    pub fn skin_to(world: &mut World, entity: Entity, joints: [Entity; 5]) {
+        world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+        let inverse_bindposes = world
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(vec![Mat4::IDENTITY; 5]);
+        world.entity_mut(entity).insert(SkinnedMesh {
+            inverse_bindposes,
+            joints: joints.to_vec(),
+        });
+    }
+
+    #[test]
+    fn authored_cloth_is_optional_and_a_bad_entry_never_breaks_the_sidecar() {
+        let dir = std::env::temp_dir().join(format!("elnath-garment-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("avatar.vrm");
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<MToonMaterial>>();
+        let owner = world.spawn_empty().id();
+        let (joints, parts) = spawn(&mut world, owner);
+        skin_to(&mut world, parts[1], joints);
+        let load = |entries: Option<Value>| {
+            write(&path, 0, |m| {
+                if let Some(entries) = entries {
+                    m["authored_cloth"] = entries;
+                }
+            });
+            regional(&world, owner, &path).unwrap()
+        };
+        // A manifest without the field, and an empty list, ask for nothing.
+        for entries in [None, Some(json!([]))] {
+            let bound = load(entries);
+            assert!(!bound.authored_requested && bound.authored.is_empty());
+        }
+        let bound = load(Some(json!([garment_spec()])));
+        assert!(bound.authored_requested);
+        assert_eq!(bound.authored.len(), 1);
+        assert_eq!(bound.authored[0].entity, parts[1]);
+        assert_eq!(bound.authored[0].slot, 0);
+        assert_eq!(bound.authored[0].topology.nodes(), 3);
+        // Listed vertex indices pin the same way as the band.
+        let mut listed = garment_spec();
+        listed["pin"] = json!({"vertices":[0, 1]});
+        assert_eq!(load(Some(json!([listed]))).authored.len(), 1);
+        // The second entry repeats the first, so only one is taken.
+        let twice = load(Some(json!([garment_spec(), garment_spec()])));
+        assert_eq!(twice.authored.len(), 1);
+        for (pointer, value) in [
+            ("/part/vertex_sha256", json!("0")),
+            ("/part/index_sha256", json!("0")),
+            ("/part/node", json!(99)),
+            ("/part/mesh", json!(9)),
+            ("/part/primitive", json!(2)),
+            ("/part/vertices", json!(0)),
+            ("/part/vertices", json!(2)),
+            // The first primitive is already the regional skin.
+            (
+                "/part",
+                json!({"vertex_sha256":sha(position_bytes(0)),"index_sha256":sha(index_bytes()),
+                    "node":5,"mesh":0,"primitive":0,"skin":0,"material":0,"vertices":3}),
+            ),
+            ("/layer", json!("cape")),
+            ("/pin", json!({})),
+            ("/pin", json!({"vertices":[3]})),
+            ("/pin", json!({"vertices":[0, 1, 2]})),
+            ("/pin", json!({"top_fraction":0})),
+            ("/pin", json!({"top_fraction":2})),
+            ("/pin", json!({"top_fraction":1})),
+            ("/pin", json!({"radius":1})),
+        ] {
+            let mut entry = garment_spec();
+            *entry.pointer_mut(pointer).unwrap() = value.clone();
+            let bound = load(Some(json!([entry])));
+            assert!(bound.authored_requested, "{pointer} {value}");
+            assert!(bound.authored.is_empty(), "{pointer} {value}");
+        }
+        // A missing anchor bone, then a value that is not an object at all.
+        let mut sleeve = garment_spec();
+        sleeve["layer"] = json!("sleeve");
+        assert!(load(Some(json!([sleeve]))).authored.is_empty());
+        let mixed = load(Some(json!([7, garment_spec()])));
+        assert_eq!(mixed.authored.len(), 1);
+        // Last, since it edits the world. A mesh over the raw index cap or with morph targets, and an anchor
+        // bind pose that cannot be decomposed, all leave the primitive skinned.
+        let handle = world.get::<Mesh3d>(parts[1]).unwrap().0.clone();
+        let original = world
+            .resource::<Assets<Mesh>>()
+            .get(&handle)
+            .unwrap()
+            .clone();
+        let rejected = |world: &World| {
+            let bound = regional(world, owner, &path).unwrap();
+            bound.authored_requested && bound.authored.is_empty()
+        };
+        write(&path, 0, |m| m["authored_cloth"] = json!([garment_spec()]));
+        for over in [true, false] {
+            let mut mesh = original.clone();
+            if over {
+                let indices = [0, 1, 2].repeat(MAX_AUTHORED_INDICES / 3 + 1);
+                mesh.insert_indices(Indices::U32(indices));
+            } else {
+                mesh.set_morph_targets(vec![MorphAttributes::default(); 3]);
+            }
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            *meshes.get_mut(&handle).unwrap() = mesh;
+            assert!(rejected(&world), "over the index cap: {over}");
+        }
+        *world
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&handle)
+            .unwrap() = original;
+        let poses = world.get::<SkinnedMesh>(parts[1]).unwrap();
+        let poses = poses.inverse_bindposes.clone();
+        for bad in [
+            Mat4::ZERO,
+            Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::ZERO, Vec4::W),
+        ] {
+            for bad in [bad, bad * f32::NAN] {
+                let mut assets = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>();
+                *assets.get_mut(&poses).unwrap() = vec![bad; 5].into();
+                assert!(rejected(&world), "{bad}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

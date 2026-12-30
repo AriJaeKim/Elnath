@@ -267,8 +267,13 @@ fn detach(world: &mut World, owner: Entity) {
     let Some(skin) = rig.take::<Skin>() else {
         return;
     };
-    if let Some(e) = skin.garment.and_then(|c| c.entity) {
-        world.despawn(e);
+    if let Some(mut garment) = skin.garment {
+        // Authored garments are the avatar's own entities and stay. Only the
+        // generated panels are despawned.
+        garment.release(world);
+        if let Some(e) = garment.entity {
+            world.despawn(e);
+        }
     }
     for e in skin.parts {
         let Ok(mut part) = world.get_entity_mut(e) else {
@@ -411,6 +416,8 @@ fn table(part: &bind::Part, weigh: &Weigh) -> Vec<Vec4> {
 fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> Option<()> {
     let bind::Binding {
         cloth,
+        authored_requested,
+        authored,
         mut part,
         mut extras,
         cages,
@@ -477,7 +484,7 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
                 sample(i),
             )?);
         }
-    } else if cloth {
+    } else if cloth && !authored_requested {
         return None;
     }
     let mut probes = Vec::new();
@@ -559,7 +566,14 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
             world.entity_mut(e).insert(MeshMaterial3d(handle));
         }
     }
-    let garment = cloth.then(|| cloth::Cloth::install(world, owner));
+    // Authored garments replace the panels. Without the limb rig they stay
+    // skinned, and the skin still binds.
+    let garment = if authored_requested {
+        rig.as_ref()
+            .and_then(|_| cloth::Cloth::bind_authored(world, authored))
+    } else {
+        cloth.then(|| cloth::Cloth::install(world, owner))
+    };
     world.entity_mut(owner).insert(Skin {
         garment,
         sites,
@@ -620,10 +634,13 @@ pub(super) fn animate(
             &mut buffers,
         );
         let uploaded = skin.garment.as_ref().is_none_or(|c| {
+            let root = result.and_then(|_| globals.get(owner).ok());
+            if c.authored() {
+                return c.present_authored(&mut meshes, &globals, root.is_some());
+            }
             let Some(mut gate) = c.entity.and_then(|e| gates.get_mut(e).ok()) else {
                 return false;
             };
-            let root = result.and_then(|_| globals.get(owner).ok());
             c.present(&mut meshes, root, &mut gate)
         });
         skin.healthy = result.is_some() && uploaded;
@@ -1274,6 +1291,180 @@ mod tests {
         }
     }
 
+    #[test]
+    fn authored_cloth_draws_the_avatar_mesh_and_hands_it_back() {
+        use bevy::camera::visibility::NoFrustumCulling;
+        use bevy::ecs::system::SystemState;
+        use bevy::mesh::VertexAttributeValues;
+        use bevy_vrm1::prelude::*;
+        use bind::sidecar_tests::{garment_spec, skin_to, spawn, write};
+        use serde_json::json;
+        let dir = Scratch::new();
+        let (mut app, owner, ..) = scene();
+        let (joints, parts) = spawn(app.world_mut(), owner);
+        let part = parts[1];
+        let world = app.world_mut();
+        // Skin both drawn primitives wholly to the chest. The limb rig samples
+        // weights on the regional one.
+        for e in [parts[0], part] {
+            skin_to(world, e, joints);
+            let handle = world.get::<Mesh3d>(e).unwrap().0.clone();
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            let mut mesh = meshes.get_mut(&handle).unwrap();
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1_f32, 0., 0., 0.]; 3]);
+        }
+        // The limb rig that the body capsules follow.
+        let limbs: [Entity; 12] = std::array::from_fn(|_| {
+            world
+                .spawn((
+                    Transform::default(),
+                    GlobalTransform::default(),
+                    RestGlobalTransform(GlobalTransform::IDENTITY),
+                ))
+                .id()
+        });
+        world.entity_mut(owner).insert((
+            RestWorldTransform(GlobalTransform::IDENTITY),
+            LeftUpperLegBoneEntity(limbs[0]),
+            LeftLowerLegBoneEntity(limbs[1]),
+            LeftFootBoneEntity(limbs[2]),
+            LeftUpperArmBoneEntity(limbs[3]),
+            LeftLowerArmBoneEntity(limbs[4]),
+            LeftHandBoneEntity(limbs[5]),
+            RightUpperLegBoneEntity(limbs[6]),
+            RightLowerLegBoneEntity(limbs[7]),
+            RightFootBoneEntity(limbs[8]),
+            RightUpperArmBoneEntity(limbs[9]),
+            RightLowerArmBoneEntity(limbs[10]),
+            RightHandBoneEntity(limbs[11]),
+        ));
+        let authored = world.get::<Mesh3d>(part).unwrap().0.clone();
+        let uvs = vec![[0.1_f32, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        world
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&authored)
+            .unwrap()
+            .insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+        world
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&authored)
+            .unwrap()
+            .insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 3]);
+        app.update();
+        let hull = app.world().get::<Children>(part).unwrap()[0];
+        let spawned = app.world().entities().count_spawned();
+        let install = |app: &mut App, cloth: bool, entry: serde_json::Value| {
+            write(&dir.avatar(), 0, |m| {
+                m["cloth"] = json!(cloth);
+                m["authored_cloth"] = json!([entry]);
+            });
+            let bound = bind::regional(app.world(), owner, &dir.avatar()).unwrap();
+            install_binding(app.world_mut(), owner, bound).unwrap();
+        };
+        // A rejected entry leaves the skin bound, and no panels stand in for it.
+        let mut broken = garment_spec();
+        broken["pin"] = json!({"vertices":[9]});
+        install(&mut app, true, broken);
+        assert!(app.world().get::<Skin>(owner).unwrap().garment.is_none());
+        detach(app.world_mut(), owner);
+
+        install(&mut app, false, garment_spec());
+        let skin = app.world().get::<Skin>(owner).unwrap();
+        let garment = skin.garment.as_ref().unwrap();
+        assert!(garment.authored() && garment.entity.is_none());
+        let drawn = app.world().get::<Mesh3d>(part).unwrap().0.clone();
+        assert_ne!(drawn, authored);
+        for e in [part, hull] {
+            assert_eq!(app.world().get::<Mesh3d>(e).unwrap().0, drawn);
+            assert!(app.world().get::<SkinnedMesh>(e).is_none());
+            assert!(app.world().get::<NoFrustumCulling>(e).is_some());
+        }
+        let material = app
+            .world()
+            .get::<MeshMaterial3d<Silk>>(part)
+            .unwrap()
+            .0
+            .clone();
+
+        let mut garment = app
+            .world_mut()
+            .get_mut::<Skin>(owner)
+            .unwrap()
+            .garment
+            .take()
+            .unwrap();
+        let anchors = [clock::Anchor::default(); 21];
+        garment.reseed(&anchors);
+        for _ in 0..30 {
+            assert!(garment.step(&anchors));
+            garment.prepare_display(&anchors, true);
+        }
+        let world = app.world_mut();
+        let mut state = SystemState::<(Query<&GlobalTransform>, ResMut<Assets<Mesh>>)>::new(world);
+        let (globals, mut meshes) = state.get_mut(world).unwrap();
+        assert!(!garment.present_authored(&mut meshes, &globals, false));
+        assert!(garment.present_authored(&mut meshes, &globals, true));
+        let rows = |mesh: &Mesh, id| -> Vec<[f32; 3]> {
+            mesh.attribute(id)
+                .and_then(VertexAttributeValues::as_float3)
+                .unwrap()
+                .to_vec()
+        };
+        let shown = meshes.get(&drawn).unwrap();
+        assert!(shown.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+        assert!(shown.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+        let positions = rows(shown, Mesh::ATTRIBUTE_POSITION);
+        let rest = bind::sidecar_tests::PARTS[1];
+        // A and B are pinned by the top band. The third vertex hangs free.
+        for i in 0..2 {
+            assert!(Vec3::from(positions[i]).distance(rest[i].into()) < 1e-5);
+        }
+        assert!(Vec3::from(positions[2]).distance(rest[2].into()) > 0.001);
+        assert!(positions.iter().flatten().all(|v| v.is_finite()));
+        let normals = rows(shown, Mesh::ATTRIBUTE_NORMAL);
+        assert_ne!(normals, vec![[0., 0., 1.]; 3]);
+        assert!(normals.iter().all(|&n| Vec3::from(n).is_normalized()));
+        assert!(matches!(
+            shown.attribute(Mesh::ATTRIBUTE_UV_0),
+            Some(VertexAttributeValues::Float32x2(rows)) if *rows == uvs
+        ));
+        // The loaded mesh, which other instances share, is untouched.
+        let loaded = meshes.get(&authored).unwrap();
+        assert_eq!(rows(loaded, Mesh::ATTRIBUTE_POSITION), rest.to_vec());
+        assert!(loaded.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some());
+        state.apply(world);
+        assert_eq!(world.get::<MeshMaterial3d<Silk>>(part).unwrap().0, material);
+        world.get_mut::<Skin>(owner).unwrap().garment = Some(garment);
+        detach(world, owner);
+        for e in [part, hull] {
+            assert_eq!(world.get::<Mesh3d>(e).unwrap().0, authored);
+            assert!(world.get::<SkinnedMesh>(e).is_some());
+            assert!(world.get::<NoFrustumCulling>(e).is_none());
+        }
+        assert_eq!(world.get::<SkinnedMesh>(part).unwrap().joints, joints);
+        // Nothing was spawned or despawned along the way, beyond the rig.
+        assert_eq!(world.entities().count_spawned(), spawned);
+        // Another system redraws the part while it is bound. Its mesh stays,
+        // and the skinning and culling still come back.
+        install(&mut app, false, garment_spec());
+        let other = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::default()));
+        app.world_mut()
+            .entity_mut(part)
+            .insert(Mesh3d(other.clone()));
+        detach(app.world_mut(), owner);
+        let world = app.world();
+        assert_eq!(world.get::<Mesh3d>(part).unwrap().0, other);
+        assert!(world.get::<SkinnedMesh>(part).is_some());
+        assert!(world.get::<NoFrustumCulling>(part).is_none());
+    }
+
     fn scene() -> (App, Entity, Entity, Entity) {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>()
@@ -1337,6 +1528,8 @@ mod tests {
     fn binding(owner: Entity, part: Entity) -> bind::Binding {
         bind::Binding {
             cloth: false,
+            authored_requested: false,
+            authored: vec![],
             part: bind::Part {
                 entity: part,
                 positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
