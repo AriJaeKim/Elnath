@@ -451,6 +451,37 @@ fn spray(slot: usize, t: f32, anchor: Vec3, ground: impl Fn(Vec2) -> f32) -> Opt
 const RAIN: LinearRgba = LinearRgba::new(0.62, 0.87, 1.3, 0.44);
 const GOLD: LinearRgba = LinearRgba::new(2.4, 1.65, 0.46, 0.82);
 const ROSE: LinearRgba = LinearRgba::new(1.9, 0.62, 0.59, 0.9);
+const FIREFLY: LinearRgba = LinearRgba::new(2.1, 3.8, 0.55, 0.95);
+const FIREFLY_SIZE_M: f32 = 0.045;
+/// Glow of the lantern organ between flashes, as a share of a full flash.
+const FIREFLY_EMBER: f32 = 0.18;
+
+/// Which gold motes become fireflies after dusk. Petals keep falling.
+fn lights_up(index: usize) -> bool {
+    index < MOTES && index % 3 == 1
+}
+
+/// Shares of the day mote and of the firefly in one slot, `night` of the way
+/// into dusk. One is gone before the other starts, and rain takes both.
+fn firefly_shares(night: f32, rain: f32) -> (f32, f32) {
+    let (day, lit) = swap(night);
+    let calm = swap(rain).0;
+    (day * calm, lit * calm)
+}
+
+/// Height above the ground and glow of one firefly, both from the clock alone.
+/// Each keeps its own beat: a quick flash, a slower decay, then the ember.
+fn firefly(seed: Vec3, t: f32) -> (f32, f32) {
+    let hover = 0.35 + 1.25 * seed.y + 0.18 * (t * (0.6 + seed.x) + seed.z * TAU).sin();
+    let beat = (t / (1.7 + 1.6 * seed.z) + seed.x).rem_euclid(1.);
+    let flash = smooth(0., 0.07, beat) * (1. - smooth(0.12, 0.42, beat));
+    (hover, FIREFLY_EMBER + (1. - FIREFLY_EMBER) * flash)
+}
+
+fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 
 #[derive(Component)]
 pub(crate) struct Particle {
@@ -892,6 +923,7 @@ pub(crate) struct Palette {
     rain: Handle<StandardMaterial>,
     gold: Handle<StandardMaterial>,
     rose: Handle<StandardMaterial>,
+    firefly: Handle<StandardMaterial>,
     paper: Handle<Pane>,
     room: Option<Handle<RoomMaterial>>,
     cone_mesh: Handle<Mesh>,
@@ -931,6 +963,7 @@ fn spawn_pool(
         rain: pigment(RAIN),
         gold: pigment(GOLD),
         rose: pigment(ROSE),
+        firefly: pigment(FIREFLY),
         paper: panes.add(pane(StandardMaterial {
             base_color: Color::srgb(0.95, 0.56, 0.21),
             ..default()
@@ -1267,6 +1300,7 @@ fn fade_flecks(
         (&palette.rain, RAIN, shade.rain),
         (&palette.gold, GOLD, motes),
         (&palette.rose, ROSE, motes),
+        (&palette.firefly, FIREFLY, motes),
     ] {
         let color = Color::from(full.with_alpha(full.alpha * strength));
         if materials.get(id).is_some_and(|m| m.base_color != color)
@@ -1284,7 +1318,7 @@ fn animate(
     player: Single<&Transform, With<Player>>,
     camera: Single<&Transform, With<Chase>>,
     mut particles: Flecks,
-    (mut blown_m, mut swept_m): (Local<f32>, Local<Vec2>),
+    (mut blown_m, mut swept_m, mut dusk): (Local<f32>, Local<Vec2>, Local<Option<f32>>),
 ) {
     let wind = shade.drift_mps;
     let (motes, late) = swap(shade.rain);
@@ -1304,6 +1338,13 @@ fn animate(
     } else {
         gust * t
     };
+    // Fireflies come out over the same two seconds as the lamps.
+    let night = fade(
+        shade.time,
+        dusk.filter(|_| live(&captures)),
+        time.delta_secs(),
+    );
+    *dusk = Some(night);
     let anchor = player.translation;
     let splash = shade.rain * f32::from(shade.wet > 0.);
     for (particle, mut pose, mut visible, mut material) in &mut particles {
@@ -1380,12 +1421,28 @@ fn animate(
                 if petal { &palette.rose } else { &palette.gold },
             )
         };
+        let fly = mote && lights_up(particle.index);
+        let (day, lit) = if fly {
+            firefly_shares(night, shade.rain)
+        } else {
+            (1., 0.)
+        };
         // Wrap in world space so walking doesn't drag the field along with the camera.
         let span = Vec3::new(EXTENT_M, 8., EXTENT_M);
         let low = anchor - Vec3::new(EXTENT_M * 0.5, 1., EXTENT_M * 0.5);
-        let point = low + (seed * span + drift - low).rem_euclid(span);
+        let mut point = low + (seed * span + drift - low).rem_euclid(span);
+        // A firefly drifts with the same air but hovers instead of falling.
+        let glow = (lit > 0.).then(|| {
+            let (hover, glow) = firefly(seed, t);
+            let ground = valley
+                .as_deref()
+                .map_or(anchor.y, |v| v.ground.get_height_at(point.x, point.z));
+            point.y = ground + hover;
+            glow
+        });
         let edge = (point - anchor).xz().length();
         let scale = strength
+            * if glow.is_some() { lit } else { day }
             * (8. - edge).clamp(0., 1.)
             * (point.distance(camera.translation) - 0.85).clamp(0., 1.);
         if scale <= 0.01 {
@@ -1395,7 +1452,12 @@ fn animate(
         let mut drawn = Transform {
             translation: point,
             rotation,
-            scale: size * scale,
+            scale: glow.map_or(size, |glow| Vec3::splat(FIREFLY_SIZE_M * glow)) * scale,
+        };
+        let tint = if glow.is_some() {
+            &palette.firefly
+        } else {
+            tint
         };
         if !mote {
             let along = rotation * Vec3::NEG_Y;
@@ -2568,6 +2630,95 @@ mod tests {
         assert!(!world.contains_resource::<ShelterGrid>());
         assert!(!world.contains_resource::<crate::PreviousRegion>());
         assert!(!world.contains_resource::<PlazaSvfGi>());
+    }
+
+    #[test]
+    fn fireflies_signal_only_after_dusk_in_calm_air() {
+        for time in TIMES {
+            let night = fade(time, None, 0.);
+            for weather in SKIES {
+                let (day, lit) = firefly_shares(night, Shade::from(phase(time, weather)).rain);
+                let calm = weather < Weather::Rain;
+                let dark = matches!(time, TimeOfDay::Dusk | TimeOfDay::Night);
+                assert_eq!(lit, f32::from(calm && dark), "{time:?} {weather:?}");
+                assert_eq!(day, f32::from(calm && !dark), "{time:?} {weather:?}");
+            }
+        }
+        // Dusk comes on without a step, and a slot is never both.
+        let mut night = 0.;
+        let (mut day, mut lit) = (1., 0.);
+        for _ in 0..150 {
+            night = fade(TimeOfDay::Dusk, Some(night), 1. / 60.);
+            let next = firefly_shares(night, 0.);
+            assert!(next.0 <= day && next.1 >= lit && next.0.min(next.1) == 0.);
+            assert!(day - next.0 < 0.03 && next.1 - lit < 0.03);
+            (day, lit) = next;
+        }
+        assert_eq!((day, lit), (0., 1.));
+    }
+
+    #[test]
+    fn firefly_drift_and_flash_stay_bounded_and_repeat_from_the_clock() {
+        for i in 0..MOTES {
+            let seed = Vec3::new(i as f32 * 0.618, i as f32 * 0.414, i as f32 * 0.732).fract();
+            let (mut low, mut high) = (1_f32, 0_f32);
+            let mut last = firefly(seed, 0.);
+            for frame in 1..600 {
+                let t = frame as f32 / 60.;
+                let now = firefly(seed, t);
+                assert_eq!(now, firefly(seed, t));
+                assert!(
+                    now.0.is_finite() && (0.17..=1.78).contains(&now.0),
+                    "{now:?}"
+                );
+                assert!((FIREFLY_EMBER..=1.).contains(&now.1), "{now:?}");
+                assert!((now.0 - last.0).abs() < 0.01);
+                (low, high) = (low.min(now.1), high.max(now.1));
+                last = now;
+            }
+            assert!(low == FIREFLY_EMBER && high > 0.99, "{low} {high}");
+        }
+        // The presentation clock wraps at an hour. Far past that stays finite.
+        for t in [0., 3599.9, 1e9] {
+            let (hover, glow) = firefly(Vec3::ONE, t);
+            assert!(hover.is_finite() && glow.is_finite(), "{t}");
+        }
+    }
+
+    #[test]
+    fn dusk_hands_some_gold_motes_to_fireflies_and_midday_takes_them_back() {
+        let mut app = weather_app();
+        app.insert_resource(crate::smoke::Capture::marker());
+        show(&mut app, Weather::Clear, 0., FRAME);
+        let palette = app.world().resource::<Palette>().clone();
+        for (time, weather, out) in [
+            (TimeOfDay::Midday, Weather::Clear, false),
+            (TimeOfDay::Dusk, Weather::Clear, true),
+            (TimeOfDay::Night, Weather::Breeze, true),
+            (TimeOfDay::Night, Weather::Storm, false),
+            (TimeOfDay::Midday, Weather::Clear, false),
+        ] {
+            app.insert_resource(Sky(phase(time, weather)));
+            app.update();
+            let world = app.world_mut();
+            let mut pool = world.query::<(
+                &Particle,
+                &Transform,
+                &Visibility,
+                &MeshMaterial3d<StandardMaterial>,
+            )>();
+            let mut flies = 0;
+            for (particle, pose, visible, material) in pool.iter(world) {
+                if *visible == Visibility::Hidden || material.0 != palette.firefly {
+                    continue;
+                }
+                assert!(lights_up(particle.index));
+                assert!(pose.translation.is_finite() && pose.scale.is_finite());
+                assert!(pose.scale.max_element() <= FIREFLY_SIZE_M);
+                flies += 1;
+            }
+            assert_eq!(flies > 0, out, "{time:?} {weather:?} {flies}");
+        }
     }
 
     #[test]

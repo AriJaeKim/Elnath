@@ -1211,6 +1211,9 @@ fn surroundings(n: vec3<f32>, eye: vec3<f32>, f0: vec3<f32>, roughness: f32) -> 
     return sky * (f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * grazing);
 }
 
+// Texel column 220 of the 512px portrait, sampled at its centre: clean skin.
+const SKIN_DONOR_U: f32 = 220.5 / 512.0;
+
 // Aster's smile is baked at (256,421) in the 512px portrait. Replace
 // just that stroke during speech. Width and aperture vary independently.
 fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
@@ -1222,21 +1225,28 @@ fn portrait(base: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         return base;
     }
     let p = uv * 512.0 - vec2<f32>(256.0, 421.0);
-    let region = (1.0 - smoothstep(20.0, 25.0, abs(p.x))) * (1.0 - smoothstep(13.0, 18.0, abs(p.y)));
     let width = max(14.0 + dot(v, vec4<f32>(1.0, 2.0, -7.0, 4.0)) - oh * 5.0 + mood * 6.0, 1.0);
+    // The box grows with a wide smiling vowel, so its corners are never cut.
+    let reach = max(20.0, width + 1.0);
+    let region = (1.0 - smoothstep(reach, reach + 5.0, abs(p.x))) * (1.0 - smoothstep(13.0, 18.0, abs(p.y)));
     let height = max(1.35 + dot(v, vec4<f32>(10.0, 3.2, 4.8, 2.4)) + oh * 7.6, 0.5);
     let x = p.x / width;
     let y = (p.y + (3.6 + 8.0 * mood) * x * x) / height;
     let radius = length(vec2<f32>(x, y));
     let aa = clamp(fwidth(radius) * 0.55, 0.06, 0.8);
+    // Pixel width in the coordinate that draws the tongue.
+    let bed = y - 0.75 * x*x;
+    let grain = fwidth(bed);
     let duv_x = vec2<f32>(0.0, dpdx(uv.y));
     let duv_y = vec2<f32>(0.0, dpdy(uv.y));
     if region <= 0.0 {
         return base;
     }
-    let tongue = smoothstep(0.16, 0.42, y - 0.75 * x*x) * smoothstep(2.0, 6.0, height);
+    // Softened by the pixel width, then gone before it can flicker as a lone dot.
+    let tongue = smoothstep(0.16 - 0.5 * grain, 0.42 + 0.5 * grain, bed) * smoothstep(2.0, 6.0, height)
+        * (1.0 - smoothstep(0.4, 1.0, grain));
     let lip = mix(vec3<f32>(0.19, 0.022, 0.05), vec3<f32>(0.85, 0.18, 0.22), tongue);
-    let skin = textureSampleGrad(paint, brush, vec2<f32>(0.43, uv.y), duv_x, duv_y).rgb;
+    let skin = textureSampleGrad(paint, brush, vec2<f32>(SKIN_DONOR_U, uv.y), duv_x, duv_y).rgb;
     // Only the painted smile and its highlight turn to clean skin. The paint
     // around them stays, so an opening mouth never washes out the face.
     let smile = p.x / 14.0;
