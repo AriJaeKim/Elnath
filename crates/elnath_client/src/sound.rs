@@ -1,5 +1,9 @@
 //! Original 48 kHz mono PCM SFX and a stereo adaptive score, synthesized once at
 //! startup, plus 48 kHz MP3 asset wiring.
+mod encounter;
+
+pub(crate) use encounter::blocks;
+
 use crate::{
     Player, RegionJournal, Valley,
     atmosphere::Sky,
@@ -106,8 +110,10 @@ const FEEDBACK: [Feedback; 10] = [
     AlarmCall,
 ];
 
-/// Optional local encounter snapshot. Remove on disconnect or world replacement.
-#[derive(Resource, Clone, Copy, Default)]
+/// What combat music and the combat edges hear. `encounter` refreshes it every
+/// frame from the solo journal or the online snapshot, and drops it for one frame
+/// on a solo region change so the next reading is a new baseline.
+#[derive(Resource, Clone, Copy, Default, PartialEq)]
 pub(crate) struct EncounterAudio {
     pub(crate) in_sanctuary: bool,
     pub(crate) combat_intensity: f32,
@@ -1422,6 +1428,14 @@ pub fn controls(app: &mut App) {
         .add_message::<Cue>()
         .add_message::<Feedback>()
         .add_systems(PreUpdate, toggle.after(bevy::input::InputSystems))
+        .init_resource::<encounter::Contact>()
+        .add_systems(
+            Update,
+            encounter::encounter.run_if(
+                not(resource_exists::<crate::qa::Suite>)
+                    .and_then(not(resource_exists::<crate::motion_qa::Run>)),
+            ),
+        )
         .add_systems(PostUpdate, (movement, combat_edges));
 }
 
@@ -1458,8 +1472,12 @@ fn score(app: &mut App) {
         .world_mut()
         .resource_mut::<Assets<MusicBusSource>>()
         .add(bus);
-    app.insert_resource(Score(clip))
-        .add_systems(Update, conduct.after(crate::atmosphere::read_sky));
+    app.insert_resource(Score(clip)).add_systems(
+        Update,
+        conduct
+            .after(crate::atmosphere::read_sky)
+            .after(encounter::encounter),
+    );
 }
 
 /// `S` is Bevy's `AudioSink`. Tests stand in a sink that needs no output device.
@@ -1878,8 +1896,320 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::tests as live;
+    use crate::live::{QueuedIntent, tests as live};
     use bevy::ecs::system::RunSystemOnce;
+    use elnath_sim::{
+        Atlas, MM_PER_TICK, PRIMITIVE_GUARD_STANCE, PRIMITIVE_LIGHT_STRIKE, RegionIntent,
+        SkillPrimitiveId, fighter::SpiritPhase,
+    };
+
+    /// A living region with the actor standing at the training clearing.
+    fn clearing_atlas() -> Atlas {
+        let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
+        atlas.enable_living();
+        let clearing = atlas.region([0, 0]).unwrap().training_clearing().unwrap();
+        for _ in 0..2_000 {
+            let at = atlas.region([0, 0]).unwrap().actor(0).unwrap();
+            let dx = i64::from(clearing.0[0] - at.0[0]);
+            let dz = i64::from(clearing.0[2] - at.0[2]);
+            let dist = (dx * dx + dz * dz).isqrt() + 1;
+            if dist <= 100 {
+                return atlas;
+            }
+            let step = dist.min(i64::from(MM_PER_TICK));
+            let toward = [(dx * step / dist) as i16, 0, (dz * step / dist) as i16];
+            atlas.step(&[RegionIntent::Move(toward)]).unwrap();
+        }
+        panic!("did not reach the clearing");
+    }
+
+    fn skill(skill: SkillPrimitiveId, aim: [i16; 2]) -> RegionIntent {
+        RegionIntent::UseSkill {
+            skill,
+            target: None,
+            aim,
+        }
+    }
+
+    /// [`clearing_atlas`] one strike later, with the Training Spirit awake.
+    pub(super) fn awake_atlas() -> Atlas {
+        let mut atlas = clearing_atlas();
+        atlas
+            .step(&[skill(PRIMITIVE_LIGHT_STRIKE, [1_000, 0])])
+            .unwrap();
+        atlas
+    }
+
+    /// [`clearing_atlas`] with the spirit awake and nobody yet touched. It
+    /// wakes uphill of the swing that called it, and a few steps up and to the
+    /// west then bring the player within its reach.
+    fn missed_atlas() -> Atlas {
+        let mut atlas = clearing_atlas();
+        atlas
+            .step(&[skill(PRIMITIVE_LIGHT_STRIKE, [0, -1_000])])
+            .unwrap();
+        for _ in 0..40 {
+            atlas.step(&[RegionIntent::Move([-53, 0, -53])]).unwrap();
+        }
+        atlas
+    }
+
+    #[derive(Resource, Default)]
+    struct Heard {
+        cues: Vec<Cue>,
+        feedback: Vec<Feedback>,
+    }
+
+    fn record(app: &mut App) {
+        app.init_resource::<Heard>().add_systems(
+            Last,
+            |mut cues: MessageReader<Cue>,
+             mut feedback: MessageReader<Feedback>,
+             mut heard: ResMut<Heard>| {
+                heard.cues.extend(cues.read().copied());
+                heard.feedback.extend(feedback.read().copied());
+            },
+        );
+    }
+
+    /// (`Cue::Guard` messages, `CombatEnter` edges) so far.
+    fn guards_and_enters(app: &App) -> (usize, usize) {
+        let heard = app.world().resource::<Heard>();
+        let guards = heard.cues.iter().filter(|c| **c == Cue::Guard).count();
+        let enters = heard
+            .feedback
+            .iter()
+            .filter(|f| **f == Feedback::CombatEnter)
+            .count();
+        (guards, enters)
+    }
+
+    fn intensity(app: &App) -> f32 {
+        app.world().resource::<EncounterAudio>().intensity()
+    }
+
+    fn combat_stem(app: &App) -> f32 {
+        app.world().resource::<MusicBusControls>().all_targets()[3]
+    }
+
+    /// Runs one fixed step with `intent` queued for it.
+    fn step(app: &mut App, intent: RegionIntent) {
+        app.world_mut().resource_mut::<QueuedIntent>().0 = Some(intent);
+        live::frame(app, 17);
+    }
+
+    #[test]
+    fn a_blocked_spirit_strike_sounds_guard_and_a_staggered_combat_enter() {
+        let start = missed_atlas();
+        let mut app = live::client_from(missed_atlas());
+        install_fake_mixer(&mut app);
+        app.world_mut().run_system_once(prepare).unwrap();
+        record(&mut app);
+        // Raise the guard a few ticks before the telegraphed strike lands.
+        let spirit = loop {
+            live::frame(&mut app, 17);
+            let fighter = live::sim(&app).fighter(0).unwrap();
+            let spirit = fighter.training_spirit.unwrap();
+            let SpiritPhase::Telegraph {
+                remaining_ticks, ..
+            } = spirit.phase
+            else {
+                panic!("the spirit was not winding up");
+            };
+            if remaining_ticks <= 12 {
+                break spirit;
+            }
+        };
+        let fighter = live::sim(&app).fighter(0).unwrap();
+        assert_eq!((fighter.hp, spirit.hp), (fighter.max_hp, spirit.max_hp));
+        assert_eq!(guards_and_enters(&app), (0, 0));
+        assert_eq!(intensity(&app), 0., "no contact yet");
+        let before = combat_stem(&app);
+
+        let at = live::sim(&app).actor(0).unwrap().0;
+        let [dx, dz] = [0, 2].map(|i| i64::from(spirit.body.position.0[i] - at[i]));
+        let length = (dx * dx + dz * dz).isqrt().max(1);
+        let toward = [dx, dz].map(|c| (c * 1_000 / length) as i16);
+        step(&mut app, skill(PRIMITIVE_GUARD_STANCE, toward));
+        for _ in 0..30 {
+            if guards_and_enters(&app).0 > 0 {
+                break;
+            }
+            live::frame(&mut app, 17);
+        }
+        assert_eq!(guards_and_enters(&app), (1, 1), "same frame");
+        assert_eq!(intensity(&app), 1.);
+        // Sinks attach a frame after their players spawn.
+        live::frame(&mut app, 17);
+        let played = sounding(&mut app);
+        let mut late = vec![0.; 2_160];
+        late.extend(synth_feedback(Feedback::CombatEnter));
+        assert!(played.contains(&synth(Cue::Guard)));
+        assert!(played.contains(&late));
+        for _ in 0..30 {
+            live::frame(&mut app, 17);
+        }
+        assert!(combat_stem(&app) > before);
+        assert_eq!(guards_and_enters(&app), (1, 1), "once per block");
+        live::assert_replay_from(&app, start);
+    }
+
+    /// Steps until the spirit's strike is at most `ticks` away, then returns
+    /// the aim from the player to it.
+    fn await_strike(app: &mut App, ticks: u16) -> [i16; 2] {
+        let spirit = loop {
+            live::frame(app, 17);
+            let spirit = live::sim(app).fighter(0).unwrap().training_spirit.unwrap();
+            let SpiritPhase::Telegraph {
+                remaining_ticks, ..
+            } = spirit.phase
+            else {
+                panic!("the spirit was not winding up");
+            };
+            if u16::from(remaining_ticks) <= ticks {
+                break spirit;
+            }
+        };
+        let at = live::sim(app).actor(0).unwrap().0;
+        let [dx, dz] = [0, 2].map(|i| i64::from(spirit.body.position.0[i] - at[i]));
+        let length = (dx * dx + dz * dz).isqrt().max(1);
+        [dx, dz].map(|c| (c * 1_000 / length) as i16)
+    }
+
+    /// A client about to be struck by the spirit, with a fake mixer and
+    /// everything heard recorded.
+    fn missed_client() -> App {
+        let mut app = live::client_from(missed_atlas());
+        install_fake_mixer(&mut app);
+        app.world_mut().run_system_once(prepare).unwrap();
+        record(&mut app);
+        app
+    }
+
+    #[test]
+    fn a_hit_from_behind_a_raised_guard_sounds_no_block() {
+        let mut app = missed_client();
+        let toward = await_strike(&mut app, 12);
+        let stagger = app
+            .world()
+            .resource::<Bank>()
+            .combat_enter_after_guard
+            .voice
+            .clone();
+        step(&mut app, skill(PRIMITIVE_GUARD_STANCE, toward.map(|c| -c)));
+        for _ in 0..30 {
+            let fighter = live::sim(&app).fighter(0).unwrap();
+            if fighter.hp < fighter.max_hp {
+                break;
+            }
+            live::frame(&mut app, 17);
+        }
+        let fighter = live::sim(&app).fighter(0).unwrap();
+        assert!(fighter.hp < fighter.max_hp && fighter.hitstop_ticks > 0);
+        assert!(matches!(
+            fighter.action,
+            elnath_sim::combat::CombatActionState::Guard { .. }
+        ));
+        for _ in 0..30 {
+            live::frame(&mut app, 17);
+            let world = app.world_mut();
+            assert!(
+                world
+                    .query::<&AudioPlayer<Voice>>()
+                    .iter(world)
+                    .all(|p| p.0 != stagger)
+            );
+        }
+        assert_eq!(guards_and_enters(&app), (0, 1));
+    }
+
+    #[test]
+    fn a_just_guard_that_ends_inside_one_slow_frame_still_enters_combat() {
+        let start = missed_atlas();
+        let mut app = missed_client();
+        let toward = await_strike(&mut app, 3);
+        step(&mut app, skill(PRIMITIVE_GUARD_STANCE, toward));
+        assert_eq!(guards_and_enters(&app), (0, 0));
+        assert_eq!(intensity(&app), 0., "no contact yet");
+        let tick = live::sim(&app).tick();
+        live::frame(&mut app, 200);
+        assert!(live::sim(&app).tick() >= tick + 8);
+        // Nothing left in the state for `Update` to see.
+        let fighter = live::sim(&app).fighter(0).unwrap();
+        let spirit = fighter.training_spirit.unwrap();
+        assert_eq!(
+            (fighter.hp, fighter.poise_damage, fighter.hitstop_ticks),
+            (fighter.max_hp, 0, 0)
+        );
+        assert_eq!(
+            (spirit.hp, spirit.poise_damage, fighter.spirit_hitstop_ticks),
+            (spirit.max_hp, 0, 0)
+        );
+        assert_eq!(guards_and_enters(&app), (1, 1));
+        assert_eq!(intensity(&app), 1.);
+        live::frame(&mut app, 17);
+        let mut late = vec![0.; 2_160];
+        late.extend(synth_feedback(Feedback::CombatEnter));
+        let played = sounding(&mut app);
+        assert!(played.contains(&synth(Cue::Guard)));
+        assert!(played.contains(&late));
+        live::assert_replay_from(&app, start);
+    }
+
+    #[test]
+    fn sanctuary_dummy_guards_never_enter_combat() {
+        let mut app = live::client();
+        install_fake_mixer(&mut app);
+        app.world_mut().run_system_once(prepare).unwrap();
+        record(&mut app);
+        live::frame(&mut app, 17);
+        for _ in 0..600 {
+            let at = live::sim(&app).actor(0).unwrap().0;
+            let world = app.world_mut();
+            let dummy = world
+                .query::<(&Name, &Transform)>()
+                .iter(world)
+                .find(|(name, _)| name.as_str() == "Practice dummy")
+                .map(|(_, t)| t.translation)
+                .expect("dummy");
+            let dx = dummy.x * 1_000. - at[0] as f32;
+            let dz = dummy.z * 1_000. - at[2] as f32;
+            let dist = dx.hypot(dz);
+            if dist < 1_500. {
+                break;
+            }
+            let scale = f32::from(MM_PER_TICK as i16) / dist;
+            step(
+                &mut app,
+                RegionIntent::Move([(dx * scale) as i16, 0, (dz * scale) as i16]),
+            );
+        }
+        let stagger = app
+            .world()
+            .resource::<Bank>()
+            .combat_enter_after_guard
+            .voice
+            .clone();
+        let mut staggered = 0;
+        for key in [KeyCode::KeyH, KeyCode::KeyJ, KeyCode::KeyN] {
+            live::press(&mut app, key);
+            for _ in 0..60 {
+                live::frame(&mut app, 17);
+                let world = app.world_mut();
+                staggered += world
+                    .query::<&AudioPlayer<Voice>>()
+                    .iter(world)
+                    .filter(|p| p.0 == stagger)
+                    .count();
+            }
+        }
+        let (guards, enters) = guards_and_enters(&app);
+        assert!(guards >= 1);
+        assert_eq!((enters, staggered), (0, 0));
+        assert!(app.world().resource::<EncounterAudio>().in_sanctuary);
+        assert_eq!(intensity(&app), 0.);
+    }
 
     fn rms(samples: &[f32]) -> f32 {
         let energy: f32 = samples.iter().map(|&x| x * x).sum();

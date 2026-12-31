@@ -72,7 +72,10 @@ impl Plugin for RegionPlugin {
                     .before(crate::secondary::solo),
             )
             .add_systems(FixedUpdate, (advance, crate::stream).chain())
-            .add_systems(FixedUpdate, crate::sound::dodges.after(advance))
+            .add_systems(
+                FixedUpdate,
+                (crate::sound::dodges, crate::sound::blocks).after(advance),
+            )
             .add_systems(Update, interpolate.before(follow));
             crate::tea::register(app);
         }
@@ -1150,6 +1153,17 @@ pub(crate) mod tests {
 
     fn client_of(seed: u64, locale: &str) -> App {
         start_client(scene(), seed, locale)
+    }
+
+    /// A client whose solo journal starts from `atlas`, which must be of
+    /// `REGION`'s seed.
+    pub(crate) fn client_from(atlas: Atlas) -> App {
+        let mut app = scene();
+        app.insert_resource(RegionJournal::new(atlas))
+            .insert_resource(Speech::new("en-US"))
+            .add_plugins(RegionPlugin);
+        frame(&mut app, 0);
+        app
     }
 
     fn start_client(app: App, seed: u64, locale: &str) -> App {
@@ -3567,9 +3581,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn assert_replay(app: &App) {
+        let seed = app.world().resource::<RegionJournal>().atlas.seed();
+        assert_replay_from(app, Atlas::new(seed, 1, elnath_worldgen::generate).unwrap());
+    }
+
+    /// [`assert_replay`] for a journal that started from the state of `replay`.
+    pub(crate) fn assert_replay_from(app: &App, mut replay: Atlas) {
         let journal = app.world().resource::<RegionJournal>();
-        let mut replay = Atlas::new(journal.atlas.seed(), 1, elnath_worldgen::generate).unwrap();
-        for tick in 0..journal.sim().tick() {
+        for tick in replay.tick()..journal.sim().tick() {
             let (_, action) = journal
                 .changes
                 .iter()
