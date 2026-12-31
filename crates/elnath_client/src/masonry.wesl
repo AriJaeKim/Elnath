@@ -33,7 +33,7 @@ struct Weathered {
     pooling: f32,
     // Victorian noir dusk/night shadow-contrast strength, from 0 (day) to 1 (night).
     nocturne: f32,
-    // Plaza cobble seam frame: (center_x, center_z, inner_half_m, outer_half_m).
+    // Plaza cobble seam frame: (center_x, center_z, unused, outer_half_m).
     plaza: vec4<f32>,
     // Active building wall-blocker count in .x (0..=MAX_WALL_BLOCKERS).
     blocker_meta: vec4<u32>,
@@ -108,6 +108,17 @@ fn cobble_sector_turn(rel: vec2<f32>) -> f32 {
         return 0.25 + atan2(-rel.x, rel.y) / COBBLE_TAU;
     }
     return 0.75 + atan2(rel.x, -rel.y) / COBBLE_TAU;
+}
+
+// The plaza's angle has to wrap somewhere, and a 2x2 pixel quad across the wrap
+// would sample the coarsest mip. Returns whichever copy of U, cut on the NE or
+// on the SW diagonal, is continuous across this quad. `period` is a whole
+// number of tiles, so both copies read the same texels. Call from uniform
+// control flow only.
+fn unbroken_u(u: f32, period: f32) -> f32 {
+    let shifted = select(u, u + period, u < 0.375 * period);
+    let use_shifted = fwidthCoarse(shifted) < fwidthCoarse(u) - 0.5 * period;
+    return select(u, shifted, use_shifted);
 }
 
 // Smoothly eases an entering road apron from the concentric plaza border into
@@ -383,7 +394,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     @if(VERTEX_UVS_A && VERTEX_TANGENTS) {
         if masonry.pooling > 0.9 && masonry.plaza.w > 0.0 {
             let cobble = align_cobble_uv(in.world_position.xz, in.uv, in.world_tangent, masonry.plaza);
-            aligned.uv = cobble.uv;
+            let period = cobble_plaza_tiles(masonry.plaza.w) * COBBLE_TILE_M;
+            aligned.uv = vec2<f32>(unbroken_u(cobble.uv.x, period), cobble.uv.y);
             aligned.world_tangent = cobble.tangent;
         }
     }
@@ -509,6 +521,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         if !lamp_in_range(d2, lamp.color_inverse_square_range) {
             continue;
         }
+        // A lamp wholly behind the surface adds neither pool nor gleam. Bevy's
+        // specular aims at the nearest point of the lamp's sphere, so its light
+        // is only surely zero once the whole sphere is behind too.
+        if dot(n, delta) <= -lamp.position_radius.w
+            && 0.22 + 0.78 * dot(n, delta * inverseSqrt(d2)) <= 0.0 {
+            continue;
+        }
         let vis = lamp_wall_visibility(p, face, lamp.position_radius.xyz);
         if vis < 0.999 {
             if !pbr_ready {
@@ -583,18 +602,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         rough,
     );
     let reflect_tint = mix(vec3<f32>(1.0), NOIR_REFLECT_TINT, masonry.nocturne * puddle);
-    lit += mirror * sky_light * reflect_tint * EnvBRDFApprox(f0, F_AB(rough, facing))
+    let env_brdf = EnvBRDFApprox(f0, F_AB(rough, facing));
+    lit += mirror * sky_light * reflect_tint * env_brdf
          * (open * mix(orm_occlusion, 1.0, 0.75 * puddle));
     if houses.a > 0.0 {
         // An upright wall sees half sky and half street.
         lit += houses.rgb * mix(ground_fill, sky_fill, 0.5) * sky_light
-             * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);
+             * env_brdf * mix(orm_occlusion, 1.0, 0.75 * puddle);
     }
 
     // Lamps glow whatever the sun does, so they come after the grade.
     lit = graded(lit, distance_m, masonry.air);
     // Windows glow like the lamps, so their image also follows the grade.
-    lit += panes * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);
+    lit += panes * env_brdf * mix(orm_occlusion, 1.0, 0.75 * puddle);
     let lamp_gain = mix(1.0, 1.18, masonry.nocturne);
     let wet_sheen = max(puddle, 0.70 * film * level * masonry.pooling);
     lit += lamps.pool * (body * 0.95 + 0.010) * lamp_gain * mix(1.0, shelter, 0.55)
