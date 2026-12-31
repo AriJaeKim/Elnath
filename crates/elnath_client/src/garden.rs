@@ -135,6 +135,35 @@ impl Brush {
     // A squirrel's drey in the fork of a blossom tree's lowest bough: a dark
     // oval of woven leaves and twigs with three pale folded leaf ends. It reads
     // the upper trunk and that bough from the brush, so it must follow them.
+    /// The blades and flowers of `tuft`.
+    fn tuft_blades(&mut self, palette: [u32; 3]) {
+        for i in 0..64 {
+            let [foot, knee, tip] = blade(i);
+            let edge = blade_edge(i);
+            let (a, b) = (knee - edge * 0.61, knee + edge * 0.61);
+            self.triangle([foot - edge, foot + edge, a], palette[i % 3]);
+            self.triangle([a, foot + edge, b], palette[i % 3]);
+            self.triangle([a, b, tip], palette[2]);
+            if i % 7 == 0 {
+                self.flower(tip);
+            }
+        }
+    }
+
+    /// One froth lobe: a closed, squat five-sided bipyramid of ten triangles.
+    fn lobe(&mut self, centre: Vec3, radius: f32, rgb: u32) {
+        let rim = |i: usize| {
+            let (sin, cos) = (TAU * i as f32 / 5.).sin_cos();
+            centre + Vec3::new(cos, 0., sin) * radius
+        };
+        for apex in [1., -1.] {
+            let apex = centre + Vec3::Y * (apex * FROTH_SQUASH * radius);
+            for i in 0..5 {
+                self.facing_out([rim(i), rim(i + 1), apex], centre, rgb);
+            }
+        }
+    }
+
     fn drey(&mut self) {
         const LEAVES: [u32; 3] = [0x3a2a22, 0x4a3826, 0x33341f];
         const TWIGS: [u32; 2] = [0x241a16, 0x5a4332];
@@ -502,25 +531,53 @@ fn cropped_tuft(palette: [u32; 3]) -> Mesh {
     brush.finish()
 }
 
+/// Half the width of an ungrazed blade at its foot, turned square to its lean.
+fn blade_edge(i: usize) -> Vec3 {
+    let angle = i as f32 * 2.4;
+    Vec3::new(angle.cos(), 0., angle.sin()).cross(Vec3::Y) * 0.054
+}
+
+/// Buried foot, knee and tip along the middle of blade `i` of `tuft`.
+fn blade(i: usize) -> [Vec3; 3] {
+    let angle = i as f32 * 2.4;
+    let lean = Vec3::new(angle.cos(), 0., angle.sin());
+    let foot = lean * (i as f32 / 80.) - Vec3::Y * 0.053;
+    let tip = foot + lean * 0.21 + Vec3::Y * (0.18 + 0.041 * (i % 7) as f32);
+    let knee = foot.lerp(tip, 0.57) - lean * 0.062;
+    // Carry the lower blade on down along its own line.
+    let foot = foot + (foot - knee) * (ROOT_M + foot.y) / (knee.y - foot.y);
+    [foot, knee, tip]
+}
+
 /// An ungrazed tuft with tapered blades and warm tips.
 fn tuft(palette: [u32; 3]) -> Mesh {
     let mut brush = Brush::default();
-    for i in 0..64 {
-        let angle = i as f32 * 2.4;
-        let lean = Vec3::new(angle.cos(), 0., angle.sin());
-        let foot = lean * (i as f32 / 80.) - Vec3::Y * 0.053;
-        let edge = lean.cross(Vec3::Y) * 0.054;
-        let tip = foot + lean * 0.21 + Vec3::Y * (0.18 + 0.041 * (i % 7) as f32);
-        let knee = foot.lerp(tip, 0.57) - lean * 0.062;
-        let (a, b) = (knee - edge * 0.61, knee + edge * 0.61);
-        // Carry the lower blade on down along its own line.
-        let foot = foot + (foot - knee) * (ROOT_M + foot.y) / (knee.y - foot.y);
-        brush.triangle([foot - edge, foot + edge, a], palette[i % 3]);
-        brush.triangle([a, foot + edge, b], palette[i % 3]);
-        brush.triangle([a, b, tip], palette[2]);
-        if i % 7 == 0 {
-            brush.flower(tip);
-        }
+    brush.tuft_blades(palette);
+    brush.finish()
+}
+
+/// The blade of `tuft` that carries froth: a tall, outer one with no flower.
+const FROTH_BLADE: usize = 62;
+/// Dull pearl, a shade apart for each lobe.
+const FROTH: [u32; 3] = [0xc8cabd, 0xbfc2b6, 0xd0d1c4];
+/// Height of a lobe over its radius, so the tall sward's lift rounds it out.
+const FROTH_SQUASH: f32 = 0.6;
+
+/// A tall tuft with spittlebug froth ("cuckoo spit") at one blade's knee: three
+/// lobes that overlap, each with the blade running through its middle.
+fn frothed_tuft(palette: [u32; 3]) -> Mesh {
+    let mut brush = Brush::default();
+    brush.tuft_blades(palette);
+    let [foot, knee, tip] = blade(FROTH_BLADE);
+    let across = blade_edge(FROTH_BLADE).normalize();
+    let up = (tip - knee).normalize();
+    let down = (foot - knee).normalize();
+    for (centre, radius, rgb) in [
+        (knee, 0.032, FROTH[0]),
+        (knee + up * 0.022 + across * 0.007, 0.027, FROTH[1]),
+        (knee + down * 0.019 - across * 0.008, 0.024, FROTH[2]),
+    ] {
+        brush.lobe(centre, radius, rgb);
     }
     brush.finish()
 }
@@ -892,6 +949,16 @@ fn dreyed(region: &Region, site: PositionMm) -> bool {
     unit_hash(x ^ DREY_SALT, z) < 0.125
 }
 
+/// Keeps the draw for spittlebug froth apart from the other hashes.
+const FROTH_SALT: i64 = 0x0066_726f_7468;
+
+/// Whether the tall meadow tuft at this site carries froth: about one in
+/// sixteen, from its world position alone.
+fn frothed(region: &Region, site: PositionMm) -> bool {
+    let [x, z] = world_mm(region, site);
+    unit_hash(x ^ FROTH_SALT, z) < 0.0625
+}
+
 /// Value noise from 0 to 1 over world millimetres, continuous across regions.
 fn sward_noise(x_mm: i64, z_mm: i64) -> f32 {
     let split = |mm: i64| {
@@ -1019,6 +1086,8 @@ pub fn plant(
         let sway = Sway::new(Hold::Tuft, pose, Vec3::ZERO);
         commands.entity(id).insert(sway);
     };
+    // Baked only for a region that has a tall tuft to carry it.
+    let mut frothy = None;
     for zone in &region.scatter {
         for (i, site) in zone.foliage_sites.iter().enumerate() {
             let (mesh, scale) = match zone.biome {
@@ -1028,7 +1097,13 @@ pub fn plant(
                 Biome::Dirt => (&sage, Vec3::splat(0.84)),
                 Biome::Grass => {
                     let sward = Sward::new(region, *site);
-                    let mesh = if sward.tall { &grass } else { &grazed };
+                    let mesh = if !sward.tall {
+                        &grazed
+                    } else if frothed(region, *site) {
+                        frothy.get_or_insert_with(|| meshes.add(frothed_tuft(GRASS)))
+                    } else {
+                        &grass
+                    };
                     (mesh, Vec3::new(1., sward.stretch, 1.))
                 }
             };
@@ -1310,8 +1385,8 @@ mod tests {
             let mut shared: Vec<_> = tufts.iter().map(|(mesh, ..)| mesh.id()).collect();
             shared.sort();
             shared.dedup();
-            // Meadow and sage tufts before, and at most one more now.
-            assert!(shared.len() <= 3, "seed {seed}");
+            // Meadow, grazed and sage tufts, and at most one with froth.
+            assert!(shared.len() <= 4, "seed {seed}");
 
             let mut meadow = vec![];
             let (mut seed_shorts, mut seed_talls) = (vec![], vec![]);
@@ -1329,13 +1404,14 @@ mod tests {
                     assert_eq!(points(mesh), tall_points);
                     continue;
                 }
-                let tall = points(mesh) == tall_points;
+                // A frothed tuft is the tall one with its lobes appended.
+                let tall = points(mesh).starts_with(&tall_points);
                 let (shape, tips, heights) = if tall {
                     (&tall_points, &tall_tips, &mut seed_talls)
                 } else {
                     (&short_points, &short_tips, &mut seed_shorts)
                 };
-                assert_eq!(&points(mesh), shape);
+                assert!(points(mesh).starts_with(shape));
                 heights.extend(tips.iter().map(|y| y * pose.scale.y));
                 meadow.push((at.xz(), tall, pose.scale));
             }
@@ -2013,7 +2089,13 @@ mod tests {
         assert_eq!(planted_dreys(&region), (dreys, [entities, paints, meshes]));
 
         // Three entities a tree, as without dreys. With the chosen trees gone,
-        // the same paints and one mesh fewer.
+        // the same paints and one mesh fewer, or two if froth went with them.
+        let froth = region.scatter.iter().any(|zone| {
+            zone.biome == Biome::Grass
+                && zone.foliage_sites.iter().enumerate().any(|(i, &site)| {
+                    i % 5 != 0 && Sward::new(&region, site).tall && frothed(&region, site)
+                })
+        });
         let trees = tree_sites(&region).len();
         let grass_sites: usize = region
             .scatter
@@ -2026,7 +2108,7 @@ mod tests {
         assert!(none.is_empty());
         // Each removed site was a tree of three parts or one tuft.
         assert_eq!(entities - fewer[0], grass_sites + 2 * gone);
-        assert_eq!(fewer[1..], [paints, meshes - 1]);
+        assert_eq!(fewer[1..], [paints, meshes - 1 - usize::from(froth)]);
     }
 
     /// Distance from a point to a triangle.
@@ -2229,5 +2311,264 @@ mod tests {
         let (none, fewer, same) = planted_logs(&region, &mut meshes);
         assert!(none.is_empty());
         assert_eq!([entities - fewer, paints], [logs, same]);
+    }
+
+    /// The lobes of the frothed tuft, ten triangles each, as planted at `scale`.
+    fn lobes(lean: Quat, scale: Vec3) -> (Vec<Vec<[Vec3; 3]>>, Vec<[Vec3; 3]>) {
+        let posed = |p: &Vec3| lean * (*p * scale);
+        let mesh: Vec<Vec3> = points(&frothed_tuft(GRASS)).iter().map(posed).collect();
+        let bare = tuft(GRASS).count_vertices();
+        let lobes = mesh[bare..]
+            .as_chunks::<30>()
+            .0
+            .iter()
+            .map(|lobe| lobe.as_chunks::<3>().0.to_vec())
+            .collect();
+        // The host blade alone, rebuilt from the same three points.
+        let [foot, knee, tip] = blade(FROTH_BLADE);
+        let edge = blade_edge(FROTH_BLADE);
+        let (a, b) = (knee - edge * 0.61, knee + edge * 0.61);
+        let host = [
+            [foot - edge, foot + edge, a],
+            [a, foot + edge, b],
+            [a, b, tip],
+        ];
+        // Those three triangles stand in the planted mesh.
+        for face in host {
+            let face = face.map(|p| posed(&p));
+            assert!(mesh[..bare].as_chunks::<3>().0.contains(&face));
+        }
+        (lobes, host.map(|face| face.map(|p| posed(&p))).to_vec())
+    }
+
+    fn middle(lobe: &[[Vec3; 3]]) -> Vec3 {
+        lobe.iter().flatten().sum::<Vec3>() / (3 * lobe.len()) as f32
+    }
+
+    /// Radius of the largest ball about a lobe's middle that stays inside it.
+    fn inner(lobe: &[[Vec3; 3]]) -> f32 {
+        let centre = middle(lobe);
+        lobe.iter()
+            .map(|&[a, b, c]| (b - a).cross(c - a).normalize().dot(a - centre))
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn froth_adds_three_pale_outward_lobes_to_a_bare_blade() {
+        assert_ne!(FROTH_BLADE % 7, 0, "the host carries no flower");
+        let (bare, froth) = (tuft(GRASS), frothed_tuft(GRASS));
+        let added = (froth.count_vertices() - bare.count_vertices()) / 3;
+        println!("froth: {added} triangles added");
+        assert_eq!(added, 30);
+        assert!(added <= 36);
+        assert_eq!(points(&froth)[..bare.count_vertices()], points(&bare));
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            froth.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors")
+        };
+        let pearl = FROTH.map(|rgb| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            Color::srgb_u8(r, g, b).to_linear().to_f32_array()
+        });
+        for (colors, pearl) in colors[bare.count_vertices()..].chunks(30).zip(pearl) {
+            assert!(colors.iter().all(|&c| c == pearl), "{colors:?}");
+            // Pale and nearly grey.
+            let [r, g, b, _] = pearl;
+            assert!(r.min(g).min(b) > 0.4 && r.max(g).max(b) - r.min(g).min(b) < 0.1);
+        }
+        let normals = froth.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap();
+        let normals = &normals.as_float3().unwrap()[bare.count_vertices()..];
+        let (lobes, _) = lobes(Quat::IDENTITY, Vec3::ONE);
+        assert_eq!(lobes.len(), 3);
+        for (lobe, normals) in lobes.iter().zip(normals.chunks(30)) {
+            let centre = middle(lobe);
+            for (face, normal) in lobe.iter().zip(normals.iter().step_by(3)) {
+                let out = face.iter().sum::<Vec3>() / 3. - centre;
+                assert!(Vec3::from_array(*normal).dot(out) > 0.);
+            }
+            // Closed: every edge runs once each way.
+            let edges: Vec<_> = lobe
+                .iter()
+                .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+                .collect();
+            let near = |p: Vec3, q: Vec3| p.distance(q) < 1e-6;
+            for &(a, b) in &edges {
+                let back = edges.iter().filter(|e| near(e.0, b) && near(e.1, a));
+                assert_eq!(back.count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn froth_lobes_stay_joined_and_on_their_blade_through_full_leans() {
+        let (mut worst_gap, mut least_overlap, mut samples) = (0_f32, f32::MAX, 0);
+        // Unscaled, and the narrowest and widest tall tufts `plant` can stand.
+        for scale in [
+            Vec3::ONE,
+            Vec3::new(0.85, TALL_LIFT * 0.92, 0.85),
+            Vec3::new(1.21, TALL_LIFT * 1.08, 1.21),
+        ] {
+            let mut swayed = 0;
+            for lean in leans(Hold::Tuft) {
+                swayed += 1;
+                let (lobes, host) = lobes(lean, scale);
+                for lobe in &lobes {
+                    let to_blade = host
+                        .iter()
+                        .map(|&face| distance(middle(lobe), face))
+                        .fold(f32::MAX, f32::min);
+                    worst_gap = worst_gap.max(to_blade - inner(lobe));
+                }
+                // The first lobe sits at the knee; the other two overlap it.
+                let [a, b] = blade_knee(lean, scale);
+                assert!(distance(middle(&lobes[0]), [a, b, host[2][2]]) <= 0.001);
+                assert!(middle(&lobes[0]).distance(a.midpoint(b)) <= 0.001);
+                for other in &lobes[1..] {
+                    let apart = middle(other).distance(middle(&lobes[0]));
+                    least_overlap = least_overlap.min(inner(other) + inner(&lobes[0]) - apart);
+                }
+            }
+            assert_eq!(swayed, 32);
+            samples += swayed;
+        }
+        println!(
+            "froth: worst blade gap {:.6} m, least lobe overlap {least_overlap:.4} m over {samples} poses",
+            worst_gap.max(0.)
+        );
+        assert!(worst_gap <= 0.001, "{worst_gap}");
+        assert!(least_overlap > 0., "{least_overlap}");
+    }
+
+    /// The two knee corners of the host blade, as planted.
+    fn blade_knee(lean: Quat, scale: Vec3) -> [Vec3; 2] {
+        let [_, knee, _] = blade(FROTH_BLADE);
+        let edge = blade_edge(FROTH_BLADE) * 0.61;
+        [knee - edge, knee + edge].map(|p| lean * (p * scale))
+    }
+
+    /// What `plant` spawns for a region: tuft poses that carry froth, and the
+    /// counts of entities, paints and meshes.
+    fn planted_froth(region: &Region) -> (Vec<[u32; 3]>, [usize; 3]) {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut paints = Assets::<Paint>::default();
+        let valley = Valley::new(region);
+        plant(
+            &mut world.commands(),
+            &mut meshes,
+            &mut paints,
+            &valley,
+            region,
+        );
+        world.flush();
+        let shape = points(&frothed_tuft(GRASS));
+        let mut query = world.query::<(&Mesh3d, &Transform)>();
+        let (mut froth, mut shared, mut entities) = (vec![], vec![], 0);
+        for (mesh, pose) in query.iter(&world) {
+            entities += 1;
+            if points(meshes.get(&mesh.0).unwrap()) == shape {
+                froth.push(pose.translation.to_array().map(f32::to_bits));
+                shared.push(mesh.0.id());
+            }
+        }
+        shared.sort();
+        shared.dedup();
+        assert!(shared.len() <= 1);
+        froth.sort();
+        (froth, [entities, paints.len(), meshes.len()])
+    }
+
+    /// Tall meadow sites of a region, as `plant` draws them.
+    fn tall_sites(region: &Region) -> impl Iterator<Item = PositionMm> {
+        region
+            .scatter
+            .iter()
+            .filter(|zone| zone.biome == Biome::Grass)
+            .flat_map(|zone| zone.foliage_sites.iter().enumerate())
+            .filter(|&(i, &site)| i % 5 != 0 && Sward::new(region, site).tall)
+            .map(|(_, &site)| site)
+    }
+
+    #[test]
+    fn a_sixteenth_of_tall_tufts_carry_froth_whatever_the_order_read() {
+        let (mut tall, mut chosen) = (0, 0);
+        for seed in 0..256 {
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let mut draws: Vec<_> = tall_sites(&region)
+                .map(|site| (site.0, frothed(&region, site)))
+                .collect();
+            tall += draws.len();
+            chosen += draws.iter().filter(|site| site.1).count();
+            draws.reverse();
+            for (at, froth) in draws {
+                assert_eq!(frothed(&region, PositionMm(at)), froth);
+            }
+        }
+        let share = chosen as f32 / tall as f32;
+        println!("froth: {chosen} of {tall} tall tufts = {share:.4}");
+        assert!(tall > 3_000 && (0.05..=0.075).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn froth_stands_only_on_chosen_tall_tufts_with_no_new_entity_or_material() {
+        let (mut planted, mut bare_regions) = (0, 0);
+        for seed in 0..24 {
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let mut region = elnath_worldgen::generate(id).unwrap().region;
+            // Cropped, sage and verge tufts are not in this list.
+            let mut expected: Vec<_> = tall_sites(&region)
+                .filter(|&site| frothed(&region, site))
+                .map(|site| site.metres().map(f32::to_bits))
+                .collect();
+            expected.sort();
+            let (froth, counts) = planted_froth(&region);
+            assert_eq!(froth, expected, "seed {seed}");
+            planted += froth.len();
+            // A replant read backwards stands the same ones.
+            region.scatter.reverse();
+            assert_eq!(planted_froth(&region), (froth.clone(), counts));
+            // One entity a site, as before froth.
+            let sites: usize = region
+                .scatter
+                .iter()
+                .filter(|zone| zone.biome != Biome::Snow)
+                .map(|zone| {
+                    let kept = |i: &usize| zone.biome != Biome::Grass || !i.is_multiple_of(5);
+                    (0..zone.foliage_sites.len()).filter(kept).count()
+                })
+                .sum();
+            let verge = verge(&Valley::new(&region), &region).len();
+            let others: usize = region
+                .scatter
+                .iter()
+                .map(|zone| zone.prop_sites.len())
+                .sum();
+            let water = usize::from(water(&region).is_some());
+            assert_eq!(
+                counts[0],
+                water + 3 * tree_sites(&region).len() + sites + others + verge,
+                "seed {seed}"
+            );
+            // Without tall grass no froth mesh is baked.
+            for zone in &mut region.scatter {
+                if zone.biome == Biome::Grass {
+                    zone.foliage_sites.clear();
+                }
+            }
+            let (none, fewer) = planted_froth(&region);
+            assert!(none.is_empty());
+            assert_eq!(fewer[1], counts[1]);
+            bare_regions += usize::from(froth.is_empty());
+        }
+        println!("froth: {planted} frothed tufts in 24 regions, {bare_regions} without any");
+        assert!(planted > 0);
     }
 }
