@@ -214,6 +214,11 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] F1: grow three turkeytail bracket fans on a quarter of the meadow's fallen logs (`crates/elnath_client/src/garden.rs`), drawn from world position with no new entity or material.
 - [ ] Review the brackets' size and band contrast on a live GPU display with a human player.
 
+### [Wave G: squirrel dreys in blossom trees](evidence/2026-12-31-garden-blossom-tree-drey.md)
+
+- [x] G1: weave a leaf drey into the lowest fork of an eighth of the scattered blossom trees (`crates/elnath_client/src/garden.rs`), drawn from world position with no new entity or material. All six twigs and three pale leaf ends enter the faceted oval.
+- [ ] Review the drey's size across tree scales and whether the crown hides it, on a live GPU display with a human player.
+
 ### [Wave 29: Pass 36 older news ticks, conflicting trade reports and independent PCM cursors rollup](evidence/2026-12-30-rollup-185-wave29.md)
 
 - [x] W29-1 (Pass 36 F80) verified `older_heard_ticks_close_the_current_delivery_without_rewinding_it` in `crates/elnath_sim/src/routine.rs`. An older heard tick closes the current news delivery and keeps the newer tick.
