@@ -1062,6 +1062,15 @@ The [paint generator](../tools/generate_textures.py) seeds its brushes on each r
 
 Left out: the jerk-limited motor, support polygon, compositor, retargeting, random drift and whole-clip solvers. The motor would move the actor, which the simulation owns. No Python, dependency, rig, motion clip or character file from the project ships. The simulation, save format and network messages are unchanged.
 
+**Turn steering and support bearing.** [`ajian_turn.rs`](../crates/elnath_client/src/ajian_turn.rs) is a causal procedural adaptation of `steering.py`, `banking.py` and `feet.py` from Ajian Motion 6.4.0 at [`73f579e6e4`](https://github.com/Ajian-Motion/ajian-motion/tree/73f579e6e436990937cc557ed9128f97de1f97cf) (MIT, [notice](../NOTICE)). Upstream smooths a whole take, previews its future heading and applies fitted parameters. Elnath does none of those. `Gait::advance` passes it one yaw per 60 Hz tick.
+
+- **Rate.** Yaw over the tick, spread over 60 ms, limited to 3.13 rad/s and eased by a critically damped step.
+- **Bank.** 0.79 of `atan2(v * omega, 9.81)`, soft-limited to 0.19 rad, fading in from 0.10 to 0.72 m/s. It leans into the turn.
+- **Leads.** The pelvis, chest and head turn ahead of the body by the rate times about 0.048, 0.083 and 0.237 s, soft-limited to 0.128, 0.249 and 0.627 rad. Fighter poses, dashes and jumps fade them.
+- **Bearing.** A planted shoe keeps the bearing it landed with, up to 0.6 rad, and gives it back over the 80 ms pin release. It fades out from 3.15 to 4.15 m/s. It is decided on the tick, so the render rate does not change it.
+
+`+X` is the character's left in Elnath. Upstream names the sides the other way round.
+
 `scenery::spawn` records the same slab and pool dimensions and heights it draws. `Paving::height` takes the highest covering surface or terrain at each ankle, heel, toe and lateral sample. The two-link solver accounts for fitted scale and bent rest legs. The pelvis keeps the lower foot in reach. The stance path offsets forward travel at steady speed. Before the resource is inserted, `Paving::finalize` stores the overall bounds and a compact 4 m grid of slab ids, the same layout as `ShelterGrid` in `atmosphere.rs`. `height` then rejects points outside the bounds and checks only one cell. It scans every slab if `finalize` was not called, and `slab` and `crowned_slab` drop a stale grid.
 
 The pelvis follows a rounded minimum of the two leg reaches (`soft_min`). A hard minimum changed the pelvis direction in one frame at each support change, and the nearly straight knees amplified it. The rounding spans 6 cm of reach difference in a walk and 12 cm in a run, and lowers the pelvis by at most a quarter of that. It scales with stride, so standing height is unchanged. From a walk to 4 m/s the pelvis moves from that support height to a spring that starts at the height where a leg can touch down and leave (`RUN_SPRING`, 0.9 of it).

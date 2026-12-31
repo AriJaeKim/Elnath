@@ -18,6 +18,8 @@ use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
 mod ajian_gait;
+#[path = "ajian_turn.rs"]
+mod ajian_turn;
 #[path = "carried_props.rs"]
 mod carried_props;
 #[path = "gesture_track.rs"]
@@ -1076,6 +1078,7 @@ pub(crate) struct Gait {
     bank: f32,
     bank_rate: f32,
     bank_goal: f32,
+    steering: ajian_turn::Steering,
     lean: f32,
     air: f32,
     air_rate: f32,
@@ -1172,6 +1175,20 @@ impl Gait {
         self.combat.advance(action);
     }
 
+    // Which shoes stand on the ground this tick, for the bearing they hold.
+    fn hold_bearings(&mut self, yaw: f32) {
+        let turning = self.pivot.yaw_offset_rad() != 0.;
+        let loose = turning || self.flying || self.air > 0.25 || self.dashing || self.dodging;
+        for side in 0..2 {
+            let swing = self
+                .foot_path(side, self.phase + self.coast, 1. - self.air)
+                .1;
+            let planted = !loose && swing <= PIN_SWING_EPS;
+            self.steering
+                .hold_foot(side, planted, yaw, self.speed, STEP_S);
+        }
+    }
+
     pub(crate) fn advance(
         &mut self,
         velocity: Vec3,
@@ -1200,13 +1217,6 @@ impl Gait {
             self.pace_rate = self.pace_rate.max(0.);
         }
         self.lean = (self.lean * 0.87 + acceleration * 0.04).clamp(-0.09, 0.18);
-        self.bank_goal = (self.bank_goal * 0.87 - yaw * 0.19 * speed / RUN_MPS).clamp(-0.19, 0.19);
-        settle(
-            &mut self.bank,
-            &mut self.bank_rate,
-            self.bank_goal,
-            BANK_RATE,
-        );
         // Hysteresis keeps the jump at its apex, ignores capsule skin and 0.045 m curbs,
         // and enters airborne on real drops (>= 0.08 m) or jump takeoffs (> 0.06 m at > 3.0 m/s).
         const AIRBORNE_ENTER_M: f32 = 0.08;
@@ -1223,6 +1233,15 @@ impl Gait {
             self.coast_rate += self.stride_rate;
         }
         self.flying = airborne;
+        self.steering
+            .advance(yaw, STEP_S, self.flying || self.dodging || self.dashing);
+        self.bank_goal = self.steering.bank(self.speed);
+        settle(
+            &mut self.bank,
+            &mut self.bank_rate,
+            self.bank_goal,
+            BANK_RATE,
+        );
         self.pivot.update(
             speed,
             yaw,
@@ -1302,6 +1321,7 @@ impl Gait {
         let pulse = 0.78 - 0.22 * (TAU * self.work_s * 2.).cos();
         self.gather += (pulse * f32::from(work == Some(Task::Gather)) - self.gather) * 0.18;
         self.craft += (pulse * f32::from(matches!(work, Some(Task::Craft(_)))) - self.craft) * 0.18;
+        self.hold_bearings(yaw);
     }
 
     // What the hands show, from the full gesture or its short stand-in.
@@ -2304,7 +2324,10 @@ fn pose(
         };
         let (teleported, actor_step) = rig.pins.step_actor(actor.translation, actor.rotation);
         if teleported {
-            response.gait.pivot.reset();
+            let gait = &mut response.gait;
+            gait.pivot.reset();
+            gait.steering.reset();
+            (gait.bank, gait.bank_rate, gait.bank_goal) = (0., 0., 0.);
         }
         let scale = root.scale.y.max(0.01);
         let height = |local: Vec3| {
@@ -2385,11 +2408,20 @@ fn pose(
             (advance, footing(&legs[i], advance, swing))
         });
         let rolls = feet.map(|(_, (_, _, roll))| roll * (1. - air));
+        // Each segment turns ahead of the body into a curve. Fighter poses, dashes
+        // and jumps keep their own facing.
+        let leads = gait
+            .steering
+            .leads(gait.speed)
+            .scaled((1. - dash) * (1. - gait.blow.weight) * (1. - gait.combat.weight()));
         // The pelvis at a share of the stride, and a leg solved from it.
         let posture = |phase: f32, amplitude: f32| {
             let trunk = gait.carriage(phase).trunk().scaled(walking * amplitude);
             let (facing, shift) = stance(amplitude);
-            (facing * turned(trunk.hips), shift + Vec3::X * trunk.sway)
+            (
+                turn(Vec3::Y, leads.hip * amplitude) * facing * turned(trunk.hips),
+                shift + Vec3::X * trunk.sway,
+            )
         };
         // A pitched foot turns about its toe or heel while it is on the ground. In
         // the swing it only has to stay high enough to keep that end off it.
@@ -2544,8 +2576,10 @@ fn pose(
         trunk.head.pitch = full.head.pitch;
         let (hips_turn_base, hips_shift) = posture(phase, 1. - air);
         let hips_turn = (pivot_quat * hips_turn_base).normalize();
-        let chest = trunk.chest.within(trunk.hips);
-        let head = trunk.head.within(trunk.chest);
+        let mut chest = trunk.chest.within(trunk.hips);
+        let mut head = trunk.head.within(trunk.chest);
+        chest.yaw += (leads.chest - leads.hip) * (1. - air);
+        head.yaw += (leads.head - leads.chest) * (1. - air);
         let lean = gait.lean
             + 0.18 * gait.crouch
             + 0.24 * gait.gather
@@ -2578,6 +2612,7 @@ fn pose(
         let mut m_shins = [Quat::IDENTITY; 2];
         let mut m_foots = [Quat::IDENTITY; 2];
         let mut ik_weights = [0_f32; 2];
+        let mut bearings = [Quat::IDENTITY; 2];
         let mut rocker_pitches = [0_f32; 2];
         let mut foot_grounds = [crate::ik::FootGround {
             hip: Vec3::ZERO,
@@ -2628,7 +2663,11 @@ fn pose(
                     .normalize();
             m_thighs[i] = (hips_turn * thigh_deltas[i]).normalize();
             m_shins[i] = (m_thighs[i] * shin_deltas[i]).normalize();
-            m_foots[i] = (m_shins[i] * foot_deltas[i]).normalize();
+            let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
+            let bearing = Quat::from_rotation_y(gait.steering.foot_yaw(i));
+            bearings[i] = bearing;
+            m_foots[i] = (bearing * m_shins[i] * foot_deltas[i]).normalize();
+            foot_deltas[i] = (m_shins[i].inverse() * m_foots[i]).normalize();
 
             let hip_m = pivot_pos + hips_turn * (side.thigh.model.translation - hips);
             let knee_m =
@@ -2638,7 +2677,7 @@ fn pose(
 
             let (roll_off, ankle_rocker) = rolled(&legs[i], i, phase, 1. - air);
             rocker_pitches[i] = roll_off;
-            let rocker_xz = (pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
+            let rocker_xz = (bearing * pivot_quat * Vec3::new(0., 0., ankle_rocker.z)).xz();
             let sample_ground = |local: Vec3| (height(local) - actor.translation.y) / scale;
             // Fit the sole at its unrolled anchor, just like the stride. At
             // heel-off the ankle moves forward but the toe stays on its tread.
@@ -2655,8 +2694,6 @@ fn pose(
                 let ankle_floor = floor_y - normal.xz().dot(rocker_xz) / normal.y;
                 (ankle_floor, slope_rad, roll_rad, normal)
             };
-
-            let planted = swings[i] <= PIN_SWING_EPS && !pin_disabled && bend < 0.01;
 
             let anchor = ankle_m.xz() - rocker_xz;
             let proc_patch = ground_patch(anchor);
@@ -2758,7 +2795,7 @@ fn pose(
                 shin_deltas[i] = (m_thigh_new.inverse() * m_shin_new).normalize();
                 // The solver already weighted the target slope. Fade out
                 // the procedural slope before applying that delta once.
-                let rocker = pivot_quat * pitch(rocker_pitches[i]);
+                let rocker = bearings[i] * pivot_quat * pitch(rocker_pitches[i]);
                 let m_foot_new =
                     (ik_pose.foot_delta * m_foots[i].slerp(rocker, ik_weights[i])).normalize();
                 foot_deltas[i] = (m_shin_new.inverse() * m_foot_new).normalize();

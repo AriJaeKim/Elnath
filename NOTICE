@@ -304,6 +304,13 @@ movement/gesture_pose.py, with the optional dialogue gestures by Danny Raede, at
 https://github.com/Ajian-Motion/ajian-motion/tree/ce71dc312e864e397117e7a1bdfcd99e9a70f7da.
 The phrasing of a spoken line, joint limits and yielding are original to Elnath.
 
+crates/elnath_client/src/ajian_turn.rs is a causal procedural adaptation of the
+turn steering and support bearing in movement/steering.py, banking.py and
+feet.py of version 6.4.0, at
+https://github.com/Ajian-Motion/ajian-motion/tree/73f579e6e436990937cc557ed9128f97de1f97cf.
+It reads only past turns. No upstream fitted parameters are used. The filter,
+the bearing release and the Rust code are original to Elnath.
+
 No upstream character files, viewer, example pages, rigs, motion data or tools
 are bundled.
 
