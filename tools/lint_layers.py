@@ -15,6 +15,16 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from _win_which import resolve_non_cwd_binary
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from _win_which import resolve_non_cwd_binary
+
 FORMATS = {".glb", ".vrm", ".obj"}
 KINDS = {"Intersecting": "INTERSECTING", "FlushContact": "CONTACT",
          "NearGap": "NEAR_GAP", "Disjoint": "DISJOINT"}
@@ -34,39 +44,8 @@ def _write_line(stream, text):
     stream.write(safe + "\n")
 
 
-def _non_cwd_path_entries(cwd):
-    entries = []
-    for raw in os.environ.get("PATH", "").split(os.pathsep):
-        cleaned = raw.strip().strip('"')
-        if not cleaned or cleaned == os.curdir:
-            continue
-        try:
-            if Path(cleaned).resolve() == cwd:
-                continue
-        except OSError:
-            continue
-        entries.append(cleaned)
-    return entries
-
-
 def _resolve_binary(spec):
-    if not spec:
-        return None
-    if os.path.split(spec)[0]:
-        found = shutil.which(spec)
-        return Path(found).absolute() if found else None
-    cwd = Path.cwd().resolve()
-    entries = _non_cwd_path_entries(cwd)
-    search_path = os.pathsep.join(entries)
-    found = shutil.which(spec, path=search_path)
-    if found and Path(found).absolute().parent.resolve() == cwd:
-        found = None
-        for entry in entries:
-            candidate = shutil.which(os.path.join(entry, spec))
-            if candidate and Path(candidate).absolute().parent.resolve() != cwd:
-                found = candidate
-                break
-    return Path(found).absolute() if found else None
+    return resolve_non_cwd_binary(spec)
 
 
 def layers(paths):

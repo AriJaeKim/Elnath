@@ -257,6 +257,121 @@ class DiscardUniformityHazardTest(unittest.TestCase):
         self.assertEqual(r_fwd["error_count"], 1, r_fwd)
         self.assertEqual(r_fwd["findings"][0]["rule"], "discard-uniformity")
 
+    def test_loop_unconditional_top_level_exits_avoid_false_positives(self) -> None:
+        safe_cases = {
+            "loop_top_break": """
+            @fragment
+            fn frag(x: f32) -> @location(0) vec4<f32> {
+                loop {
+                    let c = dpdx(x);
+                    if c < 0.0 {
+                        discard;
+                    }
+                    break;
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "loop_top_return": """
+            @fragment
+            fn frag(x: f32) -> @location(0) vec4<f32> {
+                loop {
+                    let c = dpdx(x);
+                    if c < 0.0 {
+                        discard;
+                    }
+                    return vec4<f32>(c);
+                }
+            }
+            """,
+            "for_top_break": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                for (var i = 0; i < 4; i++) {
+                    let c = textureSample(sheet, brush, uv);
+                    if c.a < 0.5 {
+                        discard;
+                    }
+                    break;
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+        }
+        for label, src in safe_cases.items():
+            with self.subTest(safe=label):
+                report = audit_shaders.audit_shader_source(src, f"{label}.wgsl")
+                self.assertEqual(report["status"], "pass", report)
+                self.assertEqual(report["findings"], [])
+
+        hazard_cases = {
+            "continue_reaches_back_edge": """
+            @fragment
+            fn frag(x: f32) -> @location(0) vec4<f32> {
+                loop {
+                    let c = dpdx(x);
+                    if c < 0.0 {
+                        discard;
+                        continue;
+                    }
+                    break;
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "conditional_break_still_loops": """
+            @fragment
+            fn frag(x: f32, done: bool) -> @location(0) vec4<f32> {
+                loop {
+                    let c = dpdx(x);
+                    if c < 0.0 {
+                        discard;
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "inner_break_does_not_exit_outer_loop": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                for (var i = 0; i < 2; i++) {
+                    let c = textureSample(sheet, brush, uv);
+                    loop {
+                        if c.a < 0.1 {
+                            discard;
+                        }
+                        break;
+                    }
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "wesl_guarded_break_still_loops_when_flag_false": """
+            @fragment
+            fn frag(x: f32) -> @location(0) vec4<f32> {
+                loop {
+                    let c = dpdx(x);
+                    if c < 0.0 {
+                        discard;
+                    }
+                    @if(ONE_SHOT)
+                    break;
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+        }
+        for label, src in hazard_cases.items():
+            with self.subTest(hazard=label):
+                report = audit_shaders.audit_shader_source(src, f"{label}.wesl")
+                self.assertEqual(report["status"], "fail", report)
+                self.assertEqual(report["error_count"], 1, report)
+                self.assertEqual(report["findings"][0]["rule"], "discard-uniformity")
+                self.assertIn("loop back-edge", report["findings"][0]["message"])
+
     def test_strip_comments_preserves_offsets_and_nested_blocks(self) -> None:
         samples = [
             "",
@@ -863,6 +978,50 @@ class MathDomainAndUniformBindingTest(unittest.TestCase):
             all(f["rule"] == "math-domain-hazard" for f in report["findings"]),
             report,
         )
+
+    def test_conditional_let_redeclarations_invalidate_math_bounds(self) -> None:
+        cases = {
+            "local_const_then_if_let": """
+            fn f(u: f32) -> f32 {
+                const X: f32 = -1.0;
+                @if(A)
+                let X = saturate(u);
+                return sqrt(X);
+            }
+            """,
+            "module_const_then_if_let": """
+            const X: f32 = -1.0;
+            fn f(u: f32) -> f32 {
+                @if(A)
+                let X = saturate(u);
+                return sqrt(X);
+            }
+            """,
+            "if_unsafe_else_safe_let": """
+            fn f(u: f32) -> f32 {
+                @if(A)
+                let x = u;
+                @else
+                let x = saturate(u);
+                return sqrt(x);
+            }
+            """,
+            "if_safe_else_unsafe_let": """
+            fn f(u: f32) -> f32 {
+                @if(A)
+                let x = saturate(u);
+                @else
+                let x = u;
+                return sqrt(x);
+            }
+            """,
+        }
+        for label, src in cases.items():
+            with self.subTest(case=label):
+                report = audit_shaders.audit_shader_source(src, f"{label}.wesl", strict=True)
+                self.assertEqual(report["status"], "fail", report)
+                self.assertEqual(report["error_count"], 1, report)
+                self.assertEqual(report["findings"][0]["rule"], "math-domain-hazard")
 
 
 if __name__ == "__main__":

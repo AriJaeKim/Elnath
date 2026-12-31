@@ -54,8 +54,8 @@ class CommittedMap(unittest.TestCase):
         self.assertEqual(self.rendered, gen.generate(ROOT))
 
     def test_generated_map_matches_committed_bytes_exactly(self):
-        on_disk = (ROOT / gen.DEFAULT_OUTPUT).read_text(encoding="utf-8").replace("\r\n", "\n")
-        self.assertEqual(self.rendered.encode("utf-8"), on_disk.encode("utf-8"))
+        on_disk = (ROOT / gen.DEFAULT_OUTPUT).read_bytes()
+        self.assertEqual(self.rendered.encode("utf-8"), on_disk)
 
     def test_map_covers_every_workspace_crate_and_binary(self):
         text = self.rendered
@@ -294,6 +294,50 @@ class RustScanning(unittest.TestCase):
         orphans = text.split("### Public functions no binary reaches")[1].split("## 4.")[0]
         for method in ("is_none", "clear", "contains", "finish", "as_str"):
             self.assertIn(f"`base::Custom::{method}`", orphans)
+
+    def test_visible_by_name_preserves_workspace_order_when_bin_precedes_lib(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+                "crates/app/Cargo.toml": (
+                    '[package]\nname = "app"\n'
+                    '[[bin]]\nname = "alpha"\npath = "src/bin/alpha.rs"\n'
+                ),
+                "crates/app/src/bin/alpha.rs": (
+                    "struct Shared;\n"
+                    "impl Shared {\n"
+                    "    fn ping(&self) {}\n"
+                    "}\n"
+                    "fn main() {\n"
+                    "    Shared::ping(&Shared);\n"
+                    "}\n"
+                ),
+                "crates/app/src/lib.rs": (
+                    "pub struct Shared;\n"
+                    "impl Shared {\n"
+                    "    pub fn ping(&self) {}\n"
+                    "}\n"
+                ),
+            }
+            write_workspace(root, files)
+            ws = gen.Workspace(gen.load_workspace(root))
+            bin_sf = next(sf for sf in ws.files if sf.rel == "crates/app/src/bin/alpha.rs")
+            visible_ping = ws._visible_by_name(bin_sf)["ping"]
+            self.assertEqual(
+                [fn.file for fn in visible_ping],
+                ["crates/app/src/bin/alpha.rs", "crates/app/src/lib.rs"],
+            )
+            text = gen.render(ws)
+        tree = text.split("### `alpha` from `app::main`")[1].split("```text\n")[1].split("```")[0]
+        self.assertEqual(
+            [line.strip() for line in tree.strip().splitlines()],
+            [
+                "app::main  crates/app/src/bin/alpha.rs:5",
+                "app::Shared::ping  crates/app/src/bin/alpha.rs:3",
+                "app::Shared::ping  crates/app/src/lib.rs:3",
+            ],
+        )
 
 
 if __name__ == "__main__":

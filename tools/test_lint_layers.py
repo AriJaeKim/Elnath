@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_layers
+import validate_props
 sys.path.pop(0)
 REAL_WHICH = shutil.which
 
@@ -192,6 +193,8 @@ class LayerLint(unittest.TestCase):
             found = lint_layers._resolve_binary("sculta")
         self.assertEqual(found, (fake_bin / "sculta.exe").absolute())
         self.which.assert_called_once_with("sculta", path=str(fake_bin))
+
+        self.assertIs(lint_layers.resolve_non_cwd_binary, validate_props.resolve_non_cwd_binary)
 
         exe_name = "fake_sculta.cmd" if sys.platform == "win32" else "fake_sculta"
         cwd_exe = fake_cwd / exe_name

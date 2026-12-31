@@ -666,6 +666,83 @@ class ValidateProps(unittest.TestCase):
                 else:
                     self.assert_error(report, "accessors[1].max does not match its data")
 
+    def test_padded_integer_matrix_accessor_extrema_streaming(self):
+        # MAT2 BYTE (5120): 2-byte columns padded to 4-byte col_stride, with interleaved
+        # byteStride=12 (> element=8) and extreme garbage in padding bytes to prove padding is ignored.
+        mat2_items = [
+            (10, -5, 20, 3),
+            (-12, 8, -3, 15),
+            (4, 2, 7, -9),
+        ]
+        mat2_min = [-12, -5, -3, -9]
+        mat2_max = [10, 8, 20, 15]
+        mat2_raw = bytearray()
+        for c0r0, c0r1, c1r0, c1r1 in mat2_items:
+            mat2_raw += struct.pack("<2b2b", c0r0, c0r1, 127, -128)
+            mat2_raw += struct.pack("<2b2b", c1r0, c1r1, -128, 127)
+            mat2_raw += struct.pack("<4b", 127, -128, 127, -128)  # extra row stride padding
+
+        for low, high, expected_err in (
+            (mat2_min, mat2_max, None),
+            ([-11, -5, -3, -9], mat2_max, "accessors[1].min does not match its data"),
+            (mat2_min, [10, 8, 20, 14], "accessors[1].max does not match its data"),
+        ):
+            with self.subTest(mat2=(low, high)):
+                doc, binary = model()
+                offset = len(binary)
+                binary += bytes(mat2_raw)
+                doc["bufferViews"].append({
+                    "buffer": 0, "byteOffset": offset, "byteLength": len(mat2_raw), "byteStride": 12,
+                })
+                doc["accessors"].append({
+                    "bufferView": len(doc["bufferViews"]) - 1,
+                    "componentType": 5120, "count": len(mat2_items), "type": "MAT2",
+                    "min": low, "max": high,
+                })
+                doc["buffers"][0]["byteLength"] = len(binary)
+                report = self.check((doc, binary))
+                if expected_err is None:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, expected_err)
+
+        # MAT3 SHORT (5122): 6-byte columns padded to 8-byte col_stride (element=24).
+        mat3_items = [
+            (1, -200, 3, -4, 500, 6, 7, -8, 9),
+            (-100, 2, -300, 40, -5, 600, -70, 80, -900),
+        ]
+        mat3_min = [-100, -200, -300, -4, -5, 6, -70, -8, -900]
+        mat3_max = [1, 2, 3, 40, 500, 600, 7, 80, 9]
+        mat3_raw = bytearray()
+        for vals in mat3_items:
+            for col in range(3):
+                c = vals[col * 3:(col + 1) * 3]
+                mat3_raw += struct.pack("<3hh", *c, -32768 if col % 2 else 32767)
+
+        for low, high, expected_err in (
+            (mat3_min, mat3_max, None),
+            (mat3_min, [*mat3_max[:-1], 8], "accessors[1].max does not match its data"),
+            ([*mat3_min[:-1], -899], mat3_max, "accessors[1].min does not match its data"),
+        ):
+            with self.subTest(mat3=(low, high)):
+                doc, binary = model()
+                offset = len(binary)
+                binary += bytes(mat3_raw)
+                doc["bufferViews"].append({
+                    "buffer": 0, "byteOffset": offset, "byteLength": len(mat3_raw),
+                })
+                doc["accessors"].append({
+                    "bufferView": len(doc["bufferViews"]) - 1,
+                    "componentType": 5122, "count": len(mat3_items), "type": "MAT3",
+                    "min": low, "max": high,
+                })
+                doc["buffers"][0]["byteLength"] = len(binary)
+                report = self.check((doc, binary))
+                if expected_err is None:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, expected_err)
+
     def test_attribute_name_families_indices_and_joints_component_types(self):
         # Reject unindexed indexed-family names and indexed singleton names.
         for bad_name in ("TEXCOORD", "COLOR", "JOINTS", "WEIGHTS", "POSITION_0",
