@@ -1,6 +1,8 @@
 //! Hidden 1080p Vulkan check of the shared lighting. It times the scene, looks
 //! for prepass holes and walks the player's avatar from sun into building shade.
 //! Nothing here enters the region journal.
+mod parity;
+
 use crate::{
     Chase, Player, RegionJournal, Resident, Valley,
     avatar::{PlayerRig, Waiting},
@@ -391,6 +393,8 @@ pub(crate) struct Run {
     poses: Vec<RgbImage>,
     shade: Vec<Value>,
     bodies: Vec<f64>,
+    /// One record per Beauty and Clay pair. No step captures a pair yet.
+    parity: Vec<Value>,
     failures: Vec<String>,
 }
 
@@ -428,6 +432,7 @@ impl Run {
             poses: Vec::new(),
             shade: Vec::new(),
             bodies: Vec::new(),
+            parity: Vec::new(),
             failures: Vec::new(),
         })
     }
@@ -463,6 +468,29 @@ impl Run {
     /// recorded. `record` has already moved on by then.
     fn middle(&self) -> Step {
         self.steps[self.index - 2]
+    }
+
+    /// Holds a Beauty and Clay capture of one frozen pose to zero-pixel
+    /// geometry parity. No render pass reads IDs and depth back yet, so only
+    /// tests call this.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no ID and depth capture yet"))]
+    fn parity(
+        &mut self,
+        name: &str,
+        beauty: &parity::Geometry,
+        clay: &parity::Geometry,
+        clay_color: &RgbImage,
+    ) {
+        match parity::evaluate(beauty, clay, clay_color) {
+            Ok(record) => {
+                if !record.passed() {
+                    self.failures
+                        .push(format!("parity {name}: {:?}", record.mismatches));
+                }
+                self.parity.push(record.json(name));
+            }
+            Err(err) => self.failures.push(format!("parity {name}: {err}")),
+        }
     }
 
     /// The finished step's frame, after any frames held for the same comparison.
@@ -760,7 +788,8 @@ impl Run {
             "max_scene_px": MAX_SCENE_PX,
             "timing": self.timing, "scenes": self.scenes, "holes": self.holes,
             "soft_tissue": self.soft, "pose_effect_px": effects, "body_shade": drop,
-            "face_shade": self.shade, "look": self.look, "failures": self.failures,
+            "face_shade": self.shade, "look": self.look, "parity": self.parity,
+            "failures": self.failures,
         });
         std::fs::write(self.dir.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
         Ok(())
@@ -1933,6 +1962,27 @@ mod tests {
         assert_eq!(names, ["prepass", "cpu"]);
         assert!(run.failures.is_empty(), "{:?}", run.failures);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parity_records_pairs_and_fails_the_run_on_a_mismatch() {
+        use super::parity::tests::{clay_color, geometry};
+        let dir = std::env::temp_dir().join(format!("elnath-parity-{}", std::process::id()));
+        let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut run = Run::new(&avatar, &dir, Some(Part::Fit)).unwrap();
+        run.parity("same", &geometry(), &geometry(), &clay_color());
+        assert!(run.failures.is_empty(), "{:?}", run.failures);
+        let mut shifted = geometry();
+        shifted.ids[1] = 2;
+        run.parity("shifted", &geometry(), &shifted, &clay_color());
+        run.parity("short", &geometry(), &geometry(), &RgbImage::new(1, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+        let passed: Vec<_> = run.parity.iter().map(|r| r["passed"] == true).collect();
+        assert_eq!(passed, [true, false]);
+        assert_eq!(run.parity[1]["id_mismatches"], 1);
+        assert_eq!(run.failures.len(), 2, "{:?}", run.failures);
+        assert!(run.failures[0].starts_with("parity shifted"));
+        assert!(run.failures[1].starts_with("parity short"));
     }
 
     /// No site is set, so judging before the last still would panic here.

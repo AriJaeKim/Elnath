@@ -545,6 +545,8 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Read imported hair's root from either end of `v`, keep imported hair with no usable root to a crown envelope, and pan the bundled avatar's face in `--render-qa` to measure flashes ([evidence](evidence/2026-12-30-lookdev-hair-crest-motion.md)).
   - [x] Reject portraits that cannot support a contrast ratio, find diagonal face shade breaks and score exact half turns without a quaternion sign ambiguity ([evidence](evidence/2026-12-30-look-render-motion-qa-hardening.md)).
   - [ ] Run `--render-qa` on a GPU and check the face `max_step` against `MAX_FACE_STEP` now that diagonals count, and that no portrait is rejected.
+  - [x] Add a zero-pixel Beauty/Clay geometry parity evaluator for `--render-qa` (coverage, surface IDs, 0.1 mm depth bins, neutral Clay) with negative controls on synthetic buffers ([evidence](evidence/2026-12-31-render-qa-beauty-clay-parity.md)).
+  - [ ] Capture IDs, linear depth and a neutral Clay frame on the GPU, with the Silk vertex deformation, and feed them to `Run::parity`.
   - [ ] Review the hair ring in motion for shimmer by eye, and set a limit for the avatar pan's `sparkle_pct`. Capture external VRM hair without a shading shift map, including reversed and atlas-packed `v`.
   - [ ] Review the three render styles in motion under each weather and time preset. Decide whether to save the choice in a client settings file and whether MToon overlays and cutouts should follow it.
   - [x] Separate cloth from hair and paint the jaw, fringe, iris fibers, locks, highlight mask, weave and seams. Check the regenerated sheets against the bundled VRM and inspect material bindings in hidden Vulkan.
