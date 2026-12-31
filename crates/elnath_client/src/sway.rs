@@ -101,7 +101,7 @@ impl Sway {
     }
 
     pub(crate) fn pose(&self, velocity: Vec3, seconds: f32) -> Transform {
-        self.pose_from_turn(self.turn(velocity, seconds))
+        self.pose_from_turn(turn(WindFrame::new(velocity, seconds).as_ref(), self))
     }
 
     pub(crate) fn pose_from_turn(&self, turn: Vec3) -> Transform {
@@ -112,42 +112,86 @@ impl Sway {
         }
         pose
     }
+}
 
-    /// World rotation axis scaled by the angle in radians.
-    fn turn(&self, velocity: Vec3, seconds: f32) -> Vec3 {
+/// What every prop of one hold shares in a frame.
+#[derive(Clone, Copy)]
+struct Beat {
+    /// Steady turn in this wind. A banner leans by its own bearing instead.
+    lean: f32,
+    /// Flutter at this wind strength.
+    swing: f32,
+    /// Flutter angles at this time, before each prop adds its phase.
+    main: f32,
+    cross: f32,
+}
+
+/// The wind and clock terms of [`Sway`], worked out once for all props. Each
+/// float operation keeps its order, so poses do not move by a bit.
+struct WindFrame {
+    air: Vec3,
+    downwind: Vec3,
+    side: Vec3,
+    /// Indexed by `Hold as usize`.
+    beats: [Beat; 4],
+}
+
+impl WindFrame {
+    /// `None` for a wind that is not finite. Props then rest.
+    fn new(velocity: Vec3, seconds: f32) -> Option<Self> {
         if !velocity.is_finite() {
-            return Vec3::ZERO;
+            return None;
         }
         // Clamp each axis first: the length of a huge vector overflows.
-        let max = Vec3::splat(MAX_WIND_MPS);
-        let air = velocity.with_y(0.).clamp(-max, max);
-        let air = air.clamp_length_max(MAX_WIND_MPS);
-        let Give {
-            lean_rad,
-            flutter_rad,
-            period_s,
-        } = self.hold.give();
-        let strength = (air.length() / SWAY_MPS).min(1.);
-        let phase = self.pivot.xz().dot(PHASE_PER_M);
-        let wave = |period: f32| flutter_rad * strength * (TAU * seconds / period + phase).sin();
-        let lean = |mps: f32| lean_rad * (mps / SWAY_MPS).tanh();
-        if self.hold == Hold::Banner {
-            // Positive X at the hem, below the pivot, is a positive turn about Z.
-            let across = air.dot(self.rest.rotation * Vec3::X);
-            return self.rest.rotation * Vec3::Z * (lean(across) + wave(period_s));
-        }
+        let air = sanitize_wind(velocity);
+        let speed = air.length();
+        let strength = (speed / SWAY_MPS).min(1.);
         let downwind = air.normalize_or_zero();
-        let tilt = downwind * (lean(air.length()) + wave(period_s))
-            + downwind.cross(Vec3::Y) * CROSS_SHARE * wave(period_s * CROSS_PERIOD);
-        let tilt = tilt.clamp_length_max(self.hold.limit_rad());
-        // The free end moves downwind: up from roots, down from a hook.
-        let free = if self.hold == Hold::Lantern {
-            Vec3::NEG_Y
-        } else {
-            Vec3::Y
-        };
-        free.cross(tilt)
+        let beats = [Hold::Crown, Hold::Tuft, Hold::Lantern, Hold::Banner].map(|hold| {
+            let Give {
+                lean_rad,
+                flutter_rad,
+                period_s,
+            } = hold.give();
+            Beat {
+                lean: lean_rad * (speed / SWAY_MPS).tanh(),
+                swing: flutter_rad * strength,
+                main: TAU * seconds / period_s,
+                cross: TAU * seconds / (period_s * CROSS_PERIOD),
+            }
+        });
+        Some(Self {
+            air,
+            downwind,
+            side: downwind.cross(Vec3::Y) * CROSS_SHARE,
+            beats,
+        })
     }
+}
+
+/// World rotation axis scaled by the angle in radians.
+fn turn(frame: Option<&WindFrame>, sway: &Sway) -> Vec3 {
+    let Some(frame) = frame else {
+        return Vec3::ZERO;
+    };
+    let beat = frame.beats[sway.hold as usize];
+    let phase = sway.pivot.xz().dot(PHASE_PER_M);
+    let wave = |angle: f32| beat.swing * (angle + phase).sin();
+    if sway.hold == Hold::Banner {
+        // Positive X at the hem, below the pivot, is a positive turn about Z.
+        let across = frame.air.dot(sway.rest.rotation * Vec3::X);
+        let lean = sway.hold.give().lean_rad * (across / SWAY_MPS).tanh();
+        return sway.rest.rotation * Vec3::Z * (lean + wave(beat.main));
+    }
+    let tilt = frame.downwind * (beat.lean + wave(beat.main)) + frame.side * wave(beat.cross);
+    let tilt = tilt.clamp_length_max(sway.hold.limit_rad());
+    // The free end moves downwind: up from roots, down from a hook.
+    let free = if sway.hold == Hold::Lantern {
+        Vec3::NEG_Y
+    } else {
+        Vec3::Y
+    };
+    free.cross(tilt)
 }
 
 fn sanitize_wind(velocity: Vec3) -> Vec3 {
@@ -600,10 +644,11 @@ pub(crate) fn swing(
 ) {
     let seconds = time.elapsed_secs_wrapped();
     let dt = time.delta_secs();
+    let frame = WindFrame::new(wind.velocity, seconds);
     for (sway, damped, mut pose) in &mut props {
         let next = match damped {
             Some(mut spring) => {
-                let target = sway.turn(wind.velocity, seconds);
+                let target = turn(frame.as_ref(), sway);
                 let omega = spring.omega_rad_s;
                 let turn = spring
                     .spring
@@ -611,7 +656,7 @@ pub(crate) fn swing(
                     .clamp_length_max(sway.hold.limit_rad());
                 sway.pose_from_turn(turn)
             }
-            None => sway.pose(wind.velocity, seconds),
+            None => sway.pose_from_turn(turn(frame.as_ref(), sway)),
         };
         // Still props are not uploaded again.
         pose.set_if_neq(next);
@@ -760,6 +805,92 @@ mod tests {
             assert_eq!(run(Vec3::NAN, Duration::ZERO), sway.rest);
             assert_ne!(run(gale, Duration::from_millis(16)), sway.rest);
             assert_eq!(run(Vec3::ZERO, Duration::from_millis(16)), sway.rest);
+        }
+    }
+
+    /// The turn as each prop worked it out alone, before the frame terms moved
+    /// out of the loop.
+    fn lone_turn(sway: &Sway, velocity: Vec3, seconds: f32) -> Vec3 {
+        if !velocity.is_finite() {
+            return Vec3::ZERO;
+        }
+        let max = Vec3::splat(MAX_WIND_MPS);
+        let air = velocity.with_y(0.).clamp(-max, max);
+        let air = air.clamp_length_max(MAX_WIND_MPS);
+        let Give {
+            lean_rad,
+            flutter_rad,
+            period_s,
+        } = sway.hold.give();
+        let strength = (air.length() / SWAY_MPS).min(1.);
+        let phase = sway.pivot.xz().dot(PHASE_PER_M);
+        let wave = |period: f32| flutter_rad * strength * (TAU * seconds / period + phase).sin();
+        let lean = |mps: f32| lean_rad * (mps / SWAY_MPS).tanh();
+        if sway.hold == Hold::Banner {
+            let across = air.dot(sway.rest.rotation * Vec3::X);
+            return sway.rest.rotation * Vec3::Z * (lean(across) + wave(period_s));
+        }
+        let downwind = air.normalize_or_zero();
+        let tilt = downwind * (lean(air.length()) + wave(period_s))
+            + downwind.cross(Vec3::Y) * CROSS_SHARE * wave(period_s * CROSS_PERIOD);
+        let tilt = tilt.clamp_length_max(sway.hold.limit_rad());
+        let free = if sway.hold == Hold::Lantern {
+            Vec3::NEG_Y
+        } else {
+            Vec3::Y
+        };
+        free.cross(tilt)
+    }
+
+    #[test]
+    fn shared_wind_terms_match_the_lone_turn_bit_for_bit() {
+        let props: Vec<_> = (0..64)
+            .map(|i| {
+                let at = Vec3::new(i as f32 * 3.7 - 90., i as f32 % 5., 70. - i as f32 * 2.3);
+                prop(HOLDS[i % 4], at)
+            })
+            .collect();
+        let winds = [
+            Vec3::ZERO,
+            Vec3::new(1.2, 0., 0.4),
+            Vec3::new(-2.6, 3., 4.2),
+            Vec3::new(0., 0., -6.5),
+            Vec3::new(f32::MAX, 0., -1e6),
+            Vec3::splat(1e-20),
+            Vec3::NAN,
+        ];
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        let ids: Vec<_> = props
+            .iter()
+            .map(|&sway| world.spawn((sway, sway.rest)).id())
+            .collect();
+        for step_ms in [0, 16, 437, 61_003, 3_000_000] {
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(step_ms));
+            let seconds = world.resource::<Time>().elapsed_secs_wrapped();
+            for velocity in winds {
+                world.insert_resource(EnvironmentWind {
+                    velocity,
+                    acceleration: velocity,
+                });
+                world.run_system_once(swing).unwrap();
+                let frame = WindFrame::new(velocity, seconds);
+                for (sway, &id) in props.iter().zip(&ids) {
+                    let want = lone_turn(sway, velocity, seconds);
+                    let got = turn(frame.as_ref(), sway);
+                    assert_eq!(
+                        bits(got),
+                        bits(want),
+                        "{:?} {velocity} {seconds}",
+                        sway.hold
+                    );
+                    let posed = *world.get::<Transform>(id).unwrap();
+                    assert_eq!(posed, sway.pose_from_turn(want));
+                }
+            }
         }
     }
 
