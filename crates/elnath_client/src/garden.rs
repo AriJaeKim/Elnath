@@ -6,7 +6,10 @@ use super::{
 };
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 use elnath_core::{Biome, PositionMm, Region};
-use std::f32::consts::TAU;
+use std::{
+    f32::consts::{FRAC_PI_4, TAU},
+    ops::Range,
+};
 
 #[derive(Default)]
 pub(crate) struct Brush {
@@ -88,12 +91,19 @@ impl Brush {
     // Where a ray from the axis of a tube lying along X, at `turn` radians from
     // +Y towards +Z, leaves its facets: the point and that facet's normal.
     fn flank(&self, x: f32, turn: f32) -> (Vec3, Vec3) {
-        let origin = Vec3::X * x;
         let out = Vec3::new(0., turn.cos(), turn.sin());
+        let all = 0..self.positions.len() / 3;
+        self.cast(all, Vec3::X * x, out)
+            .expect("the ray meets a facet")
+    }
+
+    // The nearest point where a ray meets one of the triangles in `range`, and
+    // that triangle's normal.
+    fn cast(&self, range: Range<usize>, origin: Vec3, out: Vec3) -> Option<(Vec3, Vec3)> {
         let (facets, _) = self.positions.as_chunks::<3>();
-        facets
+        facets[range.clone()]
             .iter()
-            .zip(self.normals.iter().step_by(3))
+            .zip(self.normals[range.start * 3..].iter().step_by(3))
             .filter_map(|(facet, &normal)| {
                 let [a, b, c] = facet.map(Vec3::from_array);
                 let normal = Vec3::from_array(normal);
@@ -106,7 +116,103 @@ impl Brush {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, hit, normal)| (hit, normal))
-            .expect("the ray meets a facet")
+    }
+
+    // A triangle wound to face away from `inside`.
+    fn facing_out(&mut self, [a, b, c]: [Vec3; 3], inside: Vec3, rgb: u32) {
+        let outward = (b - a).cross(c - a).dot((a + b + c) / 3. - inside) > 0.;
+        self.triangle(if outward { [a, b, c] } else { [a, c, b] }, rgb);
+    }
+
+    // A closed four-sided sliver, for a twig or a folded leaf.
+    fn sliver(&mut self, [a, b, c, d]: [Vec3; 4], rgb: u32) {
+        let inside = (a + b + c + d) / 4.;
+        for face in [[a, b, c], [a, b, d], [a, c, d], [b, c, d]] {
+            self.facing_out(face, inside, rgb);
+        }
+    }
+
+    // A squirrel's drey in the fork of a blossom tree's lowest bough: a dark
+    // oval of woven leaves and twigs with three pale folded leaf ends. It reads
+    // the upper trunk and that bough from the brush, so it must follow them.
+    fn drey(&mut self) {
+        const LEAVES: [u32; 3] = [0x3a2a22, 0x4a3826, 0x33341f];
+        const TWIGS: [u32; 2] = [0x241a16, 0x5a4332];
+        // Half length, half height and half width.
+        let half = Vec3::from_array(DREY_HALF_M);
+        let mut centre = Vec3::new(0.5, 1.8, trunk(0.39).z);
+        // Rest the end on the trunk and the belly on the bough. Each move
+        // shifts the other contact a little, so settle over a few rounds.
+        for _ in 0..4 {
+            let (wood, _) = self
+                .cast(DREY_TRUNK, centre, Vec3::NEG_X)
+                .expect("the trunk is behind the drey");
+            centre.x = wood.x + half.x - DREY_EMBED_M;
+            let (wood, _) = self
+                .cast(DREY_BOUGH, centre, Vec3::NEG_Y)
+                .expect("the bough is under the drey");
+            centre.y = wood.y + half.y - DREY_EMBED_M;
+        }
+        // A point at `lon` around and `lat` up the oval, `out` times its size.
+        let at = |lon: f32, lat: f32, out: f32| {
+            let unit = Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
+            centre + unit * half * out
+        };
+        let oval = self.positions.len() / 3;
+        let lats = [-2, -1, 0, 1, 2].map(|k| k as f32 * FRAC_PI_4);
+        for (band, pair) in lats.windows(2).enumerate() {
+            for k in 0..8 {
+                let [u, v] = [k, k + 1].map(|k| k as f32 * FRAC_PI_4);
+                let rgb = LEAVES[(k + band) % 3];
+                // The end bands close on a pole with one triangle each.
+                if band > 0 {
+                    let face = [at(u, pair[0], 1.), at(v, pair[0], 1.), at(u, pair[1], 1.)];
+                    self.facing_out(face, centre, rgb);
+                }
+                if band < 3 {
+                    let base = if band > 0 { v } else { u };
+                    let face = [
+                        at(base, pair[0], 1.),
+                        at(v, pair[1], 1.),
+                        at(u, pair[1], 1.),
+                    ];
+                    self.facing_out(face, centre, rgb);
+                }
+            }
+        }
+        // A point just under the oval's facets, which lie inside the smooth
+        // oval that `at` follows.
+        let oval = oval..self.positions.len() / 3;
+        let rooted = |brush: &Self, lon: f32, lat: f32| {
+            let out = (at(lon, lat, 1.) - centre).normalize();
+            let (hit, _) = brush
+                .cast(oval.clone(), centre, out)
+                .expect("the oval surrounds its centre");
+            hit - out * DREY_LEAF_ROOT_M
+        };
+        for k in 0..6 {
+            let lon = k as f32 * TAU / 6.;
+            let tilt = [0.5, -0.35][k % 2];
+            let (a, b) = (at(lon, tilt, 1.08), at(lon + 1., -tilt * 0.6, 1.08));
+            let middle = (a + b) / 2.;
+            let lift = (middle - centre).normalize();
+            let side = (b - a).cross(lift).normalize();
+            self.sliver(
+                [a, b, middle + lift * 0.022, middle + side * 0.012],
+                TWIGS[k % 2],
+            );
+        }
+        for [lon, lat] in [[1.2, 0.6], [-1.1, 0.35], [0.2, 1.]] {
+            self.sliver(
+                [
+                    rooted(self, lon - 0.22, lat),
+                    rooted(self, lon + 0.22, lat),
+                    at(lon, lat + 0.05, 1.12),
+                    at(lon, lat - 0.45, 1.12),
+                ],
+                DREY_LEAF_END,
+            );
+        }
     }
 
     // Three turkeytail brackets along the +Z flank of the fallen log, staggered
@@ -221,7 +327,25 @@ impl Tree {
     }
 }
 
+/// Half length, half height and half width of a drey's oval, in mesh metres.
+const DREY_HALF_M: [f32; 3] = [0.155, 0.11, 0.125];
+/// How far a drey's two supports sit inside the wood.
+const DREY_EMBED_M: f32 = 0.001;
+/// How far the base of each pale leaf end sits inside the oval.
+const DREY_LEAF_ROOT_M: f32 = 0.004;
+const DREY_LEAF_END: u32 = 0xd6c99a;
+/// Triangles of one tapered tier, and where the bough mesh holds the upper
+/// trunk (after the joint's sleeve) and the lower half of the first bough.
+const TIER_TRIANGLES: usize = 28;
+const DREY_TRUNK: Range<usize> = TIER_TRIANGLES..(1 + TRUNK_TIERS - JOINT_TIER) * TIER_TRIANGLES;
+const DREY_BOUGH: Range<usize> = DREY_TRUNK.end..DREY_TRUNK.end + TIER_TRIANGLES;
+
 pub(crate) fn tree(evergreen: bool) -> Tree {
+    tree_with(evergreen, false)
+}
+
+/// As `tree`, with a drey woven into the boughs if `drey`.
+fn tree_with(evergreen: bool, drey: bool) -> Tree {
     let mut lower = Brush::default();
     let mut brush = Brush::default();
     let bark = 0x67394a;
@@ -301,6 +425,9 @@ pub(crate) fn tree(evergreen: bool) -> Tree {
                 }
             }
         }
+    }
+    if drey {
+        brush.drey();
     }
     Tree {
         trunk: lower.finish(),
@@ -755,6 +882,16 @@ fn turkeytail(region: &Region, site: PositionMm) -> bool {
     unit_hash(x ^ TURKEYTAIL_SALT, z) < 0.25
 }
 
+/// Keeps the draw for squirrel dreys apart from the other hashes.
+const DREY_SALT: i64 = 0x6472_6579;
+
+/// Whether the scattered blossom tree at this site holds a drey: about one in
+/// eight, from its world position alone.
+fn dreyed(region: &Region, site: PositionMm) -> bool {
+    let [x, z] = world_mm(region, site);
+    unit_hash(x ^ DREY_SALT, z) < 0.125
+}
+
 /// Value noise from 0 to 1 over world millimetres, continuous across regions.
 fn sward_noise(x_mm: i64, z_mm: i64) -> f32 {
     let split = |mm: i64| {
@@ -776,31 +913,39 @@ fn unit_hash(x: i64, z: i64) -> f32 {
     ((n ^ (n >> 31)) >> 40) as f32 / (1_u32 << 24) as f32
 }
 
+/// The scattered trees of a region, each with the site it grows on.
+fn scattered_trees(region: &Region) -> impl Iterator<Item = (PositionMm, TreeSite)> {
+    region.scatter.iter().flat_map(|zone| {
+        zone.foliage_sites
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, site)| {
+                let (scale, evergreen) = match zone.biome {
+                    Biome::Snow => (0.73, true),
+                    Biome::Grass if i % 5 == 0 => (1.1, false),
+                    _ => return None,
+                };
+                let at = site.metres().into();
+                Some((*site, TreeSite::new(at, varied(scale, i), evergreen)))
+            })
+    })
+}
+
+/// The trees planted along a region's streets.
+fn verge_trees(region: &Region) -> impl Iterator<Item = TreeSite> {
+    verge(&Valley::new(region), region)
+        .into_iter()
+        .filter(|plant| plant.tree)
+        .map(|plant| TreeSite::new(plant.at, 0.73, !plant.right))
+}
+
 /// Every tree in the region: scattered first, then the ones along its streets.
 /// The active region and the horizon both plant from this list.
 pub(crate) fn tree_sites(region: &Region) -> Vec<TreeSite> {
-    let mut trees = vec![];
-    for zone in &region.scatter {
-        for (i, site) in zone.foliage_sites.iter().enumerate() {
-            let (scale, evergreen) = match zone.biome {
-                Biome::Snow => (0.73, true),
-                Biome::Grass if i % 5 == 0 => (1.1, false),
-                _ => continue,
-            };
-            trees.push(TreeSite::new(
-                site.metres().into(),
-                varied(scale, i),
-                evergreen,
-            ));
-        }
-    }
-    trees.extend(
-        verge(&Valley::new(region), region)
-            .iter()
-            .filter(|plant| plant.tree)
-            .map(|plant| TreeSite::new(plant.at, 0.73, !plant.right)),
-    );
-    trees
+    scattered_trees(region)
+        .map(|(_, tree)| tree)
+        .chain(verge_trees(region))
+        .collect()
 }
 
 pub fn plant(
@@ -847,9 +992,19 @@ pub fn plant(
         );
         commands.spawn(piece).id()
     };
-    // Trees come from the shared list. The rest of the scatter is only drawn here.
-    for site in tree_sites(region) {
+    // Trees come from the same two lists as `tree_sites`; the rest of the
+    // scatter is only drawn here. Only a scattered blossom tree can hold a drey,
+    // in boughs baked for a region that has one.
+    let mut nested = None;
+    let scattered = scattered_trees(region).map(|(at, tree)| (Some(at), tree));
+    let verges = verge_trees(region).map(|tree| (None, tree));
+    for (scatter_at, site) in scattered.chain(verges) {
         let [trunk, boughs, crown] = if site.evergreen { &fir } else { &blossom };
+        let boughs = if !site.evergreen && scatter_at.is_some_and(|at| dreyed(region, at)) {
+            nested.get_or_insert_with(|| meshes.add(tree_with(false, true).boughs))
+        } else {
+            boughs
+        };
         let pose = site.pose();
         place(commands, trunk, &bark, pose);
         for (mesh, mat) in [(boughs, &bark), (crown, &leaves)] {
@@ -1636,6 +1791,242 @@ mod tests {
             assert!(edge(&pair[0], f32::max, f32::MIN) < edge(&pair[1], f32::min, f32::MAX));
             assert!((roots(&pair[0])[0].y - roots(&pair[1])[0].y).abs() > 0.02);
         }
+    }
+
+    /// The bare blossom boughs, and what a drey adds to them.
+    fn drey_parts() -> (Vec<Vec3>, Vec<Vec3>, Vec<[f32; 4]>) {
+        let (bare, grown) = (tree(false).boughs, tree_with(false, true).boughs);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            grown.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing drey colors");
+        };
+        let (bare, grown) = (points(&bare), points(&grown));
+        assert_eq!(grown[..bare.len()], bare[..]);
+        let added = grown[bare.len()..].to_vec();
+        let colors = colors[colors.len() - added.len()..].to_vec();
+        (bare, added, colors)
+    }
+
+    #[test]
+    fn a_drey_is_a_small_closed_oval_with_three_pale_leaf_ends() {
+        let (_, added, colors) = drey_parts();
+        let triangles = added.len() / 3;
+        let span = added
+            .iter()
+            .flat_map(|a| added.iter().map(|b| a.distance(*b)))
+            .fold(0., f32::max);
+        println!("drey: span {span:.3} m, {triangles} triangles");
+        assert!((0.28..=0.36).contains(&span), "{span}");
+        assert!(triangles <= 120, "{triangles}");
+
+        let [_, r, g, b] = DREY_LEAF_END.to_be_bytes();
+        let pale = Color::srgb_u8(r, g, b).to_linear().to_f32_array();
+        assert_eq!(colors.iter().filter(|&&c| c == pale).count(), 3 * 4 * 3);
+        // Everything else is darker than the leaf ends.
+        let luma = |c: [f32; 4]| c[..3].iter().sum::<f32>();
+        assert!(
+            colors
+                .iter()
+                .all(|&c| c == pale || luma(c) < luma(pale) / 2.)
+        );
+
+        // The oval comes first, then nine four-sided pieces. All face out.
+        let faces = added.as_chunks::<3>().0;
+        let (oval, pieces) = faces.split_at(48);
+        assert_eq!(pieces.len(), 9 * 4);
+        for solid in std::iter::once(oval).chain(pieces.chunks(4)) {
+            let corners = solid.as_flattened();
+            let inside = corners.iter().sum::<Vec3>() / corners.len() as f32;
+            for &[a, b, c] in solid {
+                let normal = (b - a).cross(c - a);
+                assert!(normal.dot((a + b + c) / 3. - inside) > 0., "{a} {b} {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_twig_and_leaf_end_of_a_drey_enters_its_faceted_oval() {
+        let (_, added, _) = drey_parts();
+        let faces = added.as_chunks::<3>().0;
+        let (oval, pieces) = faces.split_at(48);
+        // How far a point lies under the oval's facets. The oval is convex, so
+        // this is negative outside it.
+        let depth = |p: Vec3| {
+            oval.iter()
+                .map(|&[a, b, c]| (a - p).dot((b - a).cross(c - a).normalize()))
+                .fold(f32::MAX, f32::min)
+        };
+        // The oval is convex, or `depth` would mean nothing.
+        assert!(oval.as_flattened().iter().all(|&p| depth(p) > -1e-6));
+
+        let (mut twigs, mut leaves) = (vec![], vec![]);
+        for (i, piece) in pieces.chunks(4).enumerate() {
+            let mut corners: Vec<Vec3> = vec![];
+            for &p in piece.as_flattened() {
+                if !corners.contains(&p) {
+                    corners.push(p);
+                }
+            }
+            assert_eq!(corners.len(), 4);
+            let deepest = corners.iter().map(|&p| depth(p));
+            let outermost = deepest.clone().fold(f32::MAX, f32::min);
+            assert!(outermost < -0.005, "piece {i} is buried: {outermost}");
+            if i < 6 {
+                // A twig is a chord, so its middle is what enters the oval.
+                let edges = corners
+                    .iter()
+                    .flat_map(|a| corners.iter().map(move |b| (*a, *b)));
+                let entry = edges
+                    .flat_map(|(a, b)| (0..=32).map(move |k| a.lerp(b, k as f32 / 32.)))
+                    .map(depth)
+                    .fold(f32::MIN, f32::max);
+                twigs.push(entry);
+            } else {
+                // A leaf end is rooted by both corners of its base.
+                let mut depths: Vec<_> = deepest.collect();
+                depths.sort_by(|a, b| b.total_cmp(a));
+                leaves.push(depths[1]);
+            }
+        }
+        println!("drey: twig entry depths {twigs:?} m, leaf base depths {leaves:?} m");
+        assert_eq!((twigs.len(), leaves.len()), (6, 3));
+        assert!(twigs.iter().all(|&d| d >= 0.001), "{twigs:?}");
+        assert!(leaves.iter().all(|&d| d >= 0.002), "{leaves:?}");
+    }
+
+    #[test]
+    fn a_swaying_drey_stays_on_the_trunk_and_the_bough() {
+        let (bare, added, _) = drey_parts();
+        let faces = bare.as_chunks::<3>().0;
+        // The largest scattered blossom tree stretches any gap the most.
+        let site = TreeSite::new(Vec3::new(3., 1., -7.), varied(1.1, 6), false);
+        let sway = Sway::new(Hold::Crown, site.pose(), trunk(JOINT_T));
+        let mut worst = [0_f32; 2];
+        for i in 0..32 {
+            let wind = Quat::from_rotation_y(i as f32 * TAU / 32.) * Vec3::X * 9.;
+            let pose = sway.pose(wind, i as f32 * 0.37);
+            assert_ne!(pose, sway.rest);
+            for (worst, support) in worst.iter_mut().zip([DREY_TRUNK, DREY_BOUGH]) {
+                let facets: Vec<_> = faces[support]
+                    .iter()
+                    .map(|face| face.map(|p| pose.transform_point(p)))
+                    .collect();
+                let gap = added
+                    .iter()
+                    .map(|&p| pose.transform_point(p))
+                    .flat_map(|p| facets.iter().map(move |&face| distance(p, face)))
+                    .fold(f32::MAX, f32::min);
+                *worst = worst.max(gap);
+            }
+        }
+        // Unsigned distance to the wood's surface: the drey sits about 1 mm
+        // inside it, in the same rigid mesh, so this is embed depth, not air.
+        println!("drey: worst surface distance at trunk, bough {worst:?} m");
+        assert!(worst.iter().all(|&gap| gap <= 0.002), "{worst:?}");
+    }
+
+    #[test]
+    fn an_eighth_of_scattered_blossom_trees_hold_a_drey() {
+        let (mut trees, mut nests) = (0, 0);
+        for seed in 0..256 {
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let mut chosen: Vec<_> = scattered_trees(&region)
+                .filter(|(_, tree)| !tree.evergreen)
+                .map(|(at, _)| (at.0, dreyed(&region, at)))
+                .collect();
+            trees += chosen.len();
+            nests += chosen.iter().filter(|site| site.1).count();
+            // The draw does not depend on the order the sites are read in.
+            chosen.reverse();
+            for (at, drey) in chosen {
+                assert_eq!(dreyed(&region, PositionMm(at)), drey);
+            }
+        }
+        let share = nests as f32 / trees as f32;
+        println!("drey: {nests} of {trees} scattered blossom trees = {share:.4}");
+        assert!(trees > 1_000 && (0.11..=0.14).contains(&share), "{share}");
+    }
+
+    /// What `plant` spawns for a region: the poses that carry drey boughs, and
+    /// the counts of entities, paints and meshes.
+    fn planted_dreys(region: &Region) -> (Vec<[u32; 3]>, [usize; 3]) {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut paints = Assets::<Paint>::default();
+        let valley = Valley::new(region);
+        plant(
+            &mut world.commands(),
+            &mut meshes,
+            &mut paints,
+            &valley,
+            region,
+        );
+        world.flush();
+        let nested = points(&tree_with(false, true).boughs);
+        let mut query = world.query::<(&Mesh3d, &Transform)>();
+        let mut dreys = vec![];
+        let mut shared = vec![];
+        let mut entities = 0;
+        for (mesh, pose) in query.iter(&world) {
+            entities += 1;
+            if points(meshes.get(&mesh.0).unwrap()) == nested {
+                dreys.push(pose.translation.to_array().map(f32::to_bits));
+                shared.push(mesh.0.id());
+            }
+        }
+        shared.sort();
+        shared.dedup();
+        assert!(shared.len() <= 1);
+        dreys.sort();
+        (dreys, [entities, paints.len(), meshes.len()])
+    }
+
+    #[test]
+    fn dreys_are_planted_only_on_chosen_scattered_blossom_trees() {
+        let (mut region, expected) = (0..64)
+            .find_map(|seed| {
+                let id = elnath_core::RegionId {
+                    seed,
+                    ..crate::REGION
+                };
+                let region = elnath_worldgen::generate(id).unwrap().region;
+                let mut expected: Vec<_> = scattered_trees(&region)
+                    .filter(|(at, tree)| !tree.evergreen && dreyed(&region, *at))
+                    .map(|(_, tree)| tree.at.to_array().map(f32::to_bits))
+                    .collect();
+                expected.sort();
+                let verged = verge_trees(&region).count() > 0;
+                (verged && !expected.is_empty()).then_some((region, expected))
+            })
+            .expect("a region with a drey and street trees");
+        let (dreys, [entities, paints, meshes]) = planted_dreys(&region);
+        // Scattered sites only, so no fir and no street tree carries one.
+        assert_eq!(dreys, expected);
+
+        // Replanting, also with the zones read backwards, stands the same ones.
+        region.scatter.reverse();
+        assert_eq!(planted_dreys(&region), (dreys, [entities, paints, meshes]));
+
+        // Three entities a tree, as without dreys. With the chosen trees gone,
+        // the same paints and one mesh fewer.
+        let trees = tree_sites(&region).len();
+        let grass_sites: usize = region
+            .scatter
+            .iter_mut()
+            .filter(|zone| zone.biome == Biome::Grass)
+            .map(|zone| std::mem::take(&mut zone.foliage_sites).len())
+            .sum();
+        let gone = trees - tree_sites(&region).len();
+        let (none, fewer) = planted_dreys(&region);
+        assert!(none.is_empty());
+        // Each removed site was a tree of three parts or one tuft.
+        assert_eq!(entities - fewer[0], grass_sites + 2 * gone);
+        assert_eq!(fewer[1..], [paints, meshes - 1]);
     }
 
     /// Distance from a point to a triangle.
