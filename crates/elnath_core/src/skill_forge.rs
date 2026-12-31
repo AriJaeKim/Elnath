@@ -1019,6 +1019,15 @@ impl CompiledSkill {
         (self.base_damage as u64) * STAMINA_EFFICIENCY_SCALE / cost
     }
 
+    /// Unconditional base damage per stamina as an exact ratio. Trigger
+    /// bonuses are excluded.
+    pub const fn base_efficiency(&self) -> EfficiencyRatio {
+        EfficiencyRatio {
+            damage: self.base_damage,
+            stamina: self.stamina_cost,
+        }
+    }
+
     /// Verify every balance cap, timing window, stunlock gap, and trigger rule.
     pub const fn is_valid(&self) -> bool {
         let min_punish = self.min_punish_window_ticks();
@@ -1087,6 +1096,121 @@ impl CompiledSkill {
             && self.rise_mm >= MIN_RISE_MM as u32
             && self.rise_mm <= MAX_RISE_MM as u32
     }
+}
+
+/// Exact `damage / stamina` of a compiled technique, compared by
+/// cross-multiplication so no rounding can create or hide a tie.
+#[derive(Debug, Clone, Copy)]
+pub struct EfficiencyRatio {
+    pub damage: u16,
+    /// Never zero for a compiled skill (`>= MIN_STAMINA_COST`).
+    pub stamina: u16,
+}
+
+impl Ord for EfficiencyRatio {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (u32::from(self.damage) * u32::from(other.stamina))
+            .cmp(&(u32::from(other.damage) * u32::from(self.stamina)))
+    }
+}
+
+impl PartialOrd for EfficiencyRatio {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Equal value, so `12/100` equals `24/200`.
+impl PartialEq for EfficiencyRatio {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for EfficiencyRatio {}
+
+/// Two legal previews in display order. One has strictly more base damage and
+/// the other strictly more base damage per stamina.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContrastingPair {
+    pub cases: [CompiledSkill; 2],
+}
+
+impl ContrastingPair {
+    /// The same two cases in the other display order.
+    pub const fn reversed(self) -> Self {
+        let [first, second] = self.cases;
+        Self {
+            cases: [second, first],
+        }
+    }
+
+    /// Display index of the case that buys more base damage per stamina.
+    pub fn more_efficient(&self) -> usize {
+        usize::from(self.cases[1].base_efficiency() > self.cases[0].base_efficiency())
+    }
+}
+
+/// Contrasting cases (Schwartz, Chase, Oppezzo & Chin, 2011) around `anchor`:
+/// a partner that makes "hits harder" and "hits more per stamina" disagree.
+///
+/// Read-only. The partner changes as few of delivery, footwork and follow-up as
+/// possible (one, else two), and among those takes the widest efficiency gap,
+/// the first in `ALL` order on a tie. Trigger and catalyst stay the anchor's,
+/// so the partner needs no other discipline. `cases[0]` is the anchor. Returns
+/// `Ok(None)` when no such partner exists, and the anchor's error when the
+/// anchor does not compile.
+pub fn contrasting_efficiency_pair(
+    anchor: &SkillRecipe,
+    registry: &RulesRegistry,
+) -> Result<Option<ContrastingPair>, ForgeError> {
+    let own = compile_skill(anchor, registry)?;
+    let own_ratio = own.base_efficiency();
+    // Fewest changed slots, then the partner and its gap from the anchor.
+    let mut best: Option<(u8, CompiledSkill, u32)> = None;
+    for delivery in Delivery::ALL {
+        for footwork in Footwork::ALL {
+            for follow_up in FollowUp::ALL {
+                let changed = u8::from(delivery != own.delivery)
+                    + u8::from(footwork != own.footwork)
+                    + u8::from(follow_up != own.follow_up);
+                if changed == 0 || changed > 2 || best.is_some_and(|(n, ..)| changed > n) {
+                    continue;
+                }
+                let recipe = SkillRecipe::from_slots(
+                    delivery,
+                    footwork,
+                    own.trigger,
+                    own.catalyst,
+                    follow_up,
+                );
+                let Ok(other) = compile_skill(&recipe, registry) else {
+                    continue;
+                };
+                let ratio = other.base_efficiency();
+                let contrasts = (other.base_damage > own.base_damage && ratio < own_ratio)
+                    || (other.base_damage < own.base_damage && ratio > own_ratio);
+                if !contrasts {
+                    continue;
+                }
+                // Numerator of the gap; its denominator is the two staminas,
+                // and the anchor's is shared by every candidate.
+                let gap = (u32::from(ratio.damage) * u32::from(own_ratio.stamina))
+                    .abs_diff(u32::from(own_ratio.damage) * u32::from(ratio.stamina));
+                let wider = best.is_none_or(|(n, held, held_gap)| {
+                    changed < n
+                        || u64::from(gap) * u64::from(held.stamina_cost)
+                            > u64::from(held_gap) * u64::from(other.stamina_cost)
+                });
+                if wider {
+                    best = Some((changed, other, gap));
+                }
+            }
+        }
+    }
+    Ok(best.map(|(_, other, _)| ContrastingPair {
+        cases: [own, other],
+    }))
 }
 
 /// Curated MVP Signature Combined Skill for the Tier-2 `Bladesmith` class:
@@ -2104,6 +2228,72 @@ mod tests {
     use crate::builtin_rules_digest;
     use proptest::prelude::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn contrasting_pairs_trade_raw_damage_against_efficiency_both_ways() {
+        let reg = RulesRegistry::builtin();
+        // Damage per stamina recomputed from the compiler's own numbers.
+        let ratio = |s: &CompiledSkill| f64::from(s.base_damage) / f64::from(s.stamina_cost);
+        let mut distinct = BTreeSet::new();
+        let (mut legal, mut paired) = (0, 0);
+        for delivery in Delivery::ALL {
+            for footwork in Footwork::ALL {
+                for trigger in Trigger::ALL {
+                    for catalyst in Catalyst::ALL {
+                        for follow_up in FollowUp::ALL {
+                            let anchor = SkillRecipe::from_slots(
+                                delivery, footwork, trigger, catalyst, follow_up,
+                            );
+                            let Ok(compiled) = compile_skill(&anchor, reg) else {
+                                assert!(contrasting_efficiency_pair(&anchor, reg).is_err());
+                                continue;
+                            };
+                            legal += 1;
+                            let Some(pair) = contrasting_efficiency_pair(&anchor, reg).unwrap()
+                            else {
+                                continue;
+                            };
+                            paired += 1;
+                            assert_eq!(pair.cases[0], compiled);
+                            for shown in [pair, pair.reversed()] {
+                                for case in shown.cases {
+                                    let recipe = SkillRecipe::from_slots(
+                                        case.delivery,
+                                        case.footwork,
+                                        case.trigger,
+                                        case.catalyst,
+                                        case.follow_up,
+                                    );
+                                    assert_eq!(compile_skill(&recipe, reg), Ok(case));
+                                }
+                                let winner = shown.more_efficient();
+                                let (win, lose) = (shown.cases[winner], shown.cases[1 - winner]);
+                                assert!(lose.base_damage > win.base_damage, "{shown:?}");
+                                assert!(ratio(&win) > ratio(&lose), "{shown:?}");
+                                assert!(win.base_efficiency() > lose.base_efficiency());
+                            }
+                            assert_eq!(pair.reversed().reversed(), pair);
+                            assert_eq!(pair.reversed().more_efficient(), 1 - pair.more_efficient());
+                            distinct.insert(pair.cases.map(|case| case.recipe_digest));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(distinct.len() >= 6, "{}", distinct.len());
+        println!(
+            "legal {legal}, paired {paired}, distinct {}",
+            distinct.len()
+        );
+    }
+
+    #[test]
+    fn efficiency_ratio_compares_exactly() {
+        let of = |damage, stamina| EfficiencyRatio { damage, stamina };
+        assert_eq!(of(12, 100), of(24, 200));
+        assert!(of(36, 359) > of(36, 360));
+        assert!(of(35, 350) < of(36, 359));
+    }
 
     #[test]
     fn exhaustive_all_12096_combinations_satisfy_every_cap_and_invariant() {
