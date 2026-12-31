@@ -1025,7 +1025,7 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 ### Engine Efficiency & Frame-Time Queue (Zero-Behavior-Change Speedups)
 - [ ] **Client PR 1 (in flight):** `secondary/cloth.rs` swept-CCD X-axis sweep-and-prune + cached normals + `secondary/render.rs` `Skin::update` zero-alloc scratch.
 - [x] **Client PR 2:** `hud.rs` zero-alloc walking HUD & decimetre key quantization. Frames that change only the position, nearest-resident, craft or clock row allocate nothing ([evidence](evidence/2026-12-31-hud-zero-alloc-walking.md)). The `1,200–1,800 allocs/s` baseline was not re-measured, and no live-client allocation profile was taken.
-- [ ] **Client PR 3:** `sway.rs` 808-entity wind-sway trig hoist + `atmosphere.rs` `set_if_neq` sync-point removal + `horizon.rs` 60 Hz neighbour staging gate.
+- [x] **Client PR 3:** `sway.rs` shares the wind and clock terms across the 808 swaying props, `atmosphere.rs` writes `Sky`, `EnvironmentWind` and fleck poses only on change, and `horizon.rs` stops restaging neighbours while it waits on workers and reuses `Air` for unchanged inputs ([evidence](evidence/2026-12-31-client-sway-atmosphere-horizon-perf.md)). The sync points remain, because both systems still take `Commands` for the first insert. No frame-time or GPU run.
 - [ ] **Client Lookdev PRs:** `silk.rs`/`silk.wesl`/`lantern.wgsl` pole-snap fix, `lamp_in_range` early-out & `soak` `is_changed()` zero-alloc; `room.wesl`/`atmosphere.rs` backward-ray clamp, mist parity & eave rain-mask precision (`<= 0.125 m`).
 
 ### Simulation, Netcode, Combat, Economy & UX Hardening Queue (Verified P1/P2 Findings)

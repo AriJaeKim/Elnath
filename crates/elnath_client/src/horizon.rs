@@ -291,9 +291,14 @@ fn refresh(
     if horizon.settled && horizon.last_centre == Some(centre) && !missing_drawn {
         return;
     }
-    let horizon = &mut *horizon;
+    // `stage_neighbours` reads the change tick, so a frame that only waits on
+    // the workers must leave it alone.
+    let mut resource = horizon;
+    let horizon = resource.bypass_change_detection();
     let neighbours = neighbours(centre);
+    let held = horizon.tiles.len();
     horizon.tiles.retain(|id, _| in_window(centre, *id));
+    let kept = horizon.tiles.len();
     let ready = horizon
         .prefetch
         .get_mut()
@@ -338,7 +343,10 @@ fn refresh(
             draw(&mut commands, &mut meshes, &palette, tile, offset);
         }
     }
-    horizon.last_centre = Some(centre);
+    let moved = horizon.last_centre.replace(centre) != Some(centre);
+    if moved || held != kept || horizon.tiles.len() != kept {
+        resource.set_changed();
+    }
 }
 
 /// Hands finished neighbours to the solo world before the player reaches a
@@ -380,19 +388,24 @@ pub(crate) fn match_sky(
     mut paints: ResMut<Assets<Paint>>,
     mut impostors: ResMut<Assets<Impostor>>,
     masonry: Option<ResMut<Assets<Masonry>>>,
-    mut last_air: Local<Option<Air>>,
+    mut last: Local<Option<((Shade, RenderStyleMode), Air)>>,
     mut stale: Local<Stale>,
 ) {
     let Some(shade) = shade else { return };
-    let air = Air::at(*shade, style.as_deref().copied().unwrap_or_default());
-    let air_changed = *last_air != Some(air);
+    let sky = (*shade, style.as_deref().copied().unwrap_or_default());
+    // The same hour, weather and style give the same air.
+    let air = match *last {
+        Some((seen, air)) if seen == sky => air,
+        _ => Air::at(sky.0, sky.1),
+    };
+    let air_changed = last.is_none_or(|(_, seen)| seen != air);
     let paints_changed = paints.is_changed();
     let impostors_changed = impostors.is_changed();
     let masonry_changed = masonry.as_ref().is_some_and(|m| m.is_changed());
     if !air_changed && !paints_changed && !impostors_changed && !masonry_changed {
         return;
     }
-    *last_air = Some(air);
+    *last = Some((sky, air));
     if air_changed || paints_changed {
         stale.paints.clear();
         stale.paints.extend(
@@ -1477,5 +1490,66 @@ mod tests {
                 .air,
             expected
         );
+    }
+
+    #[test]
+    fn waiting_on_workers_leaves_the_horizon_unchanged() {
+        let mut app = app(42);
+        let seen = |app: &App| {
+            let horizon = app.world().get_resource_ref::<Horizon>().unwrap();
+            let tiles: Vec<_> = horizon.tiles.keys().copied().collect();
+            (horizon.last_changed(), (tiles, horizon.last_centre))
+        };
+        app.update();
+        let mut before = seen(&app);
+        let mut quiet = 0;
+        let started = Instant::now();
+        while !app.world().resource::<Horizon>().settled() {
+            assert!(started.elapsed().as_secs() < 120, "horizon never settled");
+            app.update();
+            let after = seen(&app);
+            assert_eq!(after.0 != before.0, after.1 != before.1);
+            quiet += usize::from(after.0 == before.0);
+            before = after;
+        }
+        assert!(quiet > 0, "no frame waited on the workers");
+    }
+
+    #[test]
+    fn match_sky_reuses_the_air_until_its_inputs_change() {
+        use elnath_sim::{TimeOfDay, Weather, WorldClock};
+
+        let mut app = app(42);
+        let clock = WorldClock {
+            time: TimeOfDay::Dusk,
+            weather: Weather::Rain,
+            ..WorldClock::at(42, 0)
+        };
+        app.insert_resource(Shade::from(clock))
+            .insert_resource(RenderStyleMode::Zzz);
+        app.update();
+        let painted = |app: &App, style| {
+            let air = Air::at(clock, style);
+            let paints = app.world().resource::<Assets<Paint>>();
+            assert!(paints.iter().all(|(_, paint)| paint.air == air));
+        };
+        painted(&app, RenderStyleMode::Zzz);
+
+        // Rewriting the same inputs uploads nothing.
+        let tick = |app: &App| {
+            let world = app.world();
+            world.resource_ref::<Assets<Paint>>().last_changed()
+        };
+        let steady = tick(&app);
+        app.insert_resource(Shade::from(clock))
+            .insert_resource(RenderStyleMode::Zzz);
+        app.update();
+        assert_eq!(tick(&app), steady);
+
+        // A missing style means Hybrid, so dropping it is a change.
+        app.world_mut().remove_resource::<RenderStyleMode>();
+        app.update();
+        painted(&app, RenderStyleMode::Hybrid);
+        assert_ne!(tick(&app), steady);
     }
 }

@@ -20,7 +20,8 @@ use std::{
     time::Duration,
 };
 
-#[derive(Resource)]
+/// The clock on screen. Written only when it changes.
+#[derive(Resource, PartialEq)]
 pub(crate) struct Sky(pub WorldClock);
 
 pub fn register(app: &mut App) {
@@ -276,6 +277,7 @@ fn blow(
     preset: Res<WindPreset>,
     suite: Option<Res<crate::qa::Suite>>,
     mut level: Local<Option<WindLevel>>,
+    wind: Option<ResMut<EnvironmentWind>>,
 ) {
     let goal = preset.level(sky.0.weather);
     // Captures freeze time, so they take each weather's wind at once.
@@ -284,7 +286,11 @@ fn blow(
         _ => goal,
     };
     *level = Some(now);
-    commands.insert_resource(EnvironmentWind::sample(now, time.elapsed_secs_f64()));
+    let next = EnvironmentWind::sample(now, time.elapsed_secs_f64());
+    match wind {
+        Some(mut wind) => _ = wind.set_if_neq(next),
+        None => commands.insert_resource(next),
+    }
 }
 
 pub(crate) fn read_sky(
@@ -292,6 +298,7 @@ pub(crate) fn read_sky(
     suite: Option<Res<crate::qa::Suite>>,
     journal: Option<Res<crate::RegionJournal>>,
     snapshot: Option<Res<crate::online::Snapshot>>,
+    sky: Option<ResMut<Sky>>,
 ) {
     let mut clock = snapshot
         .as_ref()
@@ -299,7 +306,10 @@ pub(crate) fn read_sky(
     if let Some(suite) = suite {
         (clock.time, clock.weather) = suite.lighting();
     }
-    commands.insert_resource(Sky(clock));
+    match sky {
+        Some(mut sky) => _ = sky.set_if_neq(Sky(clock)),
+        None => commands.insert_resource(Sky(clock)),
+    }
 }
 
 /// How long the light, the rain and wet paving take to reach a new weather.
@@ -1387,11 +1397,11 @@ fn animate(
             if material.0 != palette.rain {
                 material.0 = palette.rain.clone();
             }
-            *pose = Transform {
+            pose.set_if_neq(Transform {
                 translation: point,
                 rotation: Quat::from_rotation_arc(Vec3::NEG_Y, direction),
                 scale: (SPLASH_SIZE_M * scale).with_y(length),
-            };
+            });
             continue;
         }
         let seed = particle.seed;
@@ -1472,7 +1482,7 @@ fn animate(
         if material.0 != *tint {
             material.0 = tint.clone();
         }
-        *pose = drawn;
+        pose.set_if_neq(drawn);
     }
 }
 
@@ -3909,5 +3919,42 @@ mod tests {
             eave_gain > open_gain + 0.08,
             "eave lamp cached shelter_gain ({eave_gain}) must exceed open plaza ({open_gain})"
         );
+    }
+
+    #[test]
+    fn steady_sky_and_wind_are_not_marked_changed() {
+        let mut app = App::new();
+        let atlas = elnath_sim::Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        app.insert_resource(crate::RegionJournal::new(atlas))
+            .insert_resource(WindPreset::Calm)
+            .init_resource::<Time>()
+            .add_systems(Update, (read_sky, blow).chain());
+        app.update();
+        let ticks = |app: &App| {
+            let world = app.world();
+            (
+                world.resource_ref::<Sky>().last_changed(),
+                world.resource_ref::<EnvironmentWind>().last_changed(),
+            )
+        };
+        let clock = app.world().resource::<Sky>().0;
+        let calm = *app.world().resource::<EnvironmentWind>();
+        let steady = ticks(&app);
+        for _ in 0..4 {
+            app.world_mut().resource_mut::<Time>().advance_by(FRAME);
+            app.update();
+            assert_eq!(ticks(&app), steady);
+        }
+
+        // A stale clock is replaced and a new wind lands on the same frame.
+        app.world_mut().resource_mut::<Sky>().0 = phase(TimeOfDay::Night, Weather::Storm);
+        app.insert_resource(WindPreset::Gale);
+        app.world_mut().resource_mut::<Time>().advance_by(FRAME);
+        let stale = ticks(&app).0;
+        app.update();
+        assert_eq!(app.world().resource::<Sky>().0, clock);
+        assert_ne!(ticks(&app).0, stale);
+        assert_ne!(ticks(&app).1, steady.1);
+        assert_ne!(*app.world().resource::<EnvironmentWind>(), calm);
     }
 }
