@@ -363,6 +363,31 @@ class SaveCompatAuditorTests(unittest.TestCase):
         payload = self.write_and_audit(json.dumps(sess), expect_pass=False)
         self.assertTrue(any("schema mismatch" in err for err in payload["errors"]))
 
+    def test_session_living_activation(self) -> None:
+        for fields in (
+            {}, {"living_rev": 0, "living_since": 0}, {"living_rev": 1},
+            {"living_rev": 1, "living_since": 30}, {"living_rev": 1, "living_since": 60},
+        ):
+            with self.subTest(fields=fields):
+                doc = make_valid_session_journal()
+                doc["session"].update(fields)  # type: ignore[union-attr]
+                self.write_and_audit(json.dumps(doc))
+
+    def test_session_rejects_invalid_living_activation(self) -> None:
+        for fields in (
+            {"living_rev": 2}, {"living_rev": -1}, {"living_rev": True}, {"living_rev": 1.0},
+            {"living_rev": "1"}, {"living_rev": None}, {"living_since": 1},
+            {"living_rev": 0, "living_since": 1}, {"living_rev": 1, "living_since": 61},
+            {"living_rev": 1, "living_since": -1}, {"living_rev": 1, "living_since": False},
+            {"living_rev": 1, "living_since": 1.0}, {"living_rev": 1, "living_since": "1"},
+            {"living_rev": 1, "living_since": None}, {"living_start": 0},
+        ):
+            with self.subTest(fields=fields):
+                doc = make_valid_session_journal()
+                doc["session"].update(fields)  # type: ignore[union-attr]
+                result = self.write_and_audit(json.dumps(doc), expect_pass=False)
+                self.assertTrue(any("living_" in error for error in result["errors"]))
+
     def test_rejects_nan_infinity_and_non_integer_coordinates(self) -> None:
         # Raw NaN / Infinity tokens must fail JSON parsing.
         raw_nan = json.dumps(make_valid_atlas_save()).replace("64000", "NaN", 1)

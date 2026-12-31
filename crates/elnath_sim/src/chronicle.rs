@@ -65,6 +65,10 @@ pub struct EditorialEvent {
 }
 
 impl EditorialEvent {
+    fn same_story(&self, other: &Self) -> bool {
+        self.template == other.template && self.subject_id == other.subject_id
+    }
+
     /// Convert this candidate event and its computed salience into a wire [`HeadlineEntry`].
     pub const fn to_headline(self, salience: u16) -> HeadlineEntry {
         HeadlineEntry {
@@ -261,73 +265,78 @@ impl EditorialDesk {
         self.next_issue
     }
 
-    /// Insert `event` into a persisted candidate buffer bounded to
-    /// [`MAX_EDITORIAL_CANDIDATES`], deduplicating by `event_id` and applying
-    /// the exact same insertion-order-independent eviction order as
-    /// [`Self::record_event`].
-    pub(crate) fn record_bounded(events: &mut Vec<EditorialEvent>, event: EditorialEvent) -> bool {
-        if events
-            .iter()
-            .any(|existing| existing.event_id == event.event_id)
-        {
-            return false;
+    /// Choose the slot to write, or the current length to append. Compare the
+    /// same uncapped, age-adjusted priority for repeats and capacity eviction
+    /// so a later publication day cannot change which candidates survived.
+    fn candidate_slot<'a>(
+        events: impl Iterator<Item = &'a EditorialEvent> + Clone,
+        len: usize,
+        event: &EditorialEvent,
+    ) -> Option<usize> {
+        if events.clone().any(|held| held.event_id == event.event_id) {
+            return None;
         }
-        if events.len() < MAX_EDITORIAL_CANDIDATES {
-            events.push(event);
-            return true;
-        }
-        let mut worst_idx = 0usize;
-        let mut worst_event = events[0];
-        for (idx, &cand) in events.iter().enumerate().skip(1) {
-            if compare_eviction(&cand, &worst_event) == Ordering::Greater {
-                worst_idx = idx;
-                worst_event = cand;
+        let mut worst = None;
+        for (idx, held) in events.enumerate() {
+            if held.same_story(event) {
+                return compare_eviction(event, held).is_lt().then_some(idx);
+            }
+            if len == MAX_EDITORIAL_CANDIDATES
+                && worst.is_none_or(|(_, old)| compare_eviction(held, old).is_gt())
+            {
+                worst = Some((idx, held));
             }
         }
-        if compare_eviction(&event, &worst_event) == Ordering::Less {
-            events[worst_idx] = event;
-            true
-        } else {
-            false
+        match worst {
+            Some((idx, held)) => compare_eviction(event, held).is_lt().then_some(idx),
+            None => Some(len),
         }
     }
 
-    /// Record a candidate event with zero heap allocations.
-    ///
-    /// Ignores duplicate `event_id`s. When full, deterministically replaces
-    /// the lowest-priority candidate if `event` outranks it.
-    pub fn record_event(&mut self, event: EditorialEvent) -> bool {
-        for existing in self.candidates[..self.candidate_count].iter().flatten() {
-            if existing.event_id == event.event_id {
-                return false;
+    /// Record a story in the persisted civic buffer using the desk's ranking.
+    pub(crate) fn record_bounded(events: &mut Vec<EditorialEvent>, event: EditorialEvent) -> bool {
+        // A pre-coalescing save can be full of repeated stories. Reclaim a
+        // redundant slot before a distinct story would have to compete for it.
+        if events.len() == MAX_EDITORIAL_CANDIDATES
+            && !events
+                .iter()
+                .any(|held| held.event_id == event.event_id || held.same_story(&event))
+        {
+            for (idx, held) in events.iter().enumerate() {
+                if let Some(other) = events[..idx].iter().position(|old| old.same_story(held)) {
+                    let loser = if compare_eviction(held, &events[other]).is_lt() {
+                        other
+                    } else {
+                        idx
+                    };
+                    events[loser] = event;
+                    return true;
+                }
             }
         }
-        if self.candidate_count < MAX_EDITORIAL_CANDIDATES {
-            self.candidates[self.candidate_count] = Some(event);
-            self.candidate_count += 1;
-            return true;
-        }
-        // Desk is at capacity: evict the lowest-priority resident under the
-        // strict insertion-order-independent total order `compare_eviction` if
-        // `event` outranks it.
-        let mut worst_idx = 0usize;
-        let mut worst_event = event;
-        let mut found = false;
-        for (idx, slot) in self.candidates[..self.candidate_count].iter().enumerate() {
-            if let Some(cand) = *slot
-                && (!found || compare_eviction(&cand, &worst_event) == Ordering::Greater)
-            {
-                worst_idx = idx;
-                worst_event = cand;
-                found = true;
-            }
-        }
-        if found && compare_eviction(&event, &worst_event) == Ordering::Less {
-            self.candidates[worst_idx] = Some(event);
-            true
+        let Some(slot) = Self::candidate_slot(events.iter(), events.len(), &event) else {
+            return false;
+        };
+        if slot == events.len() {
+            events.push(event);
         } else {
-            false
+            events[slot] = event;
         }
+        true
+    }
+
+    /// Record at most one candidate per story without allocating. A repeated
+    /// event ID or a losing candidate leaves the desk unchanged.
+    pub fn record_event(&mut self, event: EditorialEvent) -> bool {
+        let held = self.candidates[..self.candidate_count].iter().flatten();
+        let Some(slot) = Self::candidate_slot(held, self.candidate_count, &event) else {
+            return false;
+        };
+        self.candidates[slot] = Some(event);
+        if slot == self.candidate_count {
+            self.candidate_count += 1;
+        }
+        true
     }
 
     /// Remove candidate events older than [`MAX_EVENT_AGE_DAYS`] (zero heap).
@@ -385,11 +394,9 @@ impl EditorialDesk {
             let Some(rank) = top.iter().position(|&held| outranks(held)) else {
                 continue;
             };
-            let same_story = top.iter().position(|held| {
-                held.is_some_and(|(_, held)| {
-                    held.template == ev.template && held.subject_id == ev.subject_id
-                })
-            });
+            let same_story = top
+                .iter()
+                .position(|held| held.is_some_and(|(_, held)| held.same_story(&ev)));
             // The story already ranks higher.
             if same_story.is_some_and(|at| at < rank) {
                 continue;
@@ -925,7 +932,7 @@ mod tests {
 
         let mut desk_fwd = EditorialDesk::new();
         for ev in events {
-            assert!(desk_fwd.record_event(ev));
+            assert_eq!(desk_fwd.record_event(ev), ev.event_id != 14);
         }
         // Duplicate event_id ignored.
         assert!(!desk_fwd.record_event(events[0]));
@@ -1038,6 +1045,90 @@ mod tests {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    fn burst() -> Vec<EditorialEvent> {
+        (1..=34)
+            .map(|id| {
+                let template = if id <= 2 {
+                    BroadsheetTemplate::StormShelter
+                } else {
+                    BroadsheetTemplate::CraftMasterwork
+                };
+                make_event(id, 1, id, template, id.min(3) as u32, 60, false)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn burst_preserves_three_stories_across_restore() {
+        let events = burst();
+        let mut civic = crate::Civics::default();
+        let mut direct = EditorialDesk::new();
+        for &event in &events[..17] {
+            EditorialDesk::record_bounded(&mut civic.events_today, event);
+        }
+        let saved = serde_json::to_vec(&civic).unwrap();
+        let mut restored: crate::Civics = serde_json::from_slice(&saved).unwrap();
+        for &event in &events[17..] {
+            EditorialDesk::record_bounded(&mut civic.events_today, event);
+            EditorialDesk::record_bounded(&mut restored.events_today, event);
+        }
+        assert_eq!(civic, restored);
+        assert_eq!(restored.events_today.len(), 3);
+        let mut rebuilt = EditorialDesk::for_archive(&restored.broadsheets);
+        for event in restored.events_today {
+            rebuilt.record_event(event);
+        }
+        for event in events {
+            direct.record_event(event);
+        }
+        assert_eq!(surviving_event_ids(&direct), [1, 2, 34]);
+        let issue = rebuilt.publish_daily([0, 0], 1).unwrap();
+        assert_eq!(issue.headlines.len(), 3);
+        assert_eq!(issue, direct.publish_daily([0, 0], 1).unwrap());
+    }
+
+    #[test]
+    fn repeated_story_keeps_best_score_then_tick_then_id_in_any_order() {
+        let mut events = burst();
+        events[8].magnitude = 90;
+        events[9].magnitude = 90;
+        events[10].magnitude = 90;
+        events[10].tick = 10;
+        for shift in 0..events.len() {
+            events.rotate_left(shift);
+            events.reverse();
+            let mut desk = EditorialDesk::new();
+            let mut saved = Vec::with_capacity(MAX_EDITORIAL_CANDIDATES);
+            let (_, alloc) = allocated(|| {
+                for &event in &events {
+                    desk.record_event(event);
+                    EditorialDesk::record_bounded(&mut saved, event);
+                }
+            });
+            assert_eq!(alloc.calls, 0);
+            assert_eq!(surviving_event_ids(&desk), [1, 2, 10]);
+            saved.sort_by_key(|ev| ev.event_id);
+            assert_eq!(
+                saved.iter().map(|ev| ev.event_id).collect::<Vec<_>>(),
+                [1, 2, 10]
+            );
+        }
+    }
+
+    #[test]
+    fn full_legacy_buffer_reclaims_repeats_before_eviction() {
+        let events = burst();
+        let mut legacy = events[2..].to_vec();
+        for &event in &events[..2] {
+            assert!(EditorialDesk::record_bounded(&mut legacy, event));
+        }
+        let mut desk = EditorialDesk::new();
+        for event in legacy {
+            desk.record_event(event);
+        }
+        assert_eq!(surviving_event_ids(&desk), [1, 2, 34]);
     }
 
     #[test]
