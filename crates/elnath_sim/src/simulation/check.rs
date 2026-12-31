@@ -92,7 +92,16 @@ impl Simulation {
         if crafter.has_active_craft_session()
             && matches!(
                 intent,
-                Gather | Craft(_) | Barter { .. } | Buy { .. } | Gift(..) | UseItem(_)
+                Gather
+                    | Craft(_)
+                    | Barter { .. }
+                    | Buy { .. }
+                    | Gift(..)
+                    | UseItem(_)
+                    | TendPlot {
+                        action: PlotAction::Harvest,
+                        ..
+                    }
             )
         {
             return Err("Finish or cancel your craft first");
