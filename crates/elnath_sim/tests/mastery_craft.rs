@@ -312,17 +312,96 @@ fn a_mastered_blade_beats_quick_craft_quality() {
         Catalyst::None,
     )])
     .unwrap();
-    sim.step(&[craft_action(
+    let finish = craft_action(
         RECIPE_POT,
         CraftStep::Finish,
         StepOption::None,
         Catalyst::None,
+    );
+    let before = sim.digest().unwrap();
+    let refused = Err("Work on your craft before finishing");
+    assert_eq!(sim.check(0, finish), refused);
+    assert_eq!(sim.step(&[finish]), refused);
+    assert_eq!(sim.digest().unwrap(), before);
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Work,
+        StepOption::None,
+        Catalyst::None,
     )])
     .unwrap();
+    sim.step(&[finish]).unwrap();
     assert_eq!(
         sim.disciplines(0).unwrap().xp(DISCIPLINE_FORAGING),
         foraging_before_pot + 1
     );
+}
+
+#[test]
+fn pottery_finish_after_early_temper_requires_work_and_survives_restore() {
+    let bundle = hamlet();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    walk(&mut sim, &[[14_950, 15_450]]);
+    gather(&mut sim, CLAY_PIT);
+    gather(&mut sim, REED_BED);
+
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Temper,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+
+    let finish = craft_action(
+        RECIPE_POT,
+        CraftStep::Finish,
+        StepOption::None,
+        Catalyst::None,
+    );
+    let refused = Err("Work on your craft before finishing");
+    let before = sim.digest().unwrap();
+    assert_eq!(sim.check(0, finish), refused);
+    assert_eq!(sim.step(&[finish]), refused);
+    assert_eq!(sim.digest().unwrap(), before);
+
+    // Firing-branch Work leaves work_progress_bp at 0 but records a Work step.
+    sim.step(&[craft_action(
+        RECIPE_POT,
+        CraftStep::Work,
+        StepOption::None,
+        Catalyst::None,
+    )])
+    .unwrap();
+    assert_eq!(sim.owner_mastery(0).unwrap().mastery.work_progress_bp, 0);
+
+    let checkpoint = sim.save().unwrap();
+    let mut restored = Simulation::restore(&bundle, &checkpoint).unwrap();
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert_eq!(restored.save().unwrap(), checkpoint);
+
+    sim.step(&[finish]).unwrap();
+    restored.step(&[finish]).unwrap();
+    assert_eq!(restored.digest().unwrap(), sim.digest().unwrap());
+    assert!(!sim.owner_mastery(0).unwrap().mastery.is_active());
+    assert!(!restored.owner_mastery(0).unwrap().mastery.is_active());
+    assert_eq!(sim.inventory(0), restored.inventory(0));
+    assert!(
+        sim.inventory(0)
+            .unwrap()
+            .items()
+            .iter()
+            .any(|item| item.kind == ItemKind::Pot)
+    );
+    assert_eq!(sim.inventory(0).unwrap().items().len(), 1);
 }
 
 #[test]

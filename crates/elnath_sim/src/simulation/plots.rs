@@ -563,3 +563,72 @@ pub(super) fn view_into(plots: &Plots, out: &mut PlotsView) {
     out.owners
         .extend(plots.owners.iter().map(|(&k, &v)| (k, v)));
 }
+
+#[test]
+fn harvest_waits_for_craft_cancellation() {
+    use elnath_core::RECIPE_POT;
+    use elnath_core::agronomy::GrowthStage;
+    use elnath_core::craft_session::{Catalyst, StepOption};
+
+    let bundle = elnath_worldgen::generate(crate::RegionId {
+        seed: 3,
+        x: 0,
+        z: 0,
+    })
+    .unwrap();
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    sim.enable_living();
+    sim.state.actors[0].position = sim.plot_site_position(0).unwrap();
+    let crop = TeaPlot::from_parts(
+        0,
+        BPS_MAX,
+        0,
+        BPS_MAX,
+        BPS_MAX,
+        Cultivar::Gokou,
+        GrowthStage::FlushReady,
+        0,
+        0,
+        0,
+    )
+    .unwrap();
+    sim.state.living.plots.plots.insert(0, crop);
+    sim.state.living.plots.owners.insert(0, 0);
+
+    // Arrange the overlap without depending on workshop placement near a plot.
+    let crafter = &mut sim.state.crafters[0];
+    for kind in [ItemKind::Clay, ItemKind::Reed] {
+        crafter.inventory_mut().add(Item::raw(kind)).unwrap();
+    }
+    mastery::apply(
+        0,
+        crafter,
+        0,
+        RECIPE_POT,
+        CraftStep::Start,
+        StepOption::None,
+        Catalyst::None,
+    );
+    let tend = |action| RegionIntent::TendPlot { plot: 0, action };
+    let harvest = tend(PlotAction::Harvest);
+    let before = sim.digest().unwrap();
+    assert_eq!(sim.check(0, tend(PlotAction::Water)), Ok(()));
+    assert_eq!(
+        sim.step(&[harvest]),
+        Err("Finish or cancel your craft first")
+    );
+    assert_eq!(sim.digest().unwrap(), before);
+
+    sim.step(&[RegionIntent::CraftAction {
+        recipe: RECIPE_POT,
+        step: CraftStep::Cancel,
+        option: StepOption::None,
+        catalyst: Catalyst::None,
+    }])
+    .unwrap();
+    sim.step(&[harvest]).unwrap();
+    assert_eq!(
+        sim.inventory(0).unwrap().items().last().unwrap().kind,
+        ItemKind::TeaLeaf
+    );
+}

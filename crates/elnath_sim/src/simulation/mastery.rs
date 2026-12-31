@@ -318,6 +318,14 @@ pub(super) fn check(
             {
                 return Err("No workshop for that within reach");
             }
+            // Interactive Finish requires either positive work progress or a recorded
+            // Work step (e.g., pottery kiln-firing Work after Temper). Waiting or
+            // adjusting the process alone is insufficient.
+            if session.work_progress_bp == 0
+                && !session.events().iter().any(|e| e.step == CraftStep::Work)
+            {
+                return Err("Work on your craft before finishing");
+            }
             let (_, count) = find_input_slots(crafter.inventory(), &recipe_def.inputs)
                 .ok_or("Missing materials")?;
             if crafter.inventory().items().len().saturating_sub(count) + 1 > INVENTORY_SLOTS {
