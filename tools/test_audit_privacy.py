@@ -72,6 +72,32 @@ class AuditPrivacyTests(unittest.TestCase):
         self.assertEqual(len(unc_hits), 2, unc_hits)
         self.assertTrue(all("local-unc-user-path" in h for h in unc_hits))
 
+    def test_escaped_windows_non_profile_paths_do_not_false_positive_as_unc(self) -> None:
+        safe = (
+            r"Path: D:\\Projects\\Users\\widget" + "\n"
+            r'JSON path: "D:\\Projects\\Users\\widget"' + "\n"
+            r"Double-escaped: D:\\\\Projects\\\\Users\\\\widget" + "\n"
+            r"Nested: foo\\bar\\Users\\widget" + "\n"
+            r"Double-nested: foo\\\\bar\\\\Users\\\\widget" + "\n"
+            r"Single: D:\Projects\Users\widget" + "\n"
+        )
+        self.assertEqual(audit_privacy.scan_text("docs/note.md", safe), [])
+
+        unc = (
+            r"Direct UNC: \\host\Users\alice" + "\n"
+            r"Colon prefix: path:\\host\Users\alice" + "\n"
+            r"File scheme: file:\\host\Users\alice" + "\n"
+            r"Colon admin share: path:\\host\C$\Users\alice" + "\n"
+            r'JSON UNC: "\\\\host\\Users\\alice"' + "\n"
+            r'JSON extended UNC: "\\\\?\\UNC\\host\\Users\\alice"' + "\n"
+            r"Extended UNC: \\?\UNC\host\Users\alice" + "\n"
+            r"Extended admin share: \\?\UNC\host\C$\Users\alice" + "\n"
+            r"Colon extended UNC: path:\\?\UNC\host\Users\alice" + "\n"
+        )
+        hits = audit_privacy.scan_text("docs/note.md", unc)
+        self.assertEqual(len(hits), 9, hits)
+        self.assertTrue(all("local-unc-user-path" in h for h in hits))
+
     def test_detects_utf16le_bom_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

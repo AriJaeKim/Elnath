@@ -74,6 +74,9 @@ VAR_DECL_FULL_RE = re.compile(
 )
 STRUCT_HEADER_RE = re.compile(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 DISCARD_RE = re.compile(r"\bdiscard\s*;")
+BREAK_STMT_RE = re.compile(r"^break$")
+RETURN_STMT_RE = re.compile(r"^return\b")
+CONTINUE_STMT_RE = re.compile(r"^continue$")
 PREPASS_MARKER_RE = re.compile(
     r"\b(?:PREPASS_PIPELINE|PREPASS_FRAGMENT)\b|\bbevy_pbr::prepass\b"
 )
@@ -1504,6 +1507,21 @@ class CallEvent:
     guard: BoolExpr
 
 
+def _compute_loop_backedge_guard(
+    loop_guard: BoolExpr,
+    ctrl: dict[str, list[BoolExpr]],
+) -> BoolExpr:
+    """Return the compile-time guard under which a loop can reach its back-edge."""
+    exits = ctrl["exits"]
+    if not exits:
+        return loop_guard
+    fallthrough = bool_and(loop_guard, bool_not(bool_or(*exits)))
+    continues = ctrl["continues"]
+    if not continues:
+        return fallthrough
+    return bool_and(loop_guard, bool_or(fallthrough, *continues))
+
+
 def _scan_function_events(
     clean: str,
     start: int,
@@ -1512,7 +1530,9 @@ def _scan_function_events(
     line_starts: list[int],
     events: list[DiscardEvent | CallEvent],
     depth: int = 0,
-    loop_spans: list[tuple[int, int]] | None = None,
+    loop_spans: list[tuple[int, int, BoolExpr]] | None = None,
+    loop_ctrl: dict[str, list[BoolExpr]] | None = None,
+    at_loop_top: bool = False,
 ) -> None:
     """Walk statements in a function body, preserving @if/@elif/@else guards."""
     if depth > MAX_NESTING_DEPTH:
@@ -1583,7 +1603,16 @@ def _scan_function_events(
         if clean[pos] == "{":
             close = match_delim(clean, pos, end, "{", "}")
             _scan_function_events(
-                clean, pos + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                clean,
+                pos + 1,
+                close,
+                effective_guard,
+                line_starts,
+                events,
+                depth + 1,
+                loop_spans,
+                loop_ctrl,
+                at_loop_top,
             )
             update_chain()
             pos = close + 1
@@ -1619,6 +1648,7 @@ def _scan_function_events(
             kw_match = IDENT_RE.match(clean, stmt_start)
             kw = kw_match.group(0) if kw_match else ""
             if kw == "for":
+                inner_ctrl: dict[str, list[BoolExpr]] = {"exits": [], "continues": []}
                 header_open = skip_ws(clean, kw_match.end(), brace_at)
                 if header_open < brace_at and clean[header_open] == "(":
                     header_close = match_delim(clean, header_open, brace_at, "(", ")")
@@ -1637,7 +1667,16 @@ def _scan_function_events(
                             clean, cond_abs, cond_abs + len(cond_seg), effective_guard, line_starts, events
                         )
                     _scan_function_events(
-                        clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                        clean,
+                        brace_at + 1,
+                        close,
+                        effective_guard,
+                        line_starts,
+                        events,
+                        depth + 1,
+                        loop_spans,
+                        inner_ctrl,
+                        True,
                     )
                     for part_off, part_seg in parts[2:]:
                         part_abs = header_open + 1 + part_off
@@ -1650,23 +1689,44 @@ def _scan_function_events(
                         clean, stmt_start, brace_at, effective_guard, line_starts, events
                     )
                     _scan_function_events(
-                        clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                        clean,
+                        brace_at + 1,
+                        close,
+                        effective_guard,
+                        line_starts,
+                        events,
+                        depth + 1,
+                        loop_spans,
+                        inner_ctrl,
+                        True,
                     )
-                if loop_spans is not None and len(events) > loop_start:
-                    loop_spans.append((loop_start, len(events)))
+                backedge_guard = _compute_loop_backedge_guard(effective_guard, inner_ctrl)
+                if loop_spans is not None and len(events) > loop_start and is_satisfiable(backedge_guard):
+                    loop_spans.append((loop_start, len(events), backedge_guard))
                 update_chain()
                 pos = close + 1
                 continue
             if kw in {"while", "loop"}:
+                inner_ctrl = {"exits": [], "continues": []}
                 loop_start = len(events)
                 _record_inline_events(
                     clean, stmt_start, brace_at, effective_guard, line_starts, events
                 )
                 _scan_function_events(
-                    clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                    clean,
+                    brace_at + 1,
+                    close,
+                    effective_guard,
+                    line_starts,
+                    events,
+                    depth + 1,
+                    loop_spans,
+                    inner_ctrl,
+                    True,
                 )
-                if loop_spans is not None and len(events) > loop_start:
-                    loop_spans.append((loop_start, len(events)))
+                backedge_guard = _compute_loop_backedge_guard(effective_guard, inner_ctrl)
+                if loop_spans is not None and len(events) > loop_start and is_satisfiable(backedge_guard):
+                    loop_spans.append((loop_start, len(events), backedge_guard))
                 update_chain()
                 pos = close + 1
                 continue
@@ -1675,7 +1735,16 @@ def _scan_function_events(
                 clean, stmt_start, brace_at, effective_guard, line_starts, events
             )
             _scan_function_events(
-                clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                clean,
+                brace_at + 1,
+                close,
+                effective_guard,
+                line_starts,
+                events,
+                depth + 1,
+                loop_spans,
+                loop_ctrl,
+                False,
             )
             cur = close + 1
             # Consume chained runtime `else if (...) { ... }` / `else { ... }`
@@ -1714,7 +1783,16 @@ def _scan_function_events(
                 )
                 else_close = match_delim(clean, else_brace, end, "{", "}")
                 _scan_function_events(
-                    clean, else_brace + 1, else_close, effective_guard, line_starts, events, depth + 1, loop_spans
+                    clean,
+                    else_brace + 1,
+                    else_close,
+                    effective_guard,
+                    line_starts,
+                    events,
+                    depth + 1,
+                    loop_spans,
+                    loop_ctrl,
+                    False,
                 )
                 cur = else_close + 1
             update_chain()
@@ -1725,6 +1803,16 @@ def _scan_function_events(
         _record_inline_events(
             clean, stmt_start, stmt_end, effective_guard, line_starts, events
         )
+        if loop_ctrl is not None:
+            stmt_body_end = semi_at if semi_at is not None else end
+            stmt_body = clean[stmt_start:stmt_body_end].strip()
+            if CONTINUE_STMT_RE.match(stmt_body):
+                prior_exit = bool_or(*loop_ctrl["exits"]) if loop_ctrl["exits"] else FALSE_EXPR
+                active_cont = bool_and(effective_guard, bool_not(prior_exit))
+                if is_satisfiable(active_cont):
+                    loop_ctrl["continues"].append(active_cont)
+            elif at_loop_top and (BREAK_STMT_RE.match(stmt_body) or RETURN_STMT_RE.match(stmt_body)):
+                loop_ctrl["exits"].append(effective_guard)
         update_chain()
         pos = stmt_end
 
@@ -1785,7 +1873,7 @@ def check_discard_uniformity(
 ) -> None:
     for fn in functions:
         events: list[DiscardEvent | CallEvent] = []
-        loop_spans: list[tuple[int, int]] = []
+        loop_spans: list[tuple[int, int, BoolExpr]] = []
         _scan_function_events(
             clean, fn.body_start, fn.body_end, fn.guard, line_starts, events, 0, loop_spans
         )
@@ -1824,10 +1912,16 @@ def check_discard_uniformity(
                     flagged = True
                     break
             if not flagged and loop_spans:
-                max_hi = max((hi for lo, hi in loop_spans if lo <= idx < hi), default=0)
+                max_hi = max((hi for lo, hi, _ in loop_spans if lo <= idx < hi), default=0)
                 for d_idx in range(idx + 1, max_hi):
                     later = events[d_idx]
-                    if isinstance(later, DiscardEvent) and not are_mutually_exclusive(later.guard, ev.guard):
+                    if not isinstance(later, DiscardEvent) or are_mutually_exclusive(later.guard, ev.guard):
+                        continue
+                    if any(
+                        bg == TRUE_EXPR or is_satisfiable(bool_and(ev.guard, later.guard, bg))
+                        for lo, hi, bg in loop_spans
+                        if lo <= idx < d_idx < hi
+                    ):
                         findings.append(
                             Finding(
                                 rule="discard-uniformity",
@@ -2623,14 +2717,11 @@ def _apply_math_local_decl(
     m_let = LET_INIT_RE.match(stmt)
     if m_let:
         name, rhs = m_let.group(1), m_let.group(2).strip()
-        is_const = _parse_const_stmt(stmt) is not None
         rhs_unit = _is_unit_interval_expr(rhs, local_consts, local_unit, 0, local_nonneg)
         rhs_signed = rhs_unit or _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed)
         rhs_nonneg = rhs_unit or _is_nonneg_expr(rhs, local_consts, local_unit, local_nonneg)
         rhs_pos = _is_strictly_pos_expr(rhs, local_consts, local_pos)
-        ambiguous_cond = is_const and (
-            name in declared_here or (has_cond_attr and name in local_consts)
-        )
+        ambiguous_cond = name in declared_here or (has_cond_attr and name in local_consts)
         _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
         local_unit.discard(name)
         local_signed.discard(name)

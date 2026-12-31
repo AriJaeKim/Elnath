@@ -9,13 +9,22 @@ from array import array
 from collections import Counter
 import json
 import math
-import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from _win_which import resolve_non_cwd_binary
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from _win_which import resolve_non_cwd_binary
 
 SUFFIXES = {".glb", ".gltf", ".vrm"}
 MIB = 1 << 20
@@ -468,11 +477,29 @@ class Checker:
                 col_stride = (col_bytes + 3) & ~3 if rows else 0
                 if rows and col_stride != col_bytes:
                     col_unpack = struct.Struct(f"<{rows}{code}")
-                    int_vals = []
+                    actual_min = None
+                    actual_max = None
                     for item_idx in range(count):
                         base_off = item_idx * stride
-                        for col in range(rows):
-                            int_vals.extend(col_unpack.unpack_from(span, base_off + col * col_stride))
+                        if actual_min is None:
+                            first = []
+                            for col in range(rows):
+                                first.extend(col_unpack.unpack_from(span, base_off + col * col_stride))
+                            actual_min = list(first)
+                            actual_max = first
+                        else:
+                            for col in range(rows):
+                                axis_base = col * rows
+                                for r_idx, val in enumerate(col_unpack.unpack_from(span, base_off + col * col_stride)):
+                                    axis = axis_base + r_idx
+                                    if val < actual_min[axis]:
+                                        actual_min[axis] = val
+                                    if val > actual_max[axis]:
+                                        actual_max[axis] = val
+                    if low and any(a != b for a, b in zip(actual_min, low)):
+                        self.error(f"{where}.min does not match its data")
+                    if high and any(a != b for a, b in zip(actual_max, high)):
+                        self.error(f"{where}.max does not match its data")
                 else:
                     packed_span = span
                     if stride != element:
@@ -488,11 +515,11 @@ class Checker:
                         int_vals = int_arr
                     else:
                         int_vals = [v for (v,) in struct.iter_unpack("<" + code, packed_span)]
-                for key, bound, pick in (("min", low, min), ("max", high, max)):
-                    if bound:
-                        actual = [pick(int_vals[axis::width]) for axis in range(width)]
-                        if any(a != b for a, b in zip(actual, bound)):
-                            self.error(f"{where}.{key} does not match its data")
+                    for key, bound, pick in (("min", low, min), ("max", high, max)):
+                        if bound:
+                            actual = [pick(int_vals[axis::width]) for axis in range(width)]
+                            if any(a != b for a, b in zip(actual, bound)):
+                                self.error(f"{where}.{key} does not match its data")
             return
         if stride != element:
             packed = bytearray()
@@ -1027,40 +1054,9 @@ def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False,
     return report
 
 
-def _non_cwd_path_entries(cwd):
-    entries = []
-    for raw in os.environ.get("PATH", "").split(os.pathsep):
-        cleaned = raw.strip().strip('"')
-        if not cleaned or cleaned == os.curdir:
-            continue
-        try:
-            if Path(cleaned).resolve() == cwd:
-                continue
-        except OSError:
-            continue
-        entries.append(cleaned)
-    return entries
-
-
 def find_validator(spec):
     """An installed validator. A bare name never resolves to the current folder."""
-    if not spec:
-        return None
-    if os.path.split(spec)[0]:
-        found = shutil.which(spec)
-        return Path(found).absolute() if found else None
-    cwd = Path.cwd().resolve()
-    entries = _non_cwd_path_entries(cwd)
-    search_path = os.pathsep.join(entries)
-    found = shutil.which(spec, path=search_path)
-    if found and Path(found).absolute().parent.resolve() == cwd:
-        found = None
-        for entry in entries:
-            candidate = shutil.which(os.path.join(entry, spec))
-            if candidate and Path(candidate).absolute().parent.resolve() != cwd:
-                found = candidate
-                break
-    return Path(found).absolute() if found else None
+    return resolve_non_cwd_binary(spec)
 
 
 def run_validator(binary, path):

@@ -83,7 +83,6 @@ IO_MARKERS = (
     ("file lock", re.compile(r"\.try_lock\(|\.lock_exclusive\(")),
     ("fsync", re.compile(r"\.sync_all\(|\.sync_data\(")),
 )
-RAW_STR_RE = re.compile(r'(?:b|c)?r(#*)"')
 SANITIZE_TRIGGER_RE = re.compile(r'//|/\*|["\']|(?:b|c)?r(#*)"')
 STR_END_RE = re.compile(r'["\\]')
 FN_TRAIL_RE = re.compile(r"\bfn$")
@@ -567,6 +566,7 @@ class Workspace:
         self.files = [f for c in crates for f in c.files]
         self.fns = [fn for f in self.files for fn in f.fns]
         self.by_key = {fn.key: fn for fn in self.fns}
+        self._fn_order: dict[tuple, int] = {fn.key: idx for idx, fn in enumerate(self.fns)}
         self.closure = {c.name: self._closure(c.name) for c in crates}
         self.edges: dict[tuple, list[tuple[tuple, str]]] = {fn.key: [] for fn in self.fns}
         self.attr_callers: dict[tuple, list[str]] = {}
@@ -610,12 +610,18 @@ class Workspace:
         if not extras:
             return base
         visible = dict(base)
+        extras_by_name: dict[str, list[Fn]] = {}
         for fn in extras:
-            existing = visible.get(fn.name)
+            extras_by_name.setdefault(fn.name, []).append(fn)
+        order = self._fn_order
+        for name, extra_fns in extras_by_name.items():
+            existing = visible.get(name)
             if existing is None:
-                visible[fn.name] = [fn]
+                visible[name] = extra_fns
             else:
-                visible[fn.name] = [*existing, fn]
+                merged = [*existing, *extra_fns]
+                merged.sort(key=lambda f: order[f.key])
+                visible[name] = merged
         return visible
 
     def _add(self, caller: Fn, callee: Fn, via: str = "") -> None:

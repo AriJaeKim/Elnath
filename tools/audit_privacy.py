@@ -48,7 +48,9 @@ PATTERNS: tuple[tuple[str, re.Pattern[str], set[str]], ...] = (
     ),
     (
         "local-unc-user-path",
-        re.compile(r"(?i)\\\\[A-Za-z0-9._-]+\\+(?:[A-Za-z]\$\\+)?Users\\+[A-Za-z0-9._-]+"),
+        re.compile(
+            r"(?i)(?<!\b[A-Za-z]:)(?<![\w\\])\\{2,}(?:\?\\+UNC\\+)?[A-Za-z0-9._-]+\\+(?:[A-Za-z]\$\\+)?Users\\+[A-Za-z0-9._-]+"
+        ),
         PATH_TEST_ALLOWLIST,
     ),
     (
