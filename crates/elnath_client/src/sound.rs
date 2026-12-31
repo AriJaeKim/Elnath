@@ -516,6 +516,17 @@ fn synth_feedback(cue: Feedback) -> Vec<f32> {
         .collect()
 }
 
+/// Silence ahead of `CombatEnter` when an audible `Guard` shares its playback
+/// update, so the two attacks are heard one after the other.
+const COMBAT_ENTER_STAGGER_MS: usize = 45;
+
+/// `CombatEnter` behind `COMBAT_ENTER_STAGGER_MS` of silence.
+fn synth_combat_enter_after_guard() -> Vec<f32> {
+    let mut pcm = vec![0.; SFX_RATE_USIZE * COMBAT_ENTER_STAGGER_MS / 1000];
+    pcm.extend(synth_feedback(CombatEnter));
+    pcm
+}
+
 const FORGE_KNEE_S: f32 = 0.08;
 /// A guard's blade is stopped by the other one: from here its bright partials
 /// die faster than the low ring.
@@ -1164,6 +1175,7 @@ impl Clip {
 struct Bank {
     cues: [Clip; ALL.len()],
     feedback: [Clip; FEEDBACK.len()],
+    combat_enter_after_guard: Clip,
     steps: [Clip; Surface::ALL.len()],
     rain_muffled: Handle<Voice>,
     nocturne: Handle<Voice>,
@@ -1521,6 +1533,11 @@ fn prepare(mut commands: Commands, mut assets: ResMut<Assets<Voice>>, score: Opt
     let bank = Bank {
         cues,
         feedback: FEEDBACK.map(|cue| Clip::add(&mut assets, synth_feedback(cue), cue.bus())),
+        combat_enter_after_guard: Clip::add(
+            &mut assets,
+            synth_combat_enter_after_guard(),
+            CombatEnter.bus(),
+        ),
         steps,
         rain_muffled,
         nocturne,
@@ -1730,6 +1747,9 @@ type TrackedVoice<'a, S> = (Option<&'a mut S>, Has<Bed>, Has<Music>);
 fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     mut commands: Commands,
     mut cues: MessageReader<Cue>,
+    // A second cursor on the same cues, to see a `Guard` before `feedback` is
+    // admitted without changing the admission order.
+    mut upcoming: MessageReader<Cue>,
     mut feedback: MessageReader<Feedback>,
     bank: Res<Bank>,
     mix: Res<Mix>,
@@ -1769,6 +1789,10 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
         }
         true
     });
+    // Drain every cue, muted or not, so none is seen again in a later update.
+    let guarding = upcoming
+        .read()
+        .fold(false, |seen, &cue| seen | (cue == Guard));
     if !audible {
         cues.clear();
         feedback.clear();
@@ -1776,7 +1800,12 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     }
     let now = (time.elapsed_secs_f64() * f64::from(SFX_RATE_HZ)) as u64;
     for &cue in feedback.read() {
-        let clip = &bank.feedback[cue as usize];
+        // `Guard` shares the warning row, so it is audible whenever this is.
+        let clip = if cue == CombatEnter && guarding {
+            &bank.combat_enter_after_guard
+        } else {
+            &bank.feedback[cue as usize]
+        };
         if mix.gain(clip.bus) == 0.0 {
             continue;
         }
@@ -3240,6 +3269,141 @@ mod tests {
                 effects.iter().map(at).sum::<f32>().abs()
             })
             .fold(0., f32::max)
+    }
+
+    /// The PCM of each effect sounding now, shortest first.
+    fn sounding(app: &mut App) -> Vec<Vec<f32>> {
+        let mut clips: Vec<_> = effects(app).into_iter().map(|(_, pcm)| pcm).collect();
+        clips.sort_by_key(Vec::len);
+        clips
+    }
+
+    #[test]
+    fn combat_enter_alone_plays_the_unmodified_clip() {
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        app.world_mut().write_message(CombatEnter);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert_eq!(sounding(&mut app), [synth_feedback(CombatEnter)]);
+    }
+
+    #[test]
+    fn a_guard_in_the_same_update_holds_combat_enter_back_45_ms() {
+        let lead = SFX_RATE_USIZE * 45 / 1000;
+        assert_eq!(lead, 2160);
+        let mut app = fake_mixer();
+        app.insert_resource(EncounterAudio::default());
+        live::frame(&mut app, 16);
+        // The real combat edge, in the same update as a blocked strike.
+        app.world_mut()
+            .resource_mut::<EncounterAudio>()
+            .combat_intensity = 1.;
+        app.world_mut().write_message(Guard);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        let clips = effects(&mut app);
+        assert!(mixed_peak(&clips) <= EFFECTS_BUDGET + 1e-6);
+        let summed: f32 = clips
+            .iter()
+            .map(|(gain, pcm)| gain * mixed_peak(&[(1., pcm.clone())]))
+            .sum();
+        assert!(summed <= EFFECTS_BUDGET + 1e-6, "{summed}");
+        let [first, second] = <[_; 2]>::try_from(sounding(&mut app)).unwrap();
+        let (guard, enter) = if first == synth(Guard) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        // `Guard` is untouched, so its attack starts at sample 0.
+        assert_eq!(guard, synth(Guard));
+        assert!(guard[1..48].iter().any(|&x| x != 0.));
+        assert!(enter[..lead].iter().all(|&x| x == 0.));
+        assert_eq!(enter[lead..], synth_feedback(CombatEnter));
+
+        // The guard of an earlier update does not delay a later entry.
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        app.world_mut().write_message(Guard);
+        live::frame(&mut app, 16);
+        app.world_mut().write_message(CombatEnter);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert!(sounding(&mut app).contains(&synth_feedback(CombatEnter)));
+
+        // Nor does one dropped while muted.
+        let mut app = fake_mixer();
+        live::frame(&mut app, 16);
+        tap_mute(&mut app);
+        app.world_mut().write_message(Guard);
+        live::frame(&mut app, 16);
+        tap_mute(&mut app);
+        app.world_mut().write_message(CombatEnter);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert_eq!(sounding(&mut app), [synth_feedback(CombatEnter)]);
+    }
+
+    #[test]
+    fn a_staggered_flood_takes_the_same_voices_as_the_plain_clip() {
+        let flood = |staggered: bool| {
+            let mut app = fake_mixer();
+            live::frame(&mut app, 16);
+            if !staggered {
+                let mut bank = app.world_mut().resource_mut::<Bank>();
+                bank.combat_enter_after_guard = bank.feedback[CombatEnter as usize].clone();
+            }
+            for _ in 0..3 {
+                for _ in 0..MAX_ACTIVE_VOICES {
+                    app.world_mut().write_message(CombatEnter);
+                    app.world_mut().write_message(Guard);
+                    app.world_mut().write_message(Step);
+                }
+                live::frame(&mut app, 16);
+            }
+            let voices = app.world().resource::<Voices>();
+            voices.governor.active_slots().collect::<Vec<_>>()
+        };
+        assert_eq!(flood(true), flood(false));
+    }
+
+    #[test]
+    fn muting_or_resetting_leaves_no_staggered_tail() {
+        // Muted on the frame the sinks open, and a frame later, with the master
+        // key or the warning row. Both frames are inside the leading silence.
+        for frames_before_mute in [0, 1] {
+            for row in [false, true] {
+                let mut app = fake_mixer();
+                live::frame(&mut app, 16);
+                app.world_mut().write_message(Guard);
+                app.world_mut().write_message(CombatEnter);
+                live::frame(&mut app, 16);
+                for _ in 0..frames_before_mute {
+                    live::frame(&mut app, 16);
+                }
+                let set = |app: &mut App, muted| {
+                    if row {
+                        app.world_mut()
+                            .resource_mut::<Mix>()
+                            .bus_mut(AudioBus::Warning)
+                            .muted = muted;
+                    } else {
+                        tap_mute(app);
+                    }
+                    live::frame(app, 16);
+                };
+                let held = BedKind::ALL.len() + 1;
+                let active = |app: &App| app.world().resource::<Voices>().governor.active_count();
+                assert_eq!(active(&app), held + 2);
+                set(&mut app, true);
+                assert!(heard::<OneShot>(&mut app).is_empty());
+                assert_eq!(active(&app), held);
+                set(&mut app, false);
+                live::frame(&mut app, 16);
+                assert!(heard::<OneShot>(&mut app).is_empty());
+                assert_eq!(active(&app), held);
+            }
+        }
     }
 
     #[test]
