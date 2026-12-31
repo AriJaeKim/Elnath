@@ -2584,3 +2584,339 @@ fn steady_gait_ik_pinning_and_pivot_never_allocate() {
     });
     assert_eq!(allocs, 0, "warmed live pose() allocated {allocs} times");
 }
+
+// A walk that turns, posed at its own render rate.
+struct Drive {
+    pos: Vec3,
+    heading: f32,
+    velocity: Vec3,
+    footfalls: [usize; 2],
+    stance: [bool; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Posed {
+    // Segment yaw in the world, off the actor's heading.
+    hips_yaw: f32,
+    head_yaw: f32,
+    // Sideways lean of the trunk, positive to the left.
+    lean_left: f32,
+    bank: f32,
+    heel: [Vec3; 2],
+    toe: [Vec3; 2],
+}
+
+impl Drive {
+    fn start(rig: &mut Rig) -> Self {
+        rig.app.insert_resource(Time::<()>::default());
+        let mut ground = crate::HeightMap::new(64, 64, 1.);
+        ground.data_mut().fill(0.);
+        rig.app.world_mut().resource_mut::<Valley>().ground = ground;
+        rig.articulate();
+        Self {
+            pos: Vec3::new(20., 0., 20.),
+            heading: 0.,
+            velocity: Vec3::ZERO,
+            footfalls: [0; 2],
+            stance: [false; 2],
+        }
+    }
+
+    // One 60 Hz simulation tick: turn, then travel along the new heading.
+    fn tick(&mut self, rig: &mut Rig, speed: f32, turn: f32, rise: f32, height: f32) {
+        self.heading += turn;
+        let forward = Quat::from_rotation_y(self.heading) * Vec3::Z;
+        let v = forward * speed + Vec3::Y * rise;
+        rig.gait()
+            .advance(v, v - self.velocity, turn, height + 0.004, None);
+        self.velocity = v;
+        self.pos += forward * speed * STEP_S;
+        self.pos.y = rig.app.world().resource::<Valley>().point(self.pos.xz()).y + height;
+        let stance = rig.gait().stance().map(|s| s >= 1. - PIN_SWING_EPS);
+        for (i, on) in stance.into_iter().enumerate() {
+            self.footfalls[i] += usize::from(on && !self.stance[i]);
+        }
+        self.stance = stance;
+    }
+
+    fn pose(&mut self, rig: &mut Rig, dt: f32) -> Posed {
+        let rot = Quat::from_rotation_y(self.heading);
+        let world = rig.app.world_mut();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(dt));
+        let mut actor = world.get_mut::<Transform>(rig.actor).unwrap();
+        (actor.translation, actor.rotation) = (self.pos, rot);
+        rig.app.update();
+        let bank = rig.gait().bank;
+        let world = rig.app.world();
+        let skel = world.get::<Skeleton>(rig.root).unwrap();
+        let bone = |j: Joint| *world.get::<Transform>(j.entity).unwrap();
+        let pivot = bone(skel.hips).translation;
+        let hips = bone(skel.hips).rotation;
+        let mut trunk = hips * bone(skel.spine).rotation;
+        if let Some(chest) = skel.chest {
+            trunk *= bone(chest).rotation;
+        }
+        let yaw = |q: Quat| {
+            let f = q * Vec3::Z;
+            f.x.atan2(f.z)
+        };
+        let (mut heel, mut toe) = ([Vec3::ZERO; 2], [Vec3::ZERO; 2]);
+        for (i, side) in skel.sides.iter().enumerate() {
+            let [thigh, shin, foot] =
+                [side.thigh, side.shin, side.foot].map(|j| j.model.translation);
+            let hip = bone(side.thigh).rotation;
+            let knee = hip * bone(side.shin).rotation;
+            let ankle = thigh + pivot - skel.hips.rest.translation
+                + hip * (shin - thigh)
+                + knee * (foot - shin);
+            let turn = knee * bone(side.foot).rotation;
+            let sole = ankle + turn * Vec3::NEG_Y * foot.y;
+            let [back, front] = side.ends.map(|z| {
+                let local = sole + turn * Vec3::Z * z;
+                self.pos + rot * (pivot + hips * (local - pivot))
+            });
+            (heel[i], toe[i]) = (back, front);
+        }
+        Posed {
+            hips_yaw: yaw(hips),
+            head_yaw: yaw(trunk * bone(skel.head).rotation),
+            lean_left: (trunk * Vec3::Y).x,
+            bank,
+            heel,
+            toe,
+        }
+    }
+}
+
+// Mean of the posed trunk and head over the last two strides of a steady curve.
+fn steady_curve(body: &Body, speed: f32, omega: f32) -> (f32, f32, f32, f32) {
+    let mut rig = Rig::built(0., body);
+    let mut drive = Drive::start(&mut rig);
+    rig.gait().set_speed(speed);
+    let mut sum = (0., 0., 0., 0.);
+    for tick in 0..240 {
+        drive.tick(&mut rig, speed, omega * STEP_S, 0., 0.);
+        let p = drive.pose(&mut rig, STEP_S);
+        if tick >= 120 {
+            sum.0 += p.hips_yaw / 120.;
+            sum.1 += p.head_yaw / 120.;
+            sum.2 += p.lean_left / 120.;
+            sum.3 += p.bank / 120.;
+        }
+    }
+    sum
+}
+
+#[test]
+fn both_rigs_lean_and_look_into_a_turn_and_mirror_it() {
+    for (name, body) in [("Aster", &ASTER), ("Yura", &YURA)] {
+        let straight = steady_curve(body, WALK_MPS, 0.);
+        let left = steady_curve(body, WALK_MPS, 1.);
+        let right = steady_curve(body, WALK_MPS, -1.);
+        let of = |turn: (f32, f32, f32, f32)| {
+            [
+                turn.0 - straight.0,
+                turn.1 - straight.1,
+                turn.2 - straight.2,
+                turn.3 - straight.3,
+            ]
+        };
+        let (left, right) = (of(left), of(right));
+        println!("{name} hips/head yaw, lean, bank: left {left:?}, right {right:?}");
+        // `+X` is the left and a positive yaw turns toward it.
+        assert!(left[0] > 0.02 && left[1] > left[0] && left[2] > 0.05 && left[3] < -0.05);
+        assert!(right[0] < -0.02 && right[1] < right[0] && right[2] < -0.05 && right[3] > 0.05);
+        for (l, r) in left.into_iter().zip(right) {
+            assert!((l + r).abs() < 0.02, "{name} {l} {r}");
+        }
+    }
+}
+
+// The farthest a loaded heel or toe strays from where it first touched.
+fn stance_drift(body: &Body, speed: f32, omega: impl Fn(usize) -> f32) -> (f32, usize) {
+    let mut rig = Rig::built(0., body);
+    let mut drive = Drive::start(&mut rig);
+    rig.gait().set_speed(speed);
+    let mut anchor: [[Option<Vec3>; 2]; 2] = [[None; 2]; 2];
+    let (mut worst, mut loaded) = (0_f32, 0);
+    for tick in 0..360 {
+        drive.tick(&mut rig, speed, omega(tick) * STEP_S, 0., 0.);
+        let p = drive.pose(&mut rig, STEP_S);
+        for i in 0..2 {
+            let ground = |at: Vec3| rig.app.world().resource::<Valley>().point(at.xz()).y;
+            // Each end of the shoe is held from when it first touches until it
+            // lifts, so the toe counts through toe-off.
+            if !drive.stance[i] || tick < 60 {
+                anchor[i] = [None; 2];
+                continue;
+            }
+            for (end, at) in [p.heel[i], p.toe[i]].into_iter().enumerate() {
+                if (at.y - ground(at)).abs() >= CONTACT_M {
+                    anchor[i][end] = None;
+                    continue;
+                }
+                let first = *anchor[i][end].get_or_insert_with(|| {
+                    loaded += 1;
+                    at
+                });
+                worst = worst.max((at - first).xz().length());
+            }
+        }
+    }
+    (worst, loaded)
+}
+
+#[test]
+fn a_loaded_shoe_holds_its_ground_and_bearing_through_a_curve() {
+    for (name, body) in [("Aster", &ASTER), ("Yura", &YURA)] {
+        for (path, omega) in [("left", 1.2), ("right", -1.2), ("S-curve", 0.)] {
+            let turn = |tick: usize| {
+                if omega != 0. {
+                    omega
+                } else if (tick / 90).is_multiple_of(2) {
+                    1.2
+                } else {
+                    -1.2
+                }
+            };
+            let (drift, loaded) = stance_drift(body, WALK_MPS, turn);
+            println!(
+                "{name} {path}: drift {:.2} mm over {loaded} heel and toe contacts",
+                drift * 1000.
+            );
+            assert!(loaded >= 12, "{name} {path} {loaded}");
+            assert!(drift <= 0.004, "{name} {path} {drift}");
+        }
+    }
+}
+
+// An S-curve with a jump in it, posed `renders` times per two ticks.
+fn parity_run(body: &Body, renders: usize) -> (Vec<(Posed, f32)>, [usize; 2]) {
+    let mut rig = Rig::built(0., body);
+    let mut drive = Drive::start(&mut rig);
+    let mut out = Vec::new();
+    for pair in 0..150 {
+        let omega = match pair {
+            0..40 => 1.5,
+            40..80 => -1.5,
+            80..100 => 0.,
+            _ => 2.5,
+        };
+        let speed = if (90..105).contains(&pair) {
+            0.
+        } else {
+            WALK_MPS
+        };
+        let dt = 2. * STEP_S / renders as f32;
+        let mut posed = None;
+        for tick in 0..2 {
+            drive.tick(&mut rig, speed, omega * STEP_S, 0., 0.);
+            if renders == 4 {
+                drive.pose(&mut rig, dt);
+                posed = Some(drive.pose(&mut rig, dt));
+            } else if renders == 2 || tick == 1 {
+                posed = Some(drive.pose(&mut rig, dt));
+            }
+        }
+        out.push((posed.unwrap(), rig.gait().phase));
+    }
+    (out, drive.footfalls)
+}
+
+#[test]
+fn turns_read_the_same_at_30_60_and_120_hz_rendering() {
+    for (name, body) in [("Aster", &ASTER), ("Yura", &YURA)] {
+        let (base, falls) = parity_run(body, 2);
+        assert!(falls[0] > 3 && falls[1] > 3);
+        for (hz, renders) in [(30, 1), (120, 4)] {
+            let (run, other) = parity_run(body, renders);
+            let (mut heading, mut bank, mut shoes) = (0_f32, 0_f32, 0_f32);
+            for ((a, phase), (b, other_phase)) in base.iter().zip(&run) {
+                heading = heading
+                    .max((a.hips_yaw - b.hips_yaw).abs())
+                    .max((a.head_yaw - b.head_yaw).abs());
+                bank = bank.max((a.bank - b.bank).abs());
+                for i in 0..2 {
+                    let yaw = |p: &Posed| {
+                        let along = p.toe[i] - p.heel[i];
+                        along.x.atan2(along.z)
+                    };
+                    shoes = shoes.max((yaw(a) - yaw(b)).abs());
+                }
+                assert_eq!(phase, other_phase);
+            }
+            println!(
+                "{name} {hz} Hz: heading {:.4} deg, shoe {:.4} deg, bank {bank:.6} rad, footfalls {other:?}",
+                heading.to_degrees(),
+                shoes.to_degrees()
+            );
+            assert!(heading.to_degrees() <= 0.5 && bank <= 0.005);
+            assert!(shoes.to_degrees() <= 0.5, "{name} {hz} {shoes}");
+            assert_eq!(falls, other);
+        }
+    }
+}
+
+#[test]
+fn sharp_turns_jumps_dodges_and_teleports_stay_bounded_and_restart_clean() {
+    for (name, body) in [("Aster", &ASTER), ("Yura", &YURA)] {
+        for sign in [1., -1.] {
+            let mut rig = Rig::built(0., body);
+            let mut drive = Drive::start(&mut rig);
+            let mut last = 0.;
+            let step = |rig: &mut Rig, drive: &mut Drive, speed, turn, rise, height| {
+                drive.tick(rig, speed, turn, rise, height);
+                let p = drive.pose(rig, STEP_S);
+                assert!(p.head_yaw.is_finite() && p.heel[0].is_finite() && p.toe[1].is_finite());
+                assert!(p.bank.abs() <= 0.19 + 1e-4, "{name} bank {}", p.bank);
+                p
+            };
+            // Interrupted acceleration, then every sharp turn.
+            for tick in 0..60 {
+                let speed = if (20..30).contains(&tick) {
+                    0.
+                } else {
+                    RUN_MPS
+                };
+                step(&mut rig, &mut drive, speed, 0., 0., 0.);
+            }
+            for degrees in [45_f32, 90., 135., 180.] {
+                for tick in 0..60 {
+                    let turn = if tick == 0 {
+                        sign * degrees.to_radians()
+                    } else {
+                        0.
+                    };
+                    let p = step(&mut rig, &mut drive, WALK_MPS, turn, 0., 0.);
+                    if tick > 0 {
+                        let moved = (p.bank - last).abs();
+                        assert!(moved < 0.07, "{name} {degrees} tick {tick}: {moved}");
+                    }
+                    last = p.bank;
+                }
+            }
+            // A jump and a dodge in the middle of a curve.
+            let curve = sign * 1.5 * STEP_S;
+            for tick in 0..60 {
+                let height = if (10..34).contains(&tick) { 0.4 } else { 0. };
+                step(&mut rig, &mut drive, WALK_MPS, curve, 0., height);
+            }
+            for tick in 0..60 {
+                rig.gait().dodging = (10..34).contains(&tick);
+                rig.gait().dashing = (10..20).contains(&tick);
+                step(&mut rig, &mut drive, WALK_MPS, curve, 0., 0.);
+            }
+            // A teleport drops the turn and every held bearing.
+            drive.pos += Vec3::new(3., 0., 3.);
+            step(&mut rig, &mut drive, 0., 0., 0., 0.);
+            assert_eq!(rig.gait().bank, 0.);
+            assert_eq!(rig.gait().steering.rate(), 0.);
+            for _ in 0..60 {
+                step(&mut rig, &mut drive, WALK_MPS, 0., 0., 0.);
+            }
+            assert_eq!(rig.gait().bank, 0.);
+        }
+    }
+}
