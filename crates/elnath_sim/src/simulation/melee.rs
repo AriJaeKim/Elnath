@@ -3,10 +3,8 @@
 use super::{duels::Duels, sanctuary::Sanctuary, *};
 use crate::combat::{
     ActiveAttackContacts, ActorId, CombatActionState, CombatEvent, CombatFaction, CombatRuleset,
-    CombatScratch, CombatantSnapshot, DEFAULT_CHIP_PERMILLE, EvadeWindow,
-    GUARD_BROKEN_DURATION_TICKS, HEAVY_GUARD_STAMINA_COST, PERFECT_EVADE_OFFSETS,
-    STAGGER_DURATION_TICKS, STANDARD_EVADE_OFFSETS, StrikeSpec, evade_window_from_dodge,
-    position_mm_to_i64,
+    CombatScratch, CombatantSnapshot, DEFAULT_CHIP_PERMILLE, GUARD_BROKEN_DURATION_TICKS,
+    HEAVY_GUARD_STAMINA_COST, STAGGER_DURATION_TICKS, StrikeSpec, position_mm_to_i64,
 };
 use crate::fighter::{
     BASE_POISE_THRESHOLD, Fighter, GUARD_STANCE_DURATION_TICKS, MAX_FIGHTER_HP, PendingStrike,
@@ -705,14 +703,11 @@ pub(super) fn resolve(
             let pos = actors[slot].position;
             let stamina = crafter.stamina().current();
             let snapshot_action = if let Some(dodge) = crafter.dodge() {
-                match evade_window_from_dodge(dodge) {
-                    Some(EvadeWindow::Perfect) => CombatActionState::Dodge {
-                        offset: *PERFECT_EVADE_OFFSETS.start(),
-                    },
-                    Some(EvadeWindow::Standard) => CombatActionState::Dodge {
-                        offset: *STANDARD_EVADE_OFFSETS.start(),
-                    },
-                    None if dodge.motion_ticks() > 0 => CombatActionState::Dodge { offset: 0 },
+                // The active dodge owns defense even if a startup hit left
+                // the underlying fighter staggered. Resolve the whole hit group
+                // against the actual motion offset before applying any damage.
+                match dodge.motion_offset() {
+                    Some(offset) => CombatActionState::Dodge { offset },
                     None => CombatActionState::Recovery { punishable: false },
                 }
             } else {
@@ -732,7 +727,9 @@ pub(super) fn resolve(
                 hp: fighter.hp,
                 max_hp: fighter.max_hp,
                 stamina,
-                max_stamina: MAX_STAMINA,
+                max_stamina: crafter
+                    .dodge()
+                    .map_or(MAX_STAMINA, crate::Dodge::stamina_ceiling),
                 exhausted: stamina == 0,
                 poise_damage_taken: fighter.poise_damage,
                 poise_threshold: fighter.poise_threshold,
@@ -998,21 +995,25 @@ mod tests {
         remaining_ticks: STAGGER_DURATION_TICKS,
     };
 
-    /// One actor in open ground with a Training Spirit 1.2 m to the east.
-    fn arena() -> Simulation {
-        let bundle = elnath_worldgen::generate(RegionId {
+    fn arena_bundle() -> WorldBundle {
+        elnath_worldgen::generate(RegionId {
             seed: 7,
             x: 0,
             z: 0,
         })
-        .unwrap();
-        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        .unwrap()
+    }
+
+    /// One actor in open ground with a Training Spirit 1.2 m to the east.
+    fn arena() -> Simulation {
+        let mut sim = Simulation::new(&arena_bundle(), 1).unwrap();
         sim.enable_living();
         let clearing = sim.training_clearing().unwrap();
         let body = sim.terrain.spawn(clearing).unwrap();
         sim.state.actors[0] = body;
         let mut spirit = TrainingSpirit::awake(body, body);
-        spirit.body.position.0[0] += 1_200;
+        let [x, _, z] = clearing.0;
+        spirit.body = sim.terrain.spawn(PositionMm([x + 1_200, 0, z])).unwrap();
         spirit.phase = SpiritPhase::Recovery {
             remaining_ticks: SPIRIT_RECOVERY_TICKS,
         };
@@ -1100,13 +1101,86 @@ mod tests {
     }
 
     #[test]
+    fn perfect_evade_refunds_exactly_120_and_replays_through_recovery() {
+        let bundle = arena_bundle();
+        let mut live = arena();
+        spirit(&mut live).phase = SpiritPhase::Telegraph {
+            remaining_ticks: 5,
+            facing: [-1_000, 0],
+        };
+        live.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
+        for _ in 1..4 {
+            live.step(&[IDLE]).unwrap();
+        }
+        let before = live.stamina(0).unwrap();
+        assert_eq!(before.current(), 420);
+        let mut replay = Simulation::restore(&bundle, &live.save().unwrap()).unwrap();
+        for sim in [&mut live, &mut replay] {
+            sim.step(&[IDLE]).unwrap();
+            let paid = sim.stamina(0).unwrap();
+            assert_eq!(paid.current(), before.current() + 120);
+            assert_eq!(paid.regen_delay(), before.regen_delay() - 1);
+        }
+        assert_eq!(live.digest().unwrap(), replay.digest().unwrap());
+        let mut restored = Simulation::restore(&bundle, &live.save().unwrap()).unwrap();
+        while live.dodge(0).is_some() {
+            assert_eq!(live.stamina(0).unwrap().current(), 540);
+            live.step(&[IDLE]).unwrap();
+            restored.step(&[IDLE]).unwrap();
+            assert_eq!(live.digest().unwrap(), restored.digest().unwrap());
+        }
+    }
+
+    #[test]
+    fn dodge_blocks_poise_breaks_only_inside_the_iframes() {
+        for offset in 3..=16 {
+            let mut sim = arena();
+            sim.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
+            for _ in 1..offset {
+                sim.step(&[IDLE]).unwrap();
+            }
+            blow_on_fighter(&mut sim);
+            assert_eq!(spirit(&mut sim).active_contacts.targets(), &[ActorId(0)]);
+            let f = fighter(&mut sim);
+            if (4..=15).contains(&offset) {
+                assert_eq!(f.hp, f.max_hp);
+                assert_eq!(f.poise_damage, f.poise_threshold - 1);
+                assert_eq!(f.action, CombatActionState::Neutral);
+                assert_eq!(f.hitstop_ticks, 0);
+                assert_eq!(f.post_stagger_immunity_ticks, 0);
+                assert_eq!(
+                    sim.stamina(0).unwrap().current(),
+                    if offset <= 9 { 540 } else { 420 }
+                );
+            } else {
+                assert!(f.hp < f.max_hp);
+                assert_eq!(f.action, STAGGERED);
+                assert_eq!(f.post_stagger_immunity_ticks, WINDOW);
+            }
+        }
+    }
+
+    #[test]
     fn a_dodge_under_way_does_not_spend_the_window_during_a_stagger() {
         let mut sim = arena();
         sim.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
         fighter(&mut sim).action = STAGGERED;
         fighter(&mut sim).post_stagger_immunity_ticks = WINDOW;
-        for _ in 1..STAGGER_DURATION_TICKS {
-            sim.step(&[IDLE]).unwrap();
+        for offset in 1..STAGGER_DURATION_TICKS {
+            if offset == 4 {
+                blow_on_fighter(&mut sim);
+                let f = fighter(&mut sim);
+                assert_eq!(f.hp, f.max_hp);
+                assert_eq!(f.poise_damage, f.poise_threshold - 1);
+                assert_eq!(
+                    f.action,
+                    CombatActionState::Staggered {
+                        remaining_ticks: STAGGER_DURATION_TICKS - offset,
+                    }
+                );
+            } else {
+                sim.step(&[IDLE]).unwrap();
+            }
             assert!(sim.dodge(0).is_some());
             assert_eq!(fighter(&mut sim).post_stagger_immunity_ticks, WINDOW);
         }

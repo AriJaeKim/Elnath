@@ -1029,7 +1029,7 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 - [ ] **Client Lookdev PRs:** `silk.rs`/`silk.wesl`/`lantern.wgsl` pole-snap fix, `lamp_in_range` early-out & `soak` `is_changed()` zero-alloc; `room.wesl`/`atmosphere.rs` backward-ray clamp, mist parity & eave rain-mask precision (`<= 0.125 m`).
 
 ### Simulation, Netcode, Combat, Economy & UX Hardening Queue (Verified P1/P2 Findings)
-- [ ] **Combat invariants** (`combat.rs`, `melee.rs`, `craft.rs`): fix swallowed Perfect Evade `+120` stamina refund from full stamina & `Staggered`-inside-`Dodge` i-frame leak.
+- [x] **Combat invariants** (`combat.rs`, `melee.rs`, `craft.rs`, `dodge.rs`) — [Perfect Evade refund, save bounds and poise-break coverage](evidence/2026-12-31-sim-combat-evade-iframe-invariants.md).
 - [ ] **Craft & Economy invariants** (`market.rs`, `plots.rs`, `check.rs`, `mastery.rs`, `skill_forge.rs`): block `TendPlot(Harvest)` during active `CraftSession`, enforce `CraftAction(Finish)` minimum work gate, add atomic `OrderBook::expire_orders`, bound conditional+catalyst DPS.
 - [ ] **Save/Parse & Journal hardening** (`persistence.rs`, `atlas.rs`, `journal.rs`, `session.rs`, `online.rs`, `server.rs`): bound save/restore byte sizes before serde decode, guard `Terrain::new`, journal crash atomicity, online crossing state machine.
 - [ ] **Live-Wiring Quick Wins** (`sound.rs`, `live/panels/{wilds,stall}.rs`, `live.rs`): Region-melee hit cues/shake, Wildlife warning audio (`A2b`), Craft-step audio (`A2b`), Desktop stall purchase (`Buy` UI).

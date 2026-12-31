@@ -17,8 +17,8 @@
 //!    [`HitClassification::CounterHit`], [`HitClassification::PunishCounter`],
 //!    [`HitClassification::ArmoredTrade`], or mutual [`CombatEvent::Clash`].
 //! 3. **Defense, Guard Economy & Perfect Evade:** Resolve dodge i-frames
-//!    (`2..=4` [`CombatEvent::PerfectEvade`] with `+120` stamina refund and
-//!    `riposte_ready`, `5..=7` [`CombatEvent::StandardEvade`]), frontal
+//!    (`4..=9` [`CombatEvent::PerfectEvade`] with `+120` stamina refund and
+//!    `riposte_ready`, `10..=15` [`CombatEvent::StandardEvade`]), frontal
 //!    [`CombatEvent::Blocked`] (`guard_ticks <= 4` Just Guard with 0 chip, `-2`
 //!    blockstun, and halved stamina drain), [`CombatEvent::GuardBroken`]
 //!    (`24` ticks when stamina < cost), and exhausted guard penalties (`+4`
@@ -266,11 +266,7 @@ pub fn evade_window_for_offset(offset: u8) -> Option<EvadeWindow> {
 /// `Dodge::invulnerable_ticks()` counts `12` down to `7` on offsets `4..=9`
 /// (Perfect Evade) and `6` down to `1` on offsets `10..=15` (Standard Evade).
 pub fn evade_window_from_dodge(dodge: Dodge) -> Option<EvadeWindow> {
-    match dodge.invulnerable_ticks() {
-        7..=12 => Some(EvadeWindow::Perfect),
-        1..=6 => Some(EvadeWindow::Standard),
-        _ => None,
-    }
+    dodge.motion_offset().and_then(evade_window_for_offset)
 }
 
 /// Convert an `elnath_core::PositionMm` (`[i32; 3]`) into `[i64; 3]` millimetres.
@@ -1299,7 +1295,7 @@ pub fn resolve_combat_tick_into<'a>(
         let defender = &combatants[scratch.sorted_indices[d_slot].1];
         let defender_pos = scratch.resolved_pos[d_slot];
 
-        // Phase 3A: Evade windows (Perfect Evade 2..=4, Standard Evade 5..=7).
+        // Phase 3A: Evade the entire group before damage and poise arbitration.
         if let CombatActionState::Dodge { offset } = defender.action
             && let Some(window) = evade_window_for_offset(offset)
         {
