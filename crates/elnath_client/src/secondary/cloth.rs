@@ -42,6 +42,12 @@ const CCD_ITERS: usize = 128;
 // match fade out. Contacts with every node free stay above it. A contact next
 // to a pin would otherwise move its free node by depth over weight.
 const FULL_YIELD: f32 = 0.01;
+// Put-back bounds. A held pin trails its anchor path by at most this far, m at
+// hip scale 1, and for at most this many substeps in a row. Each substep makes
+// one put-back pass over free nodes, then one that may also hold pins.
+const MAX_PIN_LAG_M: f32 = 0.05;
+const MAX_PIN_HOLD_SUBSTEPS: u32 = 8;
+const MAX_PUT_BACK_PASSES: usize = 2;
 // Farthest a particle moves in one 120 Hz step at unit hip scale.
 const MAX_TRAVEL_M: f32 = 0.035;
 // A particle may hang this much past its cut length from the pin above it.
@@ -556,8 +562,24 @@ pub(super) struct Cloth {
     // crossing pairs back instead of pushing them.
     crossing: bool,
     response: Response,
-    // Whether the current pass has put a node back.
-    put_back: bool,
+    // The swept pass running now, and the last pass in which each node crossed
+    // or was moved. A later pass skips a pair with no such node since the pass
+    // before it: its answer cannot have changed.
+    pass: u32,
+    touched: Vec<u32>,
+    // Swept substeps, and each pin's last held one with its run of them.
+    swept_substeps: u32,
+    pin_holds: Vec<(u32, u32)>,
+    // The last substep in which each node's pin, or a pin of its pair, was not
+    // held where it started.
+    carried: Vec<u32>,
+    // Where each pin was aimed last step. Empty from a reseed to the next step.
+    anchors: Vec<Vec3>,
+    // A put-back carried a node out of the swept face boxes.
+    escaped: bool,
+    // One node, and where each substep left it.
+    #[cfg(test)]
+    traced: Option<(usize, Vec<Vec3>)>,
     // Query and count, but leave the nodes where they are.
     #[cfg(test)]
     sweep_dry: bool,
@@ -567,19 +589,16 @@ pub(super) struct Cloth {
     // Free nodes and pins put back at the start of their substep.
     #[cfg(test)]
     put_backs: [usize; 2],
-    // Farthest a put-back left a pin behind its anchor path, m.
+    // Farthest the swept pass left a pin behind its anchor path, and the
+    // farthest one of those bounds let a pin jump in one substep, m.
     #[cfg(test)]
     pin_lag_m: f32,
-    // Each pin's last held substep and its run of consecutive ones. A test
-    // that wants the runs sizes it, so the solver never allocates it.
     #[cfg(test)]
-    pin_holds: Vec<[usize; 2]>,
-    // Swept substeps, the longest pin hold in substeps, the most rollback
-    // passes in one substep and the slowest swept pass, s.
+    pin_jump_m: f32,
+    // The longest pin hold in substeps, the most rollback passes in one
+    // substep and the slowest swept pass, s.
     #[cfg(test)]
-    swept_substeps: usize,
-    #[cfg(test)]
-    longest_hold: usize,
+    longest_hold: u32,
     #[cfg(test)]
     most_rollbacks: usize,
     #[cfg(test)]
@@ -593,7 +612,7 @@ pub(super) struct Cloth {
     ccd_calls: [usize; 2],
     #[cfg(test)]
     ccd_hits: [usize; 2],
-    // Where each node's target, or a pin itself, starts and ends this step.
+    // Where each node's target, or a pin's anchor, starts and ends this step.
     paths: Vec<(Vec3, Vec3)>,
     // Where the solver left each node and its travel, before the last fit.
     solved: Vec<(Vec3, Vec3, Vec3)>,
@@ -898,6 +917,10 @@ impl Cloth {
         c.before.reserve_exact(vertices);
         c.from.reserve_exact(vertices);
         c.queried.reserve_exact(vertices);
+        c.touched.reserve_exact(vertices);
+        c.pin_holds.reserve_exact(vertices);
+        c.carried.reserve_exact(vertices);
+        c.anchors.reserve_exact(vertices);
         c.paths.reserve_exact(vertices);
         c.solved.reserve_exact(vertices);
         c.pushed.reserve_exact(vertices);
@@ -1065,6 +1088,8 @@ impl Cloth {
         for n in &mut self.nodes {
             n.prev = n.p;
         }
+        self.pin_holds.clear();
+        self.anchors.clear();
         self.old = Some(body);
         self.seats = self.seats_at(a);
         self.display_gen = self.display_gen.wrapping_add(1);
@@ -1872,6 +1897,16 @@ impl Cloth {
             self.slowest_sweep_s = self.slowest_sweep_s.max(took);
         }
         #[cfg(test)]
+        for (n, &(from, to)) in self.nodes.iter().zip(&self.paths) {
+            if !n.free {
+                self.pin_lag_m = self.pin_lag_m.max(n.p.distance(from.lerp(to, t)));
+            }
+        }
+        #[cfg(test)]
+        if let Some((i, trace)) = &mut self.traced {
+            trace.push(self.nodes[*i].p);
+        }
+        #[cfg(test)]
         if !self.unaudited {
             self.audit_sweep(scale);
         }
@@ -2016,19 +2051,28 @@ impl Cloth {
         let count = substeps as f32;
         let travel_m = MAX_TRAVEL_M * scale;
         self.paths.clear();
-        for n in &mut self.nodes {
+        self.anchors.resize(self.nodes.len(), Vec3::ZERO);
+        for (i, (n, anchor)) in self.nodes.iter_mut().zip(&mut self.anchors).enumerate() {
             let last = carry(n.target);
             n.target = Self::guide(n, seats[usize::from(n.slot)], a, shifts);
             n.p = carry(n.p);
             // History holds the travel of a whole step. Solve in shares of it.
             let travel = (n.p - carry(n.prev)).clamp_length_max(travel_m);
             n.prev = n.p - travel / count;
+            // A pin still held when the last step ended follows its anchor, not
+            // the place it was held, so its lag is measured against the anchor
+            // in every substep. Any other pin starts where contact left it.
             self.paths.push(if n.free {
                 (last, n.target)
-            } else if n.rigid() {
-                (n.p, n.target)
             } else {
-                (n.p, Self::fit(&body, &reach, n.target))
+                let held = matches!(self.pin_holds.get(i), Some(&(last, _)) if last == self.swept_substeps);
+                let from = if held { carry(*anchor) } else { n.p };
+                *anchor = if n.rigid() {
+                    n.target
+                } else {
+                    Self::fit(&body, &reach, n.target)
+                };
+                (from, *anchor)
             });
         }
         self.old = Some(body);
@@ -2137,44 +2181,51 @@ impl Cloth {
     // One pass pushes, and only the outer layer of `ORDER` yields to it. A push
     // can fall short or carry a node through another face, so the free nodes of
     // pairs that still cross are then put back where the substep started, at
-    // rest. Where that leaves a crossing the pins carried in, they go back too.
-    // A pin's next substep starts where it was held and heads for its anchor
-    // again, so it lags while the crossing persists, over several substeps in a
-    // row if need be. A node that has not moved cannot have changed sides, so
-    // this ends with no crossing.
+    // rest. Where that leaves a crossing the pins carried in, they are held
+    // there too.
+    //
+    // A held pin heads for its anchor again on the next substep. It trails it by
+    // at most `MAX_PIN_LAG_M`: past that it advances by the excess, and after
+    // `MAX_PIN_HOLD_SUBSTEPS` it returns to the anchor. The free nodes of its
+    // pair then move with it rather than staying behind. There is one put-back
+    // pass per response, so a substep can end with a crossing that began in it.
+    // All of this is solver state: `prepare_display` starts each drawn pin from
+    // its current guide whatever the solver lag, though its `project_faces` and
+    // `mend` may then still move a non-rigid pin.
     fn sweep_layers(&mut self, scale: f32) {
-        #[cfg(test)]
-        {
-            self.swept_substeps += 1;
-        }
-        #[cfg(test)]
-        let mut rollbacks = 0;
+        self.swept_substeps = self.swept_substeps.wrapping_add(1);
         self.response = Response::Push;
         self.sweep_pass(scale);
         #[cfg(test)]
         if self.sweep_dry {
             return;
         }
-        for response in [Response::PutBackFree, Response::PutBackAll] {
-            self.response = response;
-            // Each repeat follows a pass that put back a node for the first time.
-            let mut moving = self.crossing;
-            while moving {
-                self.put_back = false;
-                #[cfg(test)]
-                {
-                    rollbacks += 1;
-                    self.most_rollbacks = self.most_rollbacks.max(rollbacks);
-                }
-                self.sweep_pass(scale);
-                moving = self.put_back;
+        #[cfg(test)]
+        let mut rollbacks = 0;
+        let passes: [Response; MAX_PUT_BACK_PASSES] = [Response::PutBackFree, Response::PutBackAll];
+        for response in passes {
+            if !self.crossing {
+                break;
             }
+            self.response = response;
+            #[cfg(test)]
+            {
+                rollbacks += 1;
+                self.most_rollbacks = self.most_rollbacks.max(rollbacks);
+            }
+            self.sweep_pass(scale);
         }
         self.response = Response::Push;
     }
 
     fn sweep_pass(&mut self, scale: f32) {
         self.crossing = false;
+        // A pushing pass and the audit test every pair.
+        let all = self.response == Response::Push;
+        #[cfg(test)]
+        let all = all || self.sweep_dry;
+        self.pass = self.pass.wrapping_add(1);
+        self.touched.resize(self.nodes.len(), 0);
         let max_push_m = MAX_TRAVEL_M * scale;
         self.bounds.clear();
         for i in 0..self.faces.len() {
@@ -2190,19 +2241,32 @@ impl Cloth {
             }
             let outers = self.sheets[outer as usize].clone();
             for &inner in inners {
-                let outer_box = self.bounds[outers.clone()]
+                let mut outer_box = self.bounds[outers.clone()]
                     .iter()
                     .copied()
                     .fold(none, joined);
                 let hits = self.stats.self_hits;
                 for i in self.sheets[inner as usize].clone() {
-                    let under_box = self.bounds[i];
+                    let mut under_box = self.bounds[i];
                     if apart(outer_box, under_box, BOX_SLACK_M) {
                         continue;
                     }
                     for o in outers.clone() {
-                        if !apart(self.bounds[o], under_box, BOX_SLACK_M) {
+                        if !apart(self.bounds[o], under_box, BOX_SLACK_M)
+                            && (all || self.touched_since_last(o) || self.touched_since_last(i))
+                        {
                             self.sweep_pair(o, i, max_push_m);
+                            // Later pairs cull against these boxes.
+                            if std::mem::take(&mut self.escaped) {
+                                for f in 0..self.faces.len() {
+                                    self.bounds[f] = self.swept_bounds(self.faces[f]);
+                                }
+                                under_box = self.bounds[i];
+                                outer_box = self.bounds[outers.clone()]
+                                    .iter()
+                                    .copied()
+                                    .fold(none, joined);
+                            }
                         }
                     }
                 }
@@ -2215,6 +2279,13 @@ impl Cloth {
                 }
             }
         }
+    }
+
+    // Whether a node of this face crossed or moved in this pass or the last.
+    fn touched_since_last(&self, face: usize) -> bool {
+        self.faces[face]
+            .iter()
+            .any(|&i| self.pass.wrapping_sub(self.touched[i]) <= 1)
     }
 
     // A box around a face at both ends of the substep.
@@ -2352,12 +2423,119 @@ impl Cloth {
         };
         let hit = query(from, to, 0., CCD_TOL_M, CCD_ITERS).is_some();
         self.crossing |= hit;
+        if hit {
+            ids.into_iter().for_each(|i| self.mark(i));
+        }
         #[cfg(test)]
         {
             self.ccd_calls[kind] += 1;
             self.ccd_hits[kind] += usize::from(hit);
         }
         hit
+    }
+
+    // This pass saw node `i` cross, or moved it.
+    fn mark(&mut self, i: usize) {
+        self.touched.resize(self.nodes.len(), 0);
+        self.touched[i] = self.pass;
+    }
+
+    // Put a crossing pair back where the substep started, at rest. Pins stay
+    // unless the response holds them too. Where a pin of the pair cannot be
+    // held, the pair's free nodes travel with it instead.
+    fn put_back_pair(&mut self, ids: [usize; 4], max_push_m: f32) {
+        let pins = self.response == Response::PutBackAll;
+        self.pin_holds.resize(self.nodes.len(), (0, 0));
+        self.carried.resize(self.nodes.len(), u32::MAX);
+        let substep = self.swept_substeps;
+        let mut carry = None;
+        if pins {
+            // `max_push_m` carries the hip scale.
+            let max_lag_m = MAX_PIN_LAG_M * max_push_m / MAX_TRAVEL_M;
+            for i in ids {
+                if !self.nodes[i].free {
+                    carry = self.give_way(i, max_lag_m).or(carry);
+                }
+            }
+        }
+        let carry = carry.map(|travel: Vec3| travel.clamp_length_max(max_push_m));
+        for i in ids {
+            let n = &self.nodes[i];
+            if self.carried[i] == substep || !(n.free || pins) {
+                continue;
+            }
+            let (free, start) = (n.free, self.from[i]);
+            let to = match carry {
+                Some(travel) if free => {
+                    self.carried[i] = substep;
+                    self.escaped = true;
+                    start + travel
+                }
+                _ if n.p == start => continue,
+                _ => start,
+            };
+            if !free {
+                let run = self.held_run(i) + 1;
+                self.pin_holds[i] = (substep, run);
+                #[cfg(test)]
+                {
+                    self.longest_hold = self.longest_hold.max(run);
+                }
+            }
+            (self.nodes[i].p, self.nodes[i].prev) = (to, to);
+            self.mark(i);
+            #[cfg(test)]
+            {
+                self.put_backs[usize::from(!free)] += 1;
+            }
+        }
+    }
+
+    // Substeps in a row, up to the last one, that left pin `i` behind.
+    fn held_run(&self, i: usize) -> u32 {
+        let (last, run) = self.pin_holds[i];
+        if self.swept_substeps.wrapping_sub(last) == 1 {
+            run
+        } else {
+            0
+        }
+    }
+
+    // The travel this substep of a pin that the bounds will not hold where it
+    // started, or None if it can be held or has not moved. A pin past the lag
+    // bound advances by the excess; one past the hold bound keeps its anchor.
+    fn give_way(&mut self, i: usize, max_lag_m: f32) -> Option<Vec3> {
+        let substep = self.swept_substeps;
+        let start = self.from[i];
+        if self.carried[i] != substep {
+            // Not yet given way, so the pin is on its anchor path or already
+            // held where it started.
+            let goal = self.nodes[i].p;
+            let lag_m = goal.distance(start);
+            let run = self.held_run(i);
+            let spent = run >= MAX_PIN_HOLD_SUBSTEPS;
+            if goal == start || !spent && lag_m <= max_lag_m {
+                return None;
+            }
+            self.carried[i] = substep;
+            if spent {
+                #[cfg(test)]
+                {
+                    self.pin_jump_m = self.pin_jump_m.max(lag_m);
+                }
+            } else {
+                let p = goal - (goal - start) * (max_lag_m / lag_m);
+                (self.nodes[i].p, self.nodes[i].prev) = (p, start);
+                self.pin_holds[i] = (substep, run + 1);
+                self.mark(i);
+                #[cfg(test)]
+                {
+                    self.longest_hold = self.longest_hold.max(run + 1);
+                }
+            }
+        }
+        let travel = self.nodes[i].p - start;
+        (travel != Vec3::ZERO).then_some(travel)
     }
 
     // Barycentric weights of the point of a face under a vertex.
@@ -2393,33 +2571,7 @@ impl Cloth {
             return;
         }
         if self.response != Response::Push {
-            let pins = self.response == Response::PutBackAll;
-            for i in ids {
-                let start = self.from[i];
-                let n = &mut self.nodes[i];
-                if (n.free || pins) && n.p != start {
-                    #[cfg(test)]
-                    if !n.free {
-                        self.pin_lag_m = self.pin_lag_m.max(n.p.distance(start));
-                        // `lift` can also be called without a swept substep.
-                        if let Some([last, run]) = self.pin_holds.get_mut(i) {
-                            *run = if *last + 1 == self.swept_substeps {
-                                *run + 1
-                            } else {
-                                1
-                            };
-                            *last = self.swept_substeps;
-                            self.longest_hold = self.longest_hold.max(*run);
-                        }
-                    }
-                    (n.p, n.prev) = (start, start);
-                    self.put_back = true;
-                    #[cfg(test)]
-                    {
-                        self.put_backs[usize::from(!n.free)] += 1;
-                    }
-                }
-            }
+            self.put_back_pair(ids, max_push_m);
             return;
         }
         let yields: [f32; 4] =
@@ -2449,6 +2601,7 @@ impl Cloth {
                 v -= normal * ((v - travel).dot(normal).min(0.) * share);
                 n.p += normal * (depth * w / denom.max(FULL_YIELD)).min(max_push_m);
                 n.prev = n.p - v;
+                self.mark(i);
             }
         }
         self.stats.self_hits += 1;
@@ -2990,6 +3143,10 @@ impl Cloth {
         c.before.reserve_exact(nodes);
         c.from.reserve_exact(nodes);
         c.queried.reserve_exact(nodes);
+        c.touched.reserve_exact(nodes);
+        c.pin_holds.reserve_exact(nodes);
+        c.carried.reserve_exact(nodes);
+        c.anchors.reserve_exact(nodes);
         c.paths.reserve_exact(nodes);
         c.solved.reserve_exact(nodes);
         c.pushed.reserve_exact(nodes);
@@ -5414,7 +5571,6 @@ mod tests {
                 let mut c = Cloth::pattern();
                 c.sweep_dry = dry;
                 c.unaudited = unaudited;
-                c.pin_holds = vec![[0; 2]; c.nodes.len()];
                 c.reseed(&swept(sweep, 0.));
                 let mut slowest_step_s = 0_f64;
                 for i in 1..=FRAMES {
@@ -5439,7 +5595,20 @@ mod tests {
             );
             // Only walk never brings the layers into each other.
             assert_eq!(found > 0, !matches!(sweep, Sweep::Walk), "{sweep:?}");
-            assert_eq!(on.ccd_left, 0, "{sweep:?}");
+            // The put-back bounds let a few through on the arm fixtures.
+            let max_left = match sweep {
+                Sweep::ArmRun => 12,
+                Sweep::ArmDodge => 35,
+                _ => 0,
+            };
+            assert!(on.ccd_left <= max_left, "{sweep:?}: {}", on.ccd_left);
+            assert!(on.pin_lag_m <= MAX_PIN_LAG_M + 1e-5, "{sweep:?}");
+            assert!(on.longest_hold <= MAX_PIN_HOLD_SUBSTEPS, "{sweep:?}");
+            assert!(on.most_rollbacks <= MAX_PUT_BACK_PASSES, "{sweep:?}");
+            println!(
+                "{sweep:?}: largest pin return {:.1} mm",
+                on.pin_jump_m * 1000.
+            );
             println!(
                 "{sweep:?}: pin lag {:.1} mm, longest hold {} of {} substeps, most rollback passes {}, slowest swept pass {:.0} us, slowest step {:.0} us",
                 on.pin_lag_m * 1000.,
@@ -6166,6 +6335,111 @@ mod tests {
         lift(&mut c);
         assert_eq!((c.nodes[3].p, c.nodes[3].prev), (from[3], from[3]));
         assert_eq!(c.put_backs, [1, 1]);
+    }
+
+    // Node 3 is a pin that starts in front of the face and is aimed behind it.
+    fn pin_through_a_face(behind_m: f32) -> (Cloth, [Vec3; 6], [Vec3; 6]) {
+        let (from, to) = (flap(Vec3::Z * 0.02), flap(Vec3::Z * -behind_m));
+        let mut c = two_faces(from, to);
+        c.nodes[3].free = false;
+        (c, from, to)
+    }
+
+    #[test]
+    fn a_pin_past_the_lag_bound_advances_by_the_excess_and_takes_its_pair() {
+        let (mut c, from, to) = pin_through_a_face(0.08);
+        c.sweep_layers(1.);
+        let pin = c.nodes[3].p;
+        assert!((pin.distance(to[3]) - MAX_PIN_LAG_M).abs() < 1e-6);
+        let travel = (pin - from[3]).clamp_length_max(MAX_TRAVEL_M);
+        // The face the pin crossed is its pair.
+        for (n, p) in c.nodes.iter().zip(from).take(3) {
+            assert!(n.p.distance(p + travel) < 1e-6, "left behind: {}", n.p);
+        }
+    }
+
+    #[test]
+    fn a_pin_is_held_for_a_bounded_run_then_returns_to_its_anchor() {
+        let (mut c, from, to) = pin_through_a_face(0.02);
+        for substep in 0..=MAX_PIN_HOLD_SUBSTEPS {
+            for (i, n) in c.nodes.iter_mut().enumerate() {
+                (n.p, n.prev) = (to[i], from[i]);
+            }
+            c.sweep_layers(1.);
+            let held = substep < MAX_PIN_HOLD_SUBSTEPS;
+            let expected = if held { from[3] } else { to[3] };
+            assert_eq!(c.nodes[3].p, expected, "substep {substep}");
+        }
+        assert_eq!(c.longest_hold, MAX_PIN_HOLD_SUBSTEPS);
+    }
+
+    // Steps two faces made only of pins. Pin 3 alone moves, to each height in
+    // `aims` over the skirt face it starts above. Returns, for every substep,
+    // where the solver left it and where its anchor was, as heights.
+    fn step_a_pin(aims: &[f32]) -> Vec<(f32, f32)> {
+        const AWAY: Vec3 = Vec3::new(2., 0., 0.);
+        let rest = flap(Vec3::ZERO);
+        let mut a = standing();
+        let pose = |a: &mut [Anchor; 21], z: f32| {
+            a[0].pose = Transform::from_translation(AWAY);
+            a[9 + ARM].pose = Transform::from_translation(AWAY + Vec3::Z * z);
+        };
+        let mut c = two_faces(rest, rest);
+        c.links.clear();
+        c.shears.clear();
+        c.bends.clear();
+        c.tethers.clear();
+        c.no_self = true;
+        c.slots = 5;
+        for (i, n) in c.nodes.iter_mut().enumerate() {
+            (n.free, n.authored) = (false, true);
+            (n.slot, n.local) = if i == 3 {
+                (4, Vec3::ZERO)
+            } else {
+                (1, rest[i])
+            };
+        }
+        let mut last = 0.02;
+        pose(&mut a, last);
+        c.reseed(&a);
+        c.traced = Some((3, Vec::new()));
+        let mut anchors = Vec::new();
+        for &aim in aims {
+            pose(&mut a, aim);
+            assert!(c.step(&a));
+            let count = c.cadence.substeps();
+            assert!(count >= 2);
+            anchors.extend((1..=count).map(|k| last.lerp(aim, k as f32 / count as f32)));
+            last = aim;
+        }
+        let trace = c.traced.take().unwrap().1;
+        assert_eq!(trace.len(), anchors.len());
+        trace.iter().map(|p| p.z).zip(anchors).collect()
+    }
+
+    #[test]
+    fn a_held_pin_is_bounded_and_released_against_its_anchor_mid_step() {
+        // The anchor leaves a held pin farther behind in the middle of a step.
+        let seen = step_a_pin(&[-0.028, -0.07]);
+        for (k, &(pin, anchor)) in seen.iter().enumerate() {
+            assert!(
+                (pin - anchor).abs() <= MAX_PIN_LAG_M + 1e-6,
+                "substep {k}: {pin} for {anchor}"
+            );
+        }
+        assert!(seen[0].0 > 0., "never held");
+        // Held for the whole run, then released by the first substep of a step
+        // that moves the anchor again.
+        let seen = step_a_pin(&[-0.028, -0.028, -0.028, -0.028, -0.029]);
+        let held = MAX_PIN_HOLD_SUBSTEPS as usize;
+        for &(pin, _) in &seen[..held] {
+            assert!((pin - 0.02).abs() < 1e-6, "not held: {pin}");
+        }
+        let (pin, anchor) = seen[held];
+        assert!(
+            (pin - anchor).abs() < 1e-6,
+            "released to {pin}, not {anchor}"
+        );
     }
 
     #[test]
