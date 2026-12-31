@@ -1024,7 +1024,7 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 
 ### Engine Efficiency & Frame-Time Queue (Zero-Behavior-Change Speedups)
 - [ ] **Client PR 1 (in flight):** `secondary/cloth.rs` swept-CCD X-axis sweep-and-prune + cached normals + `secondary/render.rs` `Skin::update` zero-alloc scratch.
-- [ ] **Client PR 2:** `hud.rs` zero-alloc walking HUD & decimetre key quantization (`1,200–1,800 → 0 allocs/s`).
+- [x] **Client PR 2:** `hud.rs` zero-alloc walking HUD & decimetre key quantization. Frames that change only the position, nearest-resident, craft or clock row allocate nothing ([evidence](evidence/2026-12-31-hud-zero-alloc-walking.md)). The `1,200–1,800 allocs/s` baseline was not re-measured, and no live-client allocation profile was taken.
 - [ ] **Client PR 3:** `sway.rs` 808-entity wind-sway trig hoist + `atmosphere.rs` `set_if_neq` sync-point removal + `horizon.rs` 60 Hz neighbour staging gate.
 - [ ] **Client Lookdev PRs:** `silk.rs`/`silk.wesl`/`lantern.wgsl` pole-snap fix, `lamp_in_range` early-out & `soak` `is_changed()` zero-alloc; `room.wesl`/`atmosphere.rs` backward-ray clamp, mist parity & eave rain-mask precision (`<= 0.125 m`).
 
