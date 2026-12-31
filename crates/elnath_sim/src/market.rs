@@ -359,6 +359,11 @@ pub struct LimitOrder {
 }
 
 impl LimitOrder {
+    /// Resting orders share the stall shelf life without adding a wire field.
+    pub fn expires_at(&self) -> u64 {
+        self.created_tick.saturating_add(SHELF_LIFE_TICKS)
+    }
+
     pub fn valid(&self) -> bool {
         if self.id == 0
             || self.limit_price == 0
@@ -398,7 +403,7 @@ pub struct TradeFill {
     pub item: Item,
     /// Execution price per unit (resting order's limit price) in integer coins.
     pub price_coins: u64,
-    /// Fee routed to `fee_sink_coins` in integer coins.
+    /// This item's share of the fee for the matched order pair.
     pub fee_coins: u64,
     pub tick: u64,
 }
@@ -458,21 +463,31 @@ pub struct MarketLedgerTotals {
     pub total_items: usize,
 }
 
-/// Integer ceiling fee for one settled unit at `price_coins` and `fee_bps` (zero floats).
-///
-/// Uses integer ceiling division `(price * fee_bps + 9_999) / 10_000` in `u128` so
-/// low-price trades cannot evade fees by rounding down to `0`, returns `0` when
-/// `price_coins == 0` or `fee_bps == 0`, and caps the fee at `price_coins`.
-pub const fn fee_for_price(price_coins: u64, fee_bps: u16) -> u64 {
-    if price_coins == 0 || fee_bps == 0 {
-        return 0;
+/// Round once on the gross coins exchanged by one matched order pair.
+/// Rates below 100% leave the seller at least one coin on positive fills.
+pub const fn fee_for_price(gross: u64, fee_bps: u16) -> u64 {
+    if fee_bps as u128 >= MARKET_FEE_BPS_SCALE {
+        return gross;
     }
-    let fee = ((price_coins as u128) * (fee_bps as u128)).div_ceil(MARKET_FEE_BPS_SCALE);
-    if fee > price_coins as u128 {
-        price_coins
+    let fee = ((gross as u128) * (fee_bps as u128)).div_ceil(MARKET_FEE_BPS_SCALE);
+    if fee >= gross as u128 {
+        gross.saturating_sub(1)
     } else {
         fee as u64
     }
+}
+
+// Both sides are bounded by the validated bid escrow.
+fn fill_amounts(price: u64, quantity: u32, fee_bps: u16) -> (u64, u64) {
+    let gross = price * u64::from(quantity);
+    (gross, fee_for_price(gross, fee_bps))
+}
+
+// Receipts are per item. Assign any indivisible coins in item order.
+fn fee_shares(fee: u64, quantity: u32) -> impl Iterator<Item = u64> {
+    let count = u64::from(quantity);
+    let (base, extra) = (fee / count, fee % count);
+    (0..count).map(move |i| base + u64::from(i < extra))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -817,8 +832,8 @@ impl OrderBook {
             let fill_qty = needed.min(ask.remaining_qty);
             needed -= fill_qty;
             if ask.owner == seller {
-                let fee_each = fee_for_price(ask.limit_price, self.config.fee_bps);
-                net += u128::from(ask.limit_price - fee_each) * u128::from(fill_qty);
+                let (gross, fee) = fill_amounts(ask.limit_price, fill_qty, self.config.fee_bps);
+                net += u128::from(gross - fee);
             }
         }
         net
@@ -904,9 +919,9 @@ impl OrderBook {
                     return Err("Order would cross own resting order");
                 }
                 let fill_qty = needed.min(ask.remaining_qty);
-                let fee_each = fee_for_price(ask_price, self.config.fee_bps);
-                total_fees += u128::from(fee_each) * u128::from(fill_qty);
-                total_gross += u128::from(ask_price) * u128::from(fill_qty);
+                let (gross, fee) = fill_amounts(ask_price, fill_qty, self.config.fee_bps);
+                total_fees += u128::from(fee);
+                total_gross += u128::from(gross);
                 self.match_scratch.push(ask_id);
                 needed -= fill_qty;
             }
@@ -962,8 +977,7 @@ impl OrderBook {
                     remaining_qty.min(ask.remaining_qty),
                 )
             };
-            let fee_each = fee_for_price(ask_price, self.config.fee_bps);
-            let seller_net_each = ask_price - fee_each;
+            let (gross, fee) = fill_amounts(ask_price, fill_qty, self.config.fee_bps);
             let improvement_each = limit_price - ask_price;
 
             let ask_order = self.orders.get_mut(&ask_id).expect("indexed ask");
@@ -979,19 +993,24 @@ impl OrderBook {
             buyer
                 .items
                 .extend(ask_order.escrowed_items.drain(..fill_qty as usize));
-            fills.extend(buyer.items[first..].iter().map(|&item| TradeFill {
-                buy_order_id: order_id,
-                sell_order_id: ask_id,
-                buyer: owner,
-                seller,
-                item_kind,
-                item,
-                price_coins: ask_price,
-                fee_coins: fee_each,
-                tick,
-            }));
-            self.accounts.entry(seller).or_default().coins += seller_net_each * filled;
-            self.fee_sink_coins += fee_each * filled;
+            fills.extend(
+                buyer.items[first..]
+                    .iter()
+                    .zip(fee_shares(fee, fill_qty))
+                    .map(|(&item, fee_coins)| TradeFill {
+                        buy_order_id: order_id,
+                        sell_order_id: ask_id,
+                        buyer: owner,
+                        seller,
+                        item_kind,
+                        item,
+                        price_coins: ask_price,
+                        fee_coins,
+                        tick,
+                    }),
+            );
+            self.accounts.entry(seller).or_default().coins += gross - fee;
+            self.fee_sink_coins += fee;
             remaining_qty -= fill_qty;
             remaining_escrow -= limit_price * u64::from(fill_qty);
             if remove_ask {
@@ -1122,9 +1141,9 @@ impl OrderBook {
                     return Err("Order would cross own resting order");
                 }
                 let fill_qty = needed.min(bid.remaining_qty);
-                let fee_each = fee_for_price(bid_price, self.config.fee_bps);
-                total_fees += u128::from(fee_each) * u128::from(fill_qty);
-                total_seller_net += u128::from(bid_price - fee_each) * u128::from(fill_qty);
+                let (gross, fee) = fill_amounts(bid_price, fill_qty, self.config.fee_bps);
+                total_fees += u128::from(fee);
+                total_seller_net += u128::from(gross - fee);
                 self.match_scratch.push(bid_id);
                 needed -= fill_qty;
             }
@@ -1173,33 +1192,35 @@ impl OrderBook {
                     remaining_qty.min(bid.remaining_qty),
                 )
             };
-            let fee_each = fee_for_price(bid_price, self.config.fee_bps);
-            let seller_net_each = bid_price - fee_each;
+            let (gross, fee) = fill_amounts(bid_price, fill_qty, self.config.fee_bps);
 
             let bid_order = self.orders.get_mut(&bid_id).expect("indexed bid");
             let remove_bid = bid_order.remaining_qty == fill_qty;
             bid_order.remaining_qty -= fill_qty;
-            bid_order.escrowed_coins -= bid_price * u64::from(fill_qty);
-            let filled = u64::from(fill_qty);
+            bid_order.escrowed_coins -= gross;
             let sold = &selected[next_item..next_item + fill_qty as usize];
             next_item += sold.len();
             let buyer_acc = self.accounts.get_mut(&buyer).expect("indexed buyer");
-            buyer_acc.escrowed_coins -= bid_price * filled;
+            buyer_acc.escrowed_coins -= gross;
             buyer_acc.items.extend_from_slice(sold);
-            fills.extend(sold.iter().map(|&item| TradeFill {
-                buy_order_id: bid_id,
-                sell_order_id: order_id,
-                buyer,
-                seller: owner,
-                item_kind,
-                item,
-                price_coins: bid_price,
-                fee_coins: fee_each,
-                tick,
-            }));
+            fills.extend(
+                sold.iter()
+                    .zip(fee_shares(fee, fill_qty))
+                    .map(|(&item, fee_coins)| TradeFill {
+                        buy_order_id: bid_id,
+                        sell_order_id: order_id,
+                        buyer,
+                        seller: owner,
+                        item_kind,
+                        item,
+                        price_coins: bid_price,
+                        fee_coins,
+                        tick,
+                    }),
+            );
             let seller_acc = self.accounts.get_mut(&owner).expect("validated seller");
-            seller_acc.coins += seller_net_each * filled;
-            self.fee_sink_coins += fee_each * filled;
+            seller_acc.coins += gross - fee;
+            self.fee_sink_coins += fee;
             remaining_qty -= fill_qty;
             if remove_bid {
                 self.orders.remove(&bid_id);
@@ -1291,6 +1312,33 @@ impl OrderBook {
                 Ok((0, refunded_items))
             }
         }
+    }
+
+    /// Explicitly refund all due remainders in order ID order, returning their count.
+    /// Call before matching at the chosen simulation tick.
+    pub fn expire_orders(&mut self, now_tick: u64) -> Result<usize, &'static str> {
+        self.match_scratch.clear();
+        self.match_scratch.extend(
+            self.orders
+                .values()
+                .filter(|order| order.expires_at() <= now_tick)
+                .map(|order| order.id),
+        );
+        let count = self.match_scratch.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        // Verify aggregate escrow and available + locked balances before
+        // the first refund. Credits only move coins within those totals.
+        self.check_invariants()?;
+        for i in 0..count {
+            let id = self.match_scratch[i];
+            let owner = self.orders[&id].owner;
+            self.cancel_order(owner, id)
+                .expect("validated escrow and ownership");
+        }
+        self.match_scratch.clear();
+        Ok(count)
     }
 
     /// Execute one [`OrderCommand`] at authoritative simulation `tick`.
@@ -1944,7 +1992,7 @@ mod tests {
     }
 
     #[test]
-    fn fee_for_price_uses_ceiling_division_prevents_small_trade_evasion_and_handles_u64_max() {
+    fn fee_for_price_preserves_seller_proceeds_and_handles_u64_max() {
         // Zero price or zero fee_bps always yields zero fee.
         assert_eq!(fee_for_price(0, 0), 0);
         assert_eq!(fee_for_price(0, DEFAULT_MARKET_FEE_BPS), 0);
@@ -1952,9 +2000,10 @@ mod tests {
         assert_eq!(fee_for_price(1, 0), 0);
         assert_eq!(fee_for_price(u64::MAX, 0), 0);
 
-        // At DEFAULT_MARKET_FEE_BPS (250 = 2.5%), trades of 1..=40 coins cannot evade
-        // fees via floor division: each pays 1 coin, and 41 coins pays 2 coins.
-        for price in 1..=40u64 {
+        assert_eq!(fee_for_price(1, DEFAULT_MARKET_FEE_BPS), 0);
+        assert_eq!(fee_for_price(1, 9_999), 0);
+        assert_eq!(fee_for_price(1, 10_000), 1);
+        for price in 2..=40u64 {
             let fee = fee_for_price(price, DEFAULT_MARKET_FEE_BPS);
             assert_eq!(fee, 1, "price={price} at {DEFAULT_MARKET_FEE_BPS} bps");
             assert!(fee <= price);
@@ -2004,11 +2053,11 @@ mod tests {
                 .place_buy_order(buyer, ItemKind::Pot, price, 1, price)
                 .unwrap();
             assert_eq!(receipt.filled_qty, 1);
-            assert_eq!(receipt.fills[0].fee_coins, 1);
+            assert_eq!(receipt.fills[0].fee_coins, u64::from(price > 1));
             total_paid += price;
         }
-        assert_eq!(book.fee_sink_coins(), 40);
-        assert_eq!(book.account(seller).unwrap().coins, total_paid - 40);
+        assert_eq!(book.fee_sink_coins(), 39);
+        assert_eq!(book.account(seller).unwrap().coins, total_paid - 39);
         assert_eq!(
             book.account(buyer).unwrap().coins,
             total_deposit - total_paid
@@ -2181,6 +2230,113 @@ mod tests {
     }
 
     #[test]
+    fn fill_notional_conserves_coins_in_both_directions() {
+        let buyer = MarketParticipant::Actor(0);
+        let seller = MarketParticipant::Actor(1);
+        for buy_first in [false, true] {
+            for (quantity, price, expected_fee) in [(1, 1, 0), (64, 10, 16)] {
+                let mut book = OrderBook::default();
+                let gross = u64::from(quantity) * price;
+                book.deposit_coins(buyer, gross).unwrap();
+                let indices: Vec<_> = (0..quantity as usize).collect();
+                for _ in &indices {
+                    book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+                }
+                let buy = |book: &mut OrderBook| {
+                    book.place_buy_order(buyer, ItemKind::Ore, price, quantity, 1)
+                        .unwrap()
+                };
+                let sell = |book: &mut OrderBook| {
+                    book.place_sell_order(seller, ItemKind::Ore, price, &indices, 1)
+                        .unwrap()
+                };
+                let receipt = if buy_first {
+                    buy(&mut book);
+                    sell(&mut book)
+                } else {
+                    sell(&mut book);
+                    buy(&mut book)
+                };
+                assert_eq!(receipt.filled_qty, quantity);
+                assert_eq!(
+                    receipt.fills.iter().map(|f| f.fee_coins).sum::<u64>(),
+                    expected_fee
+                );
+                assert_eq!(book.fee_sink_coins(), expected_fee);
+                assert_eq!(book.account(seller).unwrap().coins + expected_fee, gross);
+                assert_eq!(book.account(buyer).unwrap().coins, 0);
+                assert_eq!(book.ledger_totals().total_coins, u128::from(gross));
+                book.check_invariants().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn expiry_refunds_only_remainders_once_and_preserves_priority() {
+        let buyer = MarketParticipant::Actor(0);
+        let seller = MarketParticipant::Resident(0);
+        let mut book = OrderBook::default();
+        book.deposit_coins(buyer, 100).unwrap();
+        let stock = pots(1, 3);
+        for &item in &stock {
+            book.deposit_item(seller, item).unwrap();
+        }
+        let bid = book
+            .place_buy_order(buyer, ItemKind::Ore, 10, 3, 4)
+            .unwrap();
+        book.place_sell_order(seller, ItemKind::Pot, 20, &[0, 1, 2], 4)
+            .unwrap();
+        book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+        book.place_sell_order(seller, ItemKind::Ore, 10, &[0], 5)
+            .unwrap();
+        book.place_buy_order(buyer, ItemKind::Pot, 20, 1, 5)
+            .unwrap();
+        let live = book.place_buy_order(buyer, ItemKind::Ore, 9, 1, 6).unwrap();
+        book.place_buy_order(buyer, ItemKind::Ore, 9, 1, 6).unwrap();
+        let due = 4 + SHELF_LIFE_TICKS;
+        assert_eq!(book.order(bid.order_id).unwrap().expires_at(), due);
+        let bytes = book.save().unwrap();
+        assert_eq!(book.expire_orders(due - 1), Ok(0));
+        assert_eq!(book.save().unwrap(), bytes);
+        let mut replay = OrderBook::restore(&bytes).unwrap();
+        assert_eq!(book.expire_orders(due), Ok(2));
+        assert_eq!(replay.expire_orders(due + 1), Ok(2));
+        assert_eq!(book.expire_orders(due), Ok(0));
+        assert_eq!(book.save().unwrap(), replay.save().unwrap());
+        let account = book.account(buyer).unwrap();
+        assert_eq!((account.coins, account.escrowed_coins), (52, 18));
+        assert_eq!(book.account(seller).unwrap().items, stock[1..]);
+        assert_eq!(book.ledger_totals().total_coins, 100);
+        assert_eq!(book.ledger_totals().total_items, 4);
+        assert_eq!(book.open_order_count(), 2);
+        assert_eq!(book.best_ask(ItemKind::Pot), None);
+        book.check_invariants().unwrap();
+        book.deposit_item(seller, Item::raw(ItemKind::Ore)).unwrap();
+        let sale = book
+            .place_sell_order(seller, ItemKind::Ore, 9, &[2], due)
+            .unwrap();
+        assert_eq!(sale.fills[0].buy_order_id, live.order_id);
+    }
+
+    #[test]
+    fn expiry_rejects_short_aggregate_escrow_before_any_refund() {
+        let mut book = OrderBook::default();
+        let buyer = MarketParticipant::Actor(0);
+        book.deposit_coins(buyer, 20).unwrap();
+        for _ in 0..2 {
+            book.place_buy_order(buyer, ItemKind::Ore, 10, 1, 0)
+                .unwrap();
+        }
+        book.accounts.get_mut(&buyer).unwrap().escrowed_coins = 10;
+        let before = book.clone();
+        assert_eq!(
+            book.expire_orders(SHELF_LIFE_TICKS),
+            Err("Account escrow mismatch")
+        );
+        assert_eq!(book, before);
+    }
+
+    #[test]
     fn multi_ask_buy_keeps_fill_order_balances_and_clears_filled_asks() {
         let mut book = OrderBook::default();
         let sellers = [MarketParticipant::Actor(1), MarketParticipant::Actor(2)];
@@ -2214,11 +2370,17 @@ mod tests {
             expected
         );
         assert_eq!(book.account(buyer).unwrap().items, expected);
-        // Fees round up per unit: 2 on each 41 and each 43.
-        assert!(receipt.fills.iter().all(|f| f.fee_coins == 2));
-        assert_eq!(book.account(sellers[0]).unwrap().coins, 3 * 39);
-        assert_eq!(book.account(sellers[1]).unwrap().coins, 2 * 41);
-        assert_eq!(book.fee_sink_coins(), 10);
+        // Separate matches round up to 4 on 123 and 3 on 86.
+        assert!(
+            receipt
+                .fills
+                .iter()
+                .map(|f| f.fee_coins)
+                .eq([2, 1, 1, 2, 1])
+        );
+        assert_eq!(book.account(sellers[0]).unwrap().coins, 123 - 4);
+        assert_eq!(book.account(sellers[1]).unwrap().coins, 86 - 3);
+        assert_eq!(book.fee_sink_coins(), 7);
         let account = book.account(buyer).unwrap();
         assert_eq!((account.coins, account.escrowed_coins), (1_000 - 209, 0));
         assert!(book.order(first.order_id).is_none());
@@ -2257,8 +2419,8 @@ mod tests {
         );
         let account = book.account(seller).unwrap();
         assert_eq!(account.items, [stock[0], stock[2], stock[4], stock[6]]);
-        assert_eq!(account.coins, 2 * 48 + 39);
-        assert_eq!(book.fee_sink_coins(), 5);
+        assert_eq!(account.coins, 140 - 4);
+        assert_eq!(book.fee_sink_coins(), 4);
         assert_eq!(book.account(buyers[0]).unwrap().items, sold[..2]);
         assert_eq!(book.account(buyers[1]).unwrap().items, sold[2..]);
         assert_eq!(book.account(buyers[1]).unwrap().escrowed_coins, 80);
