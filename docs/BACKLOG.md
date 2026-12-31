@@ -31,6 +31,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Generate local PCM for movement, completed work, commissions and weather. M toggles sound and updates the controls strip. Keep capture mode silent and verify replay separately.
 - [x] Synthesize surface-aware procedural footsteps (`DryCobble`, `WetCobble`, `MeadowGrass`, `TimberPorch`), roof-muffled rain (`RainMuffled` + `shelter_factor` under eaves/porches), and dusk/night nocturnal ambience (`Nocturne`) at startup with zero hot-path allocations. See the [evidence](evidence/2026-12-25-sp-l6-surface-spatial-audio.md).
 - [x] Generate dodge, light strike, heavy strike, guard and tea clips. Fade the loops between all four weathers and on M without a volume jump.
+- [x] Give Gather, Forge and Order completions distinct onsets and brightness at matched loudness (Wave F Slot 2, `sound.rs` `synth_work`).
+- [ ] Listen to the three work cues under the rain bed on speakers and headphones. Confirm they are told apart without raising volume and that the Forge strike is not harsh.
 - [x] Sway trees, bushes, plaza and forge lanterns and street banners with the weather wind and the F7 preview. Hang the plaza and forge lanterns from an arm. Keep every pose bounded, at rest in calm air and out of replay.
 - [ ] Playtest the sway in calm, breeze and gale. Measure frame time with 808 swaying entities. Consider separate branch motion, moving porch lanterns, and F7 for meadow grass, petals, rain and the wind sound.
 - [x] Ease sun, fog, ambient, rim and distant haze between weathers over 1.8 s. Stop writing once settled. Keep hidden captures immediate and replay unchanged.

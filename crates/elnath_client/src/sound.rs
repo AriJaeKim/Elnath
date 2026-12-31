@@ -552,17 +552,87 @@ fn synth_rain_basin() -> Vec<f32> {
     pcm
 }
 
+/// Shared length of the three work-completion cues.
+const WORK_MS: usize = 600;
+// The work cues differ on the two timbre dimensions of McAdams et al. (1995),
+// log attack time and spectral centroid, so they stay apart under rain without
+// more level. Each final gain sets the clip's RMS to about 0.042.
+const GATHER_GAIN: f32 = 0.8336;
+const GATHER_RISE_S: f32 = 0.19;
+const GATHER_LP_CUTOFF_HZ: f32 = 1500.0;
+const GATHER_HP_CUTOFF_HZ: f32 = 350.0;
+const FORGE_GAIN: f32 = 1.328;
+const ORDER_GAIN: f32 = 0.0935;
+const ORDER_RISE_S: f32 = 0.06;
+
+/// Gather is a slow mid-band brush, Forge a fast bright strike with a beating
+/// shimmer, and Order a low warm fifth of moderate attack.
+fn synth_work(cue: Cue) -> Vec<f32> {
+    let len = SFX_RATE_USIZE * WORK_MS / 1000;
+    let mut seed = 9273_u32 + cue as u32;
+    let psd_gain = noise_psd_gain(SFX_RATE_HZ);
+    let mid_alpha = one_pole_alpha(MID_NOISE_CUTOFF_HZ, SFX_RATE_HZ);
+    let brush_alpha = one_pole_alpha(GATHER_LP_CUTOFF_HZ, SFX_RATE_HZ);
+    let body_alpha = one_pole_alpha(GATHER_HP_CUTOFF_HZ, SFX_RATE_HZ);
+    let (mut mid, mut body) = (0_f32, 0_f32);
+    let mut brush = [0_f32; 4];
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / SFX_RATE_F32;
+            let white = next_white(&mut seed);
+            let tone = |hz: f32| (TAU * hz * t).sin();
+            let sample = match cue {
+                Gather => {
+                    // Four poles keep the hiss out of the bright band.
+                    let mut input = white * psd_gain;
+                    for stage in &mut brush {
+                        *stage += brush_alpha * (input - *stage);
+                        input = *stage;
+                    }
+                    body += body_alpha * (input - body);
+                    let r = (t / GATHER_RISE_S).min(1.);
+                    let rise = r * r * (3. - 2. * r);
+                    let bristle = 0.75 + 0.25 * tone(23.);
+                    let fall = (-5. * (t - GATHER_RISE_S).max(0.)).exp();
+                    GATHER_GAIN * (input - body) * bristle * rise * fall
+                }
+                Forge => {
+                    mid += mid_alpha * (white * psd_gain - mid);
+                    // After the knee the long ring dies faster, so that repeated
+                    // strikes stay apart. The factor is exactly 1 up to the knee.
+                    let damp = (-10. * (t - FORGE_KNEE_S).max(0.)).exp();
+                    let ring = 0.05 * tone(784.) * (-5. * t).exp() * damp;
+                    let strike = (0.07 * tone(2121.) + 0.10 * tone(3263.)) * (-13. * t).exp();
+                    // A close pair beats at 38 Hz.
+                    let shimmer = (0.075 * tone(4978.) + 0.065 * tone(5016.)) * (-11. * t).exp()
+                        + 0.05 * tone(7040.) * (-22. * t).exp();
+                    let click = 0.12 * (white - mid) * (-280. * t).exp();
+                    FORGE_GAIN * (ring + strike + shimmer + click)
+                }
+                Order => {
+                    let fifth = tone(293.66) + 0.7 * tone(440.) + 0.18 * tone(587.33);
+                    let rise = (t / ORDER_RISE_S).min(1.);
+                    let fall = (-3.5 * (t - ORDER_RISE_S).max(0.)).exp();
+                    ORDER_GAIN * fifth * rise * fall
+                }
+                _ => unreachable!("only the work-completion cues"),
+            };
+            sample * one_shot_envelope(t, len - i - 1)
+        })
+        .collect()
+}
+
 fn synth(cue: Cue) -> Vec<f32> {
-    if cue == Step {
-        return synth_step(Surface::DryCobble);
+    match cue {
+        Step => return synth_step(Surface::DryCobble),
+        Gather | Forge | Order => return synth_work(cue),
+        _ => {}
     }
     let ms = match cue {
         Step => DRY_COBBLE_MS,
         Jump => 160,
         Land => 220,
-        Gather => 340,
-        Forge => 950,
-        Order => 1600,
+        Gather | Forge | Order => unreachable!("handled above"),
         Wind | Rain => BED_DURATION_MS,
         Dodge => 340,
         LightStrike => 170,
@@ -621,22 +691,7 @@ fn synth(cue: Cue) -> Vec<f32> {
                 let settle = LAND_SETTLE_GAIN * (80. * dt).min(1.) * (-22. * dt).exp();
                 impact + 0.23 * tone(112. - 164. * t) * ((-19. * t).exp() + settle)
             }
-            Gather => (mid - low) * (0.18 + 0.11 * tone(11.)) * (TAU * t / 0.68).sin(),
-            Forge => {
-                // After the knee the long ring dies faster, so that repeated
-                // strikes stay apart. The factor is exactly 1 up to the knee.
-                let damp = (-10. * (t - FORGE_KNEE_S).max(0.)).exp();
-                0.19 * tone(784.) * (-5. * t).exp() * damp
-                    + (0.12 * tone(2121.) + 0.08 * tone(3263.)) * (-13. * t).exp()
-            }
-            Order => [523.25, 659.25, 784., 1046.5]
-                .into_iter()
-                .enumerate()
-                .map(|(i, hz)| {
-                    let dt = (t - i as f32 * 0.075).max(0.);
-                    0.105 * (TAU * hz * dt).sin() * (-3.3 * dt).exp() * (100. * dt).min(1.)
-                })
-                .sum(),
+            Gather | Forge | Order => unreachable!("handled above"),
             Wind => low * (0.095 + 0.035 * tone(0.33) + 0.018 * tone(0.67)),
             Rain => 0.06 * mid + 0.014 * white + 0.03 * low,
             Dodge => {
@@ -1945,6 +2000,94 @@ mod tests {
         assert!(max_gain - min_gain > 0.14);
     }
 
+    /// Milliseconds from 10% to 90% of the largest 10 ms moving RMS.
+    fn attack_ms(pcm: &[f32]) -> f64 {
+        const WINDOW: usize = SFX_RATE_USIZE / 100;
+        let mut energy = 0_f64;
+        let envelope: Vec<f64> = (0..pcm.len())
+            .map(|i| {
+                energy += f64::from(pcm[i]).powi(2);
+                if i >= WINDOW {
+                    energy -= f64::from(pcm[i - WINDOW]).powi(2);
+                }
+                (energy.max(0.) / WINDOW as f64).sqrt()
+            })
+            .collect();
+        let top = envelope.iter().copied().fold(0., f64::max);
+        let first = |share: f64| envelope.iter().position(|&x| x >= share * top).unwrap();
+        (first(0.9) - first(0.1)) as f64 * 1000. / f64::from(SFX_RATE_HZ)
+    }
+
+    /// DFT magnitude-weighted mean frequency of the whole clip.
+    fn centroid_hz(pcm: &[f32]) -> f64 {
+        let n = pcm.len().next_power_of_two();
+        let mut bins = vec![(0_f64, 0_f64); n];
+        for (i, &x) in pcm.iter().enumerate() {
+            bins[i.reverse_bits() >> (usize::BITS - n.trailing_zeros())].0 = f64::from(x);
+        }
+        // Iterative radix-2 transform.
+        let mut size = 2;
+        while size <= n {
+            for k in 0..size / 2 {
+                let (sin, cos) = (-std::f64::consts::TAU * k as f64 / size as f64).sin_cos();
+                for start in (k..n).step_by(size) {
+                    let (a, b) = (bins[start], bins[start + size / 2]);
+                    let turned = (b.0 * cos - b.1 * sin, b.0 * sin + b.1 * cos);
+                    bins[start] = (a.0 + turned.0, a.1 + turned.1);
+                    bins[start + size / 2] = (a.0 - turned.0, a.1 - turned.1);
+                }
+            }
+            size *= 2;
+        }
+        let (mut weighted, mut total) = (0., 0.);
+        for (k, (re, im)) in bins.iter().take(n / 2 + 1).enumerate() {
+            let magnitude = re.hypot(*im);
+            weighted += k as f64 * f64::from(SFX_RATE_HZ) / n as f64 * magnitude;
+            total += magnitude;
+        }
+        weighted / total
+    }
+
+    #[test]
+    fn work_cues_separate_by_attack_and_brightness_at_matched_loudness() {
+        let clips = [Gather, Forge, Order].map(synth);
+        for (cue, pcm) in [Gather, Forge, Order].into_iter().zip(&clips) {
+            assert_eq!(pcm, &synth(cue), "{cue:?}");
+            assert_eq!(pcm.len(), SFX_RATE_USIZE * WORK_MS / 1000);
+            assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0., 0.), "{cue:?}");
+            assert!(pcm.iter().all(|x| x.is_finite() && x.abs() < 0.7));
+        }
+        let levels = clips.each_ref().map(|pcm| rms(pcm));
+        let peaks = clips
+            .each_ref()
+            .map(|pcm| pcm.iter().fold(0_f32, |p, x| p.max(x.abs())));
+        let attacks = clips.each_ref().map(|pcm| attack_ms(pcm));
+        let centroids = clips.each_ref().map(|pcm| centroid_hz(pcm));
+        for (i, name) in ["Gather", "Forge", "Order"].into_iter().enumerate() {
+            println!(
+                "{name}: attack {:.3} ms, centroid {:.1} Hz, rms {:.6}, peak {:.6}",
+                attacks[i], centroids[i], levels[i], peaks[i]
+            );
+        }
+        // Within 0.5 dB of each other.
+        let quietest = levels.into_iter().fold(f32::INFINITY, f32::min);
+        let loudest = levels.into_iter().fold(0., f32::max);
+        assert!(loudest / quietest < 1.059, "{levels:?}");
+        assert!(
+            levels.iter().all(|x| (0.040..0.044).contains(x)),
+            "{levels:?}"
+        );
+        // Each step is at least a threefold attack and 2.5-fold brightness gap.
+        let [gather, forge, order] = attacks;
+        assert!(forge < 12. && (25.0..80.).contains(&order) && gather > 120.);
+        assert!(order > 3. * forge && gather > 3. * order, "{attacks:?}");
+        let [gather, forge, order] = centroids;
+        assert!(
+            gather > 2.5 * order && forge > 2.5 * gather,
+            "{centroids:?}"
+        );
+    }
+
     #[test]
     fn action_cues_are_bounded_click_free_and_distinct() {
         const EDGE: usize = SFX_RATE_USIZE / 1000;
@@ -3020,66 +3163,17 @@ mod tests {
         );
     }
 
-    /// The Forge strike before the late damping, as its long ring, its upper
-    /// partials and the shared envelope. The synth sums before enveloping.
-    fn undamped_forge() -> Vec<(f32, f32, f32)> {
-        let len = SFX_RATE_USIZE * 950 / 1000;
-        (0..len)
-            .map(|i| {
-                let t = i as f32 / SFX_RATE_F32;
-                let tone = |hz: f32| (TAU * hz * t).sin();
-                let long = 0.19 * tone(784.) * (-5. * t).exp();
-                let upper = (0.12 * tone(2121.) + 0.08 * tone(3263.)) * (-13. * t).exp();
-                (long, upper, one_shot_envelope(t, len - i - 1))
-            })
-            .collect()
-    }
-
     #[test]
-    fn forge_late_ring_is_damped_after_80_ms_without_a_step_or_a_louder_peak() {
-        const KNEE: usize = SFX_RATE_USIZE * 80 / 1000;
+    fn forge_low_ring_is_damped_after_80_ms() {
         let pcm = synth(Forge);
-        let parts = undamped_forge();
-        let before: Vec<_> = parts.iter().map(|&(l, u, e)| (l + u) * e).collect();
-        let ring: Vec<_> = parts.iter().map(|&(l, _, e)| l * e).collect();
-        assert_eq!(pcm.len(), before.len());
-        for (i, (&now, &old)) in pcm.iter().zip(&before).enumerate().take(KNEE + 1) {
-            assert_eq!(now.to_bits(), old.to_bits(), "sample {i}");
+        for (from, to) in [(100, 160), (170, 230), (240, 300)] {
+            let t = (from + to) as f32 / 2000.;
+            let ring = partial(window_ms(&pcm, from, to), 784.);
+            let free = FORGE_GAIN * 0.05 * (-5. * t).exp();
+            let expected = free * (-10. * (t - FORGE_KNEE_S)).exp();
+            println!("Forge 784 Hz at {t:.3} s: {ring:.5}, expected {expected:.5}");
+            assert!((ring / expected - 1.).abs() < 0.2, "{ring} {expected}");
         }
-        let peak = |pcm: &mut dyn Iterator<Item = f32>| pcm.fold(0_f32, |p, x| p.max(x.abs()));
-        let new_peak = peak(&mut pcm.iter().copied());
-        let old_peak = peak(&mut before.iter().copied());
-        assert_eq!(new_peak, old_peak, "the peak falls before the knee");
-
-        // What is left of the long ring is it less whatever the strike lost.
-        // Compare that with the old ring over one 784 Hz period.
-        let period = SFX_RATE_USIZE / 784 + 1;
-        for ms in [120, 180, 240] {
-            let at = SFX_RATE_USIZE * ms / 1000;
-            let (mut kept, mut had) = (0_f32, 0_f32);
-            for i in at - period / 2..=at + period / 2 {
-                kept += (ring[i] - (before[i] - pcm[i])) * ring[i];
-                had += ring[i] * ring[i];
-            }
-            let expected = (-10. * (ms as f32 / 1000. - 0.08)).exp();
-            let ratio = kept / had;
-            println!("Forge long ring at {ms} ms: {ratio:.4} of before, expected {expected:.4}");
-            assert!(
-                (ratio - expected).abs() < 0.01,
-                "{ms} ms: {ratio} vs {expected}"
-            );
-        }
-        // No jump at the knee: what the damping removes grows from nothing, no
-        // faster than the 10 per second slope of its factor allows.
-        for i in 0..pcm.len() {
-            let since = (i as f32 / SFX_RATE_F32 - FORGE_KNEE_S).max(0.);
-            let removed = (before[i] - pcm[i]).abs();
-            assert!(
-                removed <= 0.19 * 10. * since + 1e-6,
-                "sample {i}: {removed}"
-            );
-        }
-        println!("Forge peak {new_peak:.9}, before {old_peak:.9}");
     }
 
     #[test]
