@@ -694,6 +694,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Protocol 13 names each world and counts its commits, so a replacement world or an older backup at the same endpoint is refused. `elnath_server --restore-backup --save <path>` accepts a backup as a new world. See the [rollup evidence](evidence/2026-12-27-rollup-148-protocol13-tealeaf-timing-nav-argus-worldgen.md).
   - [ ] Store the last world the desktop signed in to and send it as a fence. Today `--connect` and `--token` accept whichever world answers first.
   - Stage 8B adds `elnath_server` and `elnath_client --connect` over local UDP. The desktop uses replicated poses, server-owned tasks and the existing VRM renderer. Solo remains the default.
+  - [x] Preserve elapsed steps across partial movement acknowledgements, including sequence wrap. Check optional Atlas `living_rev` in the offline save auditor.
   - [x] Predict only local movement in `--connect`, reconcile from ordered server checkpoints and interpolate other players and residents. Loopback checks cover delay, a dropped datagram and two players.
   - [x] Report rolling step and publish p50, p95 and maximum in microseconds, link bytes per second and connected seats through `ZoneServer::metrics` and the server log.
   - [x] Stress four seats across three regions on simulated in-process links (`wan_load_stress.rs`). Check bidirectional loss, jitter and reordering over 480 ticks, 24-tick blackouts during active holds, replay convergence, seat cleanup and per-seat traffic budgets.

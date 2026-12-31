@@ -31,6 +31,12 @@ fn lerp(a: PositionMm, b: PositionMm, fraction: f32) -> PositionMm {
     }))
 }
 
+struct PendingStep {
+    seq: u32,
+    remaining_after: u16,
+    delta: [i16; 3],
+}
+
 /// The authoritative checkpoint, replayed movement and a separate visual error.
 /// Record actual elapsed steps, never the entire requested hold. New submissions
 /// replace older holds, so replaying each requested duration would multiply speed.
@@ -38,7 +44,7 @@ pub struct Prediction {
     terrain: MovementTerrain,
     anchor: (u32, Body, u16),
     body: Body,
-    pending: VecDeque<(u32, [i16; 3])>,
+    pending: VecDeque<PendingStep>,
     seq: u32,
     delta: [i16; 3],
     left: u16,
@@ -102,14 +108,17 @@ impl Prediction {
         }
         let previous = self.sample();
         self.anchor = checkpoint;
-        self.pending
-            .retain(|(seq, _)| crate::newer(*seq, last_acked_seq));
+        // Both counts are post-step. Equality identifies the acknowledged tick.
+        self.pending.retain(|step| {
+            crate::newer(step.seq, last_acked_seq)
+                || (step.seq == last_acked_seq && step.remaining_after < owner.remaining)
+        });
         if last_acked_seq == self.seq {
             self.left = self.left.min(owner.remaining);
         }
         self.body = owner.body;
-        for &(_, delta) in &self.pending {
-            self.body = self.terrain.predict(self.body, delta);
+        for step in &self.pending {
+            self.body = self.terrain.predict(self.body, step.delta);
         }
         self.preserve_position(previous);
     }
@@ -131,13 +140,19 @@ impl Prediction {
         while self.fraction >= 1. {
             self.fraction -= 1.;
             let delta = self.step();
+            let holding = self.left > 0;
             self.left = self.left.saturating_sub(1);
             self.body = self.terrain.predict(self.body, delta);
-            if crate::newer(self.seq, self.anchor.0) {
+            // The first ack can arrive while this hold is still advancing.
+            if crate::newer(self.seq, self.anchor.0) || (self.seq == self.anchor.0 && holding) {
                 if self.pending.len() == HISTORY {
                     self.pending.pop_front();
                 }
-                self.pending.push_back((self.seq, delta));
+                self.pending.push_back(PendingStep {
+                    seq: self.seq,
+                    remaining_after: self.left,
+                    delta,
+                });
             }
         }
         self.reconcile(owner);
@@ -511,6 +526,59 @@ mod tests {
             owner.body.position
         );
         assert_eq!(prediction.body, owner.body);
+    }
+
+    #[test]
+    fn partial_acks_preserve_elapsed_hold_ticks_through_completion_and_wrap() {
+        let (bundle, initial) = fixture();
+        let walk = [0, 0, 75];
+        for seq in [1_u32, 0] {
+            let mut owner = initial.clone();
+            owner.seq = seq.wrapping_sub(1);
+            let mut prediction = Prediction::new(&bundle.region, &owner).unwrap();
+            prediction.submitted(seq, RegionIntent::Move(walk), 6);
+            prediction.frame(TICK * 3, &owner);
+            assert_ne!(prediction.body.position, owner.body.position);
+            for remaining in (0..6).rev() {
+                let before = prediction.body;
+                owner.seq = seq;
+                owner.body = prediction.terrain.predict(owner.body, walk);
+                owner.remaining = remaining;
+                assert_eq!(prediction.frame(Duration::ZERO, &owner), before.position);
+                assert_eq!(prediction.body, before);
+                assert_eq!(prediction.error_mm, [0.; 3]);
+                assert_eq!(prediction.pending.len(), usize::from(remaining.min(2)));
+                if remaining > 2 {
+                    prediction.frame(TICK, &owner);
+                }
+            }
+            assert_eq!(prediction.body, owner.body);
+            assert_eq!(prediction.left, 0);
+        }
+    }
+
+    #[test]
+    fn completed_hold_snaps_only_above_one_metre() {
+        let (bundle, initial) = fixture();
+        for offset in [1000, 1001] {
+            let mut owner = initial.clone();
+            let mut prediction = Prediction::new(&bundle.region, &owner).unwrap();
+            prediction.submitted(1, RegionIntent::Move([0, 0, 75]), 2);
+            let before = prediction.frame(TICK * 2, &owner);
+            owner.seq = 1;
+            owner.body = prediction.body;
+            owner.body.position.0[0] += offset;
+            let at = prediction.frame(Duration::ZERO, &owner);
+            assert_eq!(prediction.body, owner.body);
+            assert_eq!(
+                at,
+                if offset == 1000 {
+                    before
+                } else {
+                    owner.body.position
+                }
+            );
+        }
     }
 
     #[test]

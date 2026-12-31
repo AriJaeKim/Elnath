@@ -61,7 +61,7 @@ VALID_EXPEDITION_ACTORS = frozenset({"A", "B"})
 VALID_SESSION_MODES = frozenset({"Region", "Atlas"})
 
 ATLAS_SAVE_REQUIRED_KEYS = frozenset({"schema", "seed", "tick", "actors", "regions"})
-ATLAS_SAVE_OPTIONAL_KEYS = frozenset({"expedition", "rules_digest"})
+ATLAS_SAVE_OPTIONAL_KEYS = frozenset({"expedition", "rules_digest", "living_rev"})
 ACTOR_SAVE_REQUIRED_KEYS = frozenset({"region", "body", "crafter"})
 ACTOR_ID_KEYS = ("id", "actor_id", "slot")
 BODY_REQUIRED_KEYS = frozenset({"position", "vertical_qmm", "grounded"})
@@ -699,6 +699,7 @@ def _validate_atlas_save(
             f"atlas save: schema mismatch (got {schema_val!r}, expected {expected_schema})"
         )
 
+    _check_int_range(payload.get("living_rev", 0), 0, LIVING_REV, "atlas save.living_rev", errors)
     if "seed" in payload:
         _check_int_range(payload["seed"], 0, U64_MAX, "atlas save.seed", errors)
     if "rules_digest" in payload and not is_valid_blake3_hex(payload["rules_digest"]):
