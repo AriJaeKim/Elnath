@@ -10,6 +10,21 @@ from unittest import mock
 
 exporter = runpy.run_path(str(Path(__file__).with_name("export_secondary.py")))
 NAMES = exporter["NAMES"]
+compare = runpy.run_path(str(Path(__file__).with_name("compare_motion.py")))["compare"]
+
+
+def capture(enabled):
+    traces = {str(i): dict(anchors=[], rotations=[], flex_mm=[], gpu=[[], [0., 0., 0.]],
+                           contacts=dict(hits=list(range(1, 7)) if enabled else [0]*6),
+                           gpu_gap_mm=1. if enabled else -7.,
+                           gpu_inward_mm=9. if enabled else -1.) for i in range(121, 1321)}
+    regional = dict(table_sha256="table", manifest_sha256="manifest", traces=traces,
+                    minimum_body_gpu_gap_mm=1., unverified_sweeps=0,
+                    pair_hits=[1200*i for i in range(1, 7)] if enabled else [0]*6, cloth=None)
+    return dict(failure=None, secondary="xpbd", regional_contacts=enabled, seed=42,
+                build_sha="test", avatar_sha256="fixture", build_dirty=False, render_hz=60,
+                samples=[dict(tick=i, replay_digest=str(i)) for i in range(121, 1321)],
+                atlas_digest="atlas", skipped_ticks=0, regional=regional)
 
 
 def fixture(weights=None, extra=None, copies=1):
@@ -73,19 +88,36 @@ class Secondary(unittest.TestCase):
         self.assertFalse(rows[2])
         self.assertEqual(offset, len(table))
 
+    def test_paired_contact_totals(self):
+        on, off = capture(True), capture(False)
+        self.assertEqual(compare(on, off)[720]["indent_mm"], 10.)
+        for run in (on, off):
+            regional = run["regional"]
+            totals = regional["pair_hits"]
+            for invalid in ([], totals[:-1], totals + [1], [float(n) for n in totals]):
+                regional["pair_hits"] = invalid
+                with self.assertRaisesRegex(ValueError, "contact totals mismatch"):
+                    compare(on, off)
+            regional["pair_hits"] = totals
+            last = regional["traces"]["1320"]["contacts"]
+            hits = last["hits"]
+            for i in range(6):
+                hits[i] += 1
+                with self.assertRaisesRegex(ValueError, "contact totals mismatch"):
+                    compare(on, off)
+                hits[i] -= 1
+            for invalid in ([], [True]*6, [-1]*6, [1.0]*6, [2**32]*6):
+                last["hits"] = invalid
+                with self.assertRaisesRegex(ValueError, "invalid contact counts at 1320"):
+                    compare(on, off)
+            last["hits"] = hits
+        for trace in on["regional"]["traces"].values():
+            trace["contacts"]["hits"][5] = 0
+        on["regional"]["pair_hits"][5] = 0
+        with self.assertRaisesRegex(ValueError, "missing contact pair"):
+            compare(on, off)
+
     def test_paired_contact_gate_checks_replay_and_measured_gap(self):
-        compare = runpy.run_path(str(Path(__file__).with_name("compare_motion.py")))["compare"]
-
-        def capture(enabled):
-            traces = {str(i): dict(anchors=[], rotations=[], flex_mm=[], gpu=[[], [0., 0., 0.]],
-                                   gpu_gap_mm=1. if enabled else -7.,
-                                   gpu_inward_mm=9. if enabled else -1.) for i in range(121, 1321)}
-            return dict(failure=None, secondary="xpbd", regional_contacts=enabled, seed=42,
-                        build_sha="test", avatar_sha256="fixture", build_dirty=False, render_hz=60,
-                        samples=[dict(tick=i, replay_digest=str(i)) for i in range(121, 1321)],
-                        atlas_digest="atlas", skipped_ticks=0, regional=dict(table_sha256="table", manifest_sha256="manifest", traces=traces,
-                            minimum_body_gpu_gap_mm=1., unverified_sweeps=0, pair_hits=[1]*6, cloth=None))
-
         on, off = capture(True), capture(False)
         self.assertEqual(compare(on, off)[680]["indent_mm"], 10.)
         for run in (on, off):

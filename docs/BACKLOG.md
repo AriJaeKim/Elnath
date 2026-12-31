@@ -188,6 +188,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Export contiguous reachable border runs from navigation bakes.
 - [ ] Use the border runs for cross-region stitching. No caller does yet.
 
+### Wave N slot 7
+
+- [x] Keep the strongest 16 distinct incoming reports per listener across crowded gossip rounds and snapshot restores. Check both XPBD captures against six per-tick contact sums ([evidence](evidence/2027-01-01-sim-gossip-eviction-and-motion-audit.md)).
+
 ### Engine Stream 19: market settlement, gossip strength, headline ranking and navigation labels
 
 - [x] A trade drains each resting order once and a sale compacts the seller's items in one pass, with the previous fills, balances and item order (`compaction_matches_descending_removal_for_every_slot_subset`, `multi_ask_buy_keeps_fill_order_balances_and_clears_filled_asks`, `multi_bid_sell_compacts_the_seller_and_clears_filled_bids`).

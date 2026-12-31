@@ -10,6 +10,27 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def check_contacts(regional, enabled):
+    # Metrics::record adds six u32 projection counts once per sampled tick.
+    totals = [0] * 6
+    traces = regional["traces"]
+    require(len(traces) == 1200, "incomplete contact traces")
+    for tick in range(121, 1321):
+        trace = traces.get(str(tick))
+        contacts = trace.get("contacts") if isinstance(trace, dict) else None
+        hits = contacts.get("hits") if isinstance(contacts, dict) else None
+        require(isinstance(hits, list) and len(hits) == len(totals)
+                and all(type(n) is int and 0 <= n < 2**32 for n in hits),
+                f"invalid contact counts at {tick}")
+        for i, count in enumerate(hits):
+            totals[i] += count
+    reported = regional.get("pair_hits")
+    require(isinstance(reported, list) and all(type(n) is int for n in reported)
+            and reported == totals, "contact totals mismatch")
+    if enabled:
+        require(all(totals), "missing contact pair")
+
+
 def compare(on, off):
     for run, enabled in ((on, True), (off, False)):
         require(run["failure"] is None and run["secondary"] == "xpbd"
@@ -23,7 +44,8 @@ def compare(on, off):
     for i, (a, b) in enumerate(zip(on["samples"], off["samples"], strict=True)):
         require(a["tick"] == b["tick"] == i+121 and a["replay_digest"] == b["replay_digest"],
                 f"replay mismatch at {i}")
-    require(all(on["regional"]["pair_hits"]), "missing contact pair")
+    check_contacts(on["regional"], True)
+    check_contacts(off["regional"], False)
     require(on["regional"]["minimum_body_gpu_gap_mm"] >= 0
             and on["regional"]["unverified_sweeps"] == 0, "unresolved surface contact")
     require((on["regional"]["cloth"] is None) == (off["regional"]["cloth"] is None), "cloth mismatch")
