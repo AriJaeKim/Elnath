@@ -13,7 +13,7 @@ pub const DODGE_RECOVERY_TICKS: u8 = 24;
 /// Motion ticks, counted from zero, after which no swing touches the actor.
 pub(crate) const INVULNERABLE_OFFSETS: RangeInclusive<u8> = 4..=15;
 const TOTAL_TICKS: u8 = DODGE_TICKS + DODGE_RECOVERY_TICKS;
-// Stamina never returns mid-dodge, so a save's delay pins the tick it is on.
+// Passive regeneration never runs mid-dodge, so a save's delay pins the tick it is on.
 const _: () = assert!(TOTAL_TICKS <= STAMINA_REGEN_DELAY_TICKS);
 /// The longest delay an actor can hold with no dodge under way. The tick that
 /// starts a dodge pays without recovering, so one tick fewer has counted down.
@@ -116,12 +116,30 @@ impl Dodge {
         Some((dodge, waiting))
     }
 
+    /// Motion offset just simulated, including the final tick of travel.
+    pub(crate) fn motion_offset(self) -> Option<u8> {
+        self.elapsed
+            .checked_sub(1)
+            .filter(|&offset| offset < DODGE_TICKS)
+    }
+
+    /// A save can retain a Perfect Evade refund through recovery, but never
+    /// before the first protected tick. The original spend still pins the delay.
+    pub(crate) fn stamina_ceiling(self) -> u16 {
+        let paid = MAX_STAMINA - DODGE_COST;
+        if self.elapsed > *INVULNERABLE_OFFSETS.start() {
+            paid + crate::combat::PERFECT_EVADE_STAMINA_REFUND
+        } else {
+            paid
+        }
+    }
+
     /// Whether a saved dodge could be under way with this much stamina.
     pub(crate) fn valid(&self, stamina: Stamina) -> bool {
         self.direction != [0; 2]
             && (1..TOTAL_TICKS).contains(&self.elapsed)
             && stamina.regen_delay() == STAMINA_REGEN_DELAY_TICKS + 1 - self.elapsed
-            && stamina.current() <= MAX_STAMINA - DODGE_COST
+            && stamina.current() <= self.stamina_ceiling()
     }
 }
 
@@ -211,6 +229,29 @@ mod tests {
             };
             let delay = (STAMINA_REGEN_DELAY_TICKS + 1 - elapsed).min(STAMINA_REGEN_DELAY_TICKS);
             assert_eq!(dodge.upgrade_legacy(waiting(420, delay)), None, "{elapsed}");
+        }
+    }
+
+    #[test]
+    fn refund_ceiling_opens_only_after_the_first_protected_tick() {
+        for (elapsed, ceiling) in [(4, 420), (5, 540), (43, 540)] {
+            let dodge = Dodge {
+                direction: [1, 0],
+                elapsed,
+            };
+            let mut stamina = Stamina::default();
+            stamina.spend(MAX_STAMINA - ceiling - 1).unwrap();
+            for _ in 1..elapsed {
+                stamina.recover();
+            }
+            assert!(!dodge.valid(stamina));
+            stamina.spend(1).unwrap();
+            for _ in 1..elapsed {
+                stamina.recover();
+            }
+            assert!(dodge.valid(stamina));
+            stamina.recover();
+            assert!(!dodge.valid(stamina));
         }
     }
 

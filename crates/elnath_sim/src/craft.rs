@@ -295,15 +295,11 @@ impl Crafter {
             let _ = self.stamina.spend(drain);
             return;
         }
-        // Refund path (e.g. Perfect Evade). While a dodge is active, cap to
-        // `MAX_STAMINA - DODGE_COST` and keep `regen_delay` so `Dodge::valid`
-        // remains satisfied across save/restore.
-        let cap = if self.dodge.is_some() {
-            crate::MAX_STAMINA - DODGE_COST
-        } else {
-            crate::MAX_STAMINA
-        };
-        let target = next_current.min(cap);
+        // Keep the original spend's delay and the same ceiling as save validation.
+        let target = next_current.min(
+            self.dodge
+                .map_or(crate::MAX_STAMINA, Dodge::stamina_ceiling),
+        );
         if target > current {
             let mut next = Stamina::default();
             let missing = crate::MAX_STAMINA - target;
