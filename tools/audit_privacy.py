@@ -42,6 +42,16 @@ PATTERNS: tuple[tuple[str, re.Pattern[str], set[str]], ...] = (
         PATH_TEST_ALLOWLIST,
     ),
     (
+        "local-wsl-msys-user-path",
+        re.compile(r"(?i)(?<![A-Za-z0-9_:])/(?:mnt/)?[A-Za-z]/Users/[A-Za-z0-9._-]+(?:/|\b)"),
+        PATH_TEST_ALLOWLIST,
+    ),
+    (
+        "local-unc-user-path",
+        re.compile(r"(?i)\\\\[A-Za-z0-9._-]+\\+(?:[A-Za-z]\$\\+)?Users\\+[A-Za-z0-9._-]+"),
+        PATH_TEST_ALLOWLIST,
+    ),
+    (
         "local-posix-home-path",
         re.compile(r"(?<![A-Za-z0-9_:])/(?:Users|home)/[A-Za-z0-9._-]+(?:/|\b)"),
         PATH_TEST_ALLOWLIST,
@@ -79,8 +89,34 @@ ALLOWED_EMAIL_DOMAINS = (
 )
 
 
+BINARY_PROBE_BYTES = 8192
+UTF16LE_BOM = b"\xff\xfe"
+UTF32LE_BOM = b"\xff\xfe\x00\x00"
+
+
+def is_utf16le_bom(raw: bytes) -> bool:
+    return raw.startswith(UTF16LE_BOM) and not raw.startswith(UTF32LE_BOM)
+
+
 def is_binary_bytes(raw: bytes) -> bool:
-    return b"\x00" in raw[:8192]
+    head = raw[:BINARY_PROBE_BYTES]
+    if is_utf16le_bom(head):
+        even_len = len(head) & ~1
+        decoded = head[:even_len].decode("utf-16", errors="replace")
+        return "\x00" in decoded
+    return b"\x00" in head
+
+
+def read_text_if_not_binary(path: Path) -> str | None:
+    with path.open("rb") as fh:
+        head = fh.read(BINARY_PROBE_BYTES)
+        if is_binary_bytes(head):
+            return None
+        rest = fh.read()
+    raw = head + rest
+    if is_utf16le_bom(head):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8", errors="replace")
 
 
 def scan_text(rel_path: str, text: str) -> list[str]:
@@ -124,10 +160,9 @@ def audit_repo(root: Path) -> list[str]:
         full_path = root / rel_path
         if not full_path.is_file():
             continue
-        raw = full_path.read_bytes()
-        if is_binary_bytes(raw):
+        text = read_text_if_not_binary(full_path)
+        if text is None:
             continue
-        text = raw.decode("utf-8", errors="replace")
         findings.extend(scan_text(rel_path, text))
     return findings
 

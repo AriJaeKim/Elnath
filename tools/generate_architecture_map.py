@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from collections import deque
 import difflib
 import re
 import sys
@@ -82,79 +83,134 @@ IO_MARKERS = (
     ("file lock", re.compile(r"\.try_lock\(|\.lock_exclusive\(")),
     ("fsync", re.compile(r"\.sync_all\(|\.sync_data\(")),
 )
+RAW_STR_RE = re.compile(r'(?:b|c)?r(#*)"')
+SANITIZE_TRIGGER_RE = re.compile(r'//|/\*|["\']|(?:b|c)?r(#*)"')
+STR_END_RE = re.compile(r'["\\]')
+FN_TRAIL_RE = re.compile(r"\bfn$")
+SELF_DOT_RE = re.compile(r"(?<![\w.])self\s*\.$")
+SEG_COLON_RE = re.compile(r"(\w+)\s*::$")
+UPPER_IDENT_RE = re.compile(r"\b([A-Z]\w*)\b")
+DECL_KW_RE = re.compile(r"\b(?:use|mod|fn|struct|enum|trait|type)\b")
+IDENT_WORD_RE = re.compile(r"\b\w+\b")
+SCHED_LEAF_RE = re.compile(r"(\w+)\s*$")
+SYS_PATH_RE = re.compile(r"(?:\b\w+::)*\b[a-z_]\w*")
+FIELD_RE = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?(\w+):\s*(.+?),?\s*$")
+DERIVE_RE = re.compile(r"derive\(([^)]*)\)")
+GENERICS_RE = re.compile(r"<[^<>]*>")
+WORD_HEAD_RE = re.compile(r"\w+")
+BRACE_DELIM_RE = re.compile(r"[{}]")
+PAREN_DELIM_RE = re.compile(r"[()]")
+FN_SIG_DELIM_RE = re.compile(r"[()\[\]{};]")
+
+
+def _blank_preserve_newlines(chunk: str) -> str:
+    if "\n" not in chunk:
+        return " " * len(chunk)
+    return "\n".join(" " * len(line) for line in chunk.split("\n"))
 
 
 def sanitize(src: str) -> str:
     """Blank comments, string contents and char literals. Offsets are kept."""
-    out = list(src)
     n = len(src)
-
-    def blank(start: int, end: int) -> None:
-        for k in range(start, min(end, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
+    parts: list[str] = []
+    last = 0
     i = 0
     while i < n:
-        c = src[i]
-        if src.startswith("//", i):
-            j = src.find("\n", i)
+        m = SANITIZE_TRIGGER_RE.search(src, i)
+        if not m:
+            break
+        pos = m.start()
+        tok = m.group(0)
+        if tok == "//":
+            j = src.find("\n", pos + 2)
             j = n if j < 0 else j
-            blank(i, j)
-            i = j
-        elif src.startswith("/*", i):
-            depth, j = 1, i + 2
+            parts.append(src[last:pos])
+            parts.append(" " * (j - pos))
+            last = i = j
+        elif tok == "/*":
+            depth = 1
+            j = pos + 2
             while j < n and depth:
-                if src.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif src.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
+                open_at = src.find("/*", j)
+                close_at = src.find("*/", j)
+                if close_at < 0:
+                    j = n
+                    break
+                if 0 <= open_at < close_at:
+                    depth += 1
+                    j = open_at + 2
                 else:
-                    j += 1
-            blank(i, j)
-            i = j
-        elif c == "r" and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            m = re.compile(r'r(#*)"').match(src, i)
-            if not m:
-                i += 1
+                    depth -= 1
+                    j = close_at + 2
+            parts.append(src[last:pos])
+            parts.append(_blank_preserve_newlines(src[pos:j]))
+            last = i = j
+        elif tok == '"':
+            j = pos + 1
+            while j < n:
+                em = STR_END_RE.search(src, j)
+                if not em:
+                    j = n
+                    break
+                if em.group(0) == "\\":
+                    j = em.end() + 1
+                else:
+                    j = em.start()
+                    break
+            end_blank = min(j, n)
+            parts.append(src[last : pos + 1])
+            parts.append(_blank_preserve_newlines(src[pos + 1 : end_blank]))
+            last = end_blank
+            i = j + 1
+        elif tok == "'":
+            if pos + 1 < n and src[pos + 1] == "\\":
+                j = src.find("'", pos + 3)
+                j = n if j < 0 else j
+                parts.append(src[last : pos + 1])
+                parts.append(_blank_preserve_newlines(src[pos + 1 : j]))
+                last = j
+                i = j + 1
+            elif pos + 2 < n and src[pos + 2] == "'":
+                parts.append(src[last : pos + 1])
+                parts.append(_blank_preserve_newlines(src[pos + 1 : pos + 2]))
+                last = pos + 2
+                i = pos + 3
+            else:  # lifetime
+                i = pos + 1
+        else:
+            # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
+            if pos > 0 and (src[pos - 1].isalnum() or src[pos - 1] == "_"):
+                i = pos + 1
                 continue
             close = '"' + m.group(1)
             j = src.find(close, m.end())
             j = n if j < 0 else j
-            blank(m.end(), j)
+            parts.append(src[last : m.end()])
+            parts.append(_blank_preserve_newlines(src[m.end() : j]))
+            last = j
             i = j + len(close)
-        elif c == '"':
-            j = i + 1
-            while j < n and src[j] != '"':
-                j += 2 if src[j] == "\\" else 1
-            blank(i + 1, j)
-            i = j + 1
-        elif c == "'":
-            if i + 1 < n and src[i + 1] == "\\":
-                j = src.find("'", i + 3)
-                j = n if j < 0 else j
-                blank(i + 1, j)
-                i = j + 1
-            elif i + 2 < n and src[i + 2] == "'":
-                blank(i + 1, i + 2)
-                i += 3
-            else:  # lifetime
-                i += 1
-        else:
-            i += 1
-    return "".join(out)
+    if not parts:
+        return src
+    parts.append(src[last:])
+    return "".join(parts)
 
 
 def match_delim(clean: str, open_idx: int, open_ch: str, close_ch: str) -> int:
     """Index of the delimiter closing open_idx in sanitized text."""
+    if open_ch == "{" and close_ch == "}":
+        pat = BRACE_DELIM_RE
+    elif open_ch == "(" and close_ch == ")":
+        pat = PAREN_DELIM_RE
+    else:
+        pat = re.compile(f"[{re.escape(open_ch)}{re.escape(close_ch)}]")
     depth = 0
-    for k in range(open_idx, len(clean)):
-        if clean[k] == open_ch:
+    for m in pat.finditer(clean, open_idx):
+        if m.group(0) == open_ch:
             depth += 1
-        elif clean[k] == close_ch:
+        else:
             depth -= 1
             if depth == 0:
-                return k
+                return m.start()
     return len(clean) - 1
 
 
@@ -208,7 +264,7 @@ def strip_generics(text: str) -> str:
     previous = None
     while previous != text:
         previous = text
-        text = re.sub(r"<[^<>]*>", "", text)
+        text = GENERICS_RE.sub("", text)
     return text
 
 
@@ -320,7 +376,7 @@ def parse_fields(clean: str, start: int) -> tuple[tuple[str, str], ...]:
     body = clean[k + 1 : match_brace(clean, k)]
     fields = []
     for line in body.splitlines():
-        m = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(\w+):\s*(.+?),?\s*$", line)
+        m = FIELD_RE.match(line)
         if m:
             fields.append((m.group(1), m.group(2)))
     return tuple(fields)
@@ -339,7 +395,7 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
     for m in IMPL_RE.finditer(clean):
         header = strip_generics(m.group(1)).split(" where ")[0]
         header = header.split(" for ")[-1].strip().lstrip("&").split("::")[-1]
-        name = re.match(r"\w+", header)
+        name = WORD_HEAD_RE.match(header)
         if name:
             impls.append((m.end() - 1, match_brace(clean, m.end() - 1), name.group(0)))
     test_spans = []
@@ -353,19 +409,20 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
     for m in FN_RE.finditer(clean):
         name_at = m.start(2)
         line = sf.line_of(name_at)
-        depth, k, body = 0, m.end(), None
-        while k < len(clean):
-            ch = clean[k]
+        depth, k, body = 0, len(clean), None
+        for dm in FN_SIG_DELIM_RE.finditer(clean, m.end()):
+            ch = dm.group(0)
             if ch in "([":
                 depth += 1
             elif ch in ")]":
                 depth -= 1
             elif depth == 0 and ch == ";":
+                k = dm.start()
                 break
             elif depth == 0 and ch == "{":
+                k = dm.start()
                 body = (k, match_brace(clean, k))
                 break
-            k += 1
         owner = None
         for a, b, type_name in impls:
             if a < name_at < b:
@@ -395,7 +452,7 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
 
     for m in ITEM_RE.finditer(clean):
         line = sf.line_of(m.start())
-        derives = re.findall(r"derive\(([^)]*)\)", attrs_above(lines, line))
+        derives = DERIVE_RE.findall(attrs_above(lines, line))
         names = tuple(sorted({d.strip() for group in derives for d in group.split(",") if d.strip()}))
         fields = parse_fields(clean, m.end()) if m.group(2) == "struct" else ()
         sf.items.append(
@@ -468,8 +525,11 @@ def mark_cfg_test_files(crate: Crate) -> None:
     while changed:
         changed = False
         for sf in crate.files:
+            matches = list(MOD_DECL_RE.finditer(sf.clean))
+            if not matches:
+                continue
             lines = sf.text.split("\n")
-            for m in MOD_DECL_RE.finditer(sf.clean):
+            for m in matches:
                 attrs = attrs_above(lines, sf.line_of(m.start()))
                 if sf.rel not in test_rels and "cfg(test)" not in attrs:
                     continue
@@ -511,6 +571,11 @@ class Workspace:
         self.edges: dict[tuple, list[tuple[tuple, str]]] = {fn.key: [] for fn in self.fns}
         self.attr_callers: dict[tuple, list[str]] = {}
         self.systems: list[tuple[str, str, Fn, Fn | None, int, str]] = []
+        self._prod_by_crate_name: dict[tuple[str, str], list[Fn]] = {}
+        for fn in self.fns:
+            if not fn.test_scope and not fn.owner:
+                self._prod_by_crate_name.setdefault((fn.crate, fn.name), []).append(fn)
+        self._visible_base: dict[tuple[str, bool], dict[str, list[Fn]]] = {}
         self._resolve()
 
     def _closure(self, name: str) -> frozenset[str]:
@@ -525,16 +590,32 @@ class Workspace:
 
     def _visible_by_name(self, sf: SourceFile) -> dict[str, list[Fn]]:
         """Keep workspace order within each name. Only this file sees its test helpers."""
-        visible: dict[str, list[Fn]] = {}
-        crates = self.closure[sf.crate]
         bin_only = sf.target == "bin" and not self.by_name[sf.crate].has_lib
-        for fn in self.fns:
-            if fn.file != sf.rel:
+        base_key = (sf.crate, bin_only)
+        base = self._visible_base.get(base_key)
+        if base is None:
+            crates = self.closure[sf.crate]
+            base = {}
+            for fn in self.fns:
                 if fn.test_scope or fn.crate not in crates:
                     continue
                 if fn.target != "lib" and not (bin_only and fn.crate == sf.crate and fn.target == "bin"):
                     continue
-            visible.setdefault(fn.name, []).append(fn)
+                base.setdefault(fn.name, []).append(fn)
+            self._visible_base[base_key] = base
+        extras = [
+            fn for fn in sf.fns
+            if fn.test_scope or (fn.target != "lib" and not (bin_only and fn.target == "bin"))
+        ]
+        if not extras:
+            return base
+        visible = dict(base)
+        for fn in extras:
+            existing = visible.get(fn.name)
+            if existing is None:
+                visible[fn.name] = [fn]
+            else:
+                visible[fn.name] = [*existing, fn]
         return visible
 
     def _add(self, caller: Fn, callee: Fn, via: str = "") -> None:
@@ -585,21 +666,21 @@ class Workspace:
         for m in CALL_RE.finditer(sf.clean, start, end):
             name = m.group(1)
             before = sf.clean[max(start, m.start() - 120) : m.start()].rstrip()
-            if re.search(r"\bfn$", before):
+            if FN_TRAIL_RE.search(before):
                 continue
             named = visible.get(name)
             if not named:
                 continue
             if before.endswith("."):
                 methods = [f for f in named if f.owner]
-                if re.search(r"(?<![\w.])self\s*\.$", before):
+                if SELF_DOT_RE.search(before):
                     found = [f for f in methods if f.owner == caller.owner]
                 elif name in AMBIGUOUS_METHODS or len(methods) != 1:
                     found = []
                 else:
                     found = methods
             elif before.endswith("::"):
-                segment = re.search(r"(\w+)\s*::$", before)
+                segment = SEG_COLON_RE.search(before)
                 seg = segment.group(1) if segment else ""
                 if seg == "Self":
                     seg = caller.owner or ""
@@ -620,20 +701,21 @@ class Workspace:
                 found = self._nearest(caller, [f for f in named if not f.owner])
             for callee in found:
                 self._add(caller, callee)
-        for m in ADD_PLUGINS_START_RE.finditer(sf.clean, start, end):
-            open_idx = m.end() - 1
-            close_idx = match_delim(sf.clean, open_idx, "(", ")")
-            body = sf.clean[open_idx + 1 : close_idx]
-            for type_name in dict.fromkeys(re.findall(r"\b([A-Z]\w*)\b", body)):
-                builds = [f for f in visible.get("build", ()) if f.owner == type_name]
-                for callee in self._nearest(caller, builds):
-                    self._add(caller, callee, "plugin")
+        if "add_plugins" in sf.clean:
+            for m in ADD_PLUGINS_START_RE.finditer(sf.clean, start, end):
+                open_idx = m.end() - 1
+                close_idx = match_delim(sf.clean, open_idx, "(", ")")
+                body = sf.clean[open_idx + 1 : close_idx]
+                for type_name in dict.fromkeys(UPPER_IDENT_RE.findall(body)):
+                    builds = [f for f in visible.get("build", ()) if f.owner == type_name]
+                    for callee in self._nearest(caller, builds):
+                        self._add(caller, callee, "plugin")
         for m in PATH_VALUE_RE.finditer(sf.clean, start, end):
             after = sf.clean[m.end() : min(end, m.end() + 12)].lstrip()
             if after.startswith("(") or after.startswith("::"):
                 continue
             line_before = sf.clean[sf.clean.rfind("\n", start, m.start()) + 1 : m.start()]
-            if re.search(r"\b(?:use|mod|fn|struct|enum|trait|type)\b", line_before):
+            if DECL_KW_RE.search(line_before):
                 continue
             seg, name = m.group(1), m.group(2)
             if name in RUST_KEYWORDS:
@@ -660,32 +742,32 @@ class Workspace:
             name = m.group(1) or m.group(2)
             for callee in self._nearest(caller, [f for f in visible.get(name, ()) if not f.owner]):
                 self._add(caller, callee)
-        for m in BIN_ENV_RE.finditer(sf.text, start, end):
-            for crate in self.crates:
-                for bin_name, path in crate.bins:
-                    if bin_name == m.group(1):
-                        for fn in self.fns:
-                            if fn.file == path and fn.qual == "main":
-                                self._add(caller, fn, f"spawns `{bin_name}`")
+        if "CARGO_BIN_EXE_" in sf.text:
+            for m in BIN_ENV_RE.finditer(sf.text, start, end):
+                for crate in self.crates:
+                    for bin_name, path in crate.bins:
+                        if bin_name == m.group(1):
+                            for fn in self.fns:
+                                if fn.file == path and fn.qual == "main":
+                                    self._add(caller, fn, f"spawns `{bin_name}`")
 
     def _resolve_system(self, sf: SourceFile, reg: Fn, path: str) -> Fn | None:
-        prod = [f for f in self.fns if not f.test_scope and not f.owner]
         if "::" in path:
             parent, _, name = path.rpartition("::")
             seg = parent.rpartition("::")[2]
             aliased = sf.crate_aliases.get(seg, seg)
             if aliased in self.by_name and aliased in self.closure[sf.crate]:
-                found = [f for f in prod if f.crate == aliased and f.target == "lib" and f.name == name]
+                found = [f for f in self._prod_by_crate_name.get((aliased, name), ()) if f.target == "lib"]
             elif seg == "crate":
-                same = [f for f in prod if f.crate == sf.crate and f.name == name]
+                same = self._prod_by_crate_name.get((sf.crate, name), [])
                 roots = [f for f in same if PurePosixPath(f.file).name in ("main.rs", "lib.rs")]
                 found = roots if len(roots) == 1 else self._nearest(reg, same)
             else:
-                same = [f for f in prod if f.crate == sf.crate and f.name == name]
+                same = self._prod_by_crate_name.get((sf.crate, name), [])
                 stem = [f for f in same if PurePosixPath(f.file).stem == seg]
                 found = stem if len(stem) == 1 else self._nearest(reg, same)
         else:
-            found = self._nearest(reg, [f for f in prod if f.crate == sf.crate and f.name == path])
+            found = self._nearest(reg, self._prod_by_crate_name.get((sf.crate, path), []))
         return found[0] if len(found) == 1 else None
 
     def _resolve_schedules(self) -> None:
@@ -709,14 +791,14 @@ class Workspace:
                 if not split:
                     continue
                 schedule_raw, systems_expr = split
-                sched_match = re.search(r"(\w+)\s*$", schedule_raw.strip())
+                sched_match = SCHED_LEAF_RE.search(schedule_raw.strip())
                 if not sched_match:
                     continue
                 schedule = sched_match.group(1)
                 cleaned = strip_system_combinators(systems_expr)
                 cleaned = strip_generics(cleaned)
                 line = sf.line_of(m.start())
-                for path in re.findall(r"(?:\b\w+::)*\b[a-z_]\w*", cleaned):
+                for path in SYS_PATH_RE.findall(cleaned):
                     leaf = path.rpartition("::")[2]
                     if leaf in RUST_KEYWORDS:
                         continue
@@ -957,52 +1039,62 @@ def render(ws: Workspace) -> str:
     # 4. State ownership
     out += ["## 4. State ownership", "", "### ECS resources and components", ""]
     structs = [i for f in ws.files for i in f.items if i.kind in ("struct", "enum")]
+    res_setup: dict[tuple[str, str], set[str]] = {}
+    res_readers: dict[tuple[str, str], set[str]] = {}
+    res_writers: dict[tuple[str, str], set[str]] = {}
+    for c in ws.crates:
+        for f in c.files:
+            if f.test_file or f.target in ("test", "build", "example"):
+                continue
+            for m in RESOURCE_SETUP_RE.finditer(f.clean):
+                fn = f.fn_at(m.start())
+                if fn and not fn.test_scope:
+                    res_setup.setdefault((c.name, m.group(1)), set()).add(fn.label)
+            for fn in f.fns:
+                if fn.test_scope:
+                    continue
+                for access, name in RESOURCE_PARAM_RE.findall(fn.signature):
+                    (res_writers if access == "ResMut" else res_readers).setdefault(
+                        (c.name, name), set()
+                    ).add(fn.label)
     rows = []
     for item in sorted(structs, key=lambda i: (i.crate, i.name)):
         kinds = [k for k in ("Resource", "Component") if k in item.derives]
         if not kinds:
             continue
-        setup, readers, writers = set(), set(), set()
-        for f in ws.by_name[item.crate].files:
-            if f.test_file or f.target in ("test", "build", "example"):
-                continue
-            for m in RESOURCE_SETUP_RE.finditer(f.clean):
-                fn = f.fn_at(m.start())
-                if m.group(1) == item.name and fn and not fn.test_scope:
-                    setup.add(fn.label)
-            for fn in f.fns:
-                if fn.test_scope:
-                    continue
-                for access, name in RESOURCE_PARAM_RE.findall(fn.signature):
-                    if name == item.name:
-                        (writers if access == "ResMut" else readers).add(fn.label)
+        key = (item.crate, item.name)
         rows.append(
             [
                 f"`{item.crate}::{item.name}`",
                 ", ".join(kinds),
                 f"`{item.file}:{item.line}`",
-                ", ".join(sorted(setup)),
-                ", ".join(sorted(readers)),
-                ", ".join(sorted(writers)),
+                ", ".join(sorted(res_setup.get(key, ()))),
+                ", ".join(sorted(res_readers.get(key, ()))),
+                ", ".join(sorted(res_writers.get(key, ()))),
             ]
         )
     out += table(["Type", "Kind", "Defined", "Inserted or initialised in", "Read by (`Res`)", "Written by (`ResMut`)"], rows)
 
     out += ["### Types with mutating methods", ""]
+    mutators_by_type: dict[tuple[str, str], list[str]] = {}
+    for fn in ws.fns:
+        if fn.owner and not fn.test_scope and "&mut self" in fn.signature:
+            mutators_by_type.setdefault((fn.crate, fn.owner), []).append(fn.name)
+    holders_by_ident: dict[str, list[tuple[str, str]]] = {}
+    for other in structs:
+        for name, type_text in other.fields:
+            entry = (other.crate, f"`{other.crate}::{other.name}.{name}`")
+            for tok in set(IDENT_WORD_RE.findall(type_text)):
+                holders_by_ident.setdefault(tok, []).append(entry)
     rows = []
     for item in sorted(structs, key=lambda i: (i.crate, i.name)):
-        mutators = sorted(
-            fn.name
-            for fn in ws.fns
-            if fn.crate == item.crate and fn.owner == item.name and "&mut self" in fn.signature and not fn.test_scope
-        )
+        mutators = sorted(mutators_by_type.get((item.crate, item.name), ()))
         if not mutators:
             continue
         holders = sorted(
-            f"`{other.crate}::{other.name}.{name}`"
-            for other in structs
-            for name, type_text in other.fields
-            if re.search(rf"\b{item.name}\b", type_text) and item.crate in ws.closure[other.crate]
+            label
+            for other_crate, label in holders_by_ident.get(item.name, ())
+            if item.crate in ws.closure[other_crate]
         )
         rows.append(
             [
@@ -1066,9 +1158,20 @@ def render(ws: Workspace) -> str:
     untested = [c.name for c in ws.crates if not any(fn.crate == c.name for fn in tests)]
     out += ["Crates with no test functions: " + (", ".join(f"`{n}`" for n in untested) or "none") + ".", ""]
     main_keys = {main.key: name for name, main in mains}
+    spawned_by_fn: dict[tuple, list[str]] = {}
+    for main_key, bin_name in sorted(main_keys.items(), key=lambda kv: kv[1]):
+        seen_rev: set[tuple] = {main_key}
+        queue = deque([main_key])
+        while queue:
+            cur = queue.popleft()
+            spawned_by_fn.setdefault(cur, []).append(bin_name)
+            for caller in callers[cur]:
+                if caller.key not in seen_rev:
+                    seen_rev.add(caller.key)
+                    queue.append(caller.key)
     rows = []
     for fn in sorted(tests, key=lambda f: (f.file, f.line)):
-        spawned = sorted(name for key, name in main_keys.items() if key in ws.reachable(fn))
+        spawned = spawned_by_fn.get(fn.key, ())
         direct = sorted({ws.by_key[k].qual for k, via in ws.edges[fn.key] if not via and not ws.by_key[k].test_scope})
         rows.append(
             [f"`{fn.name}`", fn.where, ", ".join(f"`{s}`" for s in spawned), ", ".join(f"`{d}`" for d in direct)]

@@ -6,6 +6,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 import sys
+import tempfile
+from unittest.mock import patch
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -56,6 +58,70 @@ class AuditPrivacyTests(unittest.TestCase):
             'let s = r"C:\\Users\\Some One\\hero.vrm";\n',
         )
         self.assertEqual(hits, [])
+
+    def test_detects_wsl_msys2_and_unc_user_paths(self) -> None:
+        wsl_hits = audit_privacy.scan_text(
+            "docs/note.md", "Checkout at /mnt/c/Users/alice/repo and /c/Users/bob/src\n"
+        )
+        self.assertEqual(len(wsl_hits), 2, wsl_hits)
+        self.assertTrue(all("local-wsl-msys-user-path" in h for h in wsl_hits))
+
+        unc_hits = audit_privacy.scan_text(
+            "docs/note.md", r"Share at \\buildhost\Users\alice\out and \\srv\c$\Users\bob" + "\n"
+        )
+        self.assertEqual(len(unc_hits), 2, unc_hits)
+        self.assertTrue(all("local-unc-user-path" in h for h in unc_hits))
+
+    def test_detects_utf16le_bom_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            leak = root / "utf16_note.txt"
+            leak.write_bytes("Checkout at /mnt/c/Users/alice/repo\r\n".encode("utf-16"))
+            clean = root / "utf16_clean.txt"
+            clean.write_bytes("Host: Windows 11 desktop\r\n".encode("utf-16"))
+            with patch.object(
+                audit_privacy,
+                "tracked_files",
+                return_value=["utf16_note.txt", "utf16_clean.txt"],
+            ):
+                hits = audit_privacy.audit_repo(root)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("utf16_note.txt:1:", hits[0])
+            self.assertIn("local-wsl-msys-user-path", hits[0])
+
+    def test_binary_probe_reads_at_most_8192_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blob = root / "asset.bin"
+            # 32 KiB binary payload with a NUL byte inside the first 8 KiB probe window.
+            blob.write_bytes((b"glTF\x00" + b"X" * 1019) * 32)
+            read_sizes: list[int] = []
+            real_open = Path.open
+
+            class CountingFile:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def read(self, n: int = -1) -> bytes:
+                    data = self._inner.read(n)
+                    read_sizes.append(len(data))
+                    return data
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._inner.__exit__(*exc)
+
+            def spy_open(path_self: Path, *args, **kwargs):
+                return CountingFile(real_open(path_self, *args, **kwargs))
+
+            with patch.object(audit_privacy, "tracked_files", return_value=["asset.bin"]):
+                with patch.object(Path, "open", new=spy_open):
+                    hits = audit_privacy.audit_repo(root)
+            self.assertEqual(hits, [])
+            self.assertEqual(read_sizes, [8192])
+            self.assertLessEqual(sum(read_sizes), 8192)
 
 
 if __name__ == "__main__":

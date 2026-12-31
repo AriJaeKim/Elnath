@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -14,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_layers
 sys.path.pop(0)
+REAL_WHICH = shutil.which
 
 
 class LayerLint(unittest.TestCase):
@@ -50,7 +53,9 @@ class LayerLint(unittest.TestCase):
         (self.root / "hat.GLB").touch()
         self.graph("FlushContact", "Disjoint", "Disjoint")
         self.assertEqual(self.check_cli("--sculta-bin", "custom"), 0)
-        self.which.assert_called_once_with("custom")
+        self.which.assert_called_once()
+        self.assertEqual(self.which.call_args.args, ("custom",))
+        self.assertIn("path", self.which.call_args.kwargs)
         self.assertIn("CONTACT=1 NEAR_GAP=0 DISJOINT=2", self.log.getvalue())
 
     def test_single_file_has_no_pairs(self):
@@ -174,6 +179,40 @@ class LayerLint(unittest.TestCase):
         self.run_cli.assert_not_called()
         self.graph("FlushContact")
         self.assertEqual(self.check_cli("--sculta-bin", "./sculta.exe"), 0)
+
+    def test_resolve_binary_strips_cwd_from_path_and_blocks_shadowing(self):
+        fake_cwd = (self.root / "cwd").resolve()
+        fake_bin = (self.root / "bin").resolve()
+        fake_cwd.mkdir()
+        fake_bin.mkdir()
+        raw_path = os.pathsep.join(["", ".", str(fake_cwd), str(fake_bin)])
+        self.which.reset_mock()
+        self.which.return_value = str(fake_bin / "sculta.exe")
+        with patch.object(Path, "cwd", return_value=fake_cwd), patch.dict(os.environ, {"PATH": raw_path}):
+            found = lint_layers._resolve_binary("sculta")
+        self.assertEqual(found, (fake_bin / "sculta.exe").absolute())
+        self.which.assert_called_once_with("sculta", path=str(fake_bin))
+
+        exe_name = "fake_sculta.cmd" if sys.platform == "win32" else "fake_sculta"
+        cwd_exe = fake_cwd / exe_name
+        bin_exe = fake_bin / exe_name
+        cwd_exe.write_text("@echo bad\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
+        if sys.platform != "win32":
+            cwd_exe.chmod(0o755)
+        old_cwd = Path.cwd()
+        os.chdir(fake_cwd)
+        try:
+            with patch("shutil.which", new=REAL_WHICH), patch.dict(os.environ, {"PATH": raw_path}):
+                self.assertIsNone(lint_layers._resolve_binary("fake_sculta"))
+            bin_exe.write_text("@echo good\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
+            if sys.platform != "win32":
+                bin_exe.chmod(0o755)
+            with patch("shutil.which", new=REAL_WHICH), patch.dict(os.environ, {"PATH": raw_path}):
+                resolved = lint_layers._resolve_binary("fake_sculta")
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.resolve(), bin_exe.resolve())
+        finally:
+            os.chdir(old_cwd)
 
     def test_check_installed_skips_cleanly_without_the_tool(self):
         self.which.return_value = None

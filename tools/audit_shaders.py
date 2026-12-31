@@ -443,35 +443,51 @@ def format_guard(expr: BoolExpr) -> str:
 
 def strip_comments(src: str) -> str:
     """Replace // and nested /* ... */ comments with spaces, preserving newlines."""
-    out = list(src)
     n = len(src)
+    parts: list[str] = []
     i = 0
     while i < n:
-        if src.startswith("//", i):
-            j = src.find("\n", i)
+        slash = src.find("/", i)
+        if slash < 0:
+            parts.append(src[i:])
+            break
+        nxt = slash + 1
+        if nxt >= n:
+            parts.append(src[i:])
+            break
+        ch = src[nxt]
+        if ch == "/":
+            parts.append(src[i:slash])
+            j = src.find("\n", slash + 2)
             j = n if j < 0 else j
-            for k in range(i, j):
-                out[k] = " "
+            parts.append(" " * (j - slash))
             i = j
-        elif src.startswith("/*", i):
+        elif ch == "*":
+            parts.append(src[i:slash])
             depth = 1
-            j = i + 2
+            j = slash + 2
             while j < n and depth > 0:
-                if src.startswith("/*", j):
+                open_at = src.find("/*", j)
+                close_at = src.find("*/", j)
+                if close_at < 0:
+                    j = n
+                    break
+                if 0 <= open_at < close_at:
                     depth += 1
-                    j += 2
-                elif src.startswith("*/", j):
-                    depth -= 1
-                    j += 2
+                    j = open_at + 2
                 else:
-                    j += 1
-            for k in range(i, j):
-                if out[k] != "\n":
-                    out[k] = " "
+                    depth -= 1
+                    j = close_at + 2
+            comment = src[slash:j]
+            if "\n" in comment:
+                parts.append("\n".join(" " * len(line) for line in comment.split("\n")))
+            else:
+                parts.append(" " * len(comment))
             i = j
         else:
-            i += 1
-    return "".join(out)
+            parts.append(src[i:nxt])
+            i = nxt
+    return "".join(parts)
 
 
 def build_line_starts(src: str) -> list[int]:
@@ -1496,6 +1512,7 @@ def _scan_function_events(
     line_starts: list[int],
     events: list[DiscardEvent | CallEvent],
     depth: int = 0,
+    loop_spans: list[tuple[int, int]] | None = None,
 ) -> None:
     """Walk statements in a function body, preserving @if/@elif/@else guards."""
     if depth > MAX_NESTING_DEPTH:
@@ -1566,7 +1583,7 @@ def _scan_function_events(
         if clean[pos] == "{":
             close = match_delim(clean, pos, end, "{", "}")
             _scan_function_events(
-                clean, pos + 1, close, effective_guard, line_starts, events, depth + 1
+                clean, pos + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
             )
             update_chain()
             pos = close + 1
@@ -1598,13 +1615,67 @@ def _scan_function_events(
             k += 1
 
         if brace_at is not None:
+            close = match_delim(clean, brace_at, end, "{", "}")
+            kw_match = IDENT_RE.match(clean, stmt_start)
+            kw = kw_match.group(0) if kw_match else ""
+            if kw == "for":
+                header_open = skip_ws(clean, kw_match.end(), brace_at)
+                if header_open < brace_at and clean[header_open] == "(":
+                    header_close = match_delim(clean, header_open, brace_at, "(", ")")
+                    parts = _split_top_level_semis(clean[header_open + 1:header_close])
+                    if parts:
+                        init_off, init_seg = parts[0]
+                        init_abs = header_open + 1 + init_off
+                        _record_inline_events(
+                            clean, init_abs, init_abs + len(init_seg), effective_guard, line_starts, events
+                        )
+                    loop_start = len(events)
+                    if len(parts) > 1:
+                        cond_off, cond_seg = parts[1]
+                        cond_abs = header_open + 1 + cond_off
+                        _record_inline_events(
+                            clean, cond_abs, cond_abs + len(cond_seg), effective_guard, line_starts, events
+                        )
+                    _scan_function_events(
+                        clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                    )
+                    for part_off, part_seg in parts[2:]:
+                        part_abs = header_open + 1 + part_off
+                        _record_inline_events(
+                            clean, part_abs, part_abs + len(part_seg), effective_guard, line_starts, events
+                        )
+                else:
+                    loop_start = len(events)
+                    _record_inline_events(
+                        clean, stmt_start, brace_at, effective_guard, line_starts, events
+                    )
+                    _scan_function_events(
+                        clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                    )
+                if loop_spans is not None and len(events) > loop_start:
+                    loop_spans.append((loop_start, len(events)))
+                update_chain()
+                pos = close + 1
+                continue
+            if kw in {"while", "loop"}:
+                loop_start = len(events)
+                _record_inline_events(
+                    clean, stmt_start, brace_at, effective_guard, line_starts, events
+                )
+                _scan_function_events(
+                    clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
+                )
+                if loop_spans is not None and len(events) > loop_start:
+                    loop_spans.append((loop_start, len(events)))
+                update_chain()
+                pos = close + 1
+                continue
             # Header (e.g. `if textureSample(...) < 0.42`) runs BEFORE the block body!
             _record_inline_events(
                 clean, stmt_start, brace_at, effective_guard, line_starts, events
             )
-            close = match_delim(clean, brace_at, end, "{", "}")
             _scan_function_events(
-                clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1
+                clean, brace_at + 1, close, effective_guard, line_starts, events, depth + 1, loop_spans
             )
             cur = close + 1
             # Consume chained runtime `else if (...) { ... }` / `else { ... }`
@@ -1643,7 +1714,7 @@ def _scan_function_events(
                 )
                 else_close = match_delim(clean, else_brace, end, "{", "}")
                 _scan_function_events(
-                    clean, else_brace + 1, else_close, effective_guard, line_starts, events, depth + 1
+                    clean, else_brace + 1, else_close, effective_guard, line_starts, events, depth + 1, loop_spans
                 )
                 cur = else_close + 1
             update_chain()
@@ -1714,11 +1785,12 @@ def check_discard_uniformity(
 ) -> None:
     for fn in functions:
         events: list[DiscardEvent | CallEvent] = []
+        loop_spans: list[tuple[int, int]] = []
         _scan_function_events(
-            clean, fn.body_start, fn.body_end, fn.guard, line_starts, events
+            clean, fn.body_start, fn.body_end, fn.guard, line_starts, events, 0, loop_spans
         )
         prior_discards: list[DiscardEvent] = []
-        for ev in events:
+        for idx, ev in enumerate(events):
             if isinstance(ev, DiscardEvent):
                 prior_discards.append(ev)
                 continue
@@ -1735,6 +1807,7 @@ def check_discard_uniformity(
                         ),
                     )
                 )
+            flagged = False
             for disc in prior_discards:
                 if not are_mutually_exclusive(disc.guard, ev.guard):
                     findings.append(
@@ -1748,7 +1821,26 @@ def check_discard_uniformity(
                             ),
                         )
                     )
+                    flagged = True
                     break
+            if not flagged and loop_spans:
+                max_hi = max((hi for lo, hi in loop_spans if lo <= idx < hi), default=0)
+                for d_idx in range(idx + 1, max_hi):
+                    later = events[d_idx]
+                    if isinstance(later, DiscardEvent) and not are_mutually_exclusive(later.guard, ev.guard):
+                        findings.append(
+                            Finding(
+                                rule="discard-uniformity",
+                                severity="error",
+                                line=ev.line,
+                                message=(
+                                    f"'{ev.name}()' in fn '{fn.name}' can execute after "
+                                    f"'discard;' on line {later.line} via loop back-edge "
+                                    f"(WGSL uniformity hazard)"
+                                ),
+                            )
+                        )
+                        break
 
 
 def check_prepass_import_guards(
@@ -2516,6 +2608,63 @@ LET_INIT_RE = re.compile(
 )
 
 
+def _apply_math_local_decl(
+    stmt_text: str,
+    has_cond_attr: bool,
+    local_consts: ConstScope,
+    declared_here: set[str],
+    local_unit: set[str],
+    local_signed: set[str],
+    local_nonneg: set[str],
+    local_pos: set[str],
+) -> None:
+    """Update local constant values and math-domain sets for `const`/`let`/`var`."""
+    stmt = stmt_text.strip()
+    m_let = LET_INIT_RE.match(stmt)
+    if m_let:
+        name, rhs = m_let.group(1), m_let.group(2).strip()
+        is_const = _parse_const_stmt(stmt) is not None
+        rhs_unit = _is_unit_interval_expr(rhs, local_consts, local_unit, 0, local_nonneg)
+        rhs_signed = rhs_unit or _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed)
+        rhs_nonneg = rhs_unit or _is_nonneg_expr(rhs, local_consts, local_unit, local_nonneg)
+        rhs_pos = _is_strictly_pos_expr(rhs, local_consts, local_pos)
+        ambiguous_cond = is_const and (
+            name in declared_here or (has_cond_attr and name in local_consts)
+        )
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+        if not ambiguous_cond:
+            if rhs_unit:
+                local_unit.add(name)
+            if rhs_signed:
+                local_signed.add(name)
+            if rhs_nonneg:
+                local_nonneg.add(name)
+            if rhs_pos:
+                local_pos.add(name)
+        return
+    m_let_any = LET_STMT_RE.match(stmt)
+    if m_let_any:
+        name = m_let_any.group(1)
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+        return
+    m_var = VAR_STMT_RE.match(stmt)
+    if m_var:
+        name = m_var.group(1)
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+
+
 def _track_math_bounds_in_block(
     clean: str,
     start: int,
@@ -2534,6 +2683,7 @@ def _track_math_bounds_in_block(
             f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
         )
     local_consts = dict(constants)
+    declared_here: set[str] = set()
     local_unit = set(unit_vars)
     local_signed = set(signed_unit_vars)
     local_nonneg = set(nonneg_vars)
@@ -2547,11 +2697,14 @@ def _track_math_bounds_in_block(
         if clean[pos] == ";":
             pos += 1
             continue
+        has_cond_attr = False
         while pos < end and clean[pos] == "@":
             ident_match = IDENT_RE.match(clean, pos + 1)
             if not ident_match:
                 pos += 1
                 break
+            if ident_match.group(0) in {"if", "elif", "else"}:
+                has_cond_attr = True
             _, next_pos = _read_attr_args(clean, ident_match.end(), end)
             pos = skip_ws(clean, next_pos, end)
         if pos >= end:
@@ -2598,6 +2751,73 @@ def _track_math_bounds_in_block(
             k += 1
 
         if brace_at is not None:
+            close = match_delim(clean, brace_at, end, "{", "}")
+            kw_match = IDENT_RE.match(clean, stmt_start)
+            if kw_match and kw_match.group(0) == "for":
+                header_open = skip_ws(clean, kw_match.end(), brace_at)
+                if header_open < brace_at and clean[header_open] == "(":
+                    header_close = match_delim(clean, header_open, brace_at, "(", ")")
+                    loop_consts: ConstScope = dict(local_consts)
+                    loop_declared: set[str] = set()
+                    loop_unit = set(local_unit)
+                    loop_signed = set(local_signed)
+                    loop_nonneg = set(local_nonneg)
+                    loop_pos = set(local_pos)
+                    parts = _split_top_level_semis(clean[header_open + 1:header_close])
+                    if parts:
+                        init_off, init_seg = parts[0]
+                        init_abs = header_open + 1 + init_off
+                        _check_math_domain_in_span(
+                            clean,
+                            init_abs,
+                            init_abs + len(init_seg),
+                            loop_consts,
+                            loop_unit,
+                            loop_signed,
+                            loop_nonneg,
+                            loop_pos,
+                            line_starts,
+                            findings,
+                        )
+                        _apply_math_local_decl(
+                            init_seg,
+                            False,
+                            loop_consts,
+                            loop_declared,
+                            loop_unit,
+                            loop_signed,
+                            loop_nonneg,
+                            loop_pos,
+                        )
+                    for part_off, part_seg in parts[1:]:
+                        part_abs = header_open + 1 + part_off
+                        _check_math_domain_in_span(
+                            clean,
+                            part_abs,
+                            part_abs + len(part_seg),
+                            loop_consts,
+                            loop_unit,
+                            loop_signed,
+                            loop_nonneg,
+                            loop_pos,
+                            line_starts,
+                            findings,
+                        )
+                    _track_math_bounds_in_block(
+                        clean,
+                        brace_at + 1,
+                        close,
+                        loop_consts,
+                        loop_unit,
+                        loop_signed,
+                        loop_nonneg,
+                        loop_pos,
+                        line_starts,
+                        findings,
+                        depth + 1,
+                    )
+                    pos = close + 1
+                    continue
             _check_math_domain_in_span(
                 clean,
                 stmt_start,
@@ -2610,7 +2830,6 @@ def _track_math_bounds_in_block(
                 line_starts,
                 findings,
             )
-            close = match_delim(clean, brace_at, end, "{", "}")
             _track_math_bounds_in_block(
                 clean,
                 brace_at + 1,
@@ -2641,32 +2860,16 @@ def _track_math_bounds_in_block(
             line_starts,
             findings,
         )
-        stmt = clean[stmt_start:stmt_body_end].strip()
-        m_let = LET_INIT_RE.match(stmt)
-        if m_let:
-            name, rhs = m_let.group(1), m_let.group(2).strip()
-            local_unit.discard(name)
-            local_signed.discard(name)
-            local_nonneg.discard(name)
-            local_pos.discard(name)
-            if _is_unit_interval_expr(rhs, local_consts, local_unit, 0, local_nonneg):
-                local_unit.add(name)
-                local_signed.add(name)
-                local_nonneg.add(name)
-            elif _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed):
-                local_signed.add(name)
-            if _is_nonneg_expr(rhs, local_consts, local_unit, local_nonneg):
-                local_nonneg.add(name)
-            if _is_strictly_pos_expr(rhs, local_consts, local_pos):
-                local_pos.add(name)
-        else:
-            m_var = VAR_STMT_RE.match(stmt)
-            if m_var:
-                name = m_var.group(1)
-                local_unit.discard(name)
-                local_signed.discard(name)
-                local_nonneg.discard(name)
-                local_pos.discard(name)
+        _apply_math_local_decl(
+            clean[stmt_start:stmt_body_end],
+            has_cond_attr,
+            local_consts,
+            declared_here,
+            local_unit,
+            local_signed,
+            local_nonneg,
+            local_pos,
+        )
         pos = stmt_end
 
 

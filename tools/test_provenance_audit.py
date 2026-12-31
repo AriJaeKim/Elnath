@@ -228,6 +228,21 @@ class AssetTests(unittest.TestCase):
             records[name] = dict(self.record, sha256=hashlib.sha256(b"line1\nline2\n").hexdigest())
         self.assertEqual(self.check_records(records), "")
 
+    def test_unresolved_root_path_is_resolved(self):
+        gen = self.root / "tools" / "gen.py"
+        gen.parent.mkdir(exist_ok=True)
+        gen.write_text("# tracked\n", encoding="utf-8")
+        audit.run(self.root, "git", "add", "tools/gen.py")
+        record = self.record | {"generator": "tools/gen.py"}
+        self.manifest.write_text(json.dumps({self.name: record}), encoding="utf-8")
+        unresolved = self.root / "assets" / ".."
+        for candidate in (unresolved, str(unresolved)):
+            with self.subTest(root=candidate):
+                errors = []
+                count = audit.audit_assets(candidate, errors)
+                self.assertEqual(errors, [])
+                self.assertEqual(count, 1)
+
 
 class RepositoryTests(unittest.TestCase):
     def test_bundled_generators(self):

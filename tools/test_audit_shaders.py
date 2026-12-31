@@ -141,6 +141,149 @@ class DiscardUniformityHazardTest(unittest.TestCase):
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["findings"], [])
 
+    def test_detects_loop_back_edge_discard_uniformity_hazards(self) -> None:
+        cases = {
+            "for_body": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                var acc = vec4<f32>(0.0);
+                for (var i = 0; i < 4; i++) {
+                    acc += textureSample(sheet, brush, uv);
+                    if acc.a < 0.1 {
+                        discard;
+                    }
+                }
+                return acc;
+            }
+            """,
+            "while_body": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                var i = 0;
+                while (i < 4) {
+                    let dx = dpdx(uv.x);
+                    if dx < 0.0 {
+                        discard;
+                    }
+                    i += 1;
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "loop_continuing": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                loop {
+                    let fw = fwidth(uv.x);
+                    continuing {
+                        if fw > 1.0 {
+                            discard;
+                        }
+                        break if true;
+                    }
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+            "nested_loop": """
+            @fragment
+            fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+                for (var i = 0; i < 2; i++) {
+                    let c = textureSample(sheet, brush, uv);
+                    for (var j = 0; j < 2; j++) {
+                        if c.a < 0.1 {
+                            discard;
+                        }
+                    }
+                }
+                return vec4<f32>(1.0);
+            }
+            """,
+        }
+        for label, src in cases.items():
+            with self.subTest(case=label):
+                report = audit_shaders.audit_shader_source(src, f"{label}.wgsl")
+                self.assertEqual(report["status"], "fail", report)
+                self.assertEqual(report["error_count"], 1, report)
+                self.assertEqual(report["findings"][0]["rule"], "discard-uniformity")
+                self.assertIn("loop back-edge", report["findings"][0]["message"])
+
+    def test_loop_discard_respects_for_init_mutual_exclusion_and_dedup(self) -> None:
+        safe_for_init = """
+        @fragment
+        fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+            for (var x = textureSample(sheet, brush, uv).r; x < 1.0; x += 0.25) {
+                if x < 0.5 {
+                    discard;
+                }
+            }
+            return vec4<f32>(1.0);
+        }
+        """
+        r_init = audit_shaders.audit_shader_source(safe_for_init, "for_init_ok.wgsl")
+        self.assertEqual(r_init["status"], "pass", r_init)
+        self.assertEqual(r_init["findings"], [])
+
+        safe_exclusive = """
+        @fragment
+        fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+            for (var i = 0; i < 4; i++) {
+                @if(SAMPLE_PATH)
+                let c = textureSample(sheet, brush, uv);
+                @else
+                discard;
+            }
+            return vec4<f32>(1.0);
+        }
+        """
+        r_excl = audit_shaders.audit_shader_source(safe_exclusive, "loop_excl_ok.wesl")
+        self.assertEqual(r_excl["status"], "pass", r_excl)
+        self.assertEqual(r_excl["findings"], [])
+
+        forward_in_loop = """
+        @fragment
+        fn frag(uv: vec2<f32>) -> @location(0) vec4<f32> {
+            for (var i = 0; i < 4; i++) {
+                if uv.x < 0.5 {
+                    discard;
+                }
+                let c = textureSample(sheet, brush, uv);
+            }
+            return vec4<f32>(1.0);
+        }
+        """
+        r_fwd = audit_shaders.audit_shader_source(forward_in_loop, "loop_fwd.wgsl")
+        self.assertEqual(r_fwd["status"], "fail", r_fwd)
+        self.assertEqual(r_fwd["error_count"], 1, r_fwd)
+        self.assertEqual(r_fwd["findings"][0]["rule"], "discard-uniformity")
+
+    def test_strip_comments_preserves_offsets_and_nested_blocks(self) -> None:
+        samples = [
+            "",
+            "let a = 1.0;",
+            "let a = x / y;",
+            "let a = x /",
+            "let a = 1; // comment\nlet b = 2; /// doc",
+            "/* outer /* inner */ still comment */let ok = 1;",
+            "/*/",
+            "/*/**/*/let ok = 1;",
+            "/*/*/ */let unclosed = 1;",
+            "a /* line1\nline2\n*/ b",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                stripped = audit_shaders.strip_comments(sample)
+                self.assertEqual(len(stripped), len(sample))
+                self.assertEqual(
+                    [idx for idx, ch in enumerate(stripped) if ch == "\n"],
+                    [idx for idx, ch in enumerate(sample) if ch == "\n"],
+                )
+        self.assertEqual(
+            audit_shaders.strip_comments("a /* outer /* inner */ x */ b // tail\nc / d").strip(),
+            "a                           b        \nc / d",
+        )
+        self.assertEqual(audit_shaders.strip_comments("/*/*/ */let unclosed = 1;").strip(), "")
+
 
 class PrepassImportGuardTest(unittest.TestCase):
     def test_detects_unguarded_ssao_and_contact_shadows_imports(self) -> None:
@@ -681,6 +824,45 @@ class MathDomainAndUniformBindingTest(unittest.TestCase):
         ok_report = audit_shaders.audit_shader_source(ok_src, "ok_uniform_types.wgsl", strict=True)
         self.assertEqual(ok_report["status"], "pass")
         self.assertEqual(ok_report["findings"], [])
+
+    def test_math_domain_tracks_local_consts_and_invalidates_shadowed_module_consts(self) -> None:
+        bad_src = """
+        const X: f32 = 1.0;
+        const EXP: f32 = 2.0;
+        fn f(u: f32) -> f32 {
+            var acc = 0.0;
+            {
+                let X = u;
+                acc += sqrt(X);
+            }
+            {
+                var X: f32 = 1.0;
+                acc += pow(X, 2.0);
+            }
+            for (var X: f32 = 1.0; X > -2.0; X -= 1.0) {
+                acc += sqrt(X);
+            }
+            {
+                const X: f32 = -0.5;
+                acc += sqrt(X);
+            }
+            {
+                const EXP: f32 = -1.0;
+                acc += pow(max(u, 0.0), EXP);
+            }
+            const GOOD: f32 = 4.0;
+            acc += sqrt(GOOD - 1.0);
+            acc += sqrt(X);
+            return acc;
+        }
+        """
+        report = audit_shaders.audit_shader_source(bad_src, "shadow_math.wgsl", strict=True)
+        self.assertEqual(report["status"], "fail", report)
+        self.assertEqual(report["error_count"], 5, report)
+        self.assertTrue(
+            all(f["rule"] == "math-domain-hazard" for f in report["findings"]),
+            report,
+        )
 
 
 if __name__ == "__main__":
