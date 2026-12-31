@@ -3,6 +3,10 @@
 //! Picks the five slots of a technique, previews what they compile to with the
 //! same [`compile_skill`] the simulation runs, and shows the technique belt.
 //! Inscribing and using a technique submit only through [`QueuedIntent`].
+//!
+//! `Enter` opens an optional contrasting-case comparison: two compiled
+//! previews side by side, `1`/`2` to judge which buys more base damage per
+//! stamina, then both exact ratios. It only reads; `Enter` again leaves it.
 use crate::{
     Player,
     dialogue::{Speech, tr},
@@ -20,8 +24,8 @@ use elnath_core::{
     DISCIPLINE_ALCHEMY, DISCIPLINE_COMBAT, DISCIPLINE_FORAGING, DISCIPLINE_HAIRSTYLING,
     DISCIPLINE_SMITHING, DisciplineId, RulesRegistry,
     skill_forge::{
-        Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, ForgeError, SkillRecipe, Trigger,
-        compile_skill,
+        Catalyst, CompiledSkill, ContrastingPair, Delivery, FollowUp, Footwork, ForgeError,
+        SkillRecipe, Trigger, compile_skill, contrasting_efficiency_pair,
     },
     specialization::discipline_dedication_level,
 };
@@ -40,6 +44,20 @@ const PANEL_LEFT: i32 = 412;
 const ROWS: usize = 6;
 const BELT_ROW: usize = ROWS - 1;
 
+/// Lines of one case column: number, five slots, damage, stamina, ratio.
+const CASE_LINES: usize = 9;
+const CASE_WIDTH: i32 = 208;
+
+/// Where the player is in the optional comparison.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Compare {
+    #[default]
+    Off,
+    Asking,
+    /// The column the player judged more efficient.
+    Revealed(usize),
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct ForgePanel {
     pub(crate) open: bool,
@@ -47,6 +65,7 @@ pub(crate) struct ForgePanel {
     /// Indices into each slot's `ALL`.
     picks: [usize; BELT_ROW],
     belt: usize,
+    compare: Compare,
 }
 
 /// How many values row `row` cycles through.
@@ -97,6 +116,20 @@ fn inscribe(
     }
 }
 
+/// The two cases for these slots, in display order. The order follows the
+/// recipe digest, so the efficient case is not always on the same side.
+fn cases((delivery, footwork, trigger, catalyst, follow_up): Slots) -> Option<ContrastingPair> {
+    let anchor = SkillRecipe::from_slots(delivery, footwork, trigger, catalyst, follow_up);
+    let pair = contrasting_efficiency_pair(&anchor, RulesRegistry::builtin())
+        .ok()
+        .flatten()?;
+    Some(if pair.cases[0].recipe_digest[0] & 1 == 0 {
+        pair
+    } else {
+        pair.reversed()
+    })
+}
+
 #[derive(Component)]
 struct Plate;
 
@@ -111,6 +144,10 @@ enum Line {
     Impact,
     Needs,
     Belt(usize),
+    /// The comparison's key prompt.
+    Compare,
+    /// Column, then line.
+    Case(usize, usize),
 }
 
 pub(super) fn register(app: &mut App) {
@@ -158,6 +195,17 @@ fn spawn(mut commands: Commands) {
                     Line::Belt(slot),
                 ));
             }
+            p.spawn((hud::row("", 14., hud::AQUA, [232, 60], 208), Line::Compare));
+            // Empty until the comparison is open, over the rows it blanks.
+            for column in 0..2 {
+                for line in 0..CASE_LINES {
+                    let at = [14 + column as i32 * 218, 82 + line as i32 * 22];
+                    p.spawn((
+                        hud::row("", 14., Color::WHITE, at, CASE_WIDTH),
+                        Line::Case(column, line),
+                    ));
+                }
+            }
         });
 }
 
@@ -171,6 +219,7 @@ fn input(
     let open = owner.owns(PanelId::Forge);
     if panel.open != open {
         panel.open = open;
+        panel.compare = Compare::Off;
         return;
     }
     if !open && !owner.gameplay() {
@@ -193,9 +242,22 @@ fn input(
     if !open {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyZ) {
+    if keys.just_pressed(KeyCode::Enter) {
+        panel.compare = match panel.compare {
+            Compare::Off => Compare::Asking,
+            Compare::Asking | Compare::Revealed(_) => Compare::Off,
+        };
+    } else if panel.compare == Compare::Asking
+        && keys.any_just_pressed([KeyCode::Digit1, KeyCode::Digit2])
+    {
+        if cases(slots(panel.picks)).is_some() {
+            panel.compare = Compare::Revealed(usize::from(!keys.just_pressed(KeyCode::Digit1)));
+        }
+    } else if keys.just_pressed(KeyCode::KeyZ) {
+        panel.compare = Compare::Off;
         panel.row = (panel.row + 1) % ROWS;
     } else if keys.just_pressed(KeyCode::Semicolon) || keys.just_pressed(KeyCode::Quote) {
+        panel.compare = Compare::Off;
         let row = panel.row;
         let count = choices(row);
         let step = if keys.just_pressed(KeyCode::Quote) {
@@ -293,6 +355,7 @@ struct PanelSnapshot {
     equipped: TechniqueBeltView,
     /// Whether the player's discipline opens the picked catalyst.
     qualified: bool,
+    compare: Compare,
 }
 
 fn read_snapshot(
@@ -325,6 +388,7 @@ fn read_snapshot(
                     >= need.min_level
             })
         }),
+        compare: panel.compare,
     }
 }
 
@@ -374,6 +438,50 @@ fn belt_text(speech: &Speech, belt: &TechniqueBeltView, slot: usize) -> String {
     }
 }
 
+/// One line of one case. Ratios appear only once the player has answered.
+fn case_text(
+    speech: &Speech,
+    pair: Option<&ContrastingPair>,
+    compare: Compare,
+    column: usize,
+    line: usize,
+) -> String {
+    let Some(pair) = pair else {
+        return if line == 0 && column == 0 {
+            "---".into()
+        } else {
+            String::new()
+        };
+    };
+    let case = &pair.cases[column];
+    match line {
+        0 if compare == Compare::Revealed(column) => format!("> [{}] <", column + 1),
+        0 => format!("[{}]", column + 1),
+        1 => speech.label(delivery_key(case.delivery)),
+        2 => speech.label(footwork_key(case.footwork)),
+        3 => speech.label(trigger_key(case.trigger)),
+        4 => speech.label(catalyst_key(case.catalyst)),
+        5 => speech.label(follow_key(case.follow_up)),
+        6 => format!("DMG {}", case.base_damage),
+        7 => format!("STA {}", case.stamina_cost),
+        _ if compare == Compare::Asking => "DMG/STA = ?".into(),
+        _ => {
+            let ratio = case.base_efficiency();
+            format!(
+                "{}/{} = {:.4}{}",
+                ratio.damage,
+                ratio.stamina,
+                f64::from(ratio.damage) / f64::from(ratio.stamina),
+                if pair.more_efficient() == column {
+                    "  [MAX]"
+                } else {
+                    ""
+                }
+            )
+        }
+    }
+}
+
 fn refresh(
     panel: Res<ForgePanel>,
     (journal, online): (Option<Res<RegionJournal>>, Option<Res<Snapshot>>),
@@ -404,8 +512,27 @@ fn refresh(
     }
 
     let skill = preview(slots(snapshot.picks));
+    let comparing = snapshot.compare != Compare::Off;
+    let pair = comparing.then(|| cases(slots(snapshot.picks))).flatten();
     for (line, mut text, mut color) in &mut lines {
         let next = match *line {
+            Line::Row(_) | Line::Timing | Line::Impact | Line::Needs | Line::Belt(_)
+                if comparing =>
+            {
+                String::new()
+            }
+            Line::Case(column, row) if comparing => {
+                let wins = matches!(snapshot.compare, Compare::Revealed(_))
+                    && pair.is_some_and(|pair| pair.more_efficient() == column);
+                color.set_if_neq(TextColor(if wins { hud::LIME } else { Color::WHITE }));
+                case_text(&speech, pair.as_ref(), snapshot.compare, column, row)
+            }
+            Line::Case(..) => String::new(),
+            Line::Compare => match snapshot.compare {
+                Compare::Off => "Enter: DMG/STA 1|2".into(),
+                Compare::Asking => "1 | 2 ?  Enter: X".into(),
+                Compare::Revealed(_) => "Enter: X".into(),
+            },
             Line::Title => speech.label("forge-panel-title"),
             Line::Close => speech.label("forge-panel-close"),
             Line::Hint => speech.label("forge-keys-hint"),
@@ -565,6 +692,96 @@ mod tests {
         app.insert_resource(RegionJournal::new(atlas));
         frame(&mut app, 0);
         app
+    }
+
+    #[test]
+    fn contrasting_case_comparison_reveals_ratios_and_writes_nothing() {
+        let mut app = client_with("en-US", forge_atlas());
+        tap(&mut app, KeyCode::KeyX);
+        let text = lines(&mut app);
+        assert!(text.contains("Enter: DMG/STA 1|2"), "{text}");
+        assert!(!text.contains("DMG/STA = ?"), "{text}");
+
+        // Everything a write would touch: the belt, stamina and journal saves.
+        let written = |app: &App| {
+            let sim = sim(app);
+            (
+                sim.owner_mastery(0),
+                sim.disciplines(0).cloned(),
+                sim.stamina(0).unwrap().current(),
+                sim.fighter(0).unwrap().technique,
+            )
+        };
+        let digest = |app: &App| {
+            let journal = app.world().resource::<RegionJournal>();
+            journal.sim().digest().unwrap()
+        };
+        let before = written(&app);
+        // A twin client that never compares must reach the same state.
+        let mut twin = client_with("en-US", forge_atlas());
+        tap(&mut twin, KeyCode::KeyX);
+        let twin_tap = |twin: &mut App| frame(twin, TICK_MS);
+
+        let pair = cases(slots([0; BELT_ROW])).expect("the default recipe has a contrast");
+        let ratios = pair.cases.map(|case| {
+            format!(
+                "{}/{} = {:.4}",
+                case.base_damage,
+                case.stamina_cost,
+                f64::from(case.base_damage) / f64::from(case.stamina_cost)
+            )
+        });
+        let ask = |app: &mut App, twin: &mut App| {
+            tap(app, KeyCode::Enter);
+            twin_tap(twin);
+            let text = lines(app);
+            assert_eq!(text.matches("DMG/STA = ?").count(), 2, "{text}");
+            assert!(ratios.iter().all(|r| !text.contains(r.as_str())), "{text}");
+            assert!(!text.contains("> Delivery"), "{text}");
+        };
+
+        // Skip before answering.
+        ask(&mut app, &mut twin);
+        tap(&mut app, KeyCode::Enter);
+        twin_tap(&mut twin);
+        assert!(lines(&mut app).contains("> Delivery: Thrust"));
+
+        // Answer either way, then close.
+        for (key, column) in [(KeyCode::Digit1, 0), (KeyCode::Digit2, 1)] {
+            ask(&mut app, &mut twin);
+            tap(&mut app, key);
+            twin_tap(&mut twin);
+            assert_eq!(
+                app.world().resource::<ForgePanel>().compare,
+                Compare::Revealed(column)
+            );
+            let text = lines(&mut app);
+            assert!(ratios.iter().all(|r| text.contains(r.as_str())), "{text}");
+            assert!(text.contains(&format!("> [{}] <", column + 1)), "{text}");
+            let best = format!("{}  [MAX]", ratios[pair.more_efficient()]);
+            assert!(text.contains(&best), "{text}");
+            tap(&mut app, KeyCode::Enter);
+            twin_tap(&mut twin);
+            assert!(!lines(&mut app).contains("DMG "));
+        }
+
+        assert!(app.world().resource::<QueuedIntent>().0.is_none());
+        assert_eq!(written(&app), before);
+        assert_eq!(digest(&app), digest(&twin));
+
+        // Changing a slot or closing the panel drops the comparison, and
+        // forging still works from inside it.
+        ask(&mut app, &mut twin);
+        tap(&mut app, KeyCode::Quote);
+        assert!(lines(&mut app).contains("> Delivery: Cleave"));
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::KeyX);
+        assert_eq!(app.world().resource::<ForgePanel>().compare, Compare::Off);
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Slash);
+        let belt = sim(&app).owner_mastery(0).unwrap().belt;
+        assert_eq!(belt.slots[0].unwrap().delivery, Delivery::WideCleave);
     }
 
     #[test]
