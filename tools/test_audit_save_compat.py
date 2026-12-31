@@ -363,6 +363,21 @@ class SaveCompatAuditorTests(unittest.TestCase):
         payload = self.write_and_audit(json.dumps(sess), expect_pass=False)
         self.assertTrue(any("schema mismatch" in err for err in payload["errors"]))
 
+    def test_atlas_living_revision(self) -> None:
+        for fields in ({}, {"living_rev": 0}, {"living_rev": auditor.LIVING_REV}):
+            with self.subTest(fields=fields):
+                save = make_valid_atlas_save()
+                save[1].update(fields)  # type: ignore[union-attr]
+                self.write_and_audit(json.dumps(save))
+
+    def test_atlas_rejects_invalid_living_revision(self) -> None:
+        for revision in (-1, auditor.LIVING_REV + 1, False, True, 1.0, "1", None):
+            with self.subTest(revision=revision):
+                save = make_valid_atlas_save()
+                save[1]["living_rev"] = revision  # type: ignore[index]
+                result = self.write_and_audit(json.dumps(save), expect_pass=False)
+                self.assertTrue(any("atlas save.living_rev" in err for err in result["errors"]))
+
     def test_session_living_activation(self) -> None:
         for fields in (
             {}, {"living_rev": 0, "living_since": 0}, {"living_rev": 1},
