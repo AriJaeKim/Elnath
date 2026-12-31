@@ -1,5 +1,6 @@
-//! Controls card on F1. It exists only while open and never touches other
-//! input, the journal or a save.
+//! Controls card on F1: play controls, then photo mode and sound, then closed.
+//! It exists only while open and never touches other input, the journal or a
+//! save.
 use crate::{
     customizer::{self, Studio},
     dialogue::Speech,
@@ -40,6 +41,7 @@ Appearance & audio:
   --render-style <hybrid|endfield|zzz>
                                    Character shading style [default: hybrid]
   --detail <full|low>              Screen-space shading detail [default: full]
+  --photo <file.png>               Where F12 saves a photo-mode picture
 
 Capture (hidden window):
   --smoke <output_dir>             Run smoke capture
@@ -180,9 +182,42 @@ const GROUPS: [Group; 4] = [
     },
 ];
 
-/// The device and onboarding prompt the open card shows.
+/// The second page. `framing::pose`, `photo_export::shoot` and `sound::toggle`
+/// read these keys.
+const MORE: [Group; 2] = [
+    Group {
+        title: "help-photo",
+        solo_only: false,
+        rows: &[
+            (Cap::Key("F10"), "help-photo-mode"),
+            (Cap::Key(", ."), "help-photo-orbit"),
+            (Cap::Key("PGUP/PGDN"), "help-photo-tilt"),
+            (Cap::Key("HOME/END"), "help-photo-reach"),
+            (Cap::Key("- ="), "help-photo-lens"),
+            (Cap::Key("[ ]"), "help-photo-roll"),
+            (Cap::Key("BACKSPACE"), "help-photo-reset"),
+            (Cap::Key("F12"), "help-photo-save"),
+        ],
+    },
+    Group {
+        title: "help-mix",
+        solo_only: false,
+        rows: &[
+            (Cap::Key("M"), "help-sound"),
+            (Cap::Key("F2 / F3"), "help-bus-world"),
+            (Cap::Key("F4 / F5"), "help-bus-work"),
+            (Cap::Key("DEL"), "help-bus-lower"),
+            (Cap::Key("INS"), "help-bus-raise"),
+            (Cap::Key("DEL+INS"), "help-bus-reset"),
+        ],
+    },
+];
+
+/// The page, device and onboarding prompt the open card shows.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(crate) struct Card {
+    /// The second page, with photo mode and sound.
+    more: bool,
     family: GlyphFamily,
     prompt: Option<ScaffoldPrompt>,
 }
@@ -204,13 +239,15 @@ fn toggle(
     mut commands: Commands,
 ) {
     let pressed = keys.just_pressed(KeyCode::F1);
-    let current = Card {
+    let mut current = Card {
+        more: false,
         family: prompts.glyphs.active(),
         prompt: prompts.scaffold.active_prompt(),
     };
     let open = if let Some(card) = card {
         let (id, shown) = *card;
-        let closing = pressed || studio.open;
+        current.more = shown.more || pressed;
+        let closing = (pressed && shown.more) || studio.open;
         if !closing && *shown == current {
             return;
         }
@@ -232,11 +269,12 @@ fn toggle(
     }
 }
 
-/// The keyboard card without a prompt, for the HUD layout check.
+/// One page of the keyboard card without a prompt, for the HUD layout check.
 #[cfg(test)]
-pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool) {
+pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool, more: bool) {
     let glyphs = ActiveGlyphFamily::new();
     let card = Card {
+        more,
         family: glyphs.active(),
         prompt: None,
     };
@@ -263,11 +301,8 @@ fn spawn_for(
     const WIDTH: i32 = 490;
     const ROW: i32 = 17;
     const HEADING: i32 = 22;
-    let groups = || {
-        GROUPS
-            .iter()
-            .filter(|group| !(connected && group.solo_only))
-    };
+    let page: &[Group] = if card.more { &MORE } else { &GROUPS };
+    let groups = || page.iter().filter(|group| !(connected && group.solo_only));
     let height = 44
         + groups()
             .map(|group| HEADING + ROW * group.rows.len() as i32)
@@ -280,7 +315,9 @@ fn spawn_for(
             GlobalZIndex(40),
         ))
         .with_children(|p| {
-            let title = speech.label(if connected {
+            let title = speech.label(if card.more {
+                "help-more"
+            } else if connected {
                 "help-connected"
             } else {
                 "help-solo"
@@ -288,7 +325,8 @@ fn spawn_for(
             p.spawn(hud::row(title, 17., LIME, [16, 9], 330));
             // The message names the key. A controller has its own button.
             let key = glyphs.label_with_hotbar(PromptControl::Help, hotbar);
-            let close = speech.label("help-close").replace("F1", key);
+            let close = if card.more { "help-close" } else { "help-next" };
+            let close = speech.label(close).replace("F1", key);
             p.spawn(hud::row(close, 14., AQUA, [362, 11], 110));
             let mut y = 34;
             for group in groups() {

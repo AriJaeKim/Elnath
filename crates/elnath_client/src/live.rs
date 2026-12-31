@@ -388,7 +388,6 @@ pub(crate) struct Controls {
 #[derive(SystemParam)]
 pub(crate) struct Desk<'w> {
     capture: Option<Res<'w, crate::smoke::Capture>>,
-    photo: Option<Res<'w, crate::framing::PhotoCameraRig>>,
     owner: Res<'w, input_owner::InputOwner>,
     pad: Res<'w, crate::input::PadState>,
     glyphs: Res<'w, crate::glyphs::ActiveGlyphFamily>,
@@ -418,11 +417,8 @@ pub(crate) fn sample(
     let captured = desk.capture.is_some();
     if studio.open && !captured {
         framing.nudge(orbit, zoom);
-    } else if !desk
-        .photo
-        .as_ref()
-        .is_some_and(|rig| rig.active || keys.just_pressed(F10))
-    {
+    } else if desk.owner.gameplay() {
+        // Photo mode and the open panels keep the arrows from the chase camera.
         camera.yaw += orbit;
         camera.distance = (camera.distance + zoom * 6.).clamp(3., 13.);
     }
@@ -3583,6 +3579,55 @@ pub(crate) mod tests {
             replay.step(&[*action]).unwrap();
         }
         assert_eq!(replay.digest().unwrap(), journal.atlas.digest().unwrap());
+    }
+
+    #[test]
+    fn arrows_orbit_the_chase_camera_only_while_play_owns_the_keys() {
+        use KeyCode::*;
+        fn chase(app: &mut App) -> (f32, f32) {
+            let world = app.world_mut();
+            let camera = world.query::<&Chase>().single(world).unwrap();
+            (camera.yaw, camera.distance)
+        }
+        // Panel keys, then F10 and K for photo mode and the customizer. Each
+        // closes itself on the second press.
+        for owner in [KeyP, KeyY, KeyX, KeyB, F10, KeyK] {
+            let mut app = client();
+            let mut plain = client();
+            crate::framing::register(&mut app);
+            crate::framing::register(&mut plain);
+            let guarded = |app: &mut App| {
+                let before = chase(app);
+                for arrow in [ArrowLeft, ArrowDown] {
+                    hold(app, arrow, 2);
+                }
+                assert_eq!(chase(app), before, "{owner:?}");
+            };
+            let toggle = |app: &mut App| hold(app, owner, 0);
+            let orbits = |app: &mut App| {
+                let before = chase(app);
+                for arrow in [ArrowRight, ArrowDown] {
+                    hold(app, arrow, 1);
+                }
+                let after = chase(app);
+                assert!(
+                    after.0 != before.0 && after.1 != before.1,
+                    "{owner:?} {before:?} {after:?}"
+                );
+            };
+            orbits(&mut app);
+            toggle(&mut app);
+            guarded(&mut app);
+            toggle(&mut app);
+            orbits(&mut app);
+            // The guard touched presentation only.
+            while sim(&plain).tick() < sim(&app).tick() {
+                frame(&mut plain, 17);
+            }
+            assert_eq!(sim(&app).tick(), sim(&plain).tick(), "{owner:?}");
+            assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());
+            assert_replay(&app);
+        }
     }
 
     #[test]
