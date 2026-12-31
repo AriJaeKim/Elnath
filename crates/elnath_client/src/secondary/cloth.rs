@@ -32,6 +32,8 @@ use std::{
     sync::Mutex,
 };
 
+mod truncate;
+
 const H: f32 = 1. / 120.;
 const THICKNESS: f32 = 0.003;
 // Bounds of one swept layer query. An exhausted search reports contact, and
@@ -558,6 +560,8 @@ pub(super) struct Cloth {
     // and the last inner face that queried it.
     from: Vec<Vec3>,
     queried: Vec<u32>,
+    // Clips inward travel between constraint passes, before the swept pass.
+    truncation: truncate::Truncation,
     // Whether the current swept pass found a crossing, and whether it puts
     // crossing pairs back instead of pushing them.
     crossing: bool,
@@ -917,6 +921,7 @@ impl Cloth {
         c.before.reserve_exact(vertices);
         c.from.reserve_exact(vertices);
         c.queried.reserve_exact(vertices);
+        c.truncation.reserve(vertices);
         c.touched.reserve_exact(vertices);
         c.pin_holds.reserve_exact(vertices);
         c.carried.reserve_exact(vertices);
@@ -1859,6 +1864,7 @@ impl Cloth {
             shear.lambda = 0.;
         }
         let iterations = self.cadence.iterations();
+        self.truncation.cache(self.from.iter().copied());
         for pass in 1..=iterations {
             self.solve_links(scale, stiffen, h);
             self.solve_bends(scale, stiffen, h);
@@ -1883,6 +1889,11 @@ impl Cloth {
                     break;
                 }
                 self.meet_body([old, body], swept, true);
+            }
+            // Against the positions that opened this iteration.
+            self.truncate_layers(scale);
+            if pass < iterations {
+                self.truncation.cache(self.nodes.iter().map(|n| n.p));
             }
         }
         // Every substep, or an outer layer could cross between two. It runs
@@ -3143,6 +3154,7 @@ impl Cloth {
         c.before.reserve_exact(nodes);
         c.from.reserve_exact(nodes);
         c.queried.reserve_exact(nodes);
+        c.truncation.reserve(nodes);
         c.touched.reserve_exact(nodes);
         c.pin_holds.reserve_exact(nodes);
         c.carried.reserve_exact(nodes);
@@ -5270,7 +5282,7 @@ mod tests {
 
     // One skirt face in the XY plane, wound to +Z, and one jacket face, moved
     // from `from` to `to` in one substep.
-    fn two_faces(from: [Vec3; 6], to: [Vec3; 6]) -> Cloth {
+    pub(super) fn two_faces(from: [Vec3; 6], to: [Vec3; 6]) -> Cloth {
         let mut c = Cloth::pattern();
         c.nodes.truncate(6);
         for (i, n) in c.nodes.iter_mut().enumerate() {
@@ -5284,14 +5296,14 @@ mod tests {
         c
     }
 
-    const INNER: [Vec3; 3] = [
+    pub(super) const INNER: [Vec3; 3] = [
         Vec3::new(-0.05, -0.05, 0.),
         Vec3::new(0.05, -0.05, 0.),
         Vec3::new(0., 0.05, 0.),
     ];
 
     // The jacket face with its first corner at `tip`, the others held well out.
-    fn flap(tip: Vec3) -> [Vec3; 6] {
+    pub(super) fn flap(tip: Vec3) -> [Vec3; 6] {
         let [a, b, c] = INNER;
         let [d, e] = [Vec3::new(-0.01, 0.01, 0.03), Vec3::new(0.01, 0.01, 0.03)];
         [a, b, c, tip, d, e]
@@ -5565,60 +5577,96 @@ mod tests {
     #[test]
     fn swept_contact_on_moving_layers() {
         const FRAMES: u32 = 240;
+        // Passes over the timed run, so a p95 has enough display frames.
+        const TIMED_RUNS: usize = 5;
         for sweep in [Sweep::Walk, Sweep::KneeLift, Sweep::ArmRun, Sweep::ArmDodge] {
             // The unaudited run times a step as a player's build takes it.
-            let run = |dry: bool, unaudited: bool| {
+            // `frames` collects the time of each 60 Hz display frame, two steps.
+            let run = |dry: bool, unaudited: bool, off: bool, frames: &mut Vec<f64>| {
                 let mut c = Cloth::pattern();
                 c.sweep_dry = dry;
                 c.unaudited = unaudited;
+                c.truncation.off = off;
                 c.reseed(&swept(sweep, 0.));
-                let mut slowest_step_s = 0_f64;
+                let (mut slowest_step_s, mut frame_s, mut strain) = (0_f64, 0., 0_f32);
                 for i in 1..=FRAMES {
                     let pose = swept(sweep, i as f32 * H);
                     let began = std::time::Instant::now();
                     assert!(c.step(&pose));
-                    slowest_step_s = slowest_step_s.max(began.elapsed().as_secs_f64());
+                    let took = began.elapsed().as_secs_f64();
+                    slowest_step_s = slowest_step_s.max(took);
+                    frame_s += took;
+                    if i % 2 == 0 {
+                        frames.push(std::mem::take(&mut frame_s));
+                    }
+                    for l in c.links.iter().filter(|l| l.in_plane) {
+                        let length = c.nodes[l.a].p.distance(c.nodes[l.b].p);
+                        strain = strain.max(length / l.length);
+                    }
                 }
-                (c, slowest_step_s)
+                (c, slowest_step_s, strain)
             };
-            let ((off, _), (on, _)) = (run(true, false), run(false, false));
-            let (timed, slowest_step_s) = run(false, true);
-            let found = off.ccd_left;
-            let per_step = |x: f64| x / f64::from(FRAMES);
+            let p95 = |frames: &mut Vec<f64>| {
+                frames.sort_by(f64::total_cmp);
+                frames[frames.len() * 95 / 100] * 1e3
+            };
+            let mut timed_frames = [Vec::new(), Vec::new()];
+            let mut slowest = [0_f64; 2];
+            let mut truncate_us = 0.;
+            // Alternate the two so that host load falls on both alike.
+            for _ in 0..TIMED_RUNS {
+                for (k, off) in [true, false].into_iter().enumerate() {
+                    let (c, step_s, _) = run(false, true, off, &mut timed_frames[k]);
+                    slowest[k] = slowest[k].max(step_s);
+                    if !off {
+                        truncate_us +=
+                            c.truncation.took_s * 1e6 / f64::from(FRAMES) / TIMED_RUNS as f64;
+                    }
+                }
+            }
+            let p95_ms = timed_frames.map(|mut f| p95(&mut f));
             println!(
-                "{sweep:?}: substep crossings {found} -> {}; per step: {:.1} CCD calls, {:.2} free and {:.2} pins put back, {:.1} us",
-                on.ccd_left,
-                per_step(on.ccd_calls.iter().sum::<usize>() as f64),
-                per_step(on.put_backs[0] as f64),
-                per_step(on.put_backs[1] as f64),
-                per_step(timed.sweep_s * 1e6),
+                "{sweep:?}: display frame p95 {:.3} -> {:.3} ms (added {:.3}), truncation {truncate_us:.1} us per step, slowest step {:.0} -> {:.0} us",
+                p95_ms[0],
+                p95_ms[1],
+                p95_ms[1] - p95_ms[0],
+                slowest[0] * 1e6,
+                slowest[1] * 1e6,
             );
+            let found = run(true, false, true, &mut Vec::new()).0.ccd_left;
             // Only walk never brings the layers into each other.
             assert_eq!(found > 0, !matches!(sweep, Sweep::Walk), "{sweep:?}");
-            // The put-back bounds let a few through on the arm fixtures.
-            let max_left = match sweep {
-                Sweep::ArmRun => 12,
-                Sweep::ArmDodge => 35,
-                _ => 0,
-            };
-            assert!(on.ccd_left <= max_left, "{sweep:?}: {}", on.ccd_left);
-            assert!(on.pin_lag_m <= MAX_PIN_LAG_M + 1e-5, "{sweep:?}");
-            assert!(on.longest_hold <= MAX_PIN_HOLD_SUBSTEPS, "{sweep:?}");
-            assert!(on.most_rollbacks <= MAX_PUT_BACK_PASSES, "{sweep:?}");
-            println!(
-                "{sweep:?}: largest pin return {:.1} mm",
-                on.pin_jump_m * 1000.
-            );
-            println!(
-                "{sweep:?}: pin lag {:.1} mm, longest hold {} of {} substeps, most rollback passes {}, slowest swept pass {:.0} us, slowest step {:.0} us",
-                on.pin_lag_m * 1000.,
-                on.longest_hold,
-                on.swept_substeps,
-                on.most_rollbacks,
-                timed.slowest_sweep_s * 1e6,
-                slowest_step_s * 1e6,
-            );
-            assert!(on.nodes.iter().all(|n| n.p.is_finite()));
+            for off in [true, false] {
+                let (on, _, strain) = run(false, false, off, &mut Vec::new());
+                let per_step = |x: f64| x / f64::from(FRAMES);
+                println!(
+                    "{sweep:?} truncation {}: substep crossings {found} -> {}; {} free + {} pins = {} put back; {:.1} CCD calls per step; pin lag {:.1} mm, longest hold {} of {} substeps, most rollback passes {}, largest pin return {:.1} mm, peak edge strain {strain:.4}, clips {}, fallbacks {}",
+                    if off { "off" } else { "on" },
+                    on.ccd_left,
+                    on.put_backs[0],
+                    on.put_backs[1],
+                    on.put_backs[0] + on.put_backs[1],
+                    per_step(on.ccd_calls.iter().sum::<usize>() as f64),
+                    on.pin_lag_m * 1000.,
+                    on.longest_hold,
+                    on.swept_substeps,
+                    on.most_rollbacks,
+                    on.pin_jump_m * 1000.,
+                    on.truncation.clips,
+                    on.truncation.fallbacks,
+                );
+                // The put-back bounds let a few through on the arm fixtures.
+                let max_left = match sweep {
+                    Sweep::ArmRun => 12,
+                    Sweep::ArmDodge => 35,
+                    _ => 0,
+                };
+                assert!(on.ccd_left <= max_left, "{sweep:?}: {}", on.ccd_left);
+                assert!(on.pin_lag_m <= MAX_PIN_LAG_M + 1e-5, "{sweep:?}");
+                assert!(on.longest_hold <= MAX_PIN_HOLD_SUBSTEPS, "{sweep:?}");
+                assert!(on.most_rollbacks <= MAX_PUT_BACK_PASSES, "{sweep:?}");
+                assert!(on.nodes.iter().all(|n| n.p.is_finite()));
+            }
         }
     }
 

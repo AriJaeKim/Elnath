@@ -74,8 +74,10 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Integrate CCD into cloth layer separation and measure contact quality and solver cost ([evidence](evidence/2026-12-30-cloth-ccd-integration.md)).
 - [x] Remove the cloth layer crossings the swept pass leaves at the end of a substep (run and dodge fixtures) and keep rounding out of double-sided hull normals ([evidence](evidence/2026-12-31-cloth-hull-eps-and-layer-crossing.md)).
 - [ ] Measure the swept pass in a release build with a dressed rig, and judge the put-back motion on screen.
-- [x] Bound the pin lag the put-back causes to 50 mm and 8 substeps, and its passes to two per substep ([evidence](evidence/2026-12-31-cloth-pin-lag-bound.md)). The bounds leave 5 arm-run and 27 arm-dodge substep crossings in 240 steps.
+- [x] Bound the pin lag the put-back causes to 50 mm and 8 substeps, and its passes to two per substep ([evidence](evidence/2026-12-31-cloth-pin-lag-bound.md)). The bounds leave 5 arm-run and 27 arm-dodge substep crossings in 240 steps without the truncation below.
 - [ ] Bring the slowest arm-run cloth step under the 8.33 ms budget (over budget in every `opt-level=3` test run, 11 ms at best) and remove the crossings the pin bounds leave.
+- [x] Truncate inward interlayer travel after each cloth iteration, capped at 64 pairs and 2 passes ([evidence](evidence/2026-12-31-cloth-interleaved-truncation.md)).
+- [ ] Make truncation pay for itself on the arm traces: put-backs fall 2% (run) and 13% (dodge) against a 25% target, added p95 per 60 Hz frame is 1.1 to 2.0 ms against 0.5 ms, and arm-run crossings left rise from 5 to 8.
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [ ] Add in-game audio shortcut hints. Check physical controller use and device audio. Capture day/night and wet scenes, verify silhouettes and measure 1080p GPU p50/p95 before visual sign-off.
