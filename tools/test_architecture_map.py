@@ -53,6 +53,10 @@ class CommittedMap(unittest.TestCase):
     def test_generation_is_deterministic(self):
         self.assertEqual(self.rendered, gen.generate(ROOT))
 
+    def test_generated_map_matches_committed_bytes_exactly(self):
+        on_disk = (ROOT / gen.DEFAULT_OUTPUT).read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertEqual(self.rendered.encode("utf-8"), on_disk.encode("utf-8"))
+
     def test_map_covers_every_workspace_crate_and_binary(self):
         text = self.rendered
         for crate in ("elnath_core", "elnath_sim", "elnath_worldgen", "elnath_client"):
@@ -130,6 +134,24 @@ class RustScanning(unittest.TestCase):
         self.assertEqual(clean.count("{"), 2)
         self.assertEqual(clean.count("}"), 2)
         self.assertIn("fn a<'x>()", clean)
+
+    def test_sanitize_handles_rust_2024_raw_byte_and_c_strings(self):
+        src = (
+            'fn a() {\n'
+            '    let b = br#"a\\"b"#;\n'
+            '    let c = cr##"c\\"#"d"##;\n'
+            '    let r = br"x}y";\n'
+            '    let k = cr"z{w";\n'
+            '}\n'
+            'fn b() {}\n'
+        )
+        clean = gen.sanitize(src)
+        self.assertEqual(len(clean), len(src))
+        self.assertEqual(clean.count("{"), 2)
+        self.assertEqual(clean.count("}"), 2)
+        self.assertIn("fn b() {}", clean)
+        parsed = gen.parse_source("app", "lib", "crates/app/src/lib.rs", src)
+        self.assertEqual([fn.name for fn in parsed.fns], ["a", "b"])
 
     def test_calls_resolve_through_impls_schedules_and_crates(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -34,15 +34,39 @@ def _write_line(stream, text):
     stream.write(safe + "\n")
 
 
+def _non_cwd_path_entries(cwd):
+    entries = []
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = raw.strip().strip('"')
+        if not cleaned or cleaned == os.curdir:
+            continue
+        try:
+            if Path(cleaned).resolve() == cwd:
+                continue
+        except OSError:
+            continue
+        entries.append(cleaned)
+    return entries
+
+
 def _resolve_binary(spec):
-    has_sep = any(sep in spec for sep in (os.sep, os.altsep) if sep)
-    found = shutil.which(spec)
-    if not found:
+    if not spec:
         return None
-    resolved = Path(found).absolute()
-    if not has_sep and resolved.parent.resolve() == Path.cwd().resolve():
-        return None
-    return resolved
+    if os.path.split(spec)[0]:
+        found = shutil.which(spec)
+        return Path(found).absolute() if found else None
+    cwd = Path.cwd().resolve()
+    entries = _non_cwd_path_entries(cwd)
+    search_path = os.pathsep.join(entries)
+    found = shutil.which(spec, path=search_path)
+    if found and Path(found).absolute().parent.resolve() == cwd:
+        found = None
+        for entry in entries:
+            candidate = shutil.which(os.path.join(entry, spec))
+            if candidate and Path(candidate).absolute().parent.resolve() != cwd:
+                found = candidate
+                break
+    return Path(found).absolute() if found else None
 
 
 def layers(paths):

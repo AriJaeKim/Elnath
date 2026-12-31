@@ -176,6 +176,7 @@ def audit_crates(metadata, errors):
 
 
 def audit_assets(root, errors):
+    root = Path(root).resolve()
     tracked = set(run(root, "git", "ls-files", "-z").split("\0"))
     tracked.discard("")
     if MANIFEST not in tracked:

@@ -9,6 +9,7 @@ from array import array
 from collections import Counter
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -27,6 +28,7 @@ CHUNK_HEADER_BYTES = 8
 JSON_CHUNK = 0x4E4F534A
 BIN_CHUNK = 0x004E4942
 FLOAT = 5126
+VEC3_FLOAT = struct.Struct("<3f")
 # Component type: (struct code, bytes)
 COMPONENTS = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), FLOAT: ("f", 4)}
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
@@ -264,6 +266,7 @@ class Checker:
         self.warnings = []
         self.triangles = 0
         self.layouts = {}
+        self.index_max = {}
         self.expanded_bytes = 0
 
     def error(self, text):
@@ -459,6 +462,37 @@ class Checker:
         self.layouts[i] = layout
         span, stride = layout
         if component != FLOAT:
+            if low or high:
+                code = COMPONENTS[component][0]
+                col_bytes = rows * size if rows else 0
+                col_stride = (col_bytes + 3) & ~3 if rows else 0
+                if rows and col_stride != col_bytes:
+                    col_unpack = struct.Struct(f"<{rows}{code}")
+                    int_vals = []
+                    for item_idx in range(count):
+                        base_off = item_idx * stride
+                        for col in range(rows):
+                            int_vals.extend(col_unpack.unpack_from(span, base_off + col * col_stride))
+                else:
+                    packed_span = span
+                    if stride != element:
+                        packed = bytearray()
+                        for row_idx in range(count):
+                            packed += span[row_idx * stride:row_idx * stride + element]
+                        packed_span = packed
+                    int_arr = array(code)
+                    if int_arr.itemsize == size:
+                        int_arr.frombytes(packed_span)
+                        if sys.byteorder == "big":
+                            int_arr.byteswap()
+                        int_vals = int_arr
+                    else:
+                        int_vals = [v for (v,) in struct.iter_unpack("<" + code, packed_span)]
+                for key, bound, pick in (("min", low, min), ("max", high, max)):
+                    if bound:
+                        actual = [pick(int_vals[axis::width]) for axis in range(width)]
+                        if any(a != b for a, b in zip(actual, bound)):
+                            self.error(f"{where}.{key} does not match its data")
             return
         if stride != element:
             packed = bytearray()
@@ -475,7 +509,7 @@ class Checker:
             return
         if i in self.normals and width == 3:
             bad = sum(abs(math.hypot(*normal) - 1) > UNIT_TOLERANCE
-                      for normal in zip(values[::3], values[1::3], values[2::3]))
+                      for normal in VEC3_FLOAT.iter_unpack(span))
             if bad:
                 self.warnings.append(f"{where} has {bad} normals that are not of unit length")
         for key, bound, pick in (("min", low, min), ("max", high, max)):
@@ -610,6 +644,9 @@ class Checker:
                     self.error(f"{where}.{name} is not a glTF attribute")
                 elif str(row.get("type")) not in allowed:
                     self.error(f"{where}.{name} has type {row.get('type')!r}")
+                elif family in SINGLETON_ATTRIBUTES:
+                    if component != FLOAT or normalized is not False:
+                        self.error(f"{where}.{name} expected FLOAT ({FLOAT}) without normalization")
                 elif family == "JOINTS":
                     if component not in JOINTS_COMPONENT_TYPES or normalized is not False:
                         self.error(f"{where}.{name} expected 5121 or 5123 without normalization")
@@ -637,12 +674,46 @@ class Checker:
         if weights and len(weights) == len(weights_sets):
             self.check_weights(weights, where)
         if "indices" in primitive and self.index(primitive["indices"], self.accessors, f"{where}.indices"):
-            idx_row = self.accessors[primitive["indices"]]
+            idx_acc = primitive["indices"]
+            idx_row = self.accessors[idx_acc]
             if idx_row.get("type") != "SCALAR" or idx_row.get("componentType") not in INDEX_COMPONENT_TYPES:
                 self.error(
                     f"{where}.indices has type {idx_row.get('type')!r} and componentType "
                     f"{idx_row.get('componentType')!r}, expected SCALAR with 5121, 5123 or 5125"
                 )
+            else:
+                pos_acc = attributes.get("POSITION")
+                vertex_count = (
+                    self.accessors[pos_acc].get("count")
+                    if type(pos_acc) is int and 0 <= pos_acc < len(self.accessors)
+                    else None
+                )
+                if is_count(vertex_count):
+                    if idx_acc in self.layouts:
+                        max_idx = self.index_max.get(idx_acc)
+                        if max_idx is None:
+                            span, stride = self.layouts[idx_acc]
+                            code, size = COMPONENTS[idx_row["componentType"]]
+                            arr = array(code)
+                            if stride == size and arr.itemsize == size:
+                                arr.frombytes(span)
+                                if sys.byteorder == "big":
+                                    arr.byteswap()
+                                max_idx = max(arr)
+                            else:
+                                max_idx = max(v for (v,) in self.attribute_rows(idx_acc))
+                            self.index_max[idx_acc] = max_idx
+                        if max_idx >= vertex_count:
+                            self.error(
+                                f"{where}.indices references vertex {max_idx}, outside 0..{vertex_count - 1}"
+                            )
+                    else:
+                        idx_high = idx_row.get("max")
+                        if (isinstance(idx_high, list) and len(idx_high) == 1
+                                and is_number(idx_high[0]) and idx_high[0] >= vertex_count):
+                            self.error(
+                                f"{where}.indices max {idx_high[0]} is outside 0..{vertex_count - 1}"
+                            )
         mode = primitive.get("mode", TRIANGLES_MODE)
         elem_count = None
         if "indices" in primitive:
@@ -956,15 +1027,40 @@ def check_file(path, max_bytes=MAX_FILE_BYTES, require_soft_masks=False,
     return report
 
 
+def _non_cwd_path_entries(cwd):
+    entries = []
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = raw.strip().strip('"')
+        if not cleaned or cleaned == os.curdir:
+            continue
+        try:
+            if Path(cleaned).resolve() == cwd:
+                continue
+        except OSError:
+            continue
+        entries.append(cleaned)
+    return entries
+
+
 def find_validator(spec):
     """An installed validator. A bare name never resolves to the current folder."""
-    found = shutil.which(spec)
-    if not found:
+    if not spec:
         return None
-    found = Path(found).absolute()
-    if Path(spec).name == spec and found.parent.resolve() == Path.cwd().resolve():
-        return None
-    return found
+    if os.path.split(spec)[0]:
+        found = shutil.which(spec)
+        return Path(found).absolute() if found else None
+    cwd = Path.cwd().resolve()
+    entries = _non_cwd_path_entries(cwd)
+    search_path = os.pathsep.join(entries)
+    found = shutil.which(spec, path=search_path)
+    if found and Path(found).absolute().parent.resolve() == cwd:
+        found = None
+        for entry in entries:
+            candidate = shutil.which(os.path.join(entry, spec))
+            if candidate and Path(candidate).absolute().parent.resolve() != cwd:
+                found = candidate
+                break
+    return Path(found).absolute() if found else None
 
 
 def run_validator(binary, path):

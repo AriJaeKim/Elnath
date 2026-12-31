@@ -5,7 +5,9 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -20,6 +22,7 @@ sys.path.pop(0)
 ROOT = Path(__file__).resolve().parents[1]
 AVATARS = ROOT / "assets" / "avatars"
 TRIANGLE = (0, 0, 0, 1, 0, 0, 0, 1, 0)
+REAL_WHICH = shutil.which
 
 
 def model(positions=TRIANGLE):
@@ -563,6 +566,105 @@ class ValidateProps(unittest.TestCase):
         self.which.return_value = str(Path.cwd() / "gltf_validator")
         self.assertIsNone(props.find_validator("gltf_validator"))
         self.assertIsNotNone(props.find_validator("./gltf_validator"))
+
+    def test_find_validator_strips_cwd_from_path_and_blocks_shadowing(self):
+        fake_cwd = (self.root / "cwd").resolve()
+        fake_bin = (self.root / "bin").resolve()
+        fake_cwd.mkdir()
+        fake_bin.mkdir()
+        # Verify path= passed to shutil.which strips CWD, "." and empty segments.
+        raw_path = os.pathsep.join(["", ".", str(fake_cwd), str(fake_bin)])
+        self.which.reset_mock()
+        self.which.return_value = str(fake_bin / "gltf_validator.exe")
+        with patch.object(Path, "cwd", return_value=fake_cwd), patch.dict(os.environ, {"PATH": raw_path}):
+            found = props.find_validator("gltf_validator")
+        self.assertEqual(found, (fake_bin / "gltf_validator.exe").absolute())
+        self.which.assert_called_once_with("gltf_validator", path=str(fake_bin))
+
+        # With real shutil.which: a CWD-shadowed executable cannot hijack a bare name,
+        # and a legitimate executable later on PATH is still resolved.
+        exe_name = "fake_gltf_val.cmd" if sys.platform == "win32" else "fake_gltf_val"
+        cwd_exe = fake_cwd / exe_name
+        bin_exe = fake_bin / exe_name
+        cwd_exe.write_text("@echo bad\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
+        if sys.platform != "win32":
+            cwd_exe.chmod(0o755)
+        old_cwd = Path.cwd()
+        os.chdir(fake_cwd)
+        try:
+            with patch("shutil.which", new=REAL_WHICH), patch.dict(os.environ, {"PATH": raw_path}):
+                self.assertIsNone(props.find_validator("fake_gltf_val"))
+            bin_exe.write_text("@echo good\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
+            if sys.platform != "win32":
+                bin_exe.chmod(0o755)
+            with patch("shutil.which", new=REAL_WHICH), patch.dict(os.environ, {"PATH": raw_path}):
+                resolved = props.find_validator("fake_gltf_val")
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.resolve(), bin_exe.resolve())
+        finally:
+            os.chdir(old_cwd)
+
+    def test_oob_indices_integer_position_normal_tangent_and_int_bounds(self):
+        # Out-of-bounds primitive indices (>= vertex_count = 3).
+        for idx_ct, fmt, bad_idx in ((5121, "<3B", 3), (5123, "<3H", 5), (5125, "<3I", 99)):
+            with self.subTest(oob_idx_ct=idx_ct):
+                doc, binary = model()
+                idx_bytes = struct.pack(fmt, 0, 1, bad_idx)
+                offset = len(binary)
+                binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                doc["accessors"].append({
+                    "bufferView": len(doc["bufferViews"]) - 1,
+                    "componentType": idx_ct, "count": 3, "type": "SCALAR",
+                })
+                doc["meshes"][0]["primitives"][0]["indices"] = len(doc["accessors"]) - 1
+                doc["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((doc, binary)), f"references vertex {bad_idx}")
+
+        # POSITION, NORMAL, and TANGENT must use FLOAT (5126) without normalization.
+        for attr_name, kind, width, ct, fmt in (
+            ("POSITION", "VEC3", 3, 5123, "<9H"),
+            ("NORMAL", "VEC3", 3, 5122, "<9h"),
+            ("TANGENT", "VEC4", 4, 5121, "<12B"),
+        ):
+            with self.subTest(non_float_attr=attr_name):
+                doc, binary = model()
+                raw = struct.pack(fmt, *([0, 0, 1, 1][:width] * 3))
+                offset = len(binary)
+                binary += raw + bytes(-len(raw) % 4)
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw)})
+                acc = {
+                    "bufferView": len(doc["bufferViews"]) - 1,
+                    "componentType": ct, "count": 3, "type": kind,
+                }
+                if attr_name == "POSITION":
+                    acc["min"] = [0, 0, 0]
+                    acc["max"] = [0, 0, 1]
+                doc["accessors"].append(acc)
+                doc["meshes"][0]["primitives"][0]["attributes"][attr_name] = len(doc["accessors"]) - 1
+                doc["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((doc, binary)), f"{attr_name} expected FLOAT (5126)")
+
+        # Integer accessor min/max bounds validation (valid passes, mismatched fails).
+        for bound_max, should_pass in (([2], True), ([1], False), ([5], False)):
+            with self.subTest(int_bound_max=bound_max):
+                doc, binary = model()
+                idx_bytes = struct.pack("<3H", 0, 1, 2)
+                offset = len(binary)
+                binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                doc["accessors"].append({
+                    "bufferView": len(doc["bufferViews"]) - 1,
+                    "componentType": 5123, "count": 3, "type": "SCALAR",
+                    "min": [0], "max": bound_max,
+                })
+                doc["meshes"][0]["primitives"][0]["indices"] = len(doc["accessors"]) - 1
+                doc["buffers"][0]["byteLength"] = len(binary)
+                report = self.check((doc, binary))
+                if should_pass:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, "accessors[1].max does not match its data")
 
     def test_attribute_name_families_indices_and_joints_component_types(self):
         # Reject unindexed indexed-family names and indexed singleton names.
