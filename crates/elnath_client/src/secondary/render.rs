@@ -79,6 +79,9 @@ pub(crate) struct Skin {
     surface: contact::Surface,
     garment: Option<cloth::Cloth>,
     flex: [Vec3; 9],
+    // Reused every frame so a warm update never allocates.
+    poses_scratch: Vec<Transform>,
+    fractions_scratch: Vec<f32>,
 }
 
 #[derive(Component)]
@@ -587,6 +590,8 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
         offsets,
         frozen: None,
         probes,
+        poses_scratch: default(),
+        fractions_scratch: default(),
     });
     Some(())
 }
@@ -744,14 +749,14 @@ impl Skin {
         metrics: Option<&mut Metrics>,
         buffers: &mut Assets<ShaderBuffer>,
     ) -> Option<()> {
-        let mut poses = self
-            .cages
-            .iter()
-            .map(|c| clock::basis(*globals.get(c.entity).ok()?))
-            .collect::<Option<Vec<_>>>()?;
+        let poses = &mut self.poses_scratch;
+        poses.clear();
+        for c in &self.cages {
+            poses.push(clock::basis(*globals.get(c.entity).ok()?)?);
+        }
         let mut shifts = [Vec3::ZERO; 9];
         if let Some(rig) = &self.rig {
-            rig.sample(globals, &mut poses)?;
+            rig.sample(globals, poses)?;
             for (site, shift) in self.sites.iter().zip(&mut shifts) {
                 let (pose, delta) = site.sample(globals, morphs)?;
                 poses.push(pose);
@@ -815,7 +820,8 @@ impl Skin {
         let clip = if metrics.is_some() { frame } else { 0 };
         self.surface.stats = default();
         let mut valid = true;
-        let batch = self.clock.advance_with(now, packet, poses, |samples| {
+        let (clock, fractions) = (&mut self.clock, &mut self.fractions_scratch);
+        let batch = clock.advance_into(now, packet, poses, fractions, |samples| {
             let mut world: [clock::Anchor; 48] = std::array::from_fn(|_| default());
             let anchors = if self.rig.is_some() {
                 let hips = samples.get(41).unwrap_or(&samples[2]).pose;
@@ -1681,6 +1687,117 @@ mod tests {
     fn buffer<'a>(world: &'a World, handle: &Handle<ShaderBuffer>) -> &'a [Vec4] {
         let buffers = world.resource::<Assets<ShaderBuffer>>();
         buffers.get(handle).unwrap().cast_slice().unwrap()
+    }
+
+    #[test]
+    fn a_warm_skin_update_never_allocates() {
+        use bevy::ecs::system::SystemState;
+        use bevy::mesh::VertexAttributeValues;
+        use bevy_vrm1::prelude::*;
+        use bind::sidecar_tests::{skin_to, spawn, write};
+        use serde_json::json;
+        const WARM: usize = 70;
+        // Bevy queues one asset event per write and nothing drains them here.
+        // Stay under 128 frames so that queue never grows while measured.
+        const MEASURED: usize = 50;
+        let dir = Scratch::new();
+        write(&dir.avatar(), 0, |m| m["cloth"] = json!(true));
+        // Twins differ only in whether the scratch survives between frames.
+        let run = |reuse: bool| {
+            let (mut app, owner, ..) = scene();
+            let (joints, parts) = spawn(app.world_mut(), owner);
+            let world = app.world_mut();
+            // The limb rig samples weights on the regional part.
+            skin_to(world, parts[0], joints);
+            let handle = world.get::<Mesh3d>(parts[0]).unwrap().0.clone();
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            let mut mesh = meshes.get_mut(&handle).unwrap();
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1_f32, 0., 0., 0.]; 3]);
+            drop(mesh);
+            let limbs: [Entity; 12] = std::array::from_fn(|i| {
+                let at = Transform::from_xyz(0.1 * i as f32, 1., 0.);
+                world
+                    .spawn((
+                        at,
+                        GlobalTransform::from(at),
+                        RestGlobalTransform(GlobalTransform::from(at)),
+                    ))
+                    .id()
+            });
+            world.entity_mut(owner).insert((
+                super::super::Response::default(),
+                RestWorldTransform(GlobalTransform::IDENTITY),
+                LeftUpperLegBoneEntity(limbs[0]),
+                LeftLowerLegBoneEntity(limbs[1]),
+                LeftFootBoneEntity(limbs[2]),
+                LeftUpperArmBoneEntity(limbs[3]),
+                LeftLowerArmBoneEntity(limbs[4]),
+                LeftHandBoneEntity(limbs[5]),
+                RightUpperLegBoneEntity(limbs[6]),
+                RightLowerLegBoneEntity(limbs[7]),
+                RightFootBoneEntity(limbs[8]),
+                RightUpperArmBoneEntity(limbs[9]),
+                RightLowerArmBoneEntity(limbs[10]),
+                RightHandBoneEntity(limbs[11]),
+            ));
+            app.update();
+            let binding = bind::regional(app.world(), owner, &dir.avatar()).unwrap();
+            install_binding(app.world_mut(), owner, binding).unwrap();
+            let world = app.world_mut();
+            let mut skin = world.entity_mut(owner).take::<Skin>().unwrap();
+            assert!(skin.rig.is_some() && skin.garment.is_some());
+            let response = super::super::Response::default();
+            let mut state = SystemState::<(
+                Query<&GlobalTransform>,
+                contact::Morphs,
+                ResMut<Assets<ShaderBuffer>>,
+            )>::new(world);
+            let (mut allocs, mut frames) = (0, Vec::new());
+            for i in 1..=WARM + MEASURED {
+                let t = i as f32 / 60.;
+                for (j, &joint) in joints.iter().enumerate() {
+                    let pose = Transform::from_xyz(0.02 * (9. * t).sin(), 1. + 0.03 * t, 0.)
+                        .with_rotation(Quat::from_rotation_y(0.2 * t * (j as f32 + 1.)));
+                    world.entity_mut(joint).insert(GlobalTransform::from(pose));
+                }
+                if !reuse {
+                    skin.poses_scratch = Vec::new();
+                    skin.fractions_scratch = Vec::new();
+                }
+                let (globals, morphs, mut buffers) = state.get_mut(world).unwrap();
+                let mut updated = None;
+                let count = crate::heap::allocs(|| {
+                    updated = skin.update(
+                        f64::from(i as u32) / 60.,
+                        None,
+                        &globals,
+                        &morphs,
+                        0,
+                        &response,
+                        None,
+                        &mut buffers,
+                    );
+                });
+                updated.unwrap();
+                if i > WARM {
+                    allocs += count;
+                    let buffer = buffers.get(&skin.offsets).unwrap();
+                    frames.push(buffer.cast_slice::<Vec4>().unwrap().to_vec());
+                }
+            }
+            (allocs, frames)
+        };
+        let (fresh_allocs, fresh) = run(false);
+        let (allocs, reused) = run(true);
+        println!("skin update allocations over {MEASURED} frames: {fresh_allocs} -> {allocs}");
+        assert_eq!(allocs, 0);
+        assert!(fresh_allocs >= 2 * MEASURED as u64);
+        assert_eq!(reused, fresh);
+        assert_ne!(reused.first(), reused.last());
     }
 
     struct Scratch(std::path::PathBuf);

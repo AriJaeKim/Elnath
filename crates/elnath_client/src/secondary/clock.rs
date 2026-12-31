@@ -26,14 +26,12 @@ pub(super) struct Anchor {
     pub angular_acceleration: Vec3,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Batch {
     pub reset: Option<&'static str>,
-    #[cfg(test)]
     pub steps: usize,
-    #[cfg(test)]
     pub spring_fractions: Vec<f32>,
-    #[cfg(test)]
     pub display: f32,
 }
 
@@ -137,6 +135,7 @@ impl Clock {
         self.advance_with(now, packet, source, |_| {})
     }
 
+    #[cfg(test)]
     pub fn advance_with(
         &mut self,
         now: f64,
@@ -148,11 +147,8 @@ impl Clock {
         let batch = self.advance_into(now, packet, &source, &mut spring_fractions, step)?;
         Some(Batch {
             reset: batch.reset,
-            #[cfg(test)]
             steps: batch.steps,
-            #[cfg(test)]
             spring_fractions,
-            #[cfg(test)]
             display: self.display(),
         })
     }
