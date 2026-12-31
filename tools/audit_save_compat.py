@@ -95,7 +95,8 @@ SESSION_RECORDING_KEYS = frozenset({
     "final_tick",
     "entries",
 })
-SESSION_RECORDING_OPTIONAL_KEYS = frozenset({"rules_digest"})
+LIVING_REV = 1  # crates/elnath_sim/src/simulation/living.rs
+SESSION_RECORDING_OPTIONAL_KEYS = frozenset({"rules_digest", "living_rev", "living_since"})
 SESSION_ENTRY_KEYS = frozenset({"tick", "inputs"})
 
 SEAT_FILE_KEYS = frozenset({"schema", "seed", "checkpoints"})
@@ -1040,6 +1041,11 @@ def _validate_session_journal(
     final_tick = session.get("final_tick")
     actors_ok = _check_int_range(actors, 1, MAX_SESSION_ACTORS, "session journal.session.actors", errors)
     tick_ok = _check_int_range(final_tick, 0, MAX_SESSION_TICKS, "session journal.session.final_tick", errors)
+    living_rev = session.get("living_rev", 0)
+    living_since = session.get("living_since", 0)
+    _check_int_range(living_rev, 0, LIVING_REV, "session journal.session.living_rev", errors)
+    latest_activation = final_tick if tick_ok and living_rev == LIVING_REV else 0
+    _check_int_range(living_since, 0, latest_activation, "session journal.session.living_since", errors)
     if actors_ok and tick_ok and actors * final_tick > MAX_SESSION_ACTOR_TICKS:  # type: ignore[operator]
         errors.append(
             f"session journal.session: actors*final_tick exceeds {MAX_SESSION_ACTOR_TICKS}"
