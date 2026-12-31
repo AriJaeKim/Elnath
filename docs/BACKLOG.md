@@ -173,6 +173,11 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Shade a picture rail and dado, an inlaid parquet border and a plaster ceiling oval inside `room.wesl` windows.
 - [ ] Compile and capture both shaders on a GPU, and review the rings and the rooms in motion.
 
+### [Pass 179 #1: study paper theatre](evidence/2026-12-31-room-study-paper-theatre.md)
+
+- [x] Stand a two-card paper theatre with window parallax on the study shelf, inside `room.wesl`.
+- [ ] Compile and capture it on a GPU, and have a person review it from the street.
+
 ### [Engine Stream 23: traffic peaks, prefetch ranking and border runs](evidence/2026-12-30-server-traffic-atlas-prefetch-nav-borders.md)
 
 - [x] Report peak per-frame and per-second server traffic between log lines.
