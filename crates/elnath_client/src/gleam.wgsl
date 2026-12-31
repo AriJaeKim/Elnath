@@ -126,7 +126,8 @@ fn lamp_eval(
     visibility: f32,
     streak: LampStreak,
 ) -> Lamplight {
-    let l = delta * inverseSqrt(d2);
+    let inv_d = inverseSqrt(d2);
+    let l = delta * inv_d;
     let slope = dot(n, l);
     // The wrapped pool extends past the tangent. At its zero crossing the
     // gleam is also zero. Bevy's finite-radius PBR correction is separate.
@@ -142,7 +143,7 @@ fn lamp_eval(
     var gleam = vec3<f32>(0.0);
     if slope > 0.0 {
         let h = safe_normalize(l + v, n);
-        let alpha = clamp(roughness + 0.45 * LAMP_GLASS_M * inverseSqrt(d2), 0.001, 1.0);
+        let alpha = clamp(roughness + 0.45 * LAMP_GLASS_M * inv_d, 0.001, 1.0);
         let nh = saturate(dot(n, h));
         let lobe = D_GGX(alpha, nh) * V_SmithGGXCorrelated(alpha, facing, slope);
         gleam = glow * 3.1415927 * slope * lobe * F_Schlick_vec(f0, 1.0, saturate(dot(v, h)));
@@ -206,6 +207,15 @@ fn touching(point: vec3<f32>, sun: vec3<f32>) -> f32 {
     return 1.0;
 }
 
+// A safeguard only: Bevy's `globals.time` already wraps at this period, so this
+// changes nothing unless that wrap is lengthened.
+const RING_WRAP_S = 3600.0;
+
+// Bounds the ring clock so f32 keeps stepping it smoothly.
+fn wrap_time(time: f32) -> f32 {
+    return time - floor(time / RING_WRAP_S) * RING_WRAP_S;
+}
+
 // Slope of rain rings on standing water, in metres of world XZ.
 fn rings(p: vec2<f32>, time: f32) -> vec2<f32> {
     var slope = vec2<f32>(0.0);
@@ -214,7 +224,7 @@ fn rings(p: vec2<f32>, time: f32) -> vec2<f32> {
         let q = p * (3.4 + 1.7 * layer) + 11.3 * layer;
         let cell = floor(q);
         let seed = hash(cell + 3.7 * layer);
-        let beat = time * (0.9 + 0.5 * seed) + seed * 7.0;
+        let beat = wrap_time(time) * (0.9 + 0.5 * seed) + seed * 7.0;
         let turn = floor(beat);
         let age = beat - turn;
         let drop = 0.3 + 0.4 * vec2<f32>(hash(cell + turn), hash(cell.yx - turn));
@@ -222,7 +232,9 @@ fn rings(p: vec2<f32>, time: f32) -> vec2<f32> {
         let reach = length(out);
         let front = reach - 0.3 * age;
         let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
-        let ring = sin(front * 60.0) * exp(-900.0 * front * front) * envelope;
+        // A ring fades out before its centre and before it can leave its cell.
+        let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.30, reach));
+        let ring = sin(front * 60.0) * exp(-900.0 * front * front) * envelope * window;
         slope += out / max(reach, 0.01) * ring;
     }
     return slope;

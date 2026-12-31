@@ -7,6 +7,7 @@ use crate::{
     atmosphere::{self, Air, PaneGlow, RAIN_MASK_SIDE},
     facade, paint,
     scenery::Shade,
+    silk::RenderStyleMode,
 };
 use bevy::{
     asset::{uuid::Uuid, uuid_handle},
@@ -73,7 +74,7 @@ pub(crate) struct Weathered {
     /// Kept current by [`soak`].
     #[uniform(100)]
     pub(crate) nocturne: f32,
-    /// Plaza cobble seam frame: `(center_x, center_z, inner_half_m, outer_half_m)`.
+    /// Plaza cobble seam frame: `(center_x, center_z, unused, outer_half_m)`, with `.z` at `0.`.
     /// Zero for non-cobble materials or regions without a plaza. Kept current by [`soak`].
     #[uniform(100)]
     pub(crate) plaza: Vec4,
@@ -127,6 +128,14 @@ pub(crate) fn nocturne(time: TimeOfDay) -> f32 {
         TimeOfDay::Dusk => 0.65,
         TimeOfDay::Night => 1.0,
         TimeOfDay::Dawn | TimeOfDay::Morning | TimeOfDay::Midday => 0.0,
+    }
+}
+
+/// [`nocturne`] in the Hybrid style only, like the slate shadow in [`Air::at`].
+fn styled_nocturne(time: TimeOfDay, style: RenderStyleMode) -> f32 {
+    match style {
+        RenderStyleMode::Hybrid => nocturne(time),
+        RenderStyleMode::Endfield | RenderStyleMode::Zzz => 0.,
     }
 }
 
@@ -240,6 +249,7 @@ pub(crate) enum Stuff {
 /// One repeat of the cobble sheet holds ten courses.
 pub(crate) const COBBLE_TILE_M: f32 = 1.6;
 /// Width of one granite sett course in metres (`COBBLE_TILE_M / 10`).
+#[cfg(test)]
 pub(crate) const COBBLE_COURSE_M: f32 = COBBLE_TILE_M / 10.;
 pub(crate) const SLATE_TILE_M: f32 = 2.4;
 const SLATE_SHEET: usize = 3;
@@ -479,6 +489,19 @@ fn cobble_sector_turn(rel: Vec2) -> f32 {
         return 0.25 + (-rel.x).atan2(rel.y) / std::f32::consts::TAU;
     }
     0.75 + rel.x.atan2(-rel.y) / std::f32::consts::TAU
+}
+
+/// CPU mirror of `unbroken_u` in `masonry.wesl` for one 2x2 pixel quad, in
+/// top-left, top-right, bottom-left, bottom-right order.
+#[cfg(test)]
+fn unbroken_u(u: [f32; 4], period: f32) -> [f32; 4] {
+    let shifted = u.map(|u| if u < 0.375 * period { u + period } else { u });
+    let fwidth_coarse = |q: [f32; 4]| (q[1] - q[0]).abs() + (q[2] - q[0]).abs();
+    if fwidth_coarse(shifted) < fwidth_coarse(u) - 0.5 * period {
+        shifted
+    } else {
+        u
+    }
 }
 
 #[cfg(test)]
@@ -778,7 +801,7 @@ fn facade_polish(near_cobble: f32, puddle: f32, rough: f32, rise: f32) -> f32 {
 }
 
 /// Inspects spawned cobble `RegionVisual` meshes to extract the active plaza's
-/// `(center_x, center_z, inner_half_m, outer_half_m)` without heap allocation.
+/// `(center_x, center_z, 0, outer_half_m)` without heap allocation.
 fn detect_plaza(
     materials: &Assets<Masonry>,
     meshes: &Assets<Mesh>,
@@ -786,7 +809,6 @@ fn detect_plaza(
 ) -> Vec4 {
     let mut centre = Vec2::ZERO;
     let mut outer_h = 0_f32;
-    let mut inner_h = 0_f32;
     for (transform, mesh_handle, mat_handle) in paving {
         let Some(mat) = materials.get(&mat_handle.0) else {
             continue;
@@ -822,22 +844,16 @@ fn detect_plaza(
                 transform.translation.x + 0.5 * (min_x + max_x) * transform.scale.x,
                 transform.translation.z + 0.5 * (min_z + max_z) * transform.scale.z,
             );
+            // The inlay rings have more vertices and sit inside the border.
             if positions.len() <= 8 {
                 outer_h = outer_h.max(half);
-            } else {
-                inner_h = inner_h.max(half);
             }
         }
     }
     if outer_h <= 0. {
         return Vec4::ZERO;
     }
-    let resolved_inner = if inner_h > 0. && inner_h < outer_h {
-        inner_h
-    } else {
-        (outer_h - COBBLE_COURSE_M).max(0.)
-    };
-    Vec4::new(centre.x, centre.y, resolved_inner, outer_h)
+    Vec4::new(centre.x, centre.y, 0., outer_h)
 }
 
 #[derive(Default)]
@@ -856,7 +872,11 @@ pub(crate) struct SoakState {
 /// gaslamps, and the rain exposure mask of the region's roofs.
 /// Steady-state frames skip the material scan via change detection.
 pub(crate) fn soak(
-    (shade, glow): (Res<Shade>, Option<Res<PaneGlow>>),
+    (shade, glow, style): (
+        Res<Shade>,
+        Option<Res<PaneGlow>>,
+        Option<Res<RenderStyleMode>>,
+    ),
     materials: Option<ResMut<Assets<Masonry>>>,
     valley: Option<Res<Valley>>,
     meshes: Option<Res<Assets<Mesh>>>,
@@ -868,7 +888,9 @@ pub(crate) fn soak(
         return;
     };
     let glow = glow.map_or(Vec3::ZERO, |glow| glow.0);
-    let weather = (shade.wet, shade.rain, nocturne(shade.time), glow);
+    let style = style.map_or_else(RenderStyleMode::default, |style| *style);
+    let night = styled_nocturne(shade.time, style);
+    let weather = (shade.wet, shade.rain, night, glow);
     let current_region = valley.as_ref().map(|v| v.id);
     let plaza_missing = last.plaza.w <= 0.
         && valley.as_ref().is_some_and(|v| !v.houses.is_empty())
@@ -903,47 +925,64 @@ pub(crate) fn soak(
     let plaza = last.plaza;
     let blockers = last.blockers;
     let mask = last.mask.clone().unwrap_or(OPEN_SKY);
-    refresh(&mut materials, &mut last.stale, |weathered| {
-        weathered.wet = weather.0;
-        weathered.rain = weather.1;
-        weathered.nocturne = weather.2;
-        weathered.rain_mask = mask.clone();
-        // Only setts mirror the houses, so only they follow the windows.
-        let setts = weathered.pooling > 0.9;
-        weathered.plaza = if setts { plaza } else { Vec4::ZERO };
-        weathered.pane_glow = if setts {
-            weather.3.extend(0.)
+    // Only setts mirror the houses, so only they follow the windows.
+    let setts_of = |weathered: &Weathered| {
+        if weathered.pooling > 0.9 {
+            (plaza, weather.3.extend(0.), &blockers.panes)
         } else {
-            Vec4::ZERO
-        };
-        weathered.pane_rects = if setts {
-            blockers.panes
-        } else {
-            [[Vec4::ZERO; PANES_PER_WALL]; MAX_WALL_BLOCKERS]
-        };
-        weathered.blocker_meta = UVec4::new(blockers.count, 0, 0, 0);
-        weathered.blocker_xz = blockers.xz;
-        weathered.blocker_y = blockers.y;
-    });
+            const NO_PANES: [[Vec4; PANES_PER_WALL]; MAX_WALL_BLOCKERS] =
+                [[Vec4::ZERO; PANES_PER_WALL]; MAX_WALL_BLOCKERS];
+            (Vec4::ZERO, Vec4::ZERO, &NO_PANES)
+        }
+    };
+    let blocker_meta = UVec4::new(blockers.count, 0, 0, 0);
+    refresh(
+        &mut materials,
+        &mut last.stale,
+        |weathered| {
+            let (plaza, pane_glow, pane_rects) = setts_of(weathered);
+            weathered.wet != weather.0
+                || weathered.rain != weather.1
+                || weathered.nocturne != weather.2
+                || weathered.rain_mask != mask
+                || weathered.plaza != plaza
+                || weathered.pane_glow != pane_glow
+                || weathered.pane_rects != *pane_rects
+                || weathered.blocker_meta != blocker_meta
+                || weathered.blocker_xz != blockers.xz
+                || weathered.blocker_y != blockers.y
+        },
+        |weathered| {
+            let (plaza, pane_glow, pane_rects) = setts_of(weathered);
+            weathered.wet = weather.0;
+            weathered.rain = weather.1;
+            weathered.nocturne = weather.2;
+            weathered.rain_mask = mask.clone();
+            weathered.plaza = plaza;
+            weathered.pane_glow = pane_glow;
+            weathered.pane_rects = *pane_rects;
+            weathered.blocker_meta = blocker_meta;
+            weathered.blocker_xz = blockers.xz;
+            weathered.blocker_y = blockers.y;
+        },
+    );
 }
 
-/// Applies `change` to the materials it would alter and no others, so
-/// unchanged ones aren't uploaded again. `stale` is scratch space the caller
-/// keeps, so a weather transition doesn't allocate every frame.
+/// Applies `change` to the materials that `differs` picks and no others, so
+/// unchanged ones aren't uploaded again or copied to find that out. `stale` is
+/// scratch space the caller keeps, so a weather transition doesn't allocate
+/// every frame.
 pub(crate) fn refresh(
     materials: &mut ResMut<Assets<Masonry>>,
     stale: &mut Vec<AssetId<Masonry>>,
+    differs: impl Fn(&Weathered) -> bool,
     change: impl Fn(&mut Weathered),
 ) {
     stale.clear();
     stale.extend(
         materials
             .iter()
-            .filter(|(_, material)| {
-                let mut next = material.extension.clone();
-                change(&mut next);
-                next != material.extension
-            })
+            .filter(|(_, material)| differs(&material.extension))
             .map(|(id, _)| id),
     );
     for id in stale.drain(..) {
@@ -2533,12 +2572,7 @@ pub(crate) mod tests {
         };
 
         let plaza_c = plaza.xy();
-        let inner_h = plaza.z;
         let outer_h = plaza.w;
-        assert!(
-            (inner_h - 2.24).abs() < 1e-3,
-            "unexpected inner_h={inner_h}"
-        );
         assert!(
             (outer_h - 2.40).abs() < 1e-3,
             "unexpected outer_h={outer_h}"
@@ -2546,6 +2580,11 @@ pub(crate) mod tests {
 
         let (ring_tf, ring_pts, ring_uvs, ring_tans, ring_indices) =
             ring_data.expect("spawned plaza ring inlay mesh");
+        let inner_h = ring_pts.iter().fold(0_f32, |h, p| h.max(p[0].abs())) * ring_tf.scale.x;
+        assert!(
+            (inner_h - 2.24).abs() < 1e-3,
+            "unexpected inner_h={inner_h}"
+        );
         let (_, _, _, border_tans) = border_data.expect("spawned plaza outer border slab mesh");
         let border_slab_t = Vec4::from(border_tans[0]);
         assert!(border_slab_t.w > 0.);
@@ -3108,7 +3147,7 @@ pub(crate) mod tests {
             let brick = &mats.get(&brick_mat).unwrap().extension;
             assert!((cobble.plaza.x - plaza_at.x).abs() < 1e-3);
             assert!((cobble.plaza.y - plaza_at.z).abs() < 1e-3);
-            assert!((cobble.plaza.z - inner).abs() < 1e-3);
+            assert_eq!(cobble.plaza.z, 0.);
             assert!((cobble.plaza.w - outer).abs() < 1e-3);
             assert_eq!(brick.plaza, Vec4::ZERO);
             assert_eq!(cobble.blocker_meta.x, house_count);
@@ -3153,6 +3192,7 @@ pub(crate) mod tests {
             "fn cobble_plaza_tiles(".to_owned(),
             "fn cobble_sector_turn(".to_owned(),
             "fn align_entering_road(".to_owned(),
+            "fn unbroken_u(".to_owned(),
             "fn align_cobble_uv(".to_owned(),
             "fn lamp_wall_visibility(".to_owned(),
         ] {
@@ -3623,7 +3663,7 @@ pub(crate) mod tests {
             format!("const PANE_GLOW_CAP = {PANE_GLOW_CAP:?};"),
             "let span = max(min(at + half_m, pane.zw) - max(at - half_m, pane.xy), vec2<f32>(0.0));"
                 .to_owned(),
-            "lit += panes * EnvBRDFApprox(f0, F_AB(rough, facing)) * mix(orm_occlusion, 1.0, 0.75 * puddle);"
+            "lit += panes * env_brdf * mix(orm_occlusion, 1.0, 0.75 * puddle);"
                 .to_owned(),
         ] {
             assert_eq!(shader.matches(&term).count(), 1, "{term}");
@@ -3633,5 +3673,239 @@ pub(crate) mod tests {
         let mirrored = mirrored.split_once('}').unwrap().0;
         assert!(mirrored.contains("mix(orm_occlusion, 1.0, 0.75 * puddle)"));
         assert!(!mirrored.contains("shelter") && !mirrored.contains("diffuse_occlusion"));
+    }
+
+    #[test]
+    fn cobble_ne_diagonal_uv_gradients_stay_continuous() {
+        let plaza = Vec4::new(0., 0., 0., 2.4);
+        let period = cobble_plaza_tiles(plaza.w) * COBBLE_TILE_M;
+        let h = 1. / 64.;
+        // One pixel quad at `rel`, on a slab whose tangent runs along `tangent`.
+        let quad = |rel: Vec2, tangent: Vec4| {
+            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
+                .map(|corner| align_cobble_uv(rel + corner * h, Vec2::ZERO, tangent, plaza).0)
+        };
+        let gradients = |u: [f32; 4], v: [f32; 4]| {
+            [u[1] - u[0], u[2] - u[0], v[1] - v[0], v[2] - v[0]].map(|d| d / h)
+        };
+        let seamless = |q: [Vec2; 4]| gradients(unbroken_u(q.map(|p| p.x), period), q.map(|p| p.y));
+        let along_x = Vec4::new(1., 0., 0., 1.);
+
+        let below = seamless(quad(Vec2::new(1., -1. - 1e-4), along_x));
+        let above = seamless(quad(Vec2::new(1., -1. + 1e-4), along_x));
+        for (a, b) in below.into_iter().zip(above) {
+            assert!((a - b).abs() < 1e-3, "{below:?} {above:?}");
+        }
+
+        // The quad on the diagonal tears without the second copy of U.
+        let torn = quad(Vec2::new(1. - h * 0.5, -1.), along_x);
+        let raw = gradients(torn.map(|p| p.x), torn.map(|p| p.y));
+        assert!(raw[0].abs() > 100., "{raw:?}");
+        let fixed = unbroken_u(torn.map(|p| p.x), period);
+        for (a, b) in fixed.into_iter().zip(torn) {
+            let tiles = (a - b.x) / COBBLE_TILE_M;
+            assert!((tiles - tiles.round()).abs() < 1e-5, "{a} {b}");
+        }
+
+        // All four diagonals, then both kinds of road handoff on all four sides.
+        let edge = plaza.w + COBBLE_SEAM_EPS_M - h * 0.5;
+        let along_z = Vec4::new(0., 0., 1., 1.);
+        let mut spots = Vec::new();
+        for corner in [
+            Vec2::ONE,
+            Vec2::new(-1., 1.),
+            -Vec2::ONE,
+            Vec2::new(1., -1.),
+        ] {
+            for radius in [0.5, 1., 2.3] {
+                spots.push((corner * radius - Vec2::splat(h * 0.5), along_x));
+            }
+        }
+        for across in [-1., -h * 0.5, 1.] {
+            spots.extend([
+                (Vec2::new(edge, across), along_z),
+                (Vec2::new(-edge - h, across), along_z),
+                (Vec2::new(across, edge), along_x),
+                (Vec2::new(across, -edge - h), along_x),
+            ]);
+        }
+        for (rel, tangent) in spots {
+            let found = seamless(quad(rel, tangent));
+            assert!(found.iter().all(|d| d.abs() < 6.), "rel={rel} {found:?}");
+        }
+
+        let shader = include_str!("masonry.wesl");
+        for snippet in [
+            "let shifted = select(u, u + period, u < 0.375 * period);",
+            "let use_shifted = fwidthCoarse(shifted) < fwidthCoarse(u) - 0.5 * period;",
+            "aligned.uv = vec2<f32>(unbroken_u(cobble.uv.x, period), cobble.uv.y);",
+        ] {
+            assert!(shader.contains(snippet), "{snippet}");
+        }
+    }
+
+    #[test]
+    fn lamp_skip_waits_until_the_whole_lamp_sphere_is_behind() {
+        const RADIUS_M: f32 = 0.24;
+        let skipped = |n: Vec3, delta: Vec3| {
+            n.dot(delta) <= -RADIUS_M && 0.22 + 0.78 * n.dot(delta.normalize()) <= 0.
+        };
+        // Bevy's representative point for the specular lobe of a sphere light.
+        let specular_n_dot_l = |n: Vec3, r: Vec3, delta: Vec3| {
+            let to_ray = delta.dot(r).max(0.) * r - delta;
+            let closest = delta + to_ray * (RADIUS_M / to_ray.length()).min(1.);
+            n.dot(closest.normalize())
+        };
+
+        // A near lamp below the tangent whose sphere still reaches above it.
+        let (n, delta) = (Vec3::Y, Vec3::new(0.4, -0.15, 0.));
+        assert!(0.22 + 0.78 * n.dot(delta.normalize()) < 0.);
+        assert!(specular_n_dot_l(n, Vec3::new(0.866, 0.5, 0.), delta) > 0.2);
+        assert!(!skipped(n, delta));
+
+        for delta in [Vec3::new(0.4, -0.3, 0.), Vec3::new(1., -2., 0.5), -Vec3::Y] {
+            assert!(skipped(n, delta), "{delta}");
+            for step in 0..64 {
+                let r = Vec2::from_angle(step as f32 * std::f32::consts::TAU / 64.);
+                let found = specular_n_dot_l(n, r.extend(0.), delta);
+                assert!(found <= 0., "{delta} {r} {found}");
+            }
+        }
+
+        assert!(
+            include_str!("masonry.wesl").contains("if dot(n, delta) <= -lamp.position_radius.w")
+        );
+    }
+
+    #[test]
+    fn rings_vanish_at_center_and_border_and_wrap_time() {
+        const RING_WRAP_S: f32 = 3600.;
+        let wrap_time = |time: f32| time - (time / RING_WRAP_S).floor() * RING_WRAP_S;
+        // One drop's ring at `reach` cells from its centre, mirroring `rings`.
+        let ring = |reach: f32, age: f32| {
+            let front = reach - 0.3 * age;
+            let envelope = smoothstep_f32(0., 0.08, age) * (1. - age) * (1. - age);
+            let window = smoothstep_f32(0., 0.04, reach) * (1. - smoothstep_f32(0.24, 0.30, reach));
+            (front * 60.).sin() * (-900. * front * front).exp() * envelope * window
+        };
+        let mut peak = 0_f32;
+        for step in 0..=100 {
+            let age = step as f32 / 100.;
+            for reach in [0., 0.30, 0.5, 1.] {
+                assert_eq!(ring(reach, age), 0., "reach={reach} age={age}");
+            }
+            assert!(ring(1e-3, age).abs() < 0.01 && ring(0.2999, age).abs() < 1e-3);
+            peak = peak.max(ring(0.15, age).abs());
+        }
+        assert!(peak > 0.2, "{peak}");
+
+        assert_eq!(wrap_time(0.), 0.);
+        assert_eq!(wrap_time(RING_WRAP_S), 0.);
+        assert_eq!(wrap_time(RING_WRAP_S * 1000. + 0.5), 0.5);
+        assert!((0. ..RING_WRAP_S).contains(&wrap_time(1e7)));
+
+        let shader = include_str!("gleam.wgsl");
+        for snippet in [
+            "const RING_WRAP_S = 3600.0;",
+            "return time - floor(time / RING_WRAP_S) * RING_WRAP_S;",
+            "let beat = wrap_time(time) * (0.9 + 0.5 * seed) + seed * 7.0;",
+            "let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.30, reach));",
+            "let ring = sin(front * 60.0) * exp(-900.0 * front * front) * envelope * window;",
+        ] {
+            assert!(shader.contains(snippet), "{snippet}");
+        }
+    }
+
+    #[test]
+    fn nocturne_follows_render_style_mode() {
+        use RenderStyleMode::{Endfield, Hybrid, Zzz};
+        let mut app = App::new();
+        app.init_resource::<Assets<Masonry>>()
+            .add_systems(Update, soak);
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Stone.material());
+        for time in [TimeOfDay::Dusk, TimeOfDay::Night] {
+            let clock = WorldClock {
+                time,
+                ..WorldClock::at(42, 0)
+            };
+            app.insert_resource(Shade::from(clock));
+            for style in [Hybrid, Endfield, Hybrid, Zzz] {
+                app.insert_resource(style);
+                app.update();
+                let materials = app.world().resource::<Assets<Masonry>>();
+                let found = materials.get(&stone).unwrap().extension.nocturne;
+                assert_eq!(found > 0., style == Hybrid, "{time:?} {style:?} {found}");
+            }
+        }
+    }
+
+    #[test]
+    fn pane_glow_fade_touches_only_cobble_with_zero_allocs() {
+        #[derive(Resource, Default)]
+        struct Meter {
+            before: u64,
+            allocs: u64,
+        }
+        #[derive(Resource, Default)]
+        struct Touched(Vec<AssetId<Masonry>>);
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Masonry>()
+            .init_resource::<Meter>()
+            .init_resource::<Touched>()
+            .insert_resource(Shade::from(WorldClock::at(42, 0)))
+            .insert_resource(PaneGlow(Vec3::ZERO))
+            .edit_schedule(Update, |s| {
+                s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            })
+            .add_systems(
+                Update,
+                (
+                    |mut meter: ResMut<Meter>| meter.before = crate::heap::count(),
+                    soak,
+                    |mut meter: ResMut<Meter>| meter.allocs += crate::heap::count() - meter.before,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                Last,
+                |mut events: MessageReader<AssetEvent<Masonry>>, mut touched: ResMut<Touched>| {
+                    for event in events.read() {
+                        if let AssetEvent::Modified { id } = event {
+                            touched.0.push(*id);
+                        }
+                    }
+                },
+            );
+        let [cobble, brick, stone] = {
+            let mut materials = app.world_mut().resource_mut::<Assets<Masonry>>();
+            [Stuff::Cobble, Stuff::Brick, Stuff::Stone].map(|stuff| materials.add(stuff.material()))
+        };
+
+        // The first frames grow the scratch buffer and Bevy's event queues.
+        for frame in 1..=32 {
+            if frame == 8 {
+                app.world_mut().resource_mut::<Meter>().allocs = 0;
+            }
+            app.world_mut().resource_mut::<PaneGlow>().0 = Vec3::splat(frame as f32 / 32.);
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Meter>().allocs, 0);
+
+        app.world_mut().resource_mut::<Touched>().0.clear();
+        app.world_mut().resource_mut::<PaneGlow>().0 = Vec3::new(3.2, 1.08, 0.15);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Touched>().0, [cobble.id()]);
+        let materials = app.world().resource::<Assets<Masonry>>();
+        let glow = |handle| materials.get(handle).unwrap().extension.pane_glow;
+        assert_eq!(glow(&cobble), Vec4::new(3.2, 1.08, 0.15, 0.));
+        assert_eq!(glow(&brick), Vec4::ZERO);
+        assert_eq!(glow(&stone), Vec4::ZERO);
     }
 }

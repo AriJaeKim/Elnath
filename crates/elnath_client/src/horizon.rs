@@ -424,9 +424,12 @@ pub(crate) fn match_sky(
     if let Some(mut masonry) = masonry
         && (air_changed || masonry_changed)
     {
-        crate::masonry::refresh(&mut masonry, &mut stale.masonry, |weathered| {
-            weathered.air = air
-        });
+        crate::masonry::refresh(
+            &mut masonry,
+            &mut stale.masonry,
+            |weathered| weathered.air != air,
+            |weathered| weathered.air = air,
+        );
     }
 }
 

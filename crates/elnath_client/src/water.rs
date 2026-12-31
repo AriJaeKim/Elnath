@@ -1420,7 +1420,8 @@ mod tests {
             let q = p * (3.4 + 1.7 * layer) + 11.3 * layer;
             let cell = q.floor();
             let seed = world_hash(cell + 3.7 * layer);
-            let beat = time * (0.9 + 0.5 * seed) + seed * 7.0;
+            let wrapped = time - (time / 3600.0).floor() * 3600.0;
+            let beat = wrapped * (0.9 + 0.5 * seed) + seed * 7.0;
             let turn = beat.floor();
             let age = beat - turn;
             let drop = Vec2::splat(0.3)
@@ -1429,7 +1430,8 @@ mod tests {
             let reach = offset.length();
             let front = reach - 0.3 * age;
             let envelope = smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - age);
-            let ring = (front * 60.0).sin() * (-900.0 * front * front).exp() * envelope;
+            let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.30, reach));
+            let ring = (front * 60.0).sin() * (-900.0 * front * front).exp() * envelope * window;
             slope += offset / reach.max(0.01) * ring;
         }
         slope
@@ -1448,6 +1450,17 @@ mod tests {
         assert!(guard.contains("tilt += rings(p.xz, globals.time) * (0.2 * near * paint.wet);"));
         assert!(guard.contains("smoothstep(7.0, ring_end_m, distance_m)"));
         assert!(after.contains("let ray = reflect(-v, ripple);"));
+        // `lake_rings` mirrors these lines of the shared `rings`.
+        let gleam = include_str!("gleam.wgsl");
+        for line in [
+            "const RING_WRAP_S = 3600.0;",
+            "return time - floor(time / RING_WRAP_S) * RING_WRAP_S;",
+            "let beat = wrap_time(time) * (0.9 + 0.5 * seed) + seed * 7.0;",
+            "let window = smoothstep(0.0, 0.04, reach) * (1.0 - smoothstep(0.24, 0.30, reach));",
+            "let ring = sin(front * 60.0) * exp(-900.0 * front * front) * envelope * window;",
+        ] {
+            assert!(gleam.contains(line), "{line}");
+        }
 
         let pool = Vec2::new(0.021, -0.034);
         let view = Vec3::new(0.4, 0.3, -0.8).normalize();
