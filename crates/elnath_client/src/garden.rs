@@ -85,6 +85,77 @@ impl Brush {
         }
     }
 
+    // Where a ray from the axis of a tube lying along X, at `turn` radians from
+    // +Y towards +Z, leaves its facets: the point and that facet's normal.
+    fn flank(&self, x: f32, turn: f32) -> (Vec3, Vec3) {
+        let origin = Vec3::X * x;
+        let out = Vec3::new(0., turn.cos(), turn.sin());
+        let (facets, _) = self.positions.as_chunks::<3>();
+        facets
+            .iter()
+            .zip(self.normals.iter().step_by(3))
+            .filter_map(|(facet, &normal)| {
+                let [a, b, c] = facet.map(Vec3::from_array);
+                let normal = Vec3::from_array(normal);
+                let along = (a - origin).dot(normal) / out.dot(normal);
+                let hit = origin + out * along;
+                let inside = [(a, b), (b, c), (c, a)]
+                    .iter()
+                    .all(|&(u, v)| (v - u).cross(hit - u).dot(normal) >= -1e-7);
+                (along > 0. && inside).then_some((along, hit, normal))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, hit, normal)| (hit, normal))
+            .expect("the ray meets a facet")
+    }
+
+    // Three turkeytail brackets along the +Z flank of the fallen log, staggered
+    // along it and around it. Each is a closed wedge: its two roots sit just
+    // inside the wood and its thin lip reaches outwards.
+    fn turkeytails(&mut self) {
+        // Position along the log, turn around it and reach, per fan.
+        const FANS: [[f32; 3]; 3] = [
+            [-0.43, 0.82, 0.042],
+            [-0.33, 1.22, 0.049],
+            [-0.22, 0.9, 0.035],
+        ];
+        // Upper edge of each band as a share of the reach, and its colour.
+        const BANDS: [(f32, u32); 3] = [(0.48, 0x55443c), (0.83, 0x7c695b), (1., 0xd8cbb0)];
+        const UNDERSIDE: u32 = 0x2b211d;
+        let roots = FANS.map(|[x, turn, reach]| {
+            let [top, under] = [turn, turn + UNDER_ROOT_RAD].map(|turn| {
+                let (at, normal) = self.flank(x, turn);
+                at - normal * FUNGUS_EMBED_M
+            });
+            (top, under, reach)
+        });
+        for (root, under, reach) in roots {
+            let rim: [Vec3; FAN_SEGMENTS + 1] = std::array::from_fn(|k| {
+                let angle = FAN_HALF_RAD * (2. * k as f32 / FAN_SEGMENTS as f32 - 1.);
+                let out = Vec3::new(angle.sin(), 0., angle.cos());
+                // A wavy lip that droops a little.
+                let wave = [1., 0.93][k % 2];
+                root + out * reach * wave - Vec3::Y * FUNGUS_DROOP_M
+            });
+            for k in 0..FAN_SEGMENTS {
+                let mut inner = [root; 2];
+                for (band, &(share, rgb)) in BANDS.iter().enumerate() {
+                    let outer = [rim[k], rim[k + 1]].map(|p| root.lerp(p, share));
+                    if band == 0 {
+                        self.triangle([root, outer[0], outer[1]], rgb);
+                    } else {
+                        self.triangle([inner[0], outer[0], outer[1]], rgb);
+                        self.triangle([inner[0], outer[1], inner[1]], rgb);
+                    }
+                    inner = outer;
+                }
+                self.triangle([under, rim[k + 1], rim[k]], UNDERSIDE);
+            }
+            self.triangle([root, under, rim[0]], UNDERSIDE);
+            self.triangle([root, rim[FAN_SEGMENTS], under], UNDERSIDE);
+        }
+    }
+
     // One leaf and its bloom, both closed. `lean` runs from foot to tip.
     fn sprig(&mut self, foot: Vec3, lean: Vec3, bloom: u32) {
         self.sized_sprig(foot, lean, bloom, BLOOM_M);
@@ -254,6 +325,26 @@ const GRASS: [u32; 3] = [0x41604a, 0x74854f, 0x9da06a];
 /// Depth of a tuft's roots. The outer blades stand 0.8 m from the pivot, so
 /// shallower ones would lift out of the ground on the windward side.
 const ROOT_M: f32 = 0.15;
+
+const FAN_SEGMENTS: usize = 5;
+/// Half the angle of one bracket fan. Short of a half turn, so that no edge of
+/// its lip lies along the wood.
+const FAN_HALF_RAD: f32 = 70. * std::f32::consts::PI / 180.;
+/// How far a fan's roots sit inside the log, along the facet's normal.
+const FUNGUS_EMBED_M: f32 = 0.004;
+/// Turn around the log from a fan's upper root to its lower one.
+const UNDER_ROOT_RAD: f32 = 0.05;
+const FUNGUS_DROOP_M: f32 = 0.003;
+
+/// The tapered log of the meadow, lying along X about its own axis.
+fn fallen_log(turkeytail: bool) -> Mesh {
+    let mut log = Brush::default();
+    log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
+    if turkeytail {
+        log.turkeytails();
+    }
+    log.finish()
+}
 
 /// A grazed tuft: every blade is bitten off blunt at its own height, and few
 /// flower heads are left. Roots are buried as deep as those of `tuft`.
@@ -637,10 +728,8 @@ struct Sward {
 }
 
 impl Sward {
-    fn new(region: &Region, PositionMm([x, _, z]): PositionMm) -> Self {
-        let span_mm = i64::from(region.side - 1) * i64::from(region.spacing_mm);
-        let [x, z] = [(region.id.x, x), (region.id.z, z)]
-            .map(|(id, mm)| i64::from(id) * span_mm + i64::from(mm));
+    fn new(region: &Region, site: PositionMm) -> Self {
+        let [x, z] = world_mm(region, site);
         let tall = sward_noise(x, z) > 0.5;
         let lift = if tall { TALL_LIFT } else { SHORT_LIFT };
         Self {
@@ -648,6 +737,22 @@ impl Sward {
             stretch: lift * (0.92 + 0.16 * unit_hash(x, z)),
         }
     }
+}
+
+/// World millimetres of a site, the same from either side of a region edge.
+fn world_mm(region: &Region, PositionMm([x, _, z]): PositionMm) -> [i64; 2] {
+    let span_mm = i64::from(region.side - 1) * i64::from(region.spacing_mm);
+    [(region.id.x, x), (region.id.z, z)].map(|(id, mm)| i64::from(id) * span_mm + i64::from(mm))
+}
+
+/// Keeps the draw for turkeytail brackets apart from the other hashes.
+const TURKEYTAIL_SALT: i64 = 0x7475_726b_6579;
+
+/// Whether the fallen log at this site carries turkeytail brackets: about one in
+/// four, from its world position alone.
+fn turkeytail(region: &Region, site: PositionMm) -> bool {
+    let [x, z] = world_mm(region, site);
+    unit_hash(x ^ TURKEYTAIL_SALT, z) < 0.25
 }
 
 /// Value noise from 0 to 1 over world millimetres, continuous across regions.
@@ -725,9 +830,9 @@ pub fn plant(
     let sage = meshes.add(tuft([0x365950, 0x64806b, 0x93a283]));
     let stone = meshes.add(Sphere::new(1.).mesh().ico(0).unwrap());
     let rock = materials.add(Paint::PLASTER.tinted(0x707997));
-    let mut log = Brush::default();
-    log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
-    let wood = meshes.add(log.finish());
+    let wood = meshes.add(fallen_log(false));
+    // Baked only for a region that has a log to carry it.
+    let mut bracketed = None;
     let stand = |at: Vec3, scale: Vec3| {
         Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_y(yaw(at)))
@@ -777,7 +882,12 @@ pub fn plant(
         for site in &zone.prop_sites {
             let p = Vec3::from_array(site.metres());
             if zone.prop == "fallen_log" {
-                place(commands, &wood, &bark, stand(p + Vec3::Y * 0.15, Vec3::ONE));
+                let log = if zone.biome == Biome::Grass && turkeytail(region, *site) {
+                    bracketed.get_or_insert_with(|| meshes.add(fallen_log(true)))
+                } else {
+                    &wood
+                };
+                place(commands, log, &bark, stand(p + Vec3::Y * 0.15, Vec3::ONE));
             } else {
                 let scale = match zone.biome {
                     Biome::Snow => Vec3::new(0.27, 1.05, 0.27),
@@ -1446,5 +1556,287 @@ mod tests {
                 .take(6)
                 .all(|p| (p[1] - 8.123).abs() < 0.001)
         );
+    }
+
+    /// The three fans of the bracketed log, after the bare log's own vertices.
+    fn fans() -> (Vec<Vec3>, Vec<Vec<Vec3>>) {
+        let (bare, grown) = (fallen_log(false), fallen_log(true));
+        let (bare, grown) = (points(&bare), points(&grown));
+        assert_eq!(grown[..bare.len()], bare[..]);
+        let added = &grown[bare.len()..];
+        assert!(added.len() / 3 <= 96, "{} triangles", added.len() / 3);
+        assert_eq!(added.len() % 9, 0);
+        let fans = added
+            .chunks(added.len() / 3)
+            .map(<[Vec3]>::to_vec)
+            .collect();
+        (bare, fans)
+    }
+
+    /// Distance from `p` out of the log, from the facet on its own ray out of
+    /// the axis. Negative inside the wood.
+    fn clearance(log: &Brush, p: Vec3) -> f32 {
+        let (hit, normal) = log.flank(p.x, p.z.atan2(p.y));
+        (p - hit).dot(normal)
+    }
+
+    /// The two roots of a fan, taken from its closing side triangles.
+    fn roots(fan: &[Vec3]) -> [Vec3; 2] {
+        let side = &fan[fan.len() - 6..];
+        [side[0], side[1]]
+    }
+
+    fn bare_brush() -> Brush {
+        let mut log = Brush::default();
+        log.tier(-Vec3::X, Vec3::X, 0.2, 0.17, 0x724440);
+        log
+    }
+
+    #[test]
+    fn turkeytail_fans_are_rooted_in_the_wood_and_reach_clear_of_it() {
+        let log = bare_brush();
+        let (bare, fans) = fans();
+        assert_eq!(bare.len(), log.positions.len());
+        assert_eq!(fans.len(), 3);
+        for fan in &fans {
+            assert_eq!(fan.len(), 32 * 3);
+            let (lo, hi) = fan.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                (lo.min(p.x), hi.max(p.x))
+            });
+            assert!((0.06..=0.1).contains(&(hi - lo)), "span {}", hi - lo);
+            let roots = roots(fan);
+            for root in roots {
+                let depth = -clearance(&log, root);
+                assert!((0.002..=0.006).contains(&depth), "root depth {depth}");
+                // No facet of the log comes nearer than the range allows.
+                let facets = log.positions.as_chunks::<3>().0;
+                let near = facets
+                    .iter()
+                    .map(|facet| distance(root, facet.map(Vec3::from_array)))
+                    .fold(f32::MAX, f32::min);
+                assert!((0.002..=0.006).contains(&near), "nearest facet {near}");
+            }
+            // Every vertex but the roots is free, and so is the shelf between.
+            for triangle in fan.as_chunks::<3>().0 {
+                for &p in triangle.iter().filter(|p| !roots.contains(p)) {
+                    assert!(clearance(&log, p) > 0., "buried rim {p}");
+                    assert!(p.y >= 0., "low rim {p}");
+                }
+                let [a, b, c] = *triangle;
+                if !triangle.iter().any(|p| roots.contains(p)) {
+                    assert!(clearance(&log, (a + b + c) / 3.) > 0.);
+                }
+            }
+        }
+        // Staggered along the flank, with wood showing between them.
+        for pair in fans.windows(2) {
+            let edge = |fan: &[Vec3], f: fn(f32, f32) -> f32, from: f32| {
+                fan.iter().fold(from, |x, p| f(x, p.x))
+            };
+            assert!(edge(&pair[0], f32::max, f32::MIN) < edge(&pair[1], f32::min, f32::MAX));
+            assert!((roots(&pair[0])[0].y - roots(&pair[1])[0].y).abs() > 0.02);
+        }
+    }
+
+    /// Distance from a point to a triangle.
+    fn distance(p: Vec3, [a, b, c]: [Vec3; 3]) -> f32 {
+        let normal = (b - a).cross(c - a).normalize();
+        let flat = p - normal * (p - a).dot(normal);
+        let edges = [(a, b), (b, c), (c, a)];
+        if edges
+            .iter()
+            .all(|&(u, v)| (v - u).cross(flat - u).dot(normal) >= 0.)
+        {
+            return p.distance(flat);
+        }
+        edges
+            .iter()
+            .map(|&(u, v)| {
+                let t = ((p - u).dot(v - u) / (v - u).length_squared()).clamp(0., 1.);
+                p.distance(u.lerp(v, t))
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn turkeytail_bands_run_outwards_from_the_root() {
+        let mesh = fallen_log(true);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors")
+        };
+        let bare = fallen_log(false).count_vertices();
+        let normals = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap();
+        let normals = &normals.as_float3().unwrap()[bare..];
+        let luma = |c: &[f32; 4]| c[0] + c[1] + c[2];
+        for (fan, (colors, normals)) in fans()
+            .1
+            .iter()
+            .zip(colors[bare..].chunks(96).zip(normals.chunks(96)))
+        {
+            let root = roots(fan)[0];
+            let (mut tops, mut unders) = (vec![], vec![]);
+            for ((triangle, color), normal) in fan
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(colors.iter().step_by(3))
+                .zip(normals.iter().step_by(3))
+            {
+                if normal[1] > 0.5 {
+                    let out = triangle.iter().map(|p| p.distance(root)).sum::<f32>();
+                    tops.push((out, luma(color)));
+                } else {
+                    unders.push(luma(color));
+                }
+            }
+            assert_eq!([tops.len(), unders.len()], [25, 7]);
+            tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Three colours, lighter outwards, the underside darkest of all.
+            assert!(tops.windows(2).all(|w| w[0].1 <= w[1].1), "{tops:?}");
+            let mut bands: Vec<_> = tops.iter().map(|t| t.1).collect();
+            bands.dedup();
+            assert_eq!(bands.len(), 3);
+            assert!(unders.iter().all(|&under| under < bands[0]));
+        }
+    }
+
+    #[test]
+    fn turkeytail_rims_clear_the_terrain_as_planted() {
+        let (bare, fans) = fans();
+        assert!(!bare.is_empty());
+        let (mut logs, mut least) = (0, f32::MAX);
+        for seed in 0..24 {
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let region = elnath_worldgen::generate(id).unwrap().region;
+            let valley = Valley::new(&region);
+            for zone in &region.scatter {
+                if zone.prop != "fallen_log" {
+                    continue;
+                }
+                assert_eq!(zone.biome, Biome::Grass);
+                for &site in &zone.prop_sites {
+                    if !turkeytail(&region, site) {
+                        continue;
+                    }
+                    logs += 1;
+                    let at = Vec3::from_array(site.metres()) + Vec3::Y * 0.15;
+                    let turned = Quat::from_rotation_y(yaw(Vec3::from_array(site.metres())));
+                    for &p in fans.iter().flatten() {
+                        let p = at + turned * p;
+                        least = least.min(p.y - valley.point(p.xz()).y);
+                    }
+                }
+            }
+        }
+        println!("turkeytail: {logs} logs, least height over terrain {least:.3} m");
+        assert!(logs > 50 && least >= 0., "{logs} {least}");
+    }
+
+    /// Fallen logs that `plant` spawns: world millimetres and mesh.
+    fn planted_logs(
+        region: &Region,
+        meshes: &mut Assets<Mesh>,
+    ) -> (Vec<([u32; 3], bool)>, usize, usize) {
+        let mut world = World::new();
+        let mut paints = Assets::<Paint>::default();
+        let valley = Valley::new(region);
+        plant(&mut world.commands(), meshes, &mut paints, &valley, region);
+        world.flush();
+        let [bare, grown] = [false, true].map(|kind| points(&fallen_log(kind)));
+        let mut logs = vec![];
+        let mut shared = vec![];
+        let mut query = world.query::<(&Mesh3d, &Transform, &MeshMaterial3d<Paint>)>();
+        for (mesh, pose, _) in query.iter(&world) {
+            let shape = points(meshes.get(&mesh.0).unwrap());
+            if shape == bare || shape == grown {
+                logs.push((
+                    pose.translation.to_array().map(f32::to_bits),
+                    shape == grown,
+                ));
+                if shape == grown {
+                    shared.push(mesh.0.id());
+                }
+            }
+        }
+        shared.sort();
+        shared.dedup();
+        assert!(shared.len() <= 1);
+        let entities = query.iter(&world).count();
+        (logs, entities, paints.len())
+    }
+
+    #[test]
+    fn a_quarter_of_meadow_logs_grow_turkeytails_the_same_on_every_visit() {
+        let (mut sites, mut grown) = (0, 0);
+        for seed in 0..64 {
+            let id = elnath_core::RegionId {
+                seed,
+                ..crate::REGION
+            };
+            let mut region = elnath_worldgen::generate(id).unwrap().region;
+            let chosen = |region: &Region| {
+                let mut chosen: Vec<_> = region
+                    .scatter
+                    .iter()
+                    .filter(|zone| zone.prop == "fallen_log")
+                    .flat_map(|zone| &zone.prop_sites)
+                    .map(|&site| (site.0, turkeytail(region, site)))
+                    .collect();
+                chosen.sort();
+                chosen
+            };
+            let first = chosen(&region);
+            sites += first.len();
+            grown += first.iter().filter(|site| site.1).count();
+            // Neither arrival order nor a second reading changes the draw.
+            for zone in &mut region.scatter {
+                zone.prop_sites.reverse();
+            }
+            region.scatter.reverse();
+            assert_eq!(chosen(&region), first, "seed {seed}");
+        }
+        let share = grown as f32 / sites as f32;
+        println!("turkeytail: {grown} of {sites} logs = {share:.3}");
+        assert!(sites > 1_000 && (0.22..=0.28).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn turkeytail_planting_adds_no_entity_or_material() {
+        let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let mut meshes = Assets::<Mesh>::default();
+        let (first, entities, paints) = planted_logs(&region, &mut meshes);
+        assert!(first.iter().any(|log| log.1) && first.iter().any(|log| !log.1));
+        // A replant in reverse order stands the same logs.
+        for zone in &mut region.scatter {
+            if zone.prop == "fallen_log" {
+                zone.prop_sites.reverse();
+            }
+        }
+        let (mut again, ..) = planted_logs(&region, &mut meshes);
+        let mut first_sorted = first.clone();
+        first_sorted.sort();
+        again.sort();
+        assert_eq!(again, first_sorted);
+        // One entity per site, and the paints of a region without any log.
+        let logs: usize = region
+            .scatter
+            .iter()
+            .filter(|zone| zone.prop == "fallen_log")
+            .map(|zone| zone.prop_sites.len())
+            .sum();
+        assert_eq!(first.len(), logs);
+        for zone in &mut region.scatter {
+            if zone.prop == "fallen_log" {
+                zone.prop_sites.clear();
+            }
+        }
+        let (none, fewer, same) = planted_logs(&region, &mut meshes);
+        assert!(none.is_empty());
+        assert_eq!([entities - fewer, paints], [logs, same]);
     }
 }

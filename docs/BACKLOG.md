@@ -206,6 +206,11 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] The tea clink closes on an exponential release over 15,360 samples (`porcelain_rings_out_in_continuous_exponential_decay`).
 - [ ] Look at the road and the tea break in a GPU run and listen to the clink.
 
+### [Wave F: turkeytail brackets on fallen logs](evidence/2026-12-31-garden-fallen-log-turkeytail.md)
+
+- [x] F1: grow three turkeytail bracket fans on a quarter of the meadow's fallen logs (`crates/elnath_client/src/garden.rs`), drawn from world position with no new entity or material.
+- [ ] Review the brackets' size and band contrast on a live GPU display with a human player.
+
 ### [Wave 29: Pass 36 older news ticks, conflicting trade reports and independent PCM cursors rollup](evidence/2026-12-30-rollup-185-wave29.md)
 
 - [x] W29-1 (Pass 36 F80) verified `older_heard_ticks_close_the_current_delivery_without_rewinding_it` in `crates/elnath_sim/src/routine.rs`. An older heard tick closes the current news delivery and keeps the newer tick.
