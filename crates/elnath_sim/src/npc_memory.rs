@@ -717,10 +717,11 @@ impl ResidentMemoryBank {
     ///
     /// Phase 1 reads all current rings and collects at most one highest-salience shareable
     /// memory per `(speaker, listener)` pair within `hearing_radius_mm`.
-    /// Phase 2 sorts transfers canonically and applies them, deduplicating by
+    /// Phase 2 applies up to one ring of strongest new reports per listener, deduplicating by
     /// `(origin_tick, subject_actor, event_kind)`. Because Phase 1 finishes before Phase 2
     /// writes, news advances at most one hop per propagation tick and never exceeds
-    /// [`MAX_GOSSIP_HOPS`].
+    /// [`MAX_GOSSIP_HOPS`]. The return value counts distinct deliveries, including
+    /// reports that fall below the retention cutoff.
     pub fn propagate_gossip_with(
         &mut self,
         resident_count: usize,
@@ -843,16 +844,28 @@ impl ResidentMemoryBank {
                 .then_with(|| a.speaker.cmp(&b.speaker))
         });
         let mut delivered = 0usize;
-        for transfer in scratch.drain(..) {
-            if residents
-                .entry(transfer.listener)
-                .or_default()
-                .record(transfer.memory)
-                .unwrap_or(false)
-            {
-                delivered += 1;
+        for batch in scratch.chunk_by_mut(|a, b| a.listener == b.listener) {
+            let ring = residents.entry(batch[0].listener).or_default();
+            let mut accepted = 0;
+            for (index, transfer) in batch.iter().enumerate() {
+                if ring.record(transfer.memory).unwrap_or(false) {
+                    accepted += 1;
+                    if accepted == MAX_MEMORIES_PER_RESIDENT {
+                        // Count distinct overflow deliveries without pushing the
+                        // strongest reports out of this listener's ring.
+                        let overflow = &mut batch[index + 1..];
+                        overflow.sort_unstable_by_key(|t| t.memory.dedupe_key());
+                        delivered += overflow
+                            .chunk_by(|a, b| a.memory.dedupe_key() == b.memory.dedupe_key())
+                            .filter(|group| !ring.contains_key(group[0].memory.dedupe_key()))
+                            .count();
+                        break;
+                    }
+                }
             }
+            delivered += accepted;
         }
+        scratch.clear();
         delivered
     }
 
@@ -1296,6 +1309,51 @@ mod tests {
         );
         assert_eq!(decayed_sentiment(1_000, 0, u64::MAX), 0);
         assert_eq!(decayed_sentiment(-1_000, 0, u64::MAX), 0);
+    }
+
+    #[test]
+    fn crowded_gossip_keeps_strongest_distinct_reports_across_restore() {
+        const REPORTS: usize = MAX_MEMORIES_PER_RESIDENT + 4;
+        const LISTENER: usize = REPORTS + 1;
+        let positions = [pos(0, 0); LISTENER + 1];
+        for reverse in [false, true] {
+            let mut bank = ResidentMemoryBank::new();
+            bank.preallocate_for_residents(positions.len());
+            for slot in 0..=REPORTS {
+                // Two speakers repeat the strongest key before the cutoff.
+                let rank = if reverse { REPORTS - slot } else { slot };
+                let id = rank.min(REPORTS - 1);
+                bank.record_firsthand(
+                    slot,
+                    300,
+                    MemorySubject::Actor(id),
+                    MemoryEvent::HelpedTask,
+                    (id as i32 + 1) * 100,
+                )
+                .unwrap();
+            }
+            let mut restored = ResidentMemoryBank::restore(&bank.save().unwrap()).unwrap();
+            for state in [&mut bank, &mut restored] {
+                let delivered = state.propagate_gossip(&positions, 300, GOSSIP_HEARING_RADIUS_MM);
+                // Each speaker already knows one key. The listener knows none.
+                assert_eq!(delivered, LISTENER * (REPORTS - 1) + REPORTS);
+                let ring = state.ring(LISTENER).unwrap();
+                assert_eq!(ring.len(), MAX_MEMORIES_PER_RESIDENT);
+                for (index, memory) in ring.iter().enumerate() {
+                    assert_eq!(
+                        memory.subject_actor,
+                        MemorySubject::Actor(REPORTS - 1 - index)
+                    );
+                }
+                let first_speaker = if reverse { 0 } else { REPORTS - 1 };
+                assert_eq!(ring.oldest().unwrap().source_resident, Some(first_speaker));
+            }
+            assert_eq!(bank.save().unwrap(), restored.save().unwrap());
+            assert_eq!(
+                ResidentMemoryBank::restore(&bank.save().unwrap()).unwrap(),
+                bank
+            );
+        }
     }
 
     #[test]
