@@ -189,7 +189,13 @@ impl Gestures {
         let Some(stroke) = talk.phrase.strokes().get(talk.stroke) else {
             return [None; 2];
         };
-        let mut hands = conversational_hands::sample(stroke, talk.lead, talk.time_s);
+        // Only the last planned stroke comes down ahead of the line's end.
+        let sample = if talk.stroke + 1 == talk.phrase.strokes().len() {
+            conversational_hands::sample_final
+        } else {
+            conversational_hands::sample
+        };
+        let mut hands = sample(stroke, talk.lead, talk.time_s);
         for (hand, gain) in hands.iter_mut().zip(talk.gain) {
             *hand = hand.filter(|_| gain >= GONE).map(|hand| hand.faded(gain));
         }
@@ -553,7 +559,12 @@ mod tests {
             track.converse([true; 2]);
             let Some(talk) = &track.talk else { break };
             let stroke = phrase.strokes()[talk.stroke];
-            let pure = conversational_hands::sample(&stroke, 1, tick as f32 * STEP_S);
+            let sample = if talk.stroke + 1 == phrase.strokes().len() {
+                conversational_hands::sample_final
+            } else {
+                conversational_hands::sample
+            };
+            let pure = sample(&stroke, 1, tick as f32 * STEP_S);
             let near = |a: Option<Hand>, b: Option<Hand>| match (a, b) {
                 (Some(a), Some(b)) => {
                     a.lower.angle_between(b.lower) < 1e-2
@@ -674,6 +685,63 @@ mod tests {
             track.converse([true; 2]);
         }
         assert!(track.talk.is_none() && track.next.is_none());
+    }
+
+    #[test]
+    fn only_the_last_planned_stroke_comes_down_early() {
+        const TURNS: &str =
+            "Welcome to the valley, traveler. Come and meet all of the others by the old mill.";
+        let phrase = conversational_hands::plan(TURNS);
+        let strokes = phrase.strokes();
+        let last = strokes.len() - 1;
+        assert!(last > 0);
+        assert!((phrase.end_s() - crate::viseme::duration(TURNS)).abs() < 1e-3);
+        let mut track = Gestures::default();
+        track.talk(TURNS);
+        let (mut down, mut changed, mut ticks) = (0, 0, 0);
+        loop {
+            track.converse([true; 2]);
+            let Some(talk) = &track.talk else { break };
+            ticks += 1;
+            let (index, time_s) = (talk.stroke, talk.time_s);
+            let shown = track.speaking();
+            // The gain of a hand that stays free is one, so these are exact.
+            let old = strokes
+                .get(index)
+                .map(|s| conversational_hands::sample(s, 1, time_s)[1]);
+            if index < last {
+                assert_eq!(Some(shown[1]), old, "tick {ticks}");
+            } else {
+                changed += usize::from(Some(shown[1]) != old);
+                if time_s >= phrase.end_s() - 0.12 {
+                    let weight = shown[1].map_or(0., |h| h.weights.into_iter().fold(0., f32::max));
+                    assert!(weight <= 0.01, "tick {ticks} {weight}");
+                    down += 1;
+                }
+            }
+        }
+        // The line lasts as long as it did.
+        assert_eq!(ticks, (phrase.end_s() / STEP_S).ceil() as usize);
+        assert!(down >= 6 && changed > down, "{down} {changed}");
+
+        // A hand taken during the last recovery still fades from the early one.
+        let mut track = Gestures::default();
+        track.talk(TURNS);
+        while track
+            .talk
+            .as_ref()
+            .is_none_or(|t| t.time_s < phrase.end_s() - 0.4)
+        {
+            track.converse([true; 2]);
+        }
+        let mut was = shown(&track)[1];
+        assert!(was > 0.);
+        while track.talk.is_some() {
+            track.converse([false; 2]);
+            let now = shown(&track)[1];
+            assert!(now <= was && was - now < 0.2, "{was} {now}");
+            was = now;
+        }
     }
 
     #[test]

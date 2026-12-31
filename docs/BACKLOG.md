@@ -606,6 +606,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Play the gestures from `locomotion::pose` for greetings, gifts, gathering, crafting and tea, on rigs without chest or neck bones and on 25% grades, and release them when the actor moves, jumps or dodges. Keep a carried load in hand while walking. See the [run](evidence/m1-hands-face-gestures-wiring.md).
   - [ ] Review the gestures, their release, the carry and the cup grip by eye on both public rigs and in connected play.
   - [x] Port Ajian Motion's optional conversational hand gestures for residents that say a line, yielding to grips, takes and movement. See the [systems list](SYSTEMS.md#conversational-hands).
+  - [x] Bring the last gesture of a line down 120 ms early as a turn-taking cue, where the stroke leaves room after its rise. See the [systems list](SYSTEMS.md#conversational-hands).
   - [ ] Review the speaking hands by eye on both public rigs. Give lines a referent before using the point, extent, handle and landmark shapes, and decide whether a bow should leave one hand to the speech.
   - [ ] Maintainer review of the [Ajian Motion PR candidates](upstream/ajian-pr-candidates.md). None has been opened.
   - [ ] Measure foot drift and ankle clearance during turns and on uneven terrain. Straight starts and stops on flat and 25% grades are measured in `gait_continuity.rs`. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.

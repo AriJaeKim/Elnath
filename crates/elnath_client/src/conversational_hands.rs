@@ -19,6 +19,11 @@ const MIN_S: f32 = 0.86;
 const STROKES: usize = 4;
 /// Lags of the forearm, wrist and fingers behind the upper arm, in seconds.
 const LAGS: [f32; 4] = [0., 0.033, 0.055, 0.075];
+/// The last stroke of a line is down this long before the line ends. Holler et
+/// al. (2017) saw faster replies to questions whose gesture retracted early.
+const TURN_LEAD_S: f32 = 0.12;
+/// Shortest span, hold included, of a last stroke that may come down early.
+const TURN_SPAN_S: f32 = 0.8;
 /// Downward accent of a beat in radians.
 const BEAT_RAD: f32 = 0.26;
 /// Sweep of a traced path in radians.
@@ -334,6 +339,36 @@ fn accent(mut held: Target, form: Form, side: usize, progress: f32) -> Target {
 
 /// The hands of `stroke` at `time` seconds into the line, led by `lead`.
 pub(crate) fn sample(stroke: &Stroke, lead: usize, time: f32) -> [Option<Hand>; 2] {
+    recovering(stroke, lead, time, 0.)
+}
+
+/// `sample` for the last planned stroke of a line. Its recovery ends
+/// `TURN_LEAD_S` early if the stroke is long enough for every joint to finish
+/// its rise first. It only moves the hands: nothing reads it as a turn.
+pub(crate) fn sample_final(stroke: &Stroke, lead: usize, time: f32) -> [Option<Hand>; 2] {
+    recovering(stroke, lead, time, TURN_LEAD_S)
+}
+
+/// Seconds of the rise and of the recovery, lags aside.
+fn ramps(duration: f32) -> (f32, f32) {
+    ((duration * 0.39).min(0.46), (duration * 0.42).min(0.52))
+}
+
+/// `early` if the stroke can give it up without the recovery of any joint
+/// meeting its rise, else 0.
+fn lead_out(stroke: &Stroke, early: f32) -> f32 {
+    let span = stroke.until - stroke.at;
+    let (rise, fall) = ramps(stroke.duration);
+    // The fingers trail most, so their rise ends last and their fall starts first.
+    let lag = LAGS[LAGS.len() - 1];
+    if span >= TURN_SPAN_S && span - early - (fall + lag) > lag + rise {
+        early
+    } else {
+        0.
+    }
+}
+
+fn recovering(stroke: &Stroke, lead: usize, time: f32, early: f32) -> [Option<Hand>; 2] {
     let lead = lead.min(1);
     let unit = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
     let (range, emphasis) = (unit(stroke.range), unit(stroke.emphasis));
@@ -345,9 +380,9 @@ pub(crate) fn sample(stroke: &Stroke, lead: usize, time: f32) -> [Option<Hand>; 
     let span = stroke.until - stroke.at;
     let duration = stroke.duration;
     // Holds move the recovery without slowing the stroke.
-    let rise = (duration * 0.39).min(0.46);
-    let fall = (duration * 0.42).min(0.52);
-    let weights = LAGS.map(|lag| ease((t - lag) / rise) * ease((span - t) / (fall + lag)));
+    let (rise, fall) = ramps(duration);
+    let down = span - lead_out(stroke, early);
+    let weights = LAGS.map(|lag| ease((t - lag) / rise) * ease((down - t) / (fall + lag)));
     let stress = ease(t / (0.45 * duration).min(0.45)) * ease((duration.min(0.85) - t) / 0.32);
     let progress = ease((t - 0.64 * rise) / (0.42 * duration).min(0.62));
     [0, 1].map(|side| {
@@ -535,6 +570,111 @@ mod tests {
         assert_eq!(sample(&short, 1, 0.3), sample(&held, 1, 0.3));
         assert_eq!(sample(&held, 1, 1.6), sample(&held, 1, 1.9));
         assert!(sample(&held, 1, 1.6)[1].unwrap().weights[0] > 0.999);
+    }
+
+    /// Sample rates the final recovery is held to.
+    const RATES: [f32; 3] = [30., 60., 120.];
+
+    fn spanned(form: Form, duration: f32, until: f32) -> Stroke {
+        Stroke {
+            duration,
+            until,
+            ..stroke(form, 1.)
+        }
+    }
+
+    fn ticks(stroke: &Stroke, hz: f32) -> impl Iterator<Item = f32> {
+        let end = stroke.until;
+        (0..)
+            .map(move |i| i as f32 / hz)
+            .take_while(move |&t| t < end)
+    }
+
+    #[test]
+    fn a_short_or_crowded_last_stroke_keeps_every_pose() {
+        // Under 800 ms, or long enough but with a finger still rising when its
+        // recovery would have to start.
+        let kept = [
+            (0.4, 0.799),
+            (0.7, 0.7),
+            (0.79, 0.79),
+            (MIN_S, MIN_S),
+            (1.0, 1.0),
+            (1.2, 1.2),
+        ];
+        for (duration, until) in kept {
+            for form in FORMS {
+                let stroke = spanned(form, duration, until);
+                for hz in RATES {
+                    for lead in [0, 1] {
+                        for t in ticks(&stroke, hz) {
+                            assert_eq!(
+                                sample_final(&stroke, lead, t),
+                                sample(&stroke, lead, t),
+                                "{form:?} {duration} {until} {hz} Hz at {t}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The span bound itself, on a stroke quick enough to have room.
+        assert_eq!(lead_out(&spanned(Form::Palm, 0.4, 0.8), TURN_LEAD_S), 0.12);
+        assert_eq!(lead_out(&spanned(Form::Palm, 0.4, 0.799), TURN_LEAD_S), 0.);
+    }
+
+    #[test]
+    fn a_long_last_stroke_is_down_early_without_a_wrist_jump() {
+        // Plain strokes and held ones. `plan` makes none quicker than `MIN_S`,
+        // and a quicker wrist already steps past the limit on its own.
+        let spans = [(MIN_S, 1.1), (1.3, 1.3), (1.5, 1.5), (MIN_S, 2.5), (4., 4.)];
+        for hz in RATES {
+            let (mut jump, mut residual, mut before) = (0_f32, 0_f32, 0_f32);
+            for (duration, until) in spans {
+                let (rise, fall) = ramps(duration);
+                let lag = LAGS[LAGS.len() - 1];
+                for form in FORMS {
+                    let stroke = spanned(form, duration, until);
+                    assert_eq!(lead_out(&stroke, TURN_LEAD_S), TURN_LEAD_S);
+                    let down = until - TURN_LEAD_S;
+                    assert!(down - (fall + lag) > lag + rise);
+                    for lead in [0, 1] {
+                        let mut last = [Quat::IDENTITY; 2];
+                        for t in ticks(&stroke, hz).chain([until - 1e-4]) {
+                            let hands = sample_final(&stroke, lead, t);
+                            // Nothing moves until the earlier recovery starts.
+                            if t <= down - (fall + lag) {
+                                assert_eq!(hands, sample(&stroke, lead, t));
+                            }
+                            for side in [0, 1] {
+                                let Some(hand) = hands[side] else { continue };
+                                let shown = Quat::IDENTITY.slerp(hand.wrist, hand.weights[2]);
+                                if t > 0. && t < until - 1e-4 {
+                                    jump = jump.max(shown.angle_between(last[side]));
+                                }
+                                last[side] = shown;
+                                let weight = hand.weights.into_iter().fold(0., f32::max);
+                                if t >= down {
+                                    residual = residual.max(weight);
+                                }
+                            }
+                        }
+                        // What the unchanged recovery still shows at that time.
+                        let old = sample(&stroke, lead, down)[lead].unwrap().weights;
+                        before = old.into_iter().fold(before, f32::max);
+                    }
+                }
+            }
+            // The same motion in degrees per 60 Hz frame at every rate.
+            let per_frame = jump.to_degrees() * hz / 60.;
+            eprintln!(
+                "{hz} Hz: wrist step {:.3} deg, {per_frame:.3} deg per 1/60 s; \
+                 weight from 120 ms before the end {residual:.6}, was {before:.6}",
+                jump.to_degrees()
+            );
+            assert!(per_frame <= 5., "{hz} Hz {per_frame}");
+            assert!(residual <= 0.01, "{hz} Hz {residual}");
+        }
     }
 
     #[test]
