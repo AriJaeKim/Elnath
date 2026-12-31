@@ -1,7 +1,7 @@
 //! Nine damped regions on a skinned mesh that carries authored `_SOFT_*` masks.
 //!
 //! Each region is one damped spring at the weighted centre of its mask, solved at
-//! 60 Hz in mesh bind space. The result moves the vertices before skinning, in
+//! 60 Hz in mesh bind space. Its drive passes a 15 ms lag first. The result moves the vertices before skinning, in
 //! every pass. Nothing here reaches the simulation.
 //!
 //! A `Silk` part carries its weights as vertex attributes, baked once at load.
@@ -10,6 +10,10 @@
 //!
 //! Layers near a mask follow it, whether they carry a mask or not. Each region has
 //! one weight field in space, and every layer reads its weights from that field.
+mod drive_filter;
+
+use drive_filter::Tissue;
+
 use super::{
     STEP_S,
     clock::{Anchor, Clock, basis},
@@ -406,8 +410,14 @@ struct Node {
 
 impl Node {
     /// Advance by `dt_s`, normally one 60 Hz step and longer after a hitch.
-    /// `felt` is acceleration in bind axes and is zero at rest.
-    fn step(&mut self, spec: &Spec, felt: Vec3, bias: Vec3, dt_s: f32) {
+    /// `felt` is acceleration in bind axes and is zero at rest. Input or a result
+    /// that is not finite leaves the node as it was and returns false.
+    fn step(&mut self, spec: &Spec, felt: Vec3, bias: Vec3, dt_s: f32) -> bool {
+        // `clamp_length_max` can turn an infinite drive into a finite one.
+        if !felt.is_finite() || !bias.is_finite() || !dt_s.is_finite() {
+            return false;
+        }
+        let before = *self;
         self.previous = self.offset;
         let limit = spec.limit_mm * 1e-3;
         let omega = spec.hz * TAU;
@@ -436,9 +446,11 @@ impl Node {
             };
             self.rate = Vec3::ZERO;
         }
-        if !self.offset.is_finite() || !self.rate.is_finite() {
-            *self = default();
+        let finite = self.offset.is_finite() && self.rate.is_finite();
+        if !finite {
+            *self = before;
         }
+        finite
     }
 }
 
@@ -493,7 +505,7 @@ fn drive(anchors: &[Anchor], gain: f32) -> Option<Drive> {
 #[derive(Default)]
 struct Solver {
     clock: Clock,
-    nodes: [Node; REGIONS],
+    tissue: Tissue,
     /// The clock samples at 120 Hz. Every second sample is a solver tick.
     odd: bool,
     /// The sample between two ticks. A 60 Hz display feeds the clock one
@@ -506,13 +518,7 @@ struct Solver {
 
 impl Solver {
     fn settled(&self) -> bool {
-        self.quiet == 0
-            && !self.odd
-            && self.between.is_none()
-            && self
-                .nodes
-                .iter()
-                .all(|n| n.rate == Vec3::ZERO && n.offset == n.previous)
+        self.quiet == 0 && !self.odd && self.between.is_none() && self.tissue.settled()
     }
 
     /// Offsets to draw at `now`, in bind-space metres.
@@ -531,7 +537,7 @@ impl Solver {
     ) -> [Vec3; REGIONS] {
         let Self {
             clock,
-            nodes,
+            tissue,
             odd,
             between,
             quiet,
@@ -559,32 +565,30 @@ impl Solver {
             if popped {
                 *quiet = QUIET_TICKS;
                 *rejected += 1;
+                tissue.forget();
             }
             let calm = *quiet > 0;
             *quiet = quiet.saturating_sub(1);
             let (a, b) = pair.filter(|_| !calm).unwrap_or_default();
-            for (r, node) in nodes.iter_mut().enumerate() {
-                let (felt, bias) = (a[r].0.midpoint(b[r].0), a[r].1.midpoint(b[r].1));
-                node.step(&SPECS[r], felt, bias, STEP_S);
-            }
+            let pair: Drive =
+                std::array::from_fn(|r| (a[r].0.midpoint(b[r].0), a[r].1.midpoint(b[r].1)));
+            tissue.tick(&pair, STEP_S);
             let (rest, coast_s) = std::mem::take(&mut coast);
             if coast_s > 0. {
                 if !popped {
                     *quiet = quiet.saturating_sub((coast_s / STEP_S) as u8);
                 }
                 let rest = if *quiet > 0 { default() } else { rest };
-                for ((node, spec), (felt, bias)) in nodes.iter_mut().zip(&SPECS).zip(rest) {
-                    node.step(spec, felt, bias, coast_s);
-                }
+                tissue.coast(&rest, coast_s);
             }
         });
         match batch {
-            Some(batch) if batch.reset.is_none() => {
-                nodes.map(|n| n.previous.lerp(n.offset, clock.display()))
-            }
+            Some(batch) if batch.reset.is_none() => tissue
+                .nodes
+                .map(|n| n.previous.lerp(n.offset, clock.display())),
             // The first pose, a seek, a teleport or a broken pose starts from rest.
             _ => {
-                *nodes = default();
+                tissue.reset();
                 *odd = false;
                 *between = None;
                 *quiet = 0;
