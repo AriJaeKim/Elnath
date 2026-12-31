@@ -17,9 +17,10 @@ use elnath_core::{
     Background, Building, BuildingKind, Commission, INVENTORY_SLOTS, Item, ItemKind, LotId, Maker,
     Memory, Motivation, Personality, QualityTier, RegionId, Skill, TICKS_PER_SECOND,
 };
+#[cfg(test)]
+use elnath_sim::WorldClock;
 use elnath_sim::{
     DAY_SECONDS, Event, Goal, LocalEvent, RegionIntent, Routine, Task, TimeOfDay, Weather,
-    WorldClock,
 };
 use std::collections::BTreeMap;
 
@@ -629,6 +630,27 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
         });
 }
 
+fn time_key(time: TimeOfDay) -> &'static str {
+    match time {
+        TimeOfDay::Dawn => "dawn",
+        TimeOfDay::Morning => "morning",
+        TimeOfDay::Midday => "midday",
+        TimeOfDay::Dusk => "dusk",
+        TimeOfDay::Night => "night",
+    }
+}
+
+fn weather_key(weather: Weather) -> &'static str {
+    match weather {
+        Weather::Clear => "clear",
+        Weather::Breeze => "breeze",
+        Weather::Rain => "rain",
+        Weather::Storm => "storm",
+    }
+}
+
+/// The clock row formatted directly. The live row fills a template instead.
+#[cfg(test)]
 fn clock_label(s: &Speech, clock: WorldClock) -> String {
     let minutes = u64::from(clock.second_of_day) * 1440 / DAY_SECONDS;
     tr!(
@@ -636,19 +658,8 @@ fn clock_label(s: &Speech, clock: WorldClock) -> String {
         "clock",
         hour = format!("{:02}", minutes / 60),
         minute = format!("{:02}", minutes % 60),
-        time = s.label(match clock.time {
-            TimeOfDay::Dawn => "dawn",
-            TimeOfDay::Morning => "morning",
-            TimeOfDay::Midday => "midday",
-            TimeOfDay::Dusk => "dusk",
-            TimeOfDay::Night => "night",
-        }),
-        weather = s.label(match clock.weather {
-            Weather::Clear => "clear",
-            Weather::Breeze => "breeze",
-            Weather::Rain => "rain",
-            Weather::Storm => "storm",
-        })
+        time = s.label(time_key(clock.time)),
+        weather = s.label(weather_key(clock.weather))
     )
 }
 
@@ -828,6 +839,70 @@ fn progress(s: &Speech, task: Task, material: ItemKind, ticks: u16, total: u16) 
     tr!(s, key, item = s.item(kind), percent = percent)
 }
 
+/// A number exactly as a row shows it, held inline. A walk dirties a row only
+/// when a shown digit moves, and reading one costs no heap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    bytes: [u8; 16],
+    len: usize,
+}
+
+impl Shown {
+    fn new(value: std::fmt::Arguments) -> Self {
+        let mut shown = Self {
+            bytes: [0; 16],
+            len: 0,
+        };
+        // Sixteen bytes hold any millimetre position or distance in metres.
+        let written = std::fmt::write(&mut shown, value);
+        debug_assert!(written.is_ok(), "{value}");
+        shown
+    }
+
+    fn tenths(value: f32) -> Self {
+        Self::new(format_args!("{value:.1}"))
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for Shown {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        let end = self.len + part.len();
+        let room = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        room.copy_from_slice(part.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Stand-ins for the values of a template. Private-use characters, which no
+/// shipped line or generated name holds.
+const HOLES: [&str; 3] = ["\u{e000}", "\u{e001}", "\u{e002}"];
+
+/// Write `template` into `out` with each hole replaced by its value.
+fn fill(out: &mut String, template: &str, values: [&str; 3]) {
+    out.clear();
+    for ch in template.chars() {
+        match ch {
+            '\u{e000}' => out.push_str(values[0]),
+            '\u{e001}' => out.push_str(values[1]),
+            '\u{e002}' => out.push_str(values[2]),
+            ch => out.push(ch),
+        }
+    }
+}
+
+fn job_key(background: Background) -> &'static str {
+    match background {
+        Background::HillFarmer => "farmer",
+        Background::TravellingSmith => "smith",
+        Background::RiverPotter => "potter",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ClockKey {
     minute: u16,
@@ -852,7 +927,7 @@ enum EventKey {
 enum CraftKey {
     None,
     Near(ItemKind),
-    Far(ItemKind, i64),
+    Far(ItemKind, Shown),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -944,8 +1019,16 @@ fn short_item(s: &Speech, kind: ItemKind) -> String {
 }
 
 /// Every text of the order and gift rows in one language, so that a new order
-/// or gift only copies one into its row.
+/// or gift only copies one into its row, and templates for the rows that change
+/// on a walk or with the clock.
 struct RowLabels {
+    position: String,
+    names: [(Background, String); 3],
+    nobody: String,
+    /// The craft row at its station, and the template for it from further off.
+    crafts: Vec<(ItemKind, String, String)>,
+    no_craft: String,
+    clocks: Vec<((TimeOfDay, Weather), String)>,
     orders: Vec<(OrderKey, String)>,
     gifts: Vec<((ItemKind, GiftStatus), String)>,
     no_gift: String,
@@ -1019,15 +1102,85 @@ impl RowLabels {
             }
         }
         let no_gift = s.label("give-newest");
+        let [x, y, z] = HOLES;
+        let position = tr!(s, "position", x = x, y = y, z = z);
+        let names = roles.map(|role| {
+            let job = s.label(job_key(role));
+            (role, tr!(s, "name", name = x, job = job, distance = y))
+        });
+        let nobody = s.label("nobody");
+        let crafts: Vec<_> = ItemKind::RECIPES
+            .into_iter()
+            .filter_map(|kind| {
+                let recipe = kind.recipe()?;
+                let [a, b] = recipe.inputs;
+                let station = s.label(match recipe.station {
+                    BuildingKind::Cottage => "cottage",
+                    BuildingKind::Forge => "forge",
+                });
+                let near = tr!(
+                    s,
+                    "craft",
+                    item = s.item(kind),
+                    a = s.item(a),
+                    b = s.item(b)
+                );
+                let far = tr!(
+                    s,
+                    "craft-far",
+                    item = s.item(kind),
+                    station = station,
+                    distance = x
+                );
+                Some((kind, near, far))
+            })
+            .collect();
+        let no_craft = s.label("reason-find");
+        let mut clocks = vec![];
+        for time in [
+            TimeOfDay::Dawn,
+            TimeOfDay::Morning,
+            TimeOfDay::Midday,
+            TimeOfDay::Dusk,
+            TimeOfDay::Night,
+        ] {
+            for weather in [
+                Weather::Clear,
+                Weather::Breeze,
+                Weather::Rain,
+                Weather::Storm,
+            ] {
+                let label = tr!(
+                    s,
+                    "clock",
+                    hour = x,
+                    minute = y,
+                    time = s.label(time_key(time)),
+                    weather = s.label(weather_key(weather))
+                );
+                clocks.push(((time, weather), label));
+            }
+        }
         let longest = (orders.iter().map(|(_, label)| label.len()))
             .chain(gifts.iter().map(|(_, label)| label.len()))
+            .chain(crafts.iter().flat_map(|(_, a, b)| [a.len(), b.len()]))
+            .chain(clocks.iter().map(|(_, label)| label.len()))
+            .chain(names.iter().map(|(_, label)| label.len()))
+            .chain([position.len(), nobody.len(), no_craft.len()])
             .chain([no_gift.len(), Self::MIN_ROOM])
             .max();
         Self {
+            position,
+            names,
+            nobody,
+            crafts,
+            no_craft,
+            clocks,
             orders,
             gifts,
             no_gift,
-            room: longest.unwrap_or(Self::MIN_ROOM),
+            // Headroom for the values a template takes, names included.
+            room: longest.unwrap_or(Self::MIN_ROOM) + Self::MIN_ROOM,
         }
     }
 
@@ -1040,6 +1193,37 @@ impl RowLabels {
         let key = offer.gift.map(|(_, item)| (item.kind, offer.status()));
         let known = self.gifts.iter().find(|(known, _)| Some(*known) == key);
         known.map_or(&self.no_gift, |(_, label)| label)
+    }
+
+    fn position(&self, out: &mut String, at: &[Shown; 3]) {
+        fill(out, &self.position, at.each_ref().map(Shown::as_str));
+    }
+
+    fn name(&self, out: &mut String, background: Background, name: &str, metres: Shown) {
+        let known = self.names.iter().find(|(known, _)| *known == background);
+        let template = known.map_or("", |(_, template)| template);
+        fill(out, template, [name, metres.as_str(), ""]);
+    }
+
+    fn craft(&self, out: &mut String, key: CraftKey) {
+        let row = |kind| self.crafts.iter().find(|(known, ..)| *known == kind);
+        let (template, metres) = match &key {
+            CraftKey::Near(kind) => (row(*kind).map_or("", |(_, near, _)| near), ""),
+            CraftKey::Far(kind, metres) => {
+                (row(*kind).map_or("", |(.., far)| far), metres.as_str())
+            }
+            CraftKey::None => (self.no_craft.as_str(), ""),
+        };
+        fill(out, template, [metres, "", ""]);
+    }
+
+    fn clock(&self, out: &mut String, key: ClockKey) {
+        let at = (key.time, key.weather);
+        let known = self.clocks.iter().find(|(known, _)| *known == at);
+        let template = known.map_or("", |(_, template)| template);
+        let hour = Shown::new(format_args!("{:02}", key.minute / 60));
+        let minute = Shown::new(format_args!("{:02}", key.minute % 60));
+        fill(out, template, [hour.as_str(), minute.as_str(), ""]);
     }
 
     /// Write `label` unless the row already shows it. Reuses the row's memory.
@@ -1353,12 +1537,12 @@ fn shared_workshop(s: &Speech, houses: &[Building], inspected: LotId) -> String 
         })
 }
 
-/// Zero-allocation snapshot of every HUD input. Only fields whose key moved
-/// re-localize and write their `Text` component.
+/// Zero-allocation snapshot of every HUD input, numbers at the precision shown.
+/// Only fields whose key moved write their `Text` component.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct HudState {
     region: elnath_core::RegionId,
-    position: [i32; 3],
+    position: [Shown; 3],
     clock: ClockKey,
     event: EventKey,
     pack_count: usize,
@@ -1377,7 +1561,7 @@ struct HudState {
     bond: Option<Option<BondKey>>,
     memories: Option<MemoriesKey>,
     profile: Option<(elnath_core::RegionId, elnath_core::NpcId, Option<Goal>)>,
-    name: Option<(elnath_core::RegionId, elnath_core::NpcId, i64)>,
+    name: Option<(elnath_core::RegionId, elnath_core::NpcId, Shown)>,
     story: Option<(elnath_core::RegionId, elnath_core::NpcId, Option<Memory>)>,
 }
 
@@ -1421,6 +1605,8 @@ pub struct HudCache {
     /// Whether the gift row exists.
     gift_row: bool,
     caption: Caption,
+    /// Where a filled template is built before it is compared with its row.
+    scratch: String,
 }
 
 type HudWrap = (
@@ -1565,7 +1751,7 @@ pub fn refresh(
     ];
     let craft = match workshop(&valley, player, controls.selection) {
         Some((kind, distance_mm)) if distance_mm <= STATION_HINT_MM => CraftKey::Near(kind),
-        Some((kind, distance_mm)) => CraftKey::Far(kind, distance_mm),
+        Some((kind, distance_mm)) => CraftKey::Far(kind, Shown::tenths(distance_mm as f32 / 1000.)),
         None => CraftKey::None,
     };
     let offer = match &snapshot {
@@ -1588,7 +1774,7 @@ pub fn refresh(
     };
     let state = HudState {
         region: valley.id,
-        position: player.0,
+        position: player.metres().map(Shown::tenths),
         clock: ClockKey {
             minute: (u64::from(clock.second_of_day) * 1440 / DAY_SECONDS) as u16,
             time: clock.time,
@@ -1631,7 +1817,10 @@ pub fn refresh(
                 .map(|news| (news.teller, news.witness, news.episode.event)),
         }),
         profile: nearest.map(|(npc, _, _)| (valley.id, npc.id, local.map(|(r, _)| r.routine.goal))),
-        name: nearest.map(|(npc, d, _)| (valley.id, npc.id, d)),
+        name: nearest.map(|(npc, d, _)| {
+            let metres = Shown::tenths((d as f32).sqrt() / 1000.);
+            (valley.id, npc.id, metres)
+        }),
         story: nearest.map(|(npc, _, _)| (valley.id, npc.id, npc.memories.last().copied())),
     };
 
@@ -1706,7 +1895,8 @@ pub fn refresh(
         return;
     }
     let prev = cache.state.replace(state);
-    let pos = Vec3::from_array(player.metres());
+    let scratch = &mut cache.scratch;
+    scratch.reserve(labels.room.saturating_sub(scratch.len()));
     cache.gift_row = false;
     for (_, field, mut text, mut node, wrap) in &mut fields {
         cache.gift_row |= matches!(&*field, Field::Gift);
@@ -1719,7 +1909,7 @@ pub fn refresh(
         if !dirty {
             continue;
         }
-        // These two rows change in the middle of play. Copy, never format.
+        // These rows change in the middle of play. Copy or fill, never format.
         match &*field {
             Field::Order => {
                 labels.put(&mut text, labels.order(state.order));
@@ -1729,10 +1919,43 @@ pub fn refresh(
                 labels.put(&mut text, labels.gift(&state.gift));
                 continue;
             }
+            Field::Position => {
+                labels.position(scratch, &state.position);
+                labels.put(&mut text, scratch);
+                continue;
+            }
+            Field::Name => {
+                match nearest.zip(state.name) {
+                    Some(((npc, ..), (.., metres))) => {
+                        labels.name(scratch, npc.background, &npc.name, metres);
+                        labels.put(&mut text, scratch);
+                    }
+                    None => labels.put(&mut text, &labels.nobody),
+                }
+                continue;
+            }
+            Field::Craft => {
+                labels.craft(scratch, state.craft);
+                labels.put(&mut text, scratch);
+                continue;
+            }
+            Field::Clock => {
+                labels.clock(scratch, state.clock);
+                labels.put(&mut text, scratch);
+                continue;
+            }
             _ => {}
         }
         let value = match (&*field, nearest) {
-            (Field::Order | Field::Gift, _) => continue,
+            (
+                Field::Order
+                | Field::Gift
+                | Field::Position
+                | Field::Name
+                | Field::Craft
+                | Field::Clock,
+                _,
+            ) => continue,
             (Field::Pack, _) => tr!(
                 s,
                 "pack",
@@ -1765,34 +1988,6 @@ pub fn refresh(
             }
             (Field::Level(skill), _) => skill_label(&s, *skill, state.skills[skill_slot(*skill)]),
             (Field::Gather, _) => tr!(s, "gather", item = s.item(material)),
-            (Field::Craft, _) => match state.craft {
-                CraftKey::Near(kind) => {
-                    let recipe = kind.recipe().unwrap();
-                    let [a, b] = recipe.inputs;
-                    tr!(
-                        s,
-                        "craft",
-                        item = s.item(kind),
-                        a = s.item(a),
-                        b = s.item(b)
-                    )
-                }
-                CraftKey::Far(kind, distance_mm) => {
-                    let recipe = kind.recipe().unwrap();
-                    let station = match recipe.station {
-                        BuildingKind::Cottage => "cottage",
-                        BuildingKind::Forge => "forge",
-                    };
-                    tr!(
-                        s,
-                        "craft-far",
-                        item = s.item(kind),
-                        station = s.label(station),
-                        distance = format!("{:.1}", distance_mm as f32 / 1000.)
-                    )
-                }
-                CraftKey::None => s.label("reason-find"),
-            },
             (Field::Use, _) if state.use_key.studio_open => s.label("previous-row"),
             (Field::Use, _) => match state.use_key.dose {
                 Some(kind) => tr!(s, "use", item = s.item(kind)),
@@ -1808,7 +2003,6 @@ pub fn refresh(
                     String::new()
                 }
             }
-            (Field::Clock, _) => clock_label(&s, clock),
             (Field::Event, _) => match state.event {
                 EventKey::Online {
                     slot,
@@ -1877,28 +2071,6 @@ pub fn refresh(
                 z = valley.id.z.to_string(),
                 seed = valley.id.seed.to_string()
             ),
-            (Field::Position, _) => tr!(
-                s,
-                "position",
-                x = format!("{:.1}", pos.x),
-                y = format!("{:.1}", pos.y),
-                z = format!("{:.1}", pos.z)
-            ),
-            (Field::Name, Some((npc, d, _))) => {
-                let distance = (d as f32).sqrt() / 1000.;
-                let job = match npc.background {
-                    Background::HillFarmer => "farmer",
-                    Background::TravellingSmith => "smith",
-                    Background::RiverPotter => "potter",
-                };
-                tr!(
-                    s,
-                    "name",
-                    name = npc.name.as_str(),
-                    job = s.label(job),
-                    distance = format!("{distance:.1}")
-                )
-            }
             (Field::Story, Some((npc, _, _))) => {
                 let goal = s.label(match npc.motivation {
                     Motivation::FeedNeighbours => "feed",
@@ -1915,7 +2087,6 @@ pub fn refresh(
                 };
                 format!("{goal}\n{}\n{memory}", s.literal(&npc.daily_drive))
             }
-            (Field::Name, None) => s.label("nobody"),
             (Field::Story, None) => s.label("approach"),
         };
         if matches!(&*field, Field::Toast | Field::Event | Field::Memories) {
@@ -3675,6 +3846,165 @@ pub(crate) mod tests {
             update.run(&mut world);
         }
         assert_eq!(world.resource::<Meter>().allocs, 0);
+    }
+
+    #[test]
+    fn filled_templates_match_direct_formatting_byte_for_byte() {
+        const METRES: [f32; 12] = [
+            0., -0.04, -0.05, 0.05, 0.149, 0.15, 7.95, -12.95, 9.999, 63.949, 2147483.6, -2147483.6,
+        ];
+        for tag in ["en-US", "ja-JP"] {
+            let s = Speech::new(tag);
+            let labels = RowLabels::new(&s);
+            let mut out = String::new();
+            for (i, &value) in METRES.iter().enumerate() {
+                let at = [value, METRES[(i + 1) % 12], METRES[(i + 2) % 12]];
+                labels.position(&mut out, &at.map(Shown::tenths));
+                let [x, y, z] = at.map(|v| format!("{v:.1}"));
+                assert_eq!(out, tr!(s, "position", x = x, y = y, z = z), "{tag}");
+                for (background, job) in [
+                    (Background::HillFarmer, "farmer"),
+                    (Background::TravellingSmith, "smith"),
+                    (Background::RiverPotter, "potter"),
+                ] {
+                    labels.name(&mut out, background, "Aoi Kawa", Shown::tenths(value));
+                    let direct = tr!(
+                        s,
+                        "name",
+                        name = "Aoi Kawa",
+                        job = s.label(job),
+                        distance = format!("{value:.1}")
+                    );
+                    assert_eq!(out, direct, "{tag}");
+                }
+                for kind in ItemKind::RECIPES {
+                    let recipe = kind.recipe().unwrap();
+                    let station = match recipe.station {
+                        BuildingKind::Cottage => "cottage",
+                        BuildingKind::Forge => "forge",
+                    };
+                    labels.craft(&mut out, CraftKey::Far(kind, Shown::tenths(value)));
+                    let direct = tr!(
+                        s,
+                        "craft-far",
+                        item = s.item(kind),
+                        station = s.label(station),
+                        distance = format!("{value:.1}")
+                    );
+                    assert_eq!(out, direct, "{tag}");
+                    let [a, b] = recipe.inputs.map(|input| s.item(input));
+                    labels.craft(&mut out, CraftKey::Near(kind));
+                    let direct = tr!(s, "craft", item = s.item(kind), a = a, b = b);
+                    assert_eq!(out, direct, "{tag}");
+                }
+            }
+            labels.craft(&mut out, CraftKey::None);
+            assert_eq!(out, s.label("reason-find"));
+            assert_eq!(labels.nobody, s.label("nobody"));
+            for &((time, weather), _) in &labels.clocks {
+                for second in [0, 1, 11, 101, DAY_SECONDS as u32 - 1] {
+                    let minute = (u64::from(second) * 1440 / DAY_SECONDS) as u16;
+                    let key = ClockKey {
+                        minute,
+                        time,
+                        weather,
+                    };
+                    labels.clock(&mut out, key);
+                    let clock = WorldClock {
+                        second_of_day: second,
+                        time,
+                        weather,
+                        ..WorldClock::at(0, 0)
+                    };
+                    assert_eq!(out, clock_label(&s, clock), "{tag} {second}");
+                }
+            }
+            assert_eq!(labels.clocks.len(), 20);
+        }
+    }
+
+    #[test]
+    fn walking_rewrites_rows_only_on_shown_changes_without_allocating() {
+        const FRAMES: usize = 45;
+        // The journal cannot be stepped from here, so each frame gets its own,
+        // one walked tick further than the last.
+        let bundle = elnath_worldgen::generate(REGION).unwrap();
+        let walked = |ticks: usize| {
+            let source = bundle.clone();
+            let mut atlas = elnath_sim::Atlas::new(REGION.seed, 1, move |id| {
+                if id == REGION {
+                    Ok(source.clone())
+                } else {
+                    elnath_worldgen::generate(id)
+                }
+            })
+            .unwrap();
+            for _ in 0..ticks {
+                atlas.step(&[RegionIntent::Move([12, 0, 9])]).unwrap();
+            }
+            RegionJournal::new(atlas)
+        };
+        for locale in ["en-US", "ja-JP"] {
+            let mut world = World::new();
+            world.insert_resource(Valley::new(&bundle.region));
+            world.insert_resource(walked(0));
+            world.insert_resource(Speech::new(locale));
+            world.insert_resource(Feedback::default());
+            world.insert_resource(Controls::default());
+            world.insert_resource(Assets::<Image>::default());
+            let mut startup = Schedule::default();
+            startup.add_systems(spawn);
+            startup.run(&mut world);
+            let mut update = Schedule::default();
+            update.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            update.add_systems((refresh, fit).chain());
+            let mut rows = world.query::<(&Field, Ref<Text>)>();
+            let mut shown = |world: &World| {
+                let walking = |field: &Field| {
+                    matches!(
+                        field,
+                        Field::Position | Field::Name | Field::Craft | Field::Clock
+                    )
+                };
+                let mut out: Vec<_> = rows
+                    .iter(world)
+                    .map(|(field, text)| (walking(field), text.last_changed(), text.0.as_ptr()))
+                    .collect();
+                out.sort_by_key(|&(walking, ..)| walking);
+                out
+            };
+            update.run(&mut world);
+            // The first change after a full write settles every system.
+            world.insert_resource(walked(1));
+            update.run(&mut world);
+            let (mut moved, mut still) = (0, 0);
+            for ticks in 2..FRAMES {
+                let next = walked(ticks);
+                let before = shown(&world);
+                *world.resource_mut::<RegionJournal>() = next;
+                let allocs = crate::heap::allocs(|| update.run(&mut world));
+                let after = shown(&world);
+                let changed: Vec<_> = before
+                    .iter()
+                    .zip(&after)
+                    .filter(|(a, b)| a.1 != b.1)
+                    .collect();
+                if changed.iter().any(|(a, _)| !a.0) {
+                    continue; // Someone else came near, or came into reach.
+                }
+                assert_eq!(allocs, 0, "{locale} tick {ticks}");
+                for (a, b) in &changed {
+                    assert_eq!(a.2, b.2, "{locale} tick {ticks}: row buffer moved");
+                }
+                if changed.is_empty() {
+                    still += 1;
+                } else {
+                    moved += 1;
+                }
+            }
+            assert!(moved > 8, "{locale}: {moved} walked rewrites");
+            assert!(still > 0, "{locale}: every millimetre rewrote a row");
+        }
     }
 
     fn srgb_to_linear(c: f32) -> f32 {
