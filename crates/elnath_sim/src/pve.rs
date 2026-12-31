@@ -835,6 +835,10 @@ impl WildlifeMember {
                 match best {
                     Some((threat, dist_mm, fid)) if !threat.in_sanctuary && dist_mm <= fid => {
                         self.delta.threat_level = threat.threat_level.min(MAX_THREAT_LEVEL);
+                        // Count this tick as the replacement's first warning, even at the charge boundary.
+                        if self.delta.target_actor != Some(threat.actor_id) {
+                            self.delta.phase_ticks = 0;
+                        }
                         self.delta.target_actor = Some(threat.actor_id);
                         self.delta.alarm_active = true;
 
@@ -1283,6 +1287,48 @@ mod tests {
         }
         assert_eq!(mob.delta.state, WildlifeState::Calm);
         assert!(mob.delta.is_default());
+    }
+
+    #[test]
+    fn replacement_gets_a_full_warning_even_after_restore() {
+        let threat = |actor_id| {
+            let mut window = PerceptionWindow::new();
+            window.push(PerceivedThreat {
+                actor_id,
+                pos_mm: [2_000, 0],
+                threat_level: 5_000,
+                in_sanctuary: false,
+            });
+            window
+        };
+        let mut mob = defensive_member(1, [0, 0]);
+        let first = threat(7);
+        let replacement = threat(8);
+        for _ in 0..ALERT_TO_WARNING_TICKS + WARNING_TELEGRAPH_TICKS - 1 {
+            mob.step(&first);
+        }
+        assert_eq!(mob.delta.state, WildlifeState::Warning);
+        assert_eq!(mob.delta.phase_ticks, WARNING_TELEGRAPH_TICKS);
+        let mut unchanged = mob;
+        unchanged.step(&first);
+        assert_eq!(unchanged.delta.state, WildlifeState::Charge);
+
+        for tick in 1..=WARNING_TELEGRAPH_TICKS {
+            let (_, alloc) = heap::allocated(|| mob.step(&replacement));
+            assert_eq!(alloc.calls, 0);
+            assert_eq!(mob.delta.state, WildlifeState::Warning);
+            assert_eq!(mob.delta.target_actor, Some(8));
+            assert_eq!(mob.delta.phase_ticks, tick);
+            if tick == WARNING_TELEGRAPH_TICKS / 2 {
+                let saved = serde_json::to_vec(&mob).unwrap();
+                let restored: WildlifeMember = serde_json::from_slice(&saved).unwrap();
+                assert_eq!(restored, mob);
+                mob = restored;
+            }
+        }
+        mob.step(&replacement);
+        assert_eq!(mob.delta.state, WildlifeState::Charge);
+        assert_eq!(mob.delta.target_actor, Some(8));
     }
 
     #[test]
