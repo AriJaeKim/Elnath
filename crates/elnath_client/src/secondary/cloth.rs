@@ -532,6 +532,131 @@ enum Response {
     PutBackAll,
 }
 
+// Sweep and prune along x over the outer faces of one sheet, so a layer query
+// boxes only the faces that can be in reach.
+#[derive(Default)]
+struct Prune {
+    // (low x, highest x up to here, face), ordered by low x.
+    sorted: Vec<(f32, f32, u16)>,
+    // The last query's faces, in index order.
+    near: Vec<u16>,
+    // Box pairs compared.
+    #[cfg(test)]
+    checks: usize,
+    // Test every face, as the solver did before pruning.
+    #[cfg(test)]
+    brute: bool,
+}
+
+impl Prune {
+    fn reserve(&mut self, faces: usize) {
+        self.sorted.reserve_exact(faces);
+        self.near.reserve_exact(faces);
+    }
+
+    fn sort(&mut self, bounds: &[Bounds], faces: Range<usize>) {
+        self.sorted.clear();
+        // `apart` never rejects a NaN side, so neither may the prune.
+        self.sorted.extend(faces.map(|f| {
+            let (lo, hi) = bounds[f];
+            let lo = if lo.x.is_nan() {
+                f32::NEG_INFINITY
+            } else {
+                lo.x
+            };
+            let hi = if hi.x.is_nan() { f32::INFINITY } else { hi.x };
+            (lo, hi, f as u16)
+        }));
+        self.sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut highest = f32::NEG_INFINITY;
+        for entry in &mut self.sorted {
+            highest = highest.max(entry.1);
+            entry.1 = highest;
+        }
+    }
+
+    /// The sorted faces numbered `first` or higher whose box is within `reach`
+    /// of `under`, left in `near` in index order.
+    fn query(&mut self, bounds: &[Bounds], under: Bounds, reach: f32, first: usize) {
+        // Both cuts use the same x comparisons as `apart`, so they only drop
+        // faces it would reject.
+        let start = self
+            .sorted
+            .partition_point(|&(_, highest, _)| highest + reach < under.0.x);
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        let end = self
+            .sorted
+            .partition_point(|&(low, ..)| !(low - reach > under.1.x));
+        #[cfg(test)]
+        let (start, end) = if self.brute {
+            (0, self.sorted.len())
+        } else {
+            (start, end)
+        };
+        self.near.clear();
+        for &(.., face) in self.sorted.get(start..end).unwrap_or_default() {
+            if usize::from(face) < first {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.checks += 1;
+            }
+            if !apart(bounds[usize::from(face)], under, reach) {
+                self.near.push(face);
+            }
+        }
+        self.near.sort_unstable();
+    }
+}
+
+// Faces around each node, in compressed sparse rows.
+#[derive(Default)]
+struct Incident {
+    // Node `i` owns `faces[start[i]..start[i + 1]]`.
+    start: Vec<u32>,
+    faces: Vec<u16>,
+    // The face count these rows were built from.
+    of: usize,
+}
+
+impl Incident {
+    fn new(faces: &[Face], nodes: usize) -> Self {
+        let mut start = vec![0_u32; nodes + 1];
+        for &i in faces.iter().flatten() {
+            start[i + 1] += 1;
+        }
+        for i in 0..nodes {
+            start[i + 1] += start[i];
+        }
+        let mut next = start.clone();
+        let mut rows = vec![0; start[nodes] as usize];
+        for (f, ids) in faces.iter().enumerate() {
+            for &i in ids {
+                rows[next[i] as usize] = f as u16;
+                next[i] += 1;
+            }
+        }
+        Self {
+            start,
+            faces: rows,
+            of: faces.len(),
+        }
+    }
+
+    fn fits(&self, faces: usize, nodes: usize) -> bool {
+        self.of == faces && self.start.len() == nodes + 1
+    }
+
+    fn of_node(&self, i: usize) -> &[u16] {
+        &self.faces[self.start[i] as usize..self.start[i + 1] as usize]
+    }
+}
+
+// A face's unit normal as wound, and as `layer_faces` turns it when the face is
+// the inner one of a pair.
+type Normals = Option<[Vec3; 2]>;
+
 #[derive(Default)]
 pub(super) struct Cloth {
     nodes: Vec<Node>,
@@ -551,6 +676,13 @@ pub(super) struct Cloth {
     // Reused every step so the solver never allocates once warm.
     bounds: Vec<Bounds>,
     pairs: Vec<(u16, u16)>,
+    prune: Prune,
+    incident: Incident,
+    // Face normals where the substep started, and where the nodes are now.
+    from_normals: Vec<Normals>,
+    to_normals: Vec<Normals>,
+    // Nodes moved since the swept boxes of their faces were last all current.
+    stale: Vec<bool>,
     boxes: Vec<(Bounds, Face)>,
     lanes: Vec<[Vec4; 5]>,
     before: Vec<Vec3>,
@@ -931,7 +1063,17 @@ impl Cloth {
         c.bounds.reserve_exact(faces);
         c.boxes.reserve_exact(faces);
         c.lanes.reserve_exact(faces.div_ceil(4));
+        c.reserve_sweep();
         c
+    }
+
+    fn reserve_sweep(&mut self) {
+        let (nodes, faces) = (self.nodes.len(), self.faces.len());
+        self.prune.reserve(faces);
+        self.incident = Incident::new(&self.faces, nodes);
+        self.from_normals.reserve_exact(faces);
+        self.to_normals.reserve_exact(faces);
+        self.stale.reserve_exact(nodes);
     }
 
     // Slots 0 to 3 are the layer seats. 4 to 7 are left and right upper arm,
@@ -1628,14 +1770,16 @@ impl Cloth {
                 if apart(outer_box, sheet(inner), reach) {
                     continue;
                 }
+                let outers = self.sheets[outer as usize].clone();
+                self.prune.sort(&self.bounds, outers.clone());
                 for i in self.sheets[inner as usize].clone() {
                     if apart(outer_box, self.bounds[i], reach) {
                         continue;
                     }
-                    let near = self.sheets[outer as usize]
-                        .clone()
-                        .filter(|&o| !apart(self.bounds[o], self.bounds[i], reach));
-                    self.pairs.extend(near.map(|o| (o as u16, i as u16)));
+                    self.prune
+                        .query(&self.bounds, self.bounds[i], reach, outers.start);
+                    let near = self.prune.near.iter();
+                    self.pairs.extend(near.map(|&o| (o, i as u16)));
                 }
             }
         }
@@ -2194,6 +2338,8 @@ impl Cloth {
     // `mend` may then still move a non-rigid pin.
     fn sweep_layers(&mut self, scale: f32) {
         self.swept_substeps = self.swept_substeps.wrapping_add(1);
+        // `from` holds for the whole substep, and so do its normals.
+        self.from_normals.clear();
         self.response = Response::Push;
         self.sweep_pass(scale);
         #[cfg(test)]
@@ -2234,6 +2380,16 @@ impl Cloth {
         }
         self.queried.clear();
         self.queried.resize(self.nodes.len(), 0);
+        let (nodes, faces) = (self.nodes.len(), self.faces.len());
+        // Built at startup. Only a test reshapes the sheets afterwards.
+        if !self.incident.fits(faces, nodes) {
+            self.incident = Incident::new(&self.faces, nodes);
+        }
+        self.from_normals.resize(faces, None);
+        self.to_normals.clear();
+        self.to_normals.resize(faces, None);
+        self.stale.clear();
+        self.stale.resize(nodes, false);
         let none = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
         for (outer, inners) in ORDER {
             if self.clearance_m[outer as usize] <= 0. {
@@ -2246,26 +2402,36 @@ impl Cloth {
                     .copied()
                     .fold(none, joined);
                 let hits = self.stats.self_hits;
+                self.prune.sort(&self.bounds, outers.clone());
                 for i in self.sheets[inner as usize].clone() {
                     let mut under_box = self.bounds[i];
                     if apart(outer_box, under_box, BOX_SLACK_M) {
                         continue;
                     }
-                    for o in outers.clone() {
-                        if !apart(self.bounds[o], under_box, BOX_SLACK_M)
-                            && (all || self.touched_since_last(o) || self.touched_since_last(i))
-                        {
+                    // The outer faces still to visit start here.
+                    let mut first = outers.start;
+                    while first < outers.end {
+                        self.prune
+                            .query(&self.bounds, under_box, BOX_SLACK_M, first);
+                        first = outers.end;
+                        for k in 0..self.prune.near.len() {
+                            let o = usize::from(self.prune.near[k]);
+                            if !(all || self.touched_since_last(o) || self.touched_since_last(i)) {
+                                continue;
+                            }
                             self.sweep_pair(o, i, max_push_m);
-                            // Later pairs cull against these boxes.
+                            // Later pairs cull against these boxes, so look
+                            // again for the faces after this one.
                             if std::mem::take(&mut self.escaped) {
-                                for f in 0..self.faces.len() {
-                                    self.bounds[f] = self.swept_bounds(self.faces[f]);
-                                }
+                                self.rebound_moved();
                                 under_box = self.bounds[i];
                                 outer_box = self.bounds[outers.clone()]
                                     .iter()
                                     .copied()
                                     .fold(none, joined);
+                                self.prune.sort(&self.bounds, outers.clone());
+                                first = o + 1;
+                                break;
                             }
                         }
                     }
@@ -2306,17 +2472,83 @@ impl Cloth {
         (self.ccd_calls, self.ccd_hits) = kept;
     }
 
-    // The winding normal of a face, at the start and end of the substep.
-    fn normals(&self, [a, b, c]: Face) -> [Vec3; 2] {
-        let from = [a, b, c].map(|i| self.from[i]);
-        let to = [a, b, c].map(|i| self.nodes[i].p);
-        [from, to].map(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero())
+    // Refresh the swept box of every face on a node moved since it was boxed.
+    fn rebound_moved(&mut self) {
+        #[cfg(test)]
+        if self.prune.brute {
+            for f in 0..self.faces.len() {
+                self.bounds[f] = self.swept_bounds(self.faces[f]);
+            }
+            return;
+        }
+        for i in 0..self.nodes.len() {
+            if !std::mem::take(&mut self.stale[i]) {
+                continue;
+            }
+            for k in 0..self.incident.of_node(i).len() {
+                let f = usize::from(self.incident.of_node(i)[k]);
+                self.bounds[f] = self.swept_bounds(self.faces[f]);
+            }
+        }
+    }
+
+    // A swept pass moved node `i`: its faces' boxes and end normals are old.
+    fn node_moved(&mut self, i: usize) {
+        // Outside a pass there are no flags and nothing cached.
+        let Some(stale) = self.stale.get_mut(i) else {
+            return;
+        };
+        *stale = true;
+        for &f in self.incident.of_node(i) {
+            self.to_normals[usize::from(f)] = None;
+        }
+    }
+
+    fn face_normals(&self, ids: Face, at: impl Fn(usize) -> Vec3) -> [Vec3; 2] {
+        let [a, b, c] = ids.map(at);
+        let wound = (b - a).cross(c - a).normalize_or_zero();
+        // Computed, not negated, to match the swapped winding to the bit.
+        let under = if self.nodes[ids[0]].layer == Layer::Scarf {
+            (c - a).cross(b - a).normalize_or_zero()
+        } else {
+            wound
+        };
+        [wound, under]
+    }
+
+    // The normal of face `f` at the start and end of the substep, as `side` 0
+    // wound or 1 turned for the inner face of a pair.
+    fn normals(&mut self, f: usize, side: usize) -> [Vec3; 2] {
+        let ids = self.faces[f];
+        let from = match self.from_normals[f] {
+            Some(n) => n,
+            None => {
+                let n = self.face_normals(ids, |i| self.from[i]);
+                self.from_normals[f] = Some(n);
+                n
+            }
+        };
+        let to = match self.to_normals[f] {
+            Some(n) => n,
+            None => {
+                let n = self.face_normals(ids, |i| self.nodes[i].p);
+                self.to_normals[f] = Some(n);
+                n
+            }
+        };
+        #[cfg(test)]
+        if self.prune.brute {
+            let from = self.face_normals(ids, |i| self.from[i]);
+            let to = self.face_normals(ids, |i| self.nodes[i].p);
+            return [from[side], to[side]];
+        }
+        [from[side], to[side]]
     }
 
     fn sweep_pair(&mut self, o: usize, i: usize, max_push_m: f32) {
         let [outer, under] = self.layer_faces((o as u16, i as u16));
         // Both ends of the substep, facing out of the inner layer.
-        let out = self.normals(under);
+        let out = self.normals(i, 1);
         // Outer vertices that went behind the inner face.
         // Pins too: no push moves one, but its crossing has to be seen for the
         // put-back and the audit.
@@ -2345,7 +2577,7 @@ impl Cloth {
         }
         // Inner vertices that came out through the outer face. Its winding
         // can face either way, so orient it by the inner normal.
-        let facing = self.normals(outer);
+        let facing = self.normals(o, 0);
         let side = if facing[0].dot(out[0]) < 0. { -1. } else { 1. };
         for v in under {
             let height = [
@@ -2383,6 +2615,12 @@ impl Cloth {
                 if !(n0.dot(out[0]) * was > 0. && (p1[0] - p1[2]).dot(cross(p1)) * was < 0.) {
                     continue;
                 }
+                let swept = |x: usize, y: usize| {
+                    joined(around([p0[x], p0[y], p1[x]]), around([p1[x], p1[y], p0[y]]))
+                };
+                if apart(swept(0, 1), swept(2, 3), BOX_SLACK_M) {
+                    continue;
+                }
                 // Closest points of the two lines where they ended.
                 let (u, v, r) = (p1[1] - p1[0], p1[3] - p1[2], p1[2] - p1[0]);
                 let n = u.cross(v);
@@ -2390,13 +2628,7 @@ impl Cloth {
                 let t = (r.cross(v).dot(n) / denom).clamp(0., 1.);
                 let s = (r.cross(u).dot(n) / denom).clamp(0., 1.);
                 let height = (p1[0] + u * t - (p1[2] + v * s)).dot(out[1]);
-                let swept = |x: usize, y: usize| {
-                    joined(around([p0[x], p0[y], p1[x]]), around([p1[x], p1[y], p0[y]]))
-                };
-                if !height.is_finite()
-                    || height >= 0.
-                    || apart(swept(0, 1), swept(2, 3), BOX_SLACK_M)
-                {
+                if !height.is_finite() || height >= 0. {
                     continue;
                 }
                 if self.crossed(1, ids) {
@@ -2483,6 +2715,7 @@ impl Cloth {
                 }
             }
             (self.nodes[i].p, self.nodes[i].prev) = (to, to);
+            self.node_moved(i);
             self.mark(i);
             #[cfg(test)]
             {
@@ -2526,6 +2759,7 @@ impl Cloth {
             } else {
                 let p = goal - (goal - start) * (max_lag_m / lag_m);
                 (self.nodes[i].p, self.nodes[i].prev) = (p, start);
+                self.node_moved(i);
                 self.pin_holds[i] = (substep, run + 1);
                 self.mark(i);
                 #[cfg(test)]
@@ -2601,6 +2835,7 @@ impl Cloth {
                 v -= normal * ((v - travel).dot(normal).min(0.) * share);
                 n.p += normal * (depth * w / denom.max(FULL_YIELD)).min(max_push_m);
                 n.prev = n.p - v;
+                self.node_moved(i);
                 self.mark(i);
             }
         }
@@ -3155,6 +3390,8 @@ impl Cloth {
         c.moved.reserve_exact(nodes);
         c.cleared.reserve_exact(faces);
         c.bounds.reserve_exact(faces);
+        assert!(u16::try_from(faces).is_ok());
+        c.reserve_sweep();
         c
     }
 
@@ -5779,6 +6016,67 @@ mod tests {
     fn the_sleeve_stays_outermost_through_a_dodge() {
         keeps_layer_order(Sweep::ArmDodge, true);
         stays_finite_and_clear_at_144_hz(Sweep::ArmDodge);
+    }
+
+    // `brute` runs the all-pairs scan with every normal and box recomputed, as
+    // the pass did before sweep-and-prune.
+    #[test]
+    fn sweep_and_prune_matches_the_all_pairs_pass_bit_for_bit() {
+        const FRAMES: u32 = 240;
+        let poses = |sweep| -> Vec<[Anchor; 21]> {
+            (0..FRAMES).map(|i| swept(sweep, i as f32 * H)).collect()
+        };
+        for sweep in [Sweep::Walk, Sweep::KneeLift, Sweep::ArmRun, Sweep::ArmDodge] {
+            let poses = poses(sweep);
+            let cloth = |brute| {
+                let mut c = Cloth::pattern();
+                c.unaudited = true;
+                c.prune.brute = brute;
+                c.reseed(&poses[0]);
+                c
+            };
+            let (mut pruned, mut brute) = (cloth(false), cloth(true));
+            let mut us = [Vec::new(), Vec::new()];
+            let mut allocs = 0;
+            for pose in &poses {
+                let began = std::time::Instant::now();
+                allocs += crate::heap::allocs(|| assert!(pruned.step(pose)));
+                us[0].push(began.elapsed().as_secs_f64() * 1e6);
+                let began = std::time::Instant::now();
+                assert!(brute.step(pose));
+                us[1].push(began.elapsed().as_secs_f64() * 1e6);
+                assert_eq!(history_bits(&pruned), history_bits(&brute), "{sweep:?}");
+                assert_eq!(
+                    serde_json::to_string(&pruned.stats).unwrap(),
+                    serde_json::to_string(&brute.stats).unwrap(),
+                    "{sweep:?}"
+                );
+                assert_eq!(pruned.ccd_left, brute.ccd_left, "{sweep:?}");
+                assert_eq!(
+                    pruned.pin_lag_m.to_bits(),
+                    brute.pin_lag_m.to_bits(),
+                    "{sweep:?}"
+                );
+                assert_eq!(pruned.put_backs, brute.put_backs, "{sweep:?}");
+                assert_eq!(pruned.ccd_calls, brute.ccd_calls, "{sweep:?}");
+            }
+            let p95 = |us: &mut Vec<f64>| {
+                us.sort_by(f64::total_cmp);
+                us[us.len() * 95 / 100]
+            };
+            let [fast, slow] = &mut us;
+            println!(
+                "{sweep:?}: AABB pair checks {} -> {}, step p95 {:.0} -> {:.0} us, \
+                 allocations {allocs}, put-backs {:?}",
+                brute.prune.checks,
+                pruned.prune.checks,
+                p95(slow),
+                p95(fast),
+                pruned.put_backs,
+            );
+            assert_eq!(allocs, 0, "{sweep:?}");
+            assert!(pruned.prune.checks < brute.prune.checks, "{sweep:?}");
+        }
     }
 
     #[test]

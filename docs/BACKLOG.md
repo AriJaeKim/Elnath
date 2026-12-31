@@ -77,6 +77,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Remove the cloth layer crossings the swept pass leaves at the end of a substep (run and dodge fixtures) and keep rounding out of double-sided hull normals ([evidence](evidence/2026-12-31-cloth-hull-eps-and-layer-crossing.md)).
 - [ ] Measure the swept pass in a release build with a dressed rig, and judge the put-back motion on screen.
 - [x] Bound the pin lag the put-back causes to 50 mm and 8 substeps, and its passes to two per substep ([evidence](evidence/2026-12-31-cloth-pin-lag-bound.md)). The bounds leave 5 arm-run and 27 arm-dodge substep crossings in 240 steps.
+- [x] Sweep and prune the swept pass along x and make a warm `Skin::update` allocation-free, with bit-identical cloth ([evidence](evidence/2026-12-31-cloth-ccd-sap-and-skin-zero-alloc.md)).
 - [ ] Bring the slowest arm-run cloth step under the 8.33 ms budget (over budget in every `opt-level=3` test run, 11 ms at best) and remove the crossings the pin bounds leave.
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
