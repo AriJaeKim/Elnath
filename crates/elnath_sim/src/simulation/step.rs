@@ -539,9 +539,10 @@ impl Simulation {
                 }
             };
             progression::award_completed(living.rev, crafter, completed);
-            if matches!(completed, Some(crate::Completed::Gathered(_))) {
-                wilds::record_gather(living, &mut self.encoded.living);
-            }
+            let mut harvested = match completed {
+                Some(crate::Completed::Gathered(kind)) => Some(kind),
+                _ => None,
+            };
             let start = match input {
                 Some(Dodge(direction)) => Some(direction),
                 _ => None,
@@ -625,7 +626,7 @@ impl Simulation {
                 Some(UseSkill { skill, target, aim }) => {
                     let ground =
                         material_at(&self.materials, self.side, self.spacing_mm, actor.position);
-                    melee::apply(
+                    harvested = melee::apply(
                         crafter,
                         actor.position,
                         locked,
@@ -688,6 +689,9 @@ impl Simulation {
                 }
                 Some(TendPlot { plot, action }) => {
                     if plots::apply(&mut living.plots, crafter, i, plot, action, clock.day) {
+                        if matches!(action, PlotAction::Harvest) {
+                            harvested = Some(ItemKind::TeaLeaf);
+                        }
                         self.encoded.living.clear();
                     }
                     [0; 3]
@@ -744,6 +748,9 @@ impl Simulation {
                 }
                 Some(Gather | Craft(_) | Barter { .. } | Expedition { .. }) => [0; 3],
             };
+            if matches!(harvested, Some(ItemKind::Reed | ItemKind::TeaLeaf)) {
+                wilds::record_gather(living, &mut self.encoded.living);
+            }
             let from = actor.position;
             self.terrain.walk(actor, delta);
             if delta != [0; 3] {
@@ -970,6 +977,85 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn only_picking_ripe_tea_adds_plot_pressure() {
+        let mut sim = Simulation::new(&three_resident_hamlet(42), 1).unwrap();
+        sim.enable_living();
+        sim.state.actors[0].position = sim.plot_site_position(0).unwrap();
+        let tend = |action| [RegionIntent::TendPlot { plot: 0, action }];
+        for action in [
+            PlotAction::Plant(elnath_core::agronomy::Cultivar::Gokou),
+            PlotAction::Shade(true),
+            PlotAction::Water,
+            PlotAction::Mulch,
+        ] {
+            sim.step(&tend(action)).unwrap();
+            assert!(sim.living().wilds.pressure_today.is_zero());
+        }
+        assert!(sim.step(&tend(PlotAction::Harvest)).is_err());
+        assert!(sim.living().wilds.pressure_today.is_zero());
+        sim.fast_forward_dormant(20 * DAY_TICKS);
+        sim.step(&tend(PlotAction::Harvest)).unwrap();
+        assert_eq!(sim.living().wilds.pressure_today.flora_bp, 250);
+    }
+
+    #[test]
+    fn only_successful_flora_harvests_add_pressure_across_restore() {
+        let forage = RegionIntent::UseSkill {
+            skill: elnath_core::PRIMITIVE_FORAGE_HARVEST,
+            target: None,
+            aim: [1_000, 0],
+        };
+        for (kind, weights) in [
+            (ItemKind::Ore, [0, 0, 255, 0]),
+            (ItemKind::Clay, [0, 255, 0, 0]),
+            (ItemKind::Reed, [255, 0, 0, 0]),
+        ] {
+            let mut region = three_resident_hamlet(42).region;
+            region.biome_weights.fill(weights);
+            let bundle = WorldBundle::new(region).unwrap();
+            let mut sim = Simulation::new(&bundle, 1).unwrap();
+            sim.enable_living();
+            let pressure = if kind == ItemKind::Reed {
+                wilds::GATHER_FLORA_PRESSURE_BP
+            } else {
+                0
+            };
+            sim.step(&[RegionIntent::Gather]).unwrap();
+            sim.step(&[RegionIntent::Move([0; 3])]).unwrap();
+            assert!(sim.task(0).is_none());
+            assert!(sim.living().wilds.pressure_today.is_zero());
+
+            let [stop, gather] = sim.wilds_tonight().unwrap();
+            assert_eq!(stop == gather, kind != ItemKind::Reed);
+            for _ in 0..sim.task_ticks(0, Task::Gather).unwrap() {
+                sim.step(&[RegionIntent::Gather]).unwrap();
+            }
+            assert_eq!(sim.living().wilds.pressure_today.flora_bp, pressure);
+            let mut night = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+            night.fast_forward_dormant(DAY_TICKS);
+            assert_eq!(night.wilds_effective_ecology(), Some(gather));
+            sim.step(&[forage]).unwrap();
+            let items = sim.inventory(0).unwrap().items();
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(|item| item.kind == kind));
+            assert!(sim.step(&[forage]).is_err());
+            let pending = sim.living().wilds.pressure_today;
+            assert_eq!(pending.flora_bp, 2 * pressure);
+            let mut restored = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+            assert_eq!(restored.living().wilds.pressure_today, pending);
+            for run in [&mut sim, &mut restored] {
+                run.fast_forward_dormant(DAY_TICKS);
+                assert!(run.living().wilds.pressure_today.is_zero());
+                assert_eq!(run.wilds_ecology().is_some(), kind == ItemKind::Reed);
+            }
+            assert_eq!(
+                sim.wilds_effective_ecology(),
+                restored.wilds_effective_ecology()
+            );
+        }
     }
 
     #[test]

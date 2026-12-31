@@ -156,6 +156,7 @@ struct ForecastKey {
     /// `None` while the region is undisturbed.
     stock: Option<RegionEcology>,
     pressure: HarvestPressure,
+    gathers_flora: bool,
 }
 
 /// Whether the player could complete one more gather before midnight.
@@ -381,6 +382,7 @@ fn refresh(
         day: sim.clock().day,
         stock: sim.wilds_ecology(),
         pressure: sim.living().wilds.pressure_today,
+        gathers_flora: sim.wilds_gather_affects_flora(),
     };
     let key = WildsKey {
         inputs,
@@ -983,7 +985,10 @@ mod tests {
 
     /// A living atlas after one completed gather.
     fn gathered_atlas() -> Atlas {
-        let mut atlas = living_atlas();
+        let mut atlas = (0..32)
+            .map(living_atlas_from)
+            .find(|atlas| atlas.region([0, 0]).unwrap().wilds_gather_affects_flora())
+            .expect("reed spawn");
         let ticks = atlas.region([0, 0]).unwrap();
         let ticks = ticks.task_ticks(0, Task::Gather).unwrap();
         for _ in 0..ticks {
@@ -1177,6 +1182,7 @@ mod tests {
             day: sim.clock().day,
             stock: Some(stock),
             pressure: sim.living().wilds.pressure_today,
+            gathers_flora: sim.wilds_gather_affects_flora(),
         };
         let real = sim.wilds_tonight().unwrap();
         let stale = [RegionEcology {
@@ -1213,6 +1219,10 @@ mod tests {
             region,
             ForecastKey {
                 biome: other_biome,
+                ..key
+            },
+            ForecastKey {
+                gathers_flora: !key.gathers_flora,
                 ..key
             },
             ForecastKey { rev: 2, ..key },

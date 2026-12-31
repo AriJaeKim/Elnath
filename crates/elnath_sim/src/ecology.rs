@@ -121,6 +121,7 @@ impl BiomeEcologyParams {
 }
 
 /// External daily harvest extraction rates in basis points (`0..=CAPACITY_BP`).
+/// Biological stocks only. Ore and clay have no extraction channel.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarvestPressure {

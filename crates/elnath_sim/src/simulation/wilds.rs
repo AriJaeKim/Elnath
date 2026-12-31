@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 /// Maximum tracked wildlife creatures per region.
 pub const MAX_WILDS_CREATURES: usize = MAX_PACK_SIZE;
-/// Flora harvest pressure added per completed `RegionIntent::Gather` at `living_rev >= 1`
+/// Flora harvest pressure added per successful `Reed` or `TeaLeaf` harvest at `living_rev >= 1`
 /// (250 bp == 2.5% daily extraction). Does not reduce gather yield.
 pub const GATHER_FLORA_PRESSURE_BP: u16 = 250;
 /// Baseline perceived threat level of a player actor (`0..=10_000` bp).
@@ -634,7 +634,7 @@ fn step_member(
     best.map_or(pos_xz, |(_, next_xz)| next_xz)
 }
 
-/// Record flora harvest pressure on a completed player `Gather` at `living_rev >= 1`.
+/// Record flora harvest pressure on a successful `Reed` or `TeaLeaf` harvest at `living_rev >= 1`.
 /// Never reduces gather yield.
 pub(super) fn record_gather(living: &mut LivingRegion, encoded: &mut Fragment) {
     if living.rev == 0 {
@@ -893,8 +893,14 @@ impl Simulation {
         }))
     }
 
+    /// Whether a gather on the solo player's current ground extracts flora.
+    pub fn wilds_gather_affects_flora(&self) -> bool {
+        self.actor(0)
+            .is_some_and(|at| self.material(at) == ItemKind::Reed)
+    }
+
     /// The effective ecology after tonight's midnight, if gathering stops now and
-    /// if one more gather is completed first. `None` at `living_rev == 0`.
+    /// if actor 0 gathers once on the current ground. `None` at `living_rev == 0`.
     ///
     /// Whether another gather is allowed, or can finish in time, is the caller's
     /// question: see [`Simulation::check`] and [`Simulation::task_ticks`].
@@ -903,7 +909,9 @@ impl Simulation {
         let biome = self.wilds_biome();
         let stop = self.state.living.wilds.pressure_today;
         let mut one_more = stop;
-        one_more.add_flora_bp(GATHER_FLORA_PRESSURE_BP);
+        if self.wilds_gather_affects_flora() {
+            one_more.add_flora_bp(GATHER_FLORA_PRESSURE_BP);
+        }
         Some([stop, one_more].map(|pressure| after_one_day(now, biome, pressure)))
     }
 

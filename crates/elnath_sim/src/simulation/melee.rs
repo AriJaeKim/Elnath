@@ -394,7 +394,7 @@ pub(super) fn apply_technique(
     );
 }
 
-/// Start a checked skill. `locked` is where a [`Target::Actor`] stands now.
+/// Start a checked skill and return the material gained by a successful harvest. `locked` is where a [`Target::Actor`] stands now.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     crafter: &mut Crafter,
@@ -405,14 +405,9 @@ pub(super) fn apply(
     skill: SkillPrimitiveId,
     target: Option<Target>,
     aim: [i16; 2],
-) {
-    let reg = RulesRegistry::builtin();
-    let Some(prim) = reg.primitive(skill) else {
-        return;
-    };
-    if crafter.try_spend_stamina(prim.stamina_cost).is_err() {
-        return;
-    }
+) -> Option<ItemKind> {
+    let prim = RulesRegistry::builtin().primitive(skill)?;
+    crafter.try_spend_stamina(prim.stamina_cost).ok()?;
 
     let resolved_aim = resolve_aim(actor_pos, residents, target, aim);
 
@@ -453,12 +448,15 @@ pub(super) fn apply(
             fighter.clear_strike();
         }
         PRIMITIVE_FORAGE_HARVEST => {
+            let before = crafter.inventory().items().len();
             crafter.forage_harvest(ground);
             crafter.fighter_mut().cooldown_ticks =
                 prim.cooldown_ticks.min(MAX_PRIMITIVE_COOLDOWN_TICKS);
+            return (crafter.inventory().items().len() > before).then_some(ground);
         }
         _ => {}
     }
+    None
 }
 
 /// Per-tick 4-phase simultaneous combat resolution invoked after actor movement
