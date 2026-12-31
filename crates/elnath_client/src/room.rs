@@ -182,6 +182,10 @@ mod tests {
     }
 
     fn interior(q: Vec3, feather: f32) -> f32 {
+        interior_in(q, feather, false)
+    }
+
+    fn interior_in(q: Vec3, feather: f32, study: bool) -> f32 {
         let strip = |x: f32, centre: f32, half: f32| {
             1. - smooth(-feather, feather, (x - centre).abs() - half)
         };
@@ -195,8 +199,15 @@ mod tests {
             * strip(v, 0.58, 0.38)
             * (0.82 + 0.18 * (144. * u).cos());
         let s = rear * strip(u, 0.32, 0.14) * strip(v, 0.48, 0.017);
-        let b =
-            rear * strip(u, 0.31, 0.102) * strip(v, 0.56, 0.064) * (0.74 + 0.26 * (228. * u).cos());
+        let books = if study && theatre_bay(q.xy()) {
+            0.
+        } else {
+            rear
+        };
+        let b = books
+            * strip(u, 0.31, 0.102)
+            * strip(v, 0.56, 0.064)
+            * (0.74 + 0.26 * (228. * u).cos());
         let t = Vec3::ONE - Vec3::new(0.28, 0.3, 0.18) * trim(q, feather);
         t.element_product()
             * (0.72 + 0.24 * l)
@@ -666,12 +677,536 @@ mod tests {
             "select(0.42, 0.72, x > 0.0) * taper",
             "let art = vec2<f32>(-across, p.y - LEAF_HEIGHT_M) / LEAF_HALF_M;",
             "let leaf = LEAF_GILT * hour();",
-            "return mix(mix(paper * interior(q, soft), leaf, mask), sky, f);",
+            "return mix(mix(room_color, leaf, mask), sky, f);",
             "lit = vec4<f32>(mix(paper.rgb, glass, weight), paper.a);",
         ] {
             assert!(shader.contains(line), "{line}");
         }
         // No texture is read for it.
         assert!(!shader.contains("textureSample") && !shader.contains("textureLoad"));
+    }
+
+    const THEATRE_MIN: Vec2 = Vec2::new(0.2, 0.497);
+    const THEATRE_MAX: Vec2 = Vec2::new(0.44, 0.72);
+    const FRONT_Z: f32 = 0.08;
+    const REAR_Z: f32 = 0.04;
+    const PARALLEL: f32 = 0.0001;
+    const SOFT_M: f32 = 0.002;
+    const SOFT_PER_M: f32 = 0.0005;
+    const INK: Vec3 = Vec3::new(0.07, 0.07, 0.1);
+    const OXBLOOD: Vec3 = Vec3::new(0.3, 0.05, 0.05);
+    const GOLD: Vec3 = Vec3::new(0.55, 0.38, 0.14);
+    const PALE: Vec3 = Vec3::new(0.95, 0.93, 0.9);
+    const SHELF: f32 = 0.28;
+    const PAPER: Vec3 = Vec3::new(1.7, 0.93, 0.31);
+    /// Half the height of a 1080p frame over the tangent of half the camera's 55 degrees.
+    fn focal_px() -> f32 {
+        540. / 27.5_f32.to_radians().tan()
+    }
+
+    fn theatre_bay(at: Vec2) -> bool {
+        at.cmpge(THEATRE_MIN).all() && at.cmple(THEATRE_MAX).all()
+    }
+
+    fn study_room(base: Vec3, floor_m: f32) -> bool {
+        is_study_house(base) && floor_m <= LEAF_FIRST_FLOOR_M
+    }
+
+    fn theatre_lamp(q: Vec3) -> f32 {
+        0.72 + 0.24 / (1. + 12. * q.distance_squared(Vec3::new(0.55, 0.59, 0.12)))
+    }
+
+    fn card_hit(p: Vec3, d: Vec3, lo: Vec3, hi: Vec3, exit_t: f32, z: f32) -> Option<(Vec2, f32)> {
+        if d.z.abs() < PARALLEL {
+            return None;
+        }
+        let t = (lo.z + (hi.z - lo.z) * z - p.z) / d.z;
+        if t <= 0. || t > exit_t {
+            return None;
+        }
+        let q = (p + t * d - lo) / (hi - lo);
+        theatre_bay(q.xy()).then(|| {
+            let a = (q.xy() - THEATRE_MIN) / (THEATRE_MAX - THEATRE_MIN);
+            (a, theatre_lamp(q.xy().extend(z)))
+        })
+    }
+
+    fn cut(distance_m: f32, soft_m: f32) -> f32 {
+        1. - smooth(-soft_m, soft_m, distance_m)
+    }
+
+    fn cut_box(a: Vec2, centre: Vec2, half: Vec2, size_m: Vec2) -> f32 {
+        (((a - centre).abs() - half) * size_m).max_element()
+    }
+
+    fn lay(under: Vec4, pigment: Vec3, cover: f32) -> Vec4 {
+        under * (1. - cover) + pigment.extend(1.) * cover
+    }
+
+    fn front_card(a: Vec2, size_m: Vec2, soft_m: f32) -> Vec4 {
+        let edge = 0.5 - (a.x - 0.5).abs();
+        let dome = 1. - 4. * (a.x - 0.5) * (a.x - 0.5);
+        let wing = (edge - (0.13 + 0.05 * a.y * a.y + 0.012 * (19. * a.y).cos())) * size_m.x;
+        let lintel = (0.66 + 0.18 * dome - a.y) * size_m.y;
+        let crest = (a.y - (0.84 + 0.16 * dome)) * size_m.y;
+        let opening = wing.min(lintel);
+        let sheet = crest.max(opening);
+        let mut card = lay(Vec4::ZERO, OXBLOOD, cut(sheet, soft_m));
+        card = lay(card, GOLD, cut(sheet.max(-0.014 - opening), soft_m));
+        card = lay(card, INK, cut(sheet.max((edge - 0.05) * size_m.x), soft_m));
+        let line = (edge - 0.05).abs() * size_m.x - 0.006;
+        card = lay(card, GOLD, cut(crest.max(line), soft_m));
+        lay(card, GOLD, cut((a.y - 0.06) * size_m.y, soft_m))
+    }
+
+    fn rear_card(a: Vec2, size_m: Vec2, soft_m: f32) -> Vec4 {
+        let x = (a.x - 0.5).abs();
+        let dome = 1. - 4. * (a.x - 0.5) * (a.x - 0.5);
+        let drop = ((x - 0.44) * size_m.x).max((a.y - (0.8 + 0.15 * dome)) * size_m.y);
+        let mut card = lay(Vec4::ZERO, INK, cut(drop, soft_m));
+        let wing = (0.44 - x - (0.06 + 0.12 * (1. - a.y))) * size_m.x;
+        card = lay(card, OXBLOOD, cut(drop.max(wing), soft_m));
+        let m = Vec2::new(x, a.y);
+        let part = |cx, cy, hx, hy| cut_box(m, Vec2::new(cx, cy), Vec2::new(hx, hy), size_m);
+        let seat = part(0., 0.3, 0.085, 0.032);
+        let legs = part(0.07, 0.13, 0.012, 0.16);
+        let posts = part(0.066, 0.49, 0.012, 0.19);
+        let rail = part(0., 0.66, 0.08, 0.04);
+        let splat = part(0., 0.48, 0.022, 0.16);
+        let chair = seat.min(legs).min(posts.min(rail.min(splat)));
+        card = lay(card, PALE, cut(chair, soft_m));
+        let finial = part(0.066, 0.73, 0.014, 0.028);
+        let welt = part(0., 0.325, 0.085, 0.01);
+        lay(card, GOLD, cut(finial.min(welt), soft_m))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn theatre(
+        rear: Vec3,
+        paper: Vec3,
+        p: Vec3,
+        d: Vec3,
+        lo: Vec3,
+        hi: Vec3,
+        exit_t: f32,
+        ray_m: f32,
+    ) -> Vec3 {
+        if d.z > -PARALLEL {
+            return rear;
+        }
+        let size_m = (THEATRE_MAX - THEATRE_MIN) * (hi.xy() - lo.xy());
+        let soft_m = SOFT_M.max(SOFT_PER_M * ray_m);
+        let mut color = rear;
+        if let Some((a, light)) = card_hit(p, d, lo, hi, exit_t, REAR_Z) {
+            let ink = rear_card(a, size_m, soft_m);
+            color = color * (1. - ink.w) + paper * ink.truncate() * light;
+        }
+        if d.y > PARALLEL {
+            let t = (lo.y + (hi.y - lo.y) * THEATRE_MIN.y - p.y) / d.y;
+            let q = (p + t * d - lo) / (hi - lo);
+            if t > 0.
+                && t <= exit_t
+                && q.x >= THEATRE_MIN.x
+                && q.x <= THEATRE_MAX.x
+                && q.z <= FRONT_Z
+            {
+                color = paper * SHELF * theatre_lamp(q);
+            }
+        }
+        if let Some((a, light)) = card_hit(p, d, lo, hi, exit_t, FRONT_Z) {
+            let ink = front_card(a, size_m, soft_m);
+            color = color * (1. - ink.w) + paper * ink.truncate() * light;
+        }
+        color
+    }
+
+    /// The ground-floor box of the study house, as the shader builds it from the tag.
+    fn study_box() -> (Vec3, Vec3) {
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let house = region
+            .settlement
+            .buildings
+            .iter()
+            .find(|house| is_study_house(Vec3::from_array(house.base.metres())))
+            .expect("study house");
+        let half = Vec2::new(house.size_mm[0] as f32, house.size_mm[2] as f32) / 2000.;
+        (
+            Vec3::new(-half.x, SPAN[0], -half.y),
+            Vec3::new(half.x, SPAN[1], half.y),
+        )
+    }
+
+    /// A point in box units, in metres around the house.
+    fn in_box((lo, hi): (Vec3, Vec3), u: f32, v: f32, k: f32) -> Vec3 {
+        lo + (hi - lo) * Vec3::new(u, v, k)
+    }
+
+    fn on_card(room: (Vec3, Vec3), a: Vec2, z: f32) -> Vec3 {
+        let at = THEATRE_MIN + a * (THEATRE_MAX - THEATRE_MIN);
+        in_box(room, at.x, at.y, z)
+    }
+
+    struct Seen {
+        with: Vec3,
+        without: Vec3,
+        rear: Vec3,
+        front_hit: Option<(Vec2, f32)>,
+        back_hit: Option<(Vec2, f32)>,
+        q: Vec3,
+    }
+
+    /// The pane's room as seen along the line from `eye` to `target`, with the
+    /// theatre (`with`) and with the books (`without`).
+    fn look(room: (Vec3, Vec3), eye: Vec3, target: Vec3) -> Seen {
+        let (lo, hi) = room;
+        let d = (target - eye).normalize();
+        // The glass is the front face of the box.
+        let p = eye + d * ((hi.z - eye.z) / d.z);
+        let hit = exit(p, d, lo, hi).unwrap();
+        let exit_t = hit.distance(p);
+        let q = ((hit - lo) / (hi - lo)).clamp(Vec3::ZERO, Vec3::ONE);
+        let feather = window(&default()).extension.feather;
+        let rear = PAPER * interior_in(q, feather, true);
+        Seen {
+            with: theatre(rear, PAPER, p, d, lo, hi, exit_t, p.distance(eye)),
+            without: PAPER * interior(q, feather),
+            rear,
+            front_hit: card_hit(p, d, lo, hi, exit_t, FRONT_Z),
+            back_hit: card_hit(p, d, lo, hi, exit_t, REAR_Z),
+            q,
+        }
+    }
+
+    #[test]
+    fn the_nearer_card_covers_the_farther_one_and_the_rear_wall() {
+        let room = study_box();
+        let size_m = (THEATRE_MAX - THEATRE_MIN) * (room.1.xy() - room.0.xy());
+        // Straight in: both cards and the wall share x and y.
+        let straight = |a: Vec2| {
+            let target = on_card(room, a, FRONT_Z);
+            look(room, target.with_z(room.1.z + 2.), target)
+        };
+        let flat = |a: Vec2, pigment: Vec3, z: f32| {
+            let seen = straight(a);
+            let want = PAPER * pigment * theatre_lamp(on_card_q(a, z));
+            assert!(
+                seen.with.abs_diff_eq(want, 1e-4),
+                "{a} {} {want}",
+                seen.with
+            );
+        };
+        fn on_card_q(a: Vec2, z: f32) -> Vec3 {
+            (THEATRE_MIN + a * (THEATRE_MAX - THEATRE_MIN)).extend(z)
+        }
+        // The front wing over the rear card, which is opaque behind it.
+        let wing = Vec2::new(0.09, 0.4);
+        assert_eq!(rear_card(wing, size_m, SOFT_M).w, 1.);
+        flat(wing, OXBLOOD, FRONT_Z);
+        // The arch over the backdrop.
+        let arch = Vec2::new(0.3, 0.9);
+        assert_eq!(rear_card(arch, size_m, SOFT_M).w, 1.);
+        flat(arch, OXBLOOD, FRONT_Z);
+        // Through the opening: the chair, the inner wing and the backdrop.
+        for (a, pigment) in [
+            (Vec2::new(0.5, 0.48), PALE),
+            (Vec2::new(0.18, 0.2), OXBLOOD),
+            (Vec2::new(0.3, 0.5), INK),
+        ] {
+            assert_eq!(front_card(a, size_m, SOFT_M).w, 0., "{a}");
+            flat(a, pigment, REAR_Z);
+            assert!(!straight(a).with.abs_diff_eq(straight(a).rear, 0.02), "{a}");
+        }
+        // Above both silhouettes the wall shows.
+        let corner = straight(Vec2::new(0.02, 0.97));
+        assert_eq!(corner.with, corner.rear);
+    }
+
+    #[test]
+    fn the_theatre_stands_on_the_shelf_from_any_height() {
+        let room = study_box();
+        let height = room.1.y - room.0.y;
+        let size_m = (THEATRE_MAX - THEATRE_MIN) * (room.1.xy() - room.0.xy());
+        // The painted shelf, strip(v, 0.48, 0.017), ends where the cards begin.
+        assert!((0.48 + 0.017 - THEATRE_MIN.y).abs() < 1e-6);
+        // Both footed pieces are opaque down to the clip line.
+        for x in 0..=100 {
+            let a = Vec2::new(x as f32 / 100., 0.);
+            assert_eq!(front_card(a, size_m, SOFT_M).w, 1., "{a}");
+        }
+        for x in [-0.07, 0.07] {
+            assert_eq!(rear_card(Vec2::new(0.5 + x, 0.), size_m, SOFT_M).w, 1.);
+        }
+        let mut worst_px = 0.0_f32;
+        let mut rays = 0;
+        for distance in [2., 4., 8.] {
+            for eye_y in [0.5, 0.9, 1.3, 1.6, 2.2, 3.5] {
+                for a_x in [0.03, 0.25, 0.5, 0.75, 0.97] {
+                    let foot = on_card(room, Vec2::new(a_x, 0.), FRONT_Z);
+                    let eye = Vec3::new(foot.x, eye_y, room.1.z + distance);
+                    // Sweep a column of pixels about the foot, a quarter pixel apart.
+                    let px_m = eye.distance(foot) / focal_px();
+                    let mut bare = 0;
+                    for step in -80..=80 {
+                        let target = foot + Vec3::Y * (step as f32 * 0.25 * px_m);
+                        let seen = look(room, eye, target);
+                        // Lit wall above the shelf, where paper should stand.
+                        let above = (seen.q.y - THEATRE_MIN.y) * height > 1e-4;
+                        let near_foot = seen.front_hit.is_none_or(|(a, _)| a.y * size_m.y < 0.01);
+                        let below = target.y < foot.y + 0.005;
+                        if above && near_foot && below && seen.with == seen.rear {
+                            bare += 1;
+                        } else {
+                            bare = 0;
+                        }
+                        worst_px = worst_px.max(bare as f32 * 0.25);
+                        rays += 1;
+                    }
+                }
+            }
+        }
+        assert!(worst_px <= 1., "{worst_px}");
+        println!("{rays} rays, widest gap under the theatre {worst_px} px");
+    }
+
+    #[test]
+    fn nothing_outside_the_bay_or_the_study_changes_colour() {
+        let room = study_box();
+        let (mut same, mut changed) = (0, 0);
+        for eye_x in [-6., -2., 0., 2., 6.] {
+            for eye_y in [0.6, 1.6, 3.] {
+                for x in 0..=80 {
+                    for y in 0..=60 {
+                        let target = in_box(room, x as f32 / 80., y as f32 / 60., 0.);
+                        let eye = Vec3::new(eye_x, eye_y, room.1.z + 2.5);
+                        let seen = look(room, eye, target);
+                        assert!(seen.with.is_finite());
+                        // The shelf board's underside lies inside the bay's width.
+                        let board = seen.with != seen.rear
+                            && seen.front_hit.is_none()
+                            && seen.back_hit.is_none();
+                        if board {
+                            assert!(target.y >= eye_y || eye.y < room.0.y + 2.14 * 0.5);
+                        }
+                        if seen.front_hit.is_none()
+                            && seen.back_hit.is_none()
+                            && !theatre_bay(seen.q.xy())
+                            && !board
+                        {
+                            assert_eq!(
+                                seen.with.to_array().map(f32::to_bits),
+                                seen.without.to_array().map(f32::to_bits)
+                            );
+                            same += 1;
+                        } else if seen.with != seen.without {
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(same > 50_000 && changed > 1_000, "{same} {changed}");
+        // Only the ground-floor room of the one house is the study.
+        assert!(study_room(LEAF_HOUSE_M, SPAN[0]));
+        assert!(!study_room(LEAF_HOUSE_M, SPAN[1]));
+        for offset in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(!study_room(LEAF_HOUSE_M + offset * 0.02, SPAN[0]));
+        }
+        // Far facades keep their own material and no tag.
+        assert!(include_str!("scenery.rs").contains("(facade.far, far, None)"));
+        println!("{same} rays unchanged, {changed} changed");
+    }
+
+    #[test]
+    fn parallel_rays_and_hits_past_the_box_are_rejected() {
+        let (lo, hi) = study_box();
+        let p = in_box((lo, hi), 0.32, 0.6, 1.);
+        for d in [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::NEG_X,
+            Vec3::new(1., 0., -1e-6).normalize(),
+        ] {
+            for z in [FRONT_Z, REAR_Z] {
+                assert!(card_hit(p, d, lo, hi, 100., z).is_none(), "{d}");
+            }
+            assert_eq!(theatre(PAPER, PAPER, p, d, lo, hi, 100., 3.), PAPER);
+        }
+        // Behind the ray, and beyond where it leaves the box.
+        assert!(card_hit(p, Vec3::Z, lo, hi, 100., FRONT_Z).is_none());
+        let reach = (hi.z - lo.z) * (1. - FRONT_Z);
+        assert!(card_hit(p, Vec3::NEG_Z, lo, hi, reach + 0.01, FRONT_Z).is_some());
+        assert!(card_hit(p, Vec3::NEG_Z, lo, hi, reach - 0.01, FRONT_Z).is_none());
+        assert_eq!(
+            theatre(PAPER, PAPER, p, Vec3::NEG_Z, lo, hi, reach - 0.01, 3.),
+            PAPER
+        );
+    }
+
+    #[test]
+    fn the_front_wing_slides_against_the_chair() {
+        let room = study_box();
+        // The inner edge of the left wing, and the chair's left post.
+        let wing = Vec2::new(0.12, 0.5);
+        let post = Vec2::new(0.434, 0.5);
+        let a = on_card(room, wing, FRONT_Z);
+        let b = on_card(room, post, REAR_Z);
+        // The same wing laid flat on the chair's card, to take foreshortening out.
+        let flat = on_card(room, wing, REAR_Z);
+        let centre = on_card(room, Vec2::splat(0.5), 0.).with_z(room.1.z);
+        let eye = |distance: f32, degrees: f32| {
+            let turn = degrees.to_radians();
+            centre + Vec3::new(turn.sin(), 0., turn.cos()) * distance
+        };
+        let screen_x = |eye: Vec3, at: Vec3| {
+            let forward = (centre - eye).normalize();
+            let right = forward.cross(Vec3::Y).normalize();
+            focal_px() * (at - eye).dot(right) / (at - eye).dot(forward)
+        };
+        let parallax = |distance, degrees| {
+            let eye = eye(distance, degrees);
+            screen_x(eye, a) - screen_x(eye, flat)
+        };
+        for distance in [2., 4., 8.] {
+            for degrees in [-30., -15., 0., 15., 30.] {
+                // The shader's own intersection finds both points where drawn.
+                let near = look(room, eye(distance, degrees), a).front_hit.unwrap().0;
+                let far = look(room, eye(distance, degrees), b).back_hit.unwrap().0;
+                assert!(near.abs_diff_eq(wing, 1e-3) && far.abs_diff_eq(post, 1e-3));
+            }
+            for degrees in [15., 30.] {
+                let sweep = (parallax(distance, degrees) - parallax(distance, -degrees)).abs();
+                let one_side = (parallax(distance, degrees) - parallax(distance, 0.)).abs();
+                let raw = |turn| {
+                    let eye = eye(distance, turn);
+                    screen_x(eye, a) - screen_x(eye, b)
+                };
+                let raw = (raw(degrees) - raw(-degrees)).abs();
+                println!(
+                    "{distance} m, {degrees} deg: {sweep:.2} px across, {one_side:.2} px from \
+                     centre, {raw:.2} px wing against post"
+                );
+                assert!(
+                    sweep >= 2. && raw >= 2.,
+                    "{distance} {degrees} {sweep} {raw}"
+                );
+            }
+        }
+    }
+
+    /// Glazing bars and the porch are not counted, only the panes themselves.
+    #[test]
+    fn the_chair_and_both_wings_show_through_the_real_panes() {
+        use crate::facade::{Facade, Finish};
+        let region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        let house = region
+            .settlement
+            .buildings
+            .iter()
+            .find(|house| is_study_house(Vec3::from_array(house.base.metres())))
+            .expect("study house");
+        let near = Facade::build(house).near;
+        let glass = near.iter().find(|p| p.finish == Finish::Glass).unwrap();
+        let points = glass
+            .mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let panes: Vec<[Vec3; 3]> = points
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|face| face.map(Vec3::from_array))
+            .filter(|[a, b, c]| {
+                (*b - *a).cross(*c - *a).normalize().z > LEAF_FRONT_COS && a.y < SPAN[1]
+            })
+            .collect();
+        let through = |eye: Vec3, target: Vec3| {
+            panes.iter().any(|[a, b, c]| {
+                let t = (a.z - eye.z) / (target.z - eye.z);
+                let at = eye.lerp(target, t).xy();
+                let turn = |a: Vec3, b: Vec3| (b.xy() - a.xy()).perp_dot(at - a.xy()) >= 0.;
+                turn(*a, *b) && turn(*b, *c) && turn(*c, *a)
+            })
+        };
+        let room = study_box();
+        for (name, a, z) in [
+            ("left wing", Vec2::new(0.09, 0.5), FRONT_Z),
+            ("right wing", Vec2::new(0.91, 0.5), FRONT_Z),
+            ("chair", Vec2::new(0.5, 0.48), REAR_Z),
+        ] {
+            let target = on_card(room, a, z);
+            let (mut seen, mut eyes) = (0, 0);
+            // A walker's and a chase camera's heights, across the street front.
+            for x in -16..=16 {
+                for y in [1.3, 1.6, 2.2] {
+                    for distance in [2., 4., 8.] {
+                        let eye = Vec3::new(x as f32 * 0.25, y, room.1.z + distance);
+                        seen += usize::from(through(eye, target));
+                        eyes += 1;
+                    }
+                }
+            }
+            println!("{name}: seen through a pane from {seen} of {eyes} eyes");
+            assert!(seen > 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_shader_uses_the_tested_theatre() {
+        let shader = include_str!("room.wesl").replace('\r', "");
+        let vec3 = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?});", v.x, v.y, v.z);
+        for line in [
+            format!(
+                "const THEATRE_MIN = vec2<f32>({:?}, {:?});",
+                THEATRE_MIN.x, THEATRE_MIN.y
+            ),
+            format!(
+                "const THEATRE_MAX = vec2<f32>({:?}, {:?});",
+                THEATRE_MAX.x, THEATRE_MAX.y
+            ),
+            format!("const THEATRE_FRONT_Z = {FRONT_Z:?};"),
+            format!("const THEATRE_REAR_Z = {REAR_Z:?};"),
+            format!("const THEATRE_PARALLEL = {PARALLEL:?};"),
+            format!("const THEATRE_SOFT_M = {SOFT_M:?};"),
+            format!("const THEATRE_SOFT_PER_M = {SOFT_PER_M:?};"),
+            format!("const THEATRE_INK = {}", vec3(INK)),
+            format!("const THEATRE_OXBLOOD = {}", vec3(OXBLOOD)),
+            format!("const THEATRE_GOLD = {}", vec3(GOLD)),
+            format!("const THEATRE_PALE = {}", vec3(PALE)),
+            format!("const THEATRE_SHELF = {SHELF:?};"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
+        for line in [
+            "* select(1.0, 0.0, study && theatre_bay(q.xy));",
+            "let wing = (edge - (0.13 + 0.05 * a.y * a.y + 0.012 * cos(19.0 * a.y))) * size_m.x;",
+            "let lintel = (0.66 + 0.18 * dome - a.y) * size_m.y;",
+            "let crest = (a.y - (0.84 + 0.16 * dome)) * size_m.y;",
+            "cut(max(sheet, -0.014 - opening), soft_m)",
+            "cut(max(crest, abs(edge - 0.05) * size_m.x - 0.006), soft_m)",
+            "return lay(card, THEATRE_GOLD, cut((a.y - 0.06) * size_m.y, soft_m));",
+            "let drop = max((x - 0.44) * size_m.x, (a.y - (0.8 + 0.15 * dome)) * size_m.y);",
+            "let wing = (0.44 - x - (0.06 + 0.12 * (1.0 - a.y))) * size_m.x;",
+            "vec2<f32>(0.0, 0.3), vec2<f32>(0.085, 0.032)",
+            "vec2<f32>(0.07, 0.13), vec2<f32>(0.012, 0.16)",
+            "vec2<f32>(0.066, 0.49), vec2<f32>(0.012, 0.19)",
+            "vec2<f32>(0.0, 0.66), vec2<f32>(0.08, 0.04)",
+            "vec2<f32>(0.0, 0.48), vec2<f32>(0.022, 0.16)",
+            "vec2<f32>(0.066, 0.73), vec2<f32>(0.014, 0.028)",
+            "vec2<f32>(0.0, 0.325), vec2<f32>(0.085, 0.01)",
+            "if d.z > -THEATRE_PARALLEL {",
+            "if t <= 0.0 || t > exit_t {",
+            "&& q.z <= THEATRE_FRONT_Z {",
+            "color = paper * THEATRE_SHELF * theatre_lamp(q);",
+            "&& floor_m <= LEAF_FIRST_FLOOR_M;",
+            "let study = study_room(base, span.x);",
+            "room_color = theatre(room_color, paper, p, d, lo, hi, exit_t, ray_m);",
+        ] {
+            assert!(shader.contains(line), "{line}");
+        }
+        // The farther card is laid before the nearer one.
+        let back = shader.find("let ink = rear_card(").unwrap();
+        assert!(back < shader.find("let ink = front_card(").unwrap());
     }
 }
