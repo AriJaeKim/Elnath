@@ -14,11 +14,12 @@ pub use biome::{
     biome_profile, classify_biome, measure_region_biome,
 };
 pub use constraints::{
-    ConstrainedRegion, ConstraintRepairSummary, ConstraintViolation, DEFAULT_APRON_RELAX_PASSES,
-    DEFAULT_MAX_APPROACH_SLOPE_MM, DEFAULT_MAX_LANDMARK_SLOPE_MM,
+    ApproachCut, ConstrainedRegion, ConstraintRepairSummary, ConstraintViolation,
+    DEFAULT_APRON_RELAX_PASSES, DEFAULT_MAX_APPROACH_SLOPE_MM, DEFAULT_MAX_LANDMARK_SLOPE_MM,
     DEFAULT_MIN_BUILDING_CLEARANCE_MM, DEFAULT_MIN_DRY_CLEARANCE_MM, LandmarkConstraints,
-    LandmarkReport, RoadApproach, SpawnResolution, solve_dry_spawn, solve_landmark_constraints,
-    solve_road_approaches, validate_landmarks, validate_landmarks_verified,
+    LandmarkReport, RoadApproach, SpawnResolution, audit_fragile_approaches, solve_dry_spawn,
+    solve_landmark_constraints, solve_road_approaches, validate_landmarks,
+    validate_landmarks_verified,
 };
 pub use lod::{
     DistantRegionLod, LOD_CELLS, LOD_SIDE, LOD_SPACING_MM, LOD_STRIDE, generate_distant_lod,

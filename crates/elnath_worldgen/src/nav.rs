@@ -710,6 +710,110 @@ impl NavBake {
     }
 }
 
+impl NavBake {
+    /// Exact integer min-cut between two samples, by the Ford-Fulkerson (1956)
+    /// max-flow min-cut theorem with Edmonds-Karp augmentation.
+    ///
+    /// Every walkable sample other than `from`, `to` and `gated` is a removable
+    /// crossing, split into an in/out pair joined by an arc of capacity 1. All
+    /// other arcs have capacity 2. So a result below 2 means that the route is
+    /// missing (0) or that losing one crossing cuts it (1). Larger values only
+    /// count augmenting units under those capacities, not disjoint routes.
+    ///
+    /// `None` for equal or outside endpoints or a grid of the wrong size.
+    /// Reads `cells` only. Verify imported grids first.
+    pub fn approach_min_cut(&self, from: Point, to: Point, gated: &[Point]) -> Option<u32> {
+        let side = self.side;
+        if !valid_grid(side, self.spacing_mm) || self.cells.len() != side * side || from == to {
+            return None;
+        }
+        let index = |[x, z]: Point| (x < side && z < side).then(|| z * side + x);
+        let (from, to) = (index(from)?, index(to)?);
+        let walkable = |i: usize| self.cells[i] == NavCell::Walkable;
+        if !walkable(from) || !walkable(to) {
+            return Some(0);
+        }
+        let mut capacity = vec![1u8; side * side];
+        for i in gated.iter().filter_map(|&at| index(at)) {
+            capacity[i] = 2;
+        }
+
+        // Node 2i enters sample i and 2i + 1 leaves it.
+        let (source, sink) = (2 * from + 1, 2 * to);
+        let mut through = vec![0u8; side * side];
+        // Flow on the arc from i_out to j_in, by the direction from i to j. The
+        // arc from j_out to i_in is a separate one, so the two never net out.
+        let mut across = vec![[0u8; 4]; side * side];
+        let direction = |i: usize, j: usize| {
+            if j + side == i {
+                0
+            } else if j + 1 == i {
+                1
+            } else if j == i + 1 {
+                2
+            } else {
+                3
+            }
+        };
+        let mut parent = vec![usize::MAX; 2 * side * side];
+        let mut queue = Vec::with_capacity(parent.len());
+        let mut flow = 0;
+        loop {
+            parent.fill(usize::MAX);
+            parent[source] = source;
+            queue.clear();
+            queue.push(source);
+            let mut head = 0;
+            while head < queue.len() && parent[sink] == usize::MAX {
+                let node = queue[head];
+                head += 1;
+                let (i, leaving) = (node / 2, node % 2 == 1);
+                let mut visit = |next: usize| {
+                    if parent[next] == usize::MAX {
+                        parent[next] = node;
+                        queue.push(next);
+                    }
+                };
+                // The sample's own arc, forwards or as its residual.
+                if !leaving && through[i] < capacity[i] {
+                    visit(node + 1);
+                } else if leaving && through[i] > 0 {
+                    visit(node - 1);
+                }
+                for j in neighbours(i, side).filter(|&j| walkable(j)) {
+                    if leaving && across[i][direction(i, j)] < 2 {
+                        visit(2 * j);
+                    } else if !leaving && across[j][direction(j, i)] > 0 {
+                        // Cancel flow that arrived from `j`.
+                        visit(2 * j + 1);
+                    }
+                }
+            }
+            if parent[sink] == usize::MAX {
+                return Some(flow);
+            }
+            let mut node = sink;
+            while node != source {
+                let before = parent[node];
+                let (i, j) = (before / 2, node / 2);
+                if i == j {
+                    if node % 2 == 1 {
+                        through[i] += 1;
+                    } else {
+                        through[i] -= 1;
+                    }
+                } else if before % 2 == 1 {
+                    across[i][direction(i, j)] += 1;
+                } else {
+                    across[j][direction(j, i)] -= 1;
+                }
+                node = before;
+            }
+            flow += 1;
+        }
+    }
+}
+
 // Require an interior sample (generated regions use 65 per side), fit Region's
 // u16 side and ensure every sample fits in millimetres.
 fn valid_grid(side: usize, spacing_mm: u32) -> bool {
@@ -860,6 +964,129 @@ mod tests {
                 assert_eq!(open, !expected.is_empty());
             }
         }
+    }
+
+    fn connected(nav: &NavBake, from: Point, to: Point, removed: Option<usize>) -> bool {
+        let side = nav.side;
+        let index = |[x, z]: Point| z * side + x;
+        let open = |i| nav.cells[i] == NavCell::Walkable && removed != Some(i);
+        if !open(index(from)) || !open(index(to)) {
+            return false;
+        }
+        let mut seen = vec![false; nav.cells.len()];
+        seen[index(from)] = true;
+        let mut stack = vec![index(from)];
+        while let Some(at) = stack.pop() {
+            for j in neighbours(at, side) {
+                if open(j) && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        seen[index(to)]
+    }
+
+    #[test]
+    fn min_cut_below_two_matches_single_removal_on_scrambled_grids() {
+        let mut nav = open_grid();
+        let side = 7;
+        nav.side = side;
+        let mut state = 0x9e37_79b9_u32;
+        let mut seen = [0usize; 3];
+        for grid in 0..200 {
+            nav.cells = (0..side * side)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    if state % 10 < 3 {
+                        NavCell::Water
+                    } else {
+                        NavCell::Walkable
+                    }
+                })
+                .collect();
+            // Odd grids gate every third sample of one column.
+            let gated: Vec<Point> = (0..side)
+                .filter(|z| grid % 2 == 1 && z % 3 == 0)
+                .map(|z| [3, z])
+                .collect();
+            for (from, to) in [([0, 0], [6, 6]), ([0, 3], [4, 3]), ([2, 1], [3, 1])] {
+                let cut = nav.approach_min_cut(from, to, &gated).unwrap();
+                let reachable = connected(&nav, from, to, None);
+                let single = (0..side * side).any(|i| {
+                    let at = [i % side, i / side];
+                    at != from
+                        && at != to
+                        && !gated.contains(&at)
+                        && !connected(&nav, from, to, Some(i))
+                });
+                assert_eq!(cut == 0, !reachable, "grid {grid} {from:?} {to:?}");
+                assert_eq!(cut < 2, !reachable || single, "grid {grid} {from:?} {to:?}");
+                seen[cut.min(2) as usize] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&count| count > 20), "{seen:?}");
+    }
+
+    #[test]
+    fn min_cut_values_and_invalid_queries() {
+        let mut nav = open_grid();
+        nav.side = 5;
+        nav.cells = vec![NavCell::Walkable; 25];
+        // Each corner has two neighbours, both crossings of capacity 1. Gate
+        // all four and the three samples on the next diagonal bound the flow.
+        assert_eq!(nav.approach_min_cut([0, 0], [4, 4], &[]), Some(2));
+        let beside = [[1, 0], [0, 1], [3, 4], [4, 3]];
+        assert_eq!(nav.approach_min_cut([0, 0], [4, 4], &beside), Some(3));
+        // A wall with one ford, then the same ford gated.
+        for z in [0, 1, 3, 4] {
+            nav.cells[z * 5 + 2] = NavCell::Water;
+        }
+        assert_eq!(nav.approach_min_cut([0, 2], [4, 2], &[[2, 2]]), Some(1));
+        let gated = [[1, 2], [2, 2], [3, 2]];
+        assert_eq!(nav.approach_min_cut([0, 2], [4, 2], &gated), Some(2));
+        assert_eq!(nav.approach_min_cut([0, 2], [2, 0], &[]), Some(0));
+        assert_eq!(nav.approach_min_cut([0, 2], [0, 2], &[]), None);
+        assert_eq!(nav.approach_min_cut([0, 2], [5, 2], &[]), None);
+        nav.cells.pop();
+        assert_eq!(nav.approach_min_cut([0, 2], [4, 2], &[]), None);
+    }
+
+    #[test]
+    fn min_cut_keeps_both_arcs_between_two_samples_across_three_paths() {
+        let side = 6;
+        let grid = |rows: [&str; 6]| {
+            let mut nav = open_grid();
+            nav.side = side;
+            nav.cells = rows
+                .concat()
+                .bytes()
+                .map(|at| match at {
+                    b'#' => NavCell::Water,
+                    _ => NavCell::Walkable,
+                })
+                .collect();
+            nav
+        };
+        // In both grids an augmenting path runs against flow already going the
+        // other way between two samples. Each value matches an independent
+        // max-flow. Netting the two arcs into one gives 2 on the gated grid.
+        let nav = grid(["######", "######", "......", ".#.#..", "......", "###..."]);
+        let gated = [
+            [2, 2],
+            [3, 2],
+            [4, 2],
+            [0, 3],
+            [0, 4],
+            [1, 4],
+            [2, 4],
+            [4, 5],
+        ];
+        assert_eq!(nav.approach_min_cut([3, 5], [0, 2], &gated), Some(3));
+        let nav = grid(["#.....", "..#...", ".#....", "...#..", "#.#...", "......"]);
+        assert_eq!(nav.approach_min_cut([3, 0], [3, 5], &[]), Some(3));
     }
 
     #[test]

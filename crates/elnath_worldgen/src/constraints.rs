@@ -665,6 +665,7 @@ fn reachable_from(nav: &NavBake, origin: u32, [x, z]: [usize; 2]) -> bool {
 }
 
 /// [`solve_road_approaches`] on a matching grid with its spawn already solved.
+/// A road whose footprint falls outside the grid gets no entry.
 fn road_approaches(region: &Region, nav: &NavBake, origin_comp: u32) -> Vec<RoadApproach> {
     let side = nav.side;
     let spacing = region.spacing_mm;
@@ -725,6 +726,68 @@ fn road_approaches(region: &Region, nav: &NavBake, origin_comp: u32) -> Vec<Road
         });
     }
     approaches
+}
+
+/// The min-cut from one road entrance to the town's plaza.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApproachCut {
+    pub road_index: usize,
+    pub entrance: [usize; 2],
+    pub plaza: [usize; 2],
+    /// See [`NavBake::approach_min_cut`].
+    pub min_cut: u32,
+}
+
+impl ApproachCut {
+    /// Whether the approach is missing or hangs on a single crossing.
+    pub fn is_fragile(&self) -> bool {
+        self.min_cut < 2
+    }
+}
+
+/// The paper fixture of `CORE_LOOP.md` has one bridge on purpose.
+const PAPER_FIXTURE: RegionId = RegionId {
+    seed: 42,
+    x: 0,
+    z: 0,
+};
+
+/// Audits both ends of every road against the plaza sample, which is where the
+/// simulation puts the town stall. Entries follow road order, start before end.
+///
+/// Name deliberately gated crossings in `gated`; losing one is not reported.
+/// Empty for the paper fixture, a region without a plaza and a grid that does
+/// not match `region`. A road whose footprint falls outside the grid is skipped,
+/// as is an entrance equal to the plaza sample, which has no cut to measure.
+/// Offline and pure: no RNG, and neither input changes.
+pub fn audit_fragile_approaches(
+    region: &Region,
+    nav: &NavBake,
+    gated: &[[usize; 2]],
+) -> Vec<ApproachCut> {
+    let Some(paving) = &region.settlement.plaza else {
+        return Vec::new();
+    };
+    if region.id == PAPER_FIXTURE || !grid_matches(region, nav) {
+        return Vec::new();
+    }
+    let sample = |mm| nearest_sample(i64::from(mm), nav.side, nav.spacing_mm);
+    let Some((x, z)) = sample(paving.centre.0[0]).zip(sample(paving.centre.0[2])) else {
+        return Vec::new();
+    };
+    let plaza = [x, z];
+    road_approaches(region, nav, 0)
+        .iter()
+        .flat_map(|road| [road.start_cell, road.end_cell].map(|end| (road.road_index, end)))
+        .filter_map(|(road_index, entrance)| {
+            Some(ApproachCut {
+                road_index,
+                entrance,
+                plaza,
+                min_cut: nav.approach_min_cut(entrance, plaza, gated)?,
+            })
+        })
+        .collect()
 }
 
 /// Validates every authored landmark, slope, clearance, dry-spawn and nav-mesh
@@ -1592,6 +1655,135 @@ mod tests {
         region.biome_weights[16] = [0, 255, 0, 0];
         region.biome_weights[18] = [0, 0, 0, 255];
         region
+    }
+
+    /// Single-crossing removal, tried at every walkable sample. Returns, for
+    /// each entrance, whether it starts cut off and which samples cut it off.
+    fn removals(nav: &NavBake, cuts: &[ApproachCut]) -> Vec<(bool, Vec<[usize; 2]>)> {
+        let side = nav.side;
+        let index = |[x, z]: [usize; 2]| z * side + x;
+        let open: Vec<bool> = nav.cells.iter().map(|&c| c == NavCell::Walkable).collect();
+        let next: Vec<Vec<usize>> = (0..open.len())
+            .map(|i| neighbours(i, side).filter(|&j| open[j]).collect())
+            .collect();
+        let plaza = index(cuts[0].plaza);
+        let mut seen = vec![usize::MAX; open.len()];
+        let mut stack = Vec::new();
+        let mut flood = |removed: usize, stamp: usize| {
+            if open[plaza] && removed != plaza {
+                seen[plaza] = stamp;
+                stack.push(plaza);
+            }
+            while let Some(at) = stack.pop() {
+                for &j in &next[at] {
+                    if j != removed && seen[j] != stamp {
+                        seen[j] = stamp;
+                        stack.push(j);
+                    }
+                }
+            }
+            cuts.iter()
+                .map(|cut| seen[index(cut.entrance)] == stamp)
+                .collect::<Vec<_>>()
+        };
+        let base = flood(usize::MAX, open.len());
+        let mut result: Vec<_> = base.iter().map(|&ok| (!ok, Vec::new())).collect();
+        for removed in (0..open.len()).filter(|&i| open[i] && i != plaza) {
+            for (k, ok) in flood(removed, removed).into_iter().enumerate() {
+                if !ok && base[k] && removed != index(cuts[k].entrance) {
+                    result[k].1.push([removed % side, removed / side]);
+                }
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn min_cut_warnings_match_single_removal_across_24_towns() {
+        let towns: Vec<_> = (0..)
+            .map(home)
+            .filter(|&id| id != PAPER_FIXTURE)
+            .map(|id| generate(id).unwrap())
+            .filter(|town| town.region.settlement.plaza.is_some())
+            .take(24)
+            .collect();
+        // [approaches, fragile, false positives, false negatives] per variant:
+        // as generated, a moat with one ford, that crossing gated, and two fords.
+        let mut totals = [[0usize; 4]; 4];
+        for town in &towns {
+            let region = &town.region;
+            let id = region.id;
+            let nav = NavBake::bake(town).unwrap();
+            let before = (region.clone(), nav.clone());
+            let cuts = audit_fragile_approaches(region, &nav, &[]);
+            assert_eq!(cuts.len(), 2 * region.settlement.roads.len(), "{id:?}");
+            assert_eq!(cuts, audit_fragile_approaches(region, &nav, &[]), "{id:?}");
+            assert_eq!((region.clone(), nav.clone()), before, "{id:?}");
+
+            let [px, pz] = cuts[0].plaza;
+            let (east, west) = ([px + 3, pz], [px - 3, pz]);
+            let moat = |fords: &[[usize; 2]]| {
+                let mut moated = nav.clone();
+                for i in 0..moated.cells.len() {
+                    let at = [i % moated.side, i / moated.side];
+                    if at[0].abs_diff(px).max(at[1].abs_diff(pz)) == 3 && !fords.contains(&at) {
+                        moated.cells[i] = NavCell::Water;
+                    }
+                }
+                moated
+            };
+            let one = moat(&[east]);
+            let two = moat(&[east, west]);
+            // The ford and the sample on each side of it are one crossing.
+            let gate = [[px + 2, pz], east, [px + 4, pz]];
+            let variants: [(&NavBake, &[[usize; 2]]); 4] =
+                [(&nav, &[]), (&one, &[]), (&one, &gate), (&two, &[])];
+            let oracle = [&nav, &one, &two].map(|grid| removals(grid, &cuts));
+            for (v, (grid, gated)) in variants.into_iter().enumerate() {
+                let found = audit_fragile_approaches(region, grid, gated);
+                let oracle = &oracle[[0, 1, 1, 2][v]];
+                assert_eq!(found.len(), oracle.len(), "{id:?} variant {v}");
+                let identity = |c: &ApproachCut| (c.road_index, c.entrance, c.plaza);
+                assert!(
+                    found.iter().map(identity).eq(cuts.iter().map(identity)),
+                    "{id:?} variant {v}"
+                );
+                for (cut, (cut_off, lost)) in found.iter().zip(oracle) {
+                    let expected = *cut_off || lost.iter().any(|at| !gated.contains(at));
+                    totals[v][0] += 1;
+                    totals[v][1] += usize::from(cut.is_fragile());
+                    totals[v][2] += usize::from(cut.is_fragile() && !expected);
+                    totals[v][3] += usize::from(!cut.is_fragile() && expected);
+                }
+            }
+        }
+        println!("towns {} totals {totals:?}", towns.len());
+        assert_eq!(towns.len(), 24);
+        assert_eq!(totals.map(|[approaches, ..]| approaches), [152; 4]);
+        assert_eq!(totals.iter().map(|t| t[0]).sum::<usize>(), 608);
+        for [_, _, positive, negative] in totals {
+            assert_eq!((positive, negative), (0, 0), "{totals:?}");
+        }
+        // Both answers occur, and gating the crossing clears warnings.
+        assert!(totals[1][1] > totals[2][1], "{totals:?}");
+        assert!(totals[3][1] < totals[3][0], "{totals:?}");
+    }
+
+    #[test]
+    fn paper_fixture_wilderness_and_mismatched_grids_are_not_audited() {
+        let fixture = generate(PAPER_FIXTURE).unwrap();
+        let nav = NavBake::bake(&fixture).unwrap();
+        assert!(fixture.region.settlement.plaza.is_some());
+        assert!(audit_fragile_approaches(&fixture.region, &nav, &[]).is_empty());
+        // The same town under another ID is audited.
+        let mut region = fixture.region.clone();
+        region.id.x = 1;
+        assert!(!audit_fragile_approaches(&region, &nav, &[]).is_empty());
+        let mut short = nav.clone();
+        short.cells.pop();
+        assert!(audit_fragile_approaches(&region, &short, &[]).is_empty());
+        region.settlement.plaza = None;
+        assert!(audit_fragile_approaches(&region, &nav, &[]).is_empty());
     }
 
     #[test]
