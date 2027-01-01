@@ -24,10 +24,17 @@ use std::{
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
 
+fn seq_newer(seq: u32, previous: u32) -> bool {
+    matches!(seq.wrapping_sub(previous), 1..=0x7fff_ffff)
+}
+
 #[derive(Resource, Clone)]
 pub struct Snapshot {
     pub region: RegionId,
     pub tick: u64,
+    /// Live `ZoneStamp::world_generation`, which advances on checkpoints even
+    /// after initial `OwnerState` sync.
+    pub world_generation: u64,
     pub bridge: elnath_sim::BridgeState,
     pub me: PositionMm,
     pub owner: OwnerState,
@@ -40,14 +47,50 @@ impl Snapshot {
         let me = view.me()?;
         let owner = view.owner?;
         let stamp = view.stamp?;
+        if stamp.world_id != owner.world_id || stamp.world_generation < owner.world_generation {
+            return None;
+        }
         Some(Self {
             region: owner.region?,
             tick: stamp.tick,
+            world_generation: stamp.world_generation,
             bridge: stamp.bridge,
             me,
             owner,
             poses: view.poses,
         })
+    }
+
+    /// Reject stale, replayed, cross-world, or out-of-bounds transitions before
+    /// mutating the client's active snapshot or firing presentation side effects.
+    pub(crate) fn accepts(&self, next: &Self, last_crossing_tick: Option<u64>) -> bool {
+        if next.tick < self.tick
+            || next.owner.world_id != self.owner.world_id
+            || next.owner.slot != self.owner.slot
+            || next.region.seed != self.region.seed
+            || next.world_generation < self.world_generation
+            || next.owner.world_generation < self.owner.world_generation
+            || next.world_generation < next.owner.world_generation
+        {
+            return false;
+        }
+        if next.tick == self.tick {
+            if next.owner.seq != self.owner.seq && !seq_newer(next.owner.seq, self.owner.seq) {
+                return false;
+            }
+            if next.owner.seq == self.owner.seq && next.owner.remaining > self.owner.remaining {
+                return false;
+            }
+        }
+        if next.region != self.region {
+            if last_crossing_tick == Some(next.tick) {
+                return false;
+            }
+            let max_step = next.tick.saturating_sub(self.tick).saturating_add(1);
+            return u64::from(next.region.x.abs_diff(self.region.x)) <= max_step
+                && u64::from(next.region.z.abs_diff(self.region.z)) <= max_step;
+        }
+        true
     }
 
     pub fn clock(&self) -> WorldClock {
@@ -109,6 +152,9 @@ struct Connection {
     sent: RegionIntent,
     sent_tick: u64,
     seq: u32,
+    /// Authoritative tick of the last accepted region crossing, blocking
+    /// duplicate or stale same-tick region flips.
+    last_crossing_tick: Option<u64>,
     /// What was sent that changes the crafts in the pack and has no answer yet.
     spending: Spending,
     // A tick ack can free the next input before the ordered result arrives.
@@ -194,11 +240,14 @@ pub fn join(
 }
 
 pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
+    let sent_tick = snapshot.tick;
+    let seq = snapshot.owner.seq;
     app.insert_resource(snapshot).insert_non_send(Connection {
         client,
         sent: IDLE,
-        sent_tick: 0,
-        seq: 0,
+        sent_tick,
+        seq,
+        last_crossing_tick: None,
         spending: default(),
         // Reserve one second of submissions outside the receive loop.
         craft_cues: VecDeque::with_capacity(TICKS_PER_SECOND as usize),
@@ -335,18 +384,15 @@ fn receive(
         let _ = controls.set_view_usable(false);
         return;
     }
-    let next = Snapshot::read(&mut link.client);
+    let next = Snapshot::read(&mut link.client)
+        .filter(|next| snapshot.accepts(next, link.last_crossing_tick));
     // An unchanged view stays usable: a paused world sends nothing new.
-    let press = controls.set_view_usable(next.as_ref().is_some_and(|next| {
-        next.tick >= snapshot.tick
-            && next.region == valley.id
-            && next.owner.world_id == snapshot.owner.world_id
-            && next.owner.slot == snapshot.owner.slot
-    }));
-    let next = next.filter(|next| next.tick >= snapshot.tick);
+    let press =
+        controls.set_view_usable(next.as_ref().is_some_and(|next| next.region == valley.id));
     let current = next.is_some();
     if let Some(next) = next
         && (next.tick > snapshot.tick
+            || next.world_generation > snapshot.world_generation
             || next.owner != snapshot.owner
             || next.poses != snapshot.poses)
     {
@@ -382,6 +428,8 @@ fn receive(
             scaffold.record_action(PlayerAction::Socialized);
         }
         if let RegionIntent::Gift(id, _) = link.sent
+            && next.region == snapshot.region
+            && next.region == valley.id
             && next.owner.seq == link.seq
             && snapshot.owner.seq != link.seq
             && next
@@ -415,6 +463,9 @@ fn receive(
                     );
                 }
             }
+        }
+        if next.region != snapshot.region {
+            link.last_crossing_tick = Some(next.tick);
         }
         *snapshot = next;
     }
@@ -451,6 +502,9 @@ fn send(
     valley: Res<Valley>,
     mut conversation: Conversation,
 ) {
+    if snapshot.region != valley.id {
+        return;
+    }
     let nearest = snapshot.nearest(&valley);
     let nearby = nearest
         .filter(|(_, d, _)| *d <= REACH_SQ_MM)
@@ -503,7 +557,9 @@ fn send(
         }
     }
     if let Some(seq) = net::submit(&mut link.client, intent, ticks) {
-        presentation.prediction.submitted(seq, intent, ticks);
+        if presentation.region == snapshot.region {
+            presentation.prediction.submitted(seq, intent, ticks);
+        }
         link.sent = intent;
         link.sent_tick = snapshot.tick;
         link.seq = seq;
@@ -513,15 +569,21 @@ fn send(
 
 #[derive(Resource)]
 pub(crate) struct Presentation {
+    region: RegionId,
     prediction: net::Prediction,
     remote: net::RemotePoses,
+    /// First `present` after a region transition snaps translation without
+    /// recomputing facing from the cross-region local-coordinate wrap.
+    pending_snap: bool,
 }
 
 impl Presentation {
-    pub fn new(prediction: net::Prediction) -> Self {
+    pub fn new(region: RegionId, prediction: net::Prediction) -> Self {
         Self {
+            region,
             prediction,
             remote: default(),
+            pending_snap: true,
         }
     }
 }
@@ -571,8 +633,19 @@ pub(crate) fn present(
     time: Res<Time>,
     mut player: Single<&mut Transform, With<Player>>,
 ) {
+    if presentation.region != snapshot.region {
+        // Never step old-region collision or mix cross-region remote poses.
+        presentation.remote = default();
+        presentation.pending_snap = true;
+        player.translation = Motion::feet(snapshot.me);
+        return;
+    }
     let at = presentation.prediction.frame(time.delta(), &snapshot.owner);
-    place(&mut player, at);
+    if std::mem::take(&mut presentation.pending_snap) {
+        player.translation = Motion::feet(at);
+    } else {
+        place(&mut player, at);
+    }
     presentation.remote.frame(
         time.delta(),
         snapshot.tick,
@@ -589,6 +662,9 @@ pub(crate) fn sync_avatars(
     valley: Res<Valley>,
     dressing: Dressing,
 ) {
+    if snapshot.region != valley.id || presentation.region != snapshot.region {
+        return;
+    }
     let mut pending = snapshot.poses.clone();
     pending.remove(&Who::Actor(snapshot.owner.slot));
     for (entity, who, mut transform) in &mut others {
@@ -630,5 +706,533 @@ pub(crate) fn sync_avatars(
         }
         let entity = actor.id();
         dressing.dress(&mut commands, entity, style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elnath_core::{ItemKind, RegionId};
+    use elnath_net::{Pose, WorldInstanceId, ZoneStamp};
+    use elnath_sim::Simulation;
+
+    fn test_snapshot(region: RegionId, tick: u64, seq: u32, remaining: u16) -> Snapshot {
+        let bundle = elnath_worldgen::generate(region).unwrap();
+        let sim = Simulation::new(&bundle, 1).unwrap();
+        let body = sim.actor_body(0).unwrap();
+        let bridge = elnath_sim::Atlas::new(region.seed, 1, elnath_worldgen::generate)
+            .unwrap()
+            .bridge();
+        let mut poses = BTreeMap::new();
+        poses.insert(Who::Actor(0), body.position);
+        Snapshot {
+            region,
+            tick,
+            world_generation: 2,
+            bridge,
+            me: body.position,
+            owner: OwnerState {
+                slot: 0,
+                body,
+                seq,
+                remaining,
+                region: Some(region),
+                inventory: Default::default(),
+                expedition: None,
+                skills: Default::default(),
+                disciplines: Default::default(),
+                boosts: Default::default(),
+                commissions: Vec::new(),
+                material: ItemKind::Clay,
+                work_ticks: [60, 120],
+                met: Vec::new(),
+                task: None,
+                rejected: None,
+                mastery: Default::default(),
+                board: Default::default(),
+                world_id: WorldInstanceId::from_bytes([7; 16]),
+                world_generation: 2,
+                help: None,
+            },
+            poses,
+        }
+    }
+
+    #[test]
+    fn snapshot_accepts_rejects_stale_out_of_order_and_duplicate_crossings() {
+        let origin = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let current = test_snapshot(origin, 100, 10, 4);
+
+        // Older tick is always rejected.
+        let mut stale_tick = current.clone();
+        stale_tick.tick = 99;
+        assert!(!current.accepts(&stale_tick, None));
+
+        // Mismatched world_id, slot, seed, or rolled-back generation are rejected.
+        let mut wrong_world = current.clone();
+        wrong_world.owner.world_id = WorldInstanceId::from_bytes([8; 16]);
+        assert!(!current.accepts(&wrong_world, None));
+
+        let mut wrong_slot = current.clone();
+        wrong_slot.owner.slot = 1;
+        assert!(!current.accepts(&wrong_slot, None));
+
+        let mut wrong_seed = current.clone();
+        wrong_seed.tick = 101;
+        wrong_seed.region = RegionId { seed: 9, ..east };
+        assert!(!current.accepts(&wrong_seed, None));
+
+        let mut rolled_back_owner_gen = current.clone();
+        rolled_back_owner_gen.tick = 101;
+        rolled_back_owner_gen.owner.world_generation = 1;
+        assert!(!current.accepts(&rolled_back_owner_gen, None));
+
+        // Live ZoneStamp generation advancing then regressing on an acceptable tick is rejected.
+        let mut checkpointed = current.clone();
+        checkpointed.tick = 101;
+        checkpointed.world_generation = 3;
+        assert!(current.accepts(&checkpointed, None));
+
+        let mut regressed_stamp = checkpointed.clone();
+        regressed_stamp.tick = 102;
+        regressed_stamp.world_generation = 2;
+        assert!(!checkpointed.accepts(&regressed_stamp, None));
+
+        // Same-tick same-region older seq or regressed hold remaining are rejected.
+        let mut older_seq = current.clone();
+        older_seq.owner.seq = 9;
+        assert!(!current.accepts(&older_seq, None));
+
+        let mut regressed_remaining = current.clone();
+        regressed_remaining.owner.remaining = 5;
+        assert!(!current.accepts(&regressed_remaining, None));
+
+        // Same-tick crossings also enforce seq and remaining-hold monotonicity.
+        let mut stale_seq_cross = test_snapshot(east, 100, 9, 4);
+        stale_seq_cross.owner.world_id = current.owner.world_id;
+        assert!(!current.accepts(&stale_seq_cross, None));
+
+        let mut regressed_rem_cross = test_snapshot(east, 100, 10, 5);
+        regressed_rem_cross.owner.world_id = current.owner.world_id;
+        assert!(!current.accepts(&regressed_rem_cross, None));
+
+        // Same-tick hold countdown or newer seq is accepted.
+        let mut next_remaining = current.clone();
+        next_remaining.owner.remaining = 3;
+        assert!(current.accepts(&next_remaining, None));
+
+        let mut newer_seq = current.clone();
+        newer_seq.owner.seq = 11;
+        newer_seq.owner.remaining = 10;
+        assert!(current.accepts(&newer_seq, None));
+
+        // Valid adjacent crossing at same tick or next tick is accepted.
+        let mut crossed = test_snapshot(east, 100, 10, 3);
+        crossed.owner.world_id = current.owner.world_id;
+        assert!(current.accepts(&crossed, None));
+
+        // A duplicate/replayed same-tick flip back to origin is rejected.
+        let mut stale_back = current.clone();
+        stale_back.owner.remaining = 3;
+        assert!(!crossed.accepts(&stale_back, Some(100)));
+
+        // Crossing back on the following tick is allowed.
+        stale_back.tick = 101;
+        assert!(crossed.accepts(&stale_back, Some(100)));
+    }
+
+    #[test]
+    fn snapshot_accepts_rejects_invalid_out_of_bounds_region_jumps() {
+        let origin = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let current = test_snapshot(origin, 50, 1, 0);
+
+        // Jumping 3 regions in 1 tick exceeds dt_ticks + 1 (= 2) and is rejected.
+        let mut far_jump = current.clone();
+        far_jump.tick = 51;
+        far_jump.region = RegionId {
+            seed: 8,
+            x: 3,
+            z: 0,
+        };
+        assert!(!current.accepts(&far_jump, None));
+
+        // Extreme coordinate jump is rejected without overflow.
+        let mut extreme = current.clone();
+        extreme.tick = 51;
+        extreme.region = RegionId {
+            seed: 8,
+            x: 0,
+            z: i32::MAX,
+        };
+        assert!(!current.accepts(&extreme, None));
+
+        // Two regions over two elapsed ticks (dt_ticks + 1 = 3) is valid.
+        let mut delayed_two = current.clone();
+        delayed_two.tick = 52;
+        delayed_two.region = RegionId {
+            seed: 8,
+            x: 2,
+            z: 0,
+        };
+        assert!(current.accepts(&delayed_two, None));
+    }
+
+    #[test]
+    fn snapshot_read_rejects_mismatched_stamp_and_owner_world_id() {
+        let mut server = net::server(
+            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
+            net::LOOPBACK_KEY,
+            net::LOOPBACK_SEAT_KEY,
+            None,
+        );
+        server.finish();
+        server.cleanup();
+        let mut net_client = net::client();
+        net_client.finish();
+        net_client.cleanup();
+        let token = net::loopback_token(Some(0), 11).unwrap();
+        let auth =
+            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
+        net::join_local(&mut net_client, &mut server, auth).unwrap();
+        for _ in 0..40 {
+            server.update();
+            net_client.update();
+            if Snapshot::read(&mut net_client).is_some() {
+                break;
+            }
+        }
+        assert!(Snapshot::read(&mut net_client).is_some());
+
+        // Corrupt the replicated ZoneStamp's world_id and confirm Snapshot::read rejects it.
+        let mut query = net_client.world_mut().query::<&mut ZoneStamp>();
+        for mut stamp in query.iter_mut(net_client.world_mut()) {
+            stamp.world_id = WorldInstanceId::from_bytes([0xEE; 16]);
+        }
+        assert!(Snapshot::read(&mut net_client).is_none());
+
+        // Corrupt the replicated ZoneStamp's world_generation below OwnerState's generation.
+        let expected_world = net_client
+            .world()
+            .resource::<net::Owner>()
+            .state
+            .as_ref()
+            .unwrap()
+            .world_id;
+        for mut stamp in query.iter_mut(net_client.world_mut()) {
+            stamp.world_id = expected_world;
+            stamp.world_generation = 0;
+        }
+        net_client
+            .world_mut()
+            .resource_mut::<net::Owner>()
+            .state
+            .as_mut()
+            .unwrap()
+            .world_generation = 2;
+        assert!(Snapshot::read(&mut net_client).is_none());
+
+        // Matching live ZoneStamp generation above OwnerState's initial generation succeeds.
+        for mut stamp in query.iter_mut(net_client.world_mut()) {
+            stamp.world_generation = 4;
+        }
+        assert_eq!(Snapshot::read(&mut net_client).unwrap().world_generation, 4);
+
+        // Verify Pose region filtering still works cleanly on the matching world.
+        let mut poses = net_client.world_mut().query::<&mut Pose>();
+        for mut pose in poses.iter_mut(net_client.world_mut()) {
+            pose.1 = [9, 9];
+        }
+        assert!(Snapshot::read(&mut net_client).is_none());
+    }
+
+    #[test]
+    fn presentation_reset_is_atomic_and_preserves_facing_across_crossing() {
+        let west = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let west_bundle = elnath_worldgen::generate(west).unwrap();
+        let east_bundle = elnath_worldgen::generate(east).unwrap();
+
+        let mut snap_west = test_snapshot(west, 10, 1, 0);
+        snap_west.me = PositionMm([127_600, 0, 64_000]);
+        snap_west.owner.body.position = snap_west.me;
+        snap_west
+            .poses
+            .insert(Who::Actor(1), PositionMm([120_000, 0, 64_000]));
+
+        let pred_west = net::Prediction::new(&west_bundle.region, &snap_west.owner).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(Presentation::new(west, pred_west));
+        app.insert_resource(snap_west.clone());
+        let facing_east = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player,
+                Transform::from_translation(Motion::feet(snap_west.me)).with_rotation(facing_east),
+            ))
+            .id();
+        app.add_systems(Update, present);
+
+        // First present in west region seeds remote poses and preserves facing.
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Presentation>()
+                .remote
+                .sample(Who::Actor(1))
+                .is_some()
+        );
+        assert!(!app.world().resource::<Presentation>().pending_snap);
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().rotation,
+            facing_east
+        );
+
+        // Region changes in Snapshot before Presentation is rebuilt: remote history must
+        // clear immediately and player must snap without spinning 180 degrees backwards.
+        let mut snap_east = test_snapshot(east, 11, 1, 0);
+        snap_east.me = PositionMm([400, 0, 64_000]);
+        snap_east.owner.body.position = snap_east.me;
+        snap_east
+            .poses
+            .insert(Who::Actor(2), PositionMm([2_000, 0, 64_000]));
+        *app.world_mut().resource_mut::<Snapshot>() = snap_east.clone();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Presentation>()
+                .remote
+                .sample(Who::Actor(1))
+                .is_none()
+        );
+        assert!(app.world().resource::<Presentation>().pending_snap);
+        let transform = app.world().get::<Transform>(player).unwrap();
+        assert_eq!(transform.translation, Motion::feet(snap_east.me));
+        assert_eq!(transform.rotation, facing_east);
+
+        // Production Presentation reset path (matching `main.rs::stream`) keeps facing
+        // and tracks only east poses.
+        let pred_east = net::Prediction::new(&east_bundle.region, &snap_east.owner).unwrap();
+        *app.world_mut().resource_mut::<Presentation>() = Presentation::new(east, pred_east);
+        app.update();
+        let pres = app.world().resource::<Presentation>();
+        assert_eq!(pres.region, east);
+        assert!(!pres.pending_snap);
+        assert!(pres.remote.sample(Who::Actor(1)).is_none());
+        assert!(pres.remote.sample(Who::Actor(2)).is_some());
+        let transform = app.world().get::<Transform>(player).unwrap();
+        assert_eq!(transform.translation, Motion::feet(snap_east.me));
+        assert_eq!(transform.rotation, facing_east);
+    }
+
+    #[test]
+    fn attach_preserves_persisted_seq_and_tick_after_crossing_reconnect() {
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let snap = test_snapshot(east, 420, 17, 0);
+        let mut client = net::client();
+        client.finish();
+        client.cleanup();
+        let mut app = App::new();
+        attach(&mut app, client, snap);
+        let conn = app.world().non_send::<Connection>();
+        assert_eq!(conn.seq, 17);
+        assert_eq!(conn.sent_tick, 420);
+        assert_eq!(conn.last_crossing_tick, None);
+    }
+
+    #[test]
+    fn receive_records_last_crossing_tick_and_blocks_duplicate_same_tick_flip() {
+        let origin = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let mut server = net::server(
+            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
+            net::LOOPBACK_KEY,
+            net::LOOPBACK_SEAT_KEY,
+            None,
+        );
+        server.finish();
+        server.cleanup();
+        let mut net_client = net::client();
+        net_client.finish();
+        net_client.cleanup();
+        let token = net::loopback_token(Some(0), 21).unwrap();
+        let auth =
+            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
+        net::join_local(&mut net_client, &mut server, auth).unwrap();
+        let initial = (0..40)
+            .find_map(|_| {
+                server.update();
+                net_client.update();
+                Snapshot::read(&mut net_client)
+            })
+            .expect("seated client");
+        let cross_tick = initial.tick;
+
+        let bundle = elnath_worldgen::generate(origin).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Valley::new(&bundle.region))
+            .init_resource::<crate::hud::Feedback>()
+            .insert_resource(crate::dialogue::Speech::new("en-US"))
+            .init_resource::<OnboardingScaffold>()
+            .init_resource::<Controls>()
+            .add_message::<AppExit>()
+            .add_message::<crate::expression::Reply>()
+            .add_message::<crate::sound::Cue>()
+            .add_message::<crate::sound::Feedback>()
+            .add_systems(Update, receive);
+        attach(&mut app, net_client, initial);
+
+        // Move the replicated client view to east on the same tick and run `receive`.
+        {
+            let mut conn = app.world_mut().non_send_mut::<Connection>();
+            conn.client
+                .world_mut()
+                .resource_mut::<net::Owner>()
+                .state
+                .as_mut()
+                .unwrap()
+                .region = Some(east);
+            let mut poses = conn.client.world_mut().query::<&mut Pose>();
+            for mut pose in poses.iter_mut(conn.client.world_mut()) {
+                pose.1 = [east.x, east.z];
+            }
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Snapshot>().region, east);
+        assert_eq!(
+            app.world().non_send::<Connection>().last_crossing_tick,
+            Some(cross_tick)
+        );
+
+        // A stale/replayed flip back to origin on the same tick must be rejected by `receive`.
+        {
+            let mut conn = app.world_mut().non_send_mut::<Connection>();
+            conn.client
+                .world_mut()
+                .resource_mut::<net::Owner>()
+                .state
+                .as_mut()
+                .unwrap()
+                .region = Some(origin);
+            let mut poses = conn.client.world_mut().query::<&mut Pose>();
+            for mut pose in poses.iter_mut(conn.client.world_mut()) {
+                pose.1 = [origin.x, origin.z];
+            }
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Snapshot>().region, east);
+        assert_eq!(
+            app.world().non_send::<Connection>().last_crossing_tick,
+            Some(cross_tick)
+        );
+    }
+
+    #[test]
+    fn receive_records_same_tick_world_generation_advance_and_rejects_rollback() {
+        let origin = RegionId {
+            seed: 8,
+            x: 0,
+            z: 0,
+        };
+        let mut server = net::server(
+            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
+            net::LOOPBACK_KEY,
+            net::LOOPBACK_SEAT_KEY,
+            None,
+        );
+        server.finish();
+        server.cleanup();
+        let mut net_client = net::client();
+        net_client.finish();
+        net_client.cleanup();
+        let token = net::loopback_token(Some(0), 22).unwrap();
+        let auth =
+            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
+        net::join_local(&mut net_client, &mut server, auth).unwrap();
+        let initial = (0..40)
+            .find_map(|_| {
+                server.update();
+                net_client.update();
+                Snapshot::read(&mut net_client)
+            })
+            .expect("seated client");
+        let base_gen = initial.world_generation;
+
+        let bundle = elnath_worldgen::generate(origin).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Valley::new(&bundle.region))
+            .init_resource::<crate::hud::Feedback>()
+            .insert_resource(crate::dialogue::Speech::new("en-US"))
+            .init_resource::<OnboardingScaffold>()
+            .init_resource::<Controls>()
+            .add_message::<AppExit>()
+            .add_message::<crate::expression::Reply>()
+            .add_message::<crate::sound::Cue>()
+            .add_message::<crate::sound::Feedback>()
+            .add_systems(Update, receive);
+        attach(&mut app, net_client, initial);
+
+        // Same-tick checkpoint advances only ZoneStamp::world_generation.
+        {
+            let mut conn = app.world_mut().non_send_mut::<Connection>();
+            let mut stamps = conn.client.world_mut().query::<&mut ZoneStamp>();
+            for mut stamp in stamps.iter_mut(conn.client.world_mut()) {
+                stamp.world_generation = base_gen + 1;
+            }
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<Snapshot>().world_generation,
+            base_gen + 1
+        );
+
+        // A subsequent rollback to base_gen on a later tick must be rejected.
+        {
+            let mut conn = app.world_mut().non_send_mut::<Connection>();
+            let mut stamps = conn.client.world_mut().query::<&mut ZoneStamp>();
+            for mut stamp in stamps.iter_mut(conn.client.world_mut()) {
+                stamp.tick += 1;
+                stamp.world_generation = base_gen;
+            }
+        }
+        let tick_before_rollback = app.world().resource::<Snapshot>().tick;
+        app.update();
+        let snap = app.world().resource::<Snapshot>();
+        assert_eq!(snap.world_generation, base_gen + 1);
+        assert_eq!(snap.tick, tick_before_rollback);
     }
 }
