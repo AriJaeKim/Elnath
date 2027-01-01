@@ -1515,6 +1515,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn iron_mask_draws_the_iron_material_inside_another_finish() {
+        let shader = include_str!("masonry.wesl");
+        let iron = Stuff::Iron.material();
+        assert_eq!(iron.base.base_color, LinearRgba::WHITE.into());
+        let wash = "(0.84 + 0.32 * patches)";
+        let block = [
+            format!("    var albedo = surface.material.base_color.rgb * {wash};"),
+            "    var porosity = masonry.porosity;".into(),
+            "    // Vertex alpha 0 marks bare iron inside another finish, such as the shop".into(),
+            "    // badge in its plaster banner. It takes the constants of Stuff::Iron.".into(),
+            "    @if(VERTEX_COLORS) {".into(),
+            "        if in.color.a < 0.5 {".into(),
+            format!("            albedo = in.color.rgb * {wash};"),
+            "            surface.N = face;".into(),
+            format!(
+                "            surface.material.perceptual_roughness = {:?};",
+                iron.base.perceptual_roughness
+            ),
+            format!(
+                "            surface.material.metallic = {:?};",
+                iron.base.metallic
+            ),
+            "            orm_occlusion = 1.0;".into(),
+            format!("            porosity = {:?};", iron.extension.porosity),
+            "        }".into(),
+            "    }".into(),
+        ]
+        .join("\n");
+        let shader = shader.replace("\r\n", "\n");
+        assert_eq!(shader.matches(&block).count(), 1, "{block}");
+        // One mask, and rain reads the porosity it may have cleared.
+        assert_eq!(shader.matches("in.color").count(), 2);
+        assert_eq!(shader.matches("masonry.porosity").count(), 1);
+        let (before, after) = shader.split_once(&block).unwrap();
+        assert!(!before.contains("porosity *"));
+        assert!(after.contains("albedo *= 1.0 - porosity * film * mix(0.36, 0.52, puddle);"));
+    }
+
+    #[test]
     fn weathered_uniform_keeps_binding_and_field_offsets() {
         use bevy::render::render_resource::ShaderType;
 

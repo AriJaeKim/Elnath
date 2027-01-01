@@ -4145,8 +4145,9 @@ pub(crate) mod tests {
     fn stream_furnishes_the_streets_within_the_entity_budget() {
         use crate::{
             atmosphere::{Lantern, lamp_sites},
+            masonry::{Masonry, Stuff, tests::floats},
             scenery::{FACADE_FADE_M, FACADE_LOD_M},
-            street::{self, PropKind},
+            street::{self, PropKind, tests::BADGE_IRON_VERTICES},
         };
         use bevy::{camera::visibility::VisibilityRange, light::NotShadowCaster};
         let mut app = client();
@@ -4188,6 +4189,37 @@ pub(crate) mod tests {
             }
             in_view += spawned.len();
         }
+        assert_eq!(region.settlement.buildings.len(), 16);
+        let placed = PropKind::ALL.map(|kind| props.iter().filter(|p| p.kind == kind).count());
+        assert_eq!(placed, [7, 3, 4]);
+        // The iron of the badge is a mask in the banner's one plaster mesh. No
+        // other stone in the world carries it.
+        let plaster = Stuff::Plaster.material().base.base_color_texture;
+        let mut stone = world.query::<(Option<&Name>, &Mesh3d, &MeshMaterial3d<Masonry>)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<Masonry>>();
+        let (mut banners, mut others) = (0, 0);
+        for (name, mesh, material) in stone.iter(world) {
+            let mesh = meshes.get(&mesh.0).unwrap();
+            if mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none() {
+                continue;
+            }
+            let colors = floats::<4>(mesh, Mesh::ATTRIBUTE_COLOR);
+            let iron = colors.iter().filter(|c| c[3] == 0.).count();
+            let opaque = colors.iter().filter(|c| c[3] == 1.).count();
+            assert_eq!(iron + opaque, colors.len(), "{name:?}");
+            if name.is_some_and(|name| name.as_str() == PropKind::Banner.name()) {
+                assert_eq!(iron, BADGE_IRON_VERTICES);
+                let base = &materials.get(&material.0).unwrap().base;
+                assert_eq!(base.base_color_texture, plaster);
+                banners += 1;
+            } else {
+                assert_eq!(iron, 0, "{name:?}");
+                others += 1;
+            }
+        }
+        assert_eq!(banners, 3);
+        assert!(others > 0);
         // Lamps and planters merge into one unmoving mesh per finish.
         let meshes = world.resource::<Assets<Mesh>>();
         let still: Vec<_> = pieces

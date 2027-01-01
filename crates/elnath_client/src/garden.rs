@@ -20,11 +20,21 @@ pub(crate) struct Brush {
 
 impl Brush {
     pub(crate) fn triangle(&mut self, points: [Vec3; 3], rgb: u32) {
+        self.painted(points, rgb, 1.);
+    }
+
+    /// As [`triangle`](Self::triangle), with vertex alpha 0. masonry.wesl
+    /// shades that as bare iron on any stone finish. Nothing reads it as
+    /// transparency: every stone material is opaque.
+    pub(crate) fn iron_triangle(&mut self, points: [Vec3; 3], rgb: u32) {
+        self.painted(points, rgb, 0.);
+    }
+
+    fn painted(&mut self, points: [Vec3; 3], rgb: u32, alpha: f32) {
         let [_, r, g, b] = rgb.to_be_bytes();
         self.face(points);
-
-        self.colors
-            .extend([Color::srgb_u8(r, g, b).to_linear().to_f32_array(); 3]);
+        let tint = Color::srgb_u8(r, g, b).to_linear().with_alpha(alpha);
+        self.colors.extend([tint.to_f32_array(); 3]);
     }
 
     fn face(&mut self, [a, b, c]: [Vec3; 3]) {
@@ -1195,6 +1205,23 @@ mod tests {
         for (i, sprig) in colors(&window).as_chunks::<180>().0.iter().enumerate() {
             assert_eq!(sprig[..12], [green; 12]);
             assert_eq!(sprig[12..], [[pink, cream, rose][i % 3]; 168]);
+        }
+    }
+
+    #[test]
+    fn only_the_iron_writer_clears_vertex_alpha() {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let mut brush = Brush::default();
+        brush.triangle(points, 0x2f3036);
+        brush.surface(points, [0., 0.5, 1.]);
+        brush.iron_triangle(points, 0x2f3036);
+        let alphas: Vec<_> = brush.colors.iter().map(|c| c[3]).collect();
+        assert_eq!(alphas, [1., 1., 1., 1., 1., 1., 0., 0., 0.]);
+        // The mask leaves the color, normal and position alone.
+        for i in 0..3 {
+            assert_eq!(brush.colors[i][..3], brush.colors[i + 6][..3]);
+            assert_eq!(brush.normals[i], brush.normals[i + 6]);
+            assert_eq!(brush.positions[i], brush.positions[i + 6]);
         }
     }
 
