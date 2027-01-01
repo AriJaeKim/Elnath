@@ -3,7 +3,10 @@
 mod heap;
 
 use elnath_core::specialization::{ActivityLock, CharacterSpecialization, SpecializationError};
-use elnath_sim::combat::{CombatActionState, POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS};
+use elnath_sim::combat::{
+    COUNTER_HIT_HITSTUN_BONUS_TICKS, CombatActionState, GUARD_BROKEN_DURATION_TICKS,
+    POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS,
+};
 use elnath_sim::fighter::{
     BufferedMeleeAction, BufferedMeleeKind, DODGE_CANCEL_RECOVERY_TICKS, Fighter,
     LONGEST_FLINCH_TICKS, LONGEST_HITSTOP_TICKS, MELEE_INPUT_BUFFER_TICKS, SPIRIT_DAMAGE,
@@ -795,7 +798,7 @@ fn stagger_and_guard_break_refuse_every_escape() {
     sim.step(&[skill(PRIMITIVE_FORAGE_HARVEST)]).unwrap();
     for (action, ticks, reason) in [
         ("Staggered", STAGGER_DURATION_TICKS, "Staggered"),
-        ("GuardBroken", 24, "Guard broken"),
+        ("GuardBroken", GUARD_BROKEN_DURATION_TICKS, "Guard broken"),
     ] {
         let held = format!("\"action\":{{\"{action}\":{{\"remaining_ticks\":{ticks}}}}}");
         let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", &held).unwrap();
@@ -823,8 +826,9 @@ fn stagger_and_guard_break_refuse_every_escape() {
 
     // A dodge already under way does not freeze the stagger's countdown.
     sim.step(&[DODGE]).unwrap();
-    let held = "\"action\":{\"Staggered\":{\"remaining_ticks\":18}}";
-    let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", held).unwrap();
+    let held =
+        format!("\"action\":{{\"Staggered\":{{\"remaining_ticks\":{STAGGER_DURATION_TICKS}}}}}");
+    let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", &held).unwrap();
     for _ in 0..STAGGER_DURATION_TICKS {
         assert_ne!(held.fighter(0).unwrap().action, CombatActionState::Neutral);
         held.step(&[IDLE]).unwrap();
@@ -1782,8 +1786,11 @@ fn connecting_hit_interrupts_startup_and_rear_guard_while_frontal_guard_avoids_f
     let f = sim.fighter(0).unwrap();
     assert_eq!(f.action, CombatActionState::Neutral);
     assert!(f.pending_strike.is_none());
-    // CounterHit adds +3 ticks to HEAVY_FLINCH_TICKS (18 + 3 = 21).
-    assert_eq!(f.flinch_ticks, HEAVY_FLINCH_TICKS + 3);
+    // CounterHit adds +6 ticks to HEAVY_FLINCH_TICKS (36 + 6 = 42).
+    assert_eq!(
+        f.flinch_ticks,
+        HEAVY_FLINCH_TICKS + COUNTER_HIT_HITSTUN_BONUS_TICKS
+    );
 
     // Case 2: Frontal guard blocks without flinching.
     let mut frontal = duelist(&bundle);
@@ -1992,5 +1999,222 @@ fn crossing_a_border_clears_a_pending_buffered_action() {
             .unwrap()
             .buffered_action,
         None
+    );
+}
+
+/// Restore `sim` with its idle fighter flinching once `hitstop` ends. Zero
+/// fields are left out, and the rest follow in the order a save has them.
+fn flinching(bundle: &WorldBundle, sim: &Simulation, hitstop: u8, flinch: u8) -> Simulation {
+    let delay = sim.fighter(0).unwrap().combat_recovery_ticks;
+    let last = &format!("\"combat_recovery_ticks\":{delay}");
+    let hitstop = match hitstop {
+        0 => String::new(),
+        ticks => format!(",\"hitstop_ticks\":{ticks}"),
+    };
+    let held = format!("{last}{hitstop},\"flinch_ticks\":{flinch}");
+    forged(bundle, sim, last, &held).unwrap()
+}
+
+/// Ticks until `done`, stepping idle and saving and restoring at each one.
+fn ticks_until(
+    bundle: &WorldBundle,
+    sim: &mut Simulation,
+    done: impl Fn(&Simulation) -> bool,
+) -> i32 {
+    for tick in 0..200 {
+        if done(sim) {
+            return tick;
+        }
+        sim.step(&[IDLE]).unwrap();
+        round_trip(bundle, sim);
+    }
+    panic!("never done: {:?}", sim.fighter(0));
+}
+
+/// Steps until the strike in `strike` connects, on its first active tick.
+fn first_contact(bundle: &WorldBundle, strike: SkillPrimitiveId) -> Simulation {
+    let mut sim = duelist(bundle);
+    sim.step(&[skill(strike)]).unwrap();
+    while sim.fighter(0).unwrap().action == CombatActionState::Startup {
+        sim.step(&[IDLE]).unwrap();
+    }
+    let fighter = sim.fighter(0).unwrap();
+    assert_eq!(fighter.action, CombatActionState::Active);
+    assert!(fighter.hitstop_ticks > 0, "connects on the first tick");
+    sim
+}
+
+/// Hit advantage is when the target can next strike, less when the attacker can.
+#[test]
+fn a_light_hit_is_minus_11_ticks_and_a_heavy_hit_plus_7() {
+    let bundle = clearing_bundle(45);
+    // The last tick of a cooldown keeps the target in the save, where the edit
+    // finds it, and is over before any flinch.
+    let mut target = duelist(&bundle);
+    target.step(&[skill(PRIMITIVE_FORAGE_HARVEST)]).unwrap();
+    while target.fighter(0).unwrap().cooldown_ticks > 1 {
+        target.step(&[IDLE]).unwrap();
+    }
+    // A press that starts its strike at once, neither refused nor buffered.
+    let can_strike = |sim: &Simulation| {
+        let mut pressed = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+        pressed.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).is_ok()
+            && pressed.fighter(0).unwrap().action == CombatActionState::Startup
+    };
+    for (strike, hitstop, flinch, advantage) in [
+        (PRIMITIVE_LIGHT_STRIKE, 3, 18, -11),
+        (PRIMITIVE_HEAVY_STRIKE, 6, 36, 7),
+    ] {
+        let mut attacker = first_contact(&bundle, strike);
+        let hit = *attacker.fighter(0).unwrap();
+        assert_eq!(hit.hitstop_ticks, hitstop);
+        assert_eq!(hit.active_strike.unwrap().hitstun_ticks, flinch);
+        let attacker = ticks_until(&bundle, &mut attacker, can_strike);
+        // A fighter who took that hit on the same tick.
+        let mut struck = flinching(&bundle, &target, hitstop, flinch);
+        let struck = ticks_until(&bundle, &mut struck, can_strike);
+        assert_eq!(struck, i32::from(hitstop + flinch));
+        assert_eq!(struck - attacker, advantage);
+    }
+}
+
+/// Saves from before the 60 Hz reaction counts hold lower ones. They load as
+/// they are and run out on time.
+#[test]
+fn reactions_saved_under_the_old_counts_run_out_as_saved() {
+    let bundle = clearing_bundle(46);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_FORAGE_HARVEST)]).unwrap();
+    let step = RegionIntent::Move([1, 0, 0]);
+    let runs_out = |mut old: Simulation, ticks: i32, reason| {
+        round_trip(&bundle, &old);
+        assert_eq!(old.check(0, step), Err(reason), "{ticks}");
+        let left = ticks_until(&bundle, &mut old, |sim| sim.check(0, step).is_ok());
+        assert_eq!(left, ticks, "{reason}");
+    };
+    // The last is the longest old flinch: a technique's 24 and a punish bonus of 5.
+    for ticks in [9, 18, 29] {
+        let old = flinching(&bundle, &sim, 0, ticks);
+        assert_eq!(old.fighter(0).unwrap().flinch_ticks, ticks);
+        runs_out(old, i32::from(ticks), "Flinching");
+    }
+    for (action, ticks, reason) in [
+        ("Staggered", 18, "Staggered"),
+        ("GuardBroken", 24, "Guard broken"),
+    ] {
+        let held = format!("\"action\":{{\"{action}\":{{\"remaining_ticks\":{ticks}}}}}");
+        let old = forged(&bundle, &sim, "\"action\":\"Neutral\"", &held).unwrap();
+        runs_out(old, ticks, reason);
+    }
+}
+
+/// A swing holds its whole strike, so an old save's hitstun differs from
+/// today's. It loads with today's at every active tick, before and after contact.
+#[test]
+fn a_strike_saved_mid_swing_under_the_old_hitstun_loads_with_todays() {
+    let bundle = clearing_bundle(47);
+    let invalid = Some("Invalid checkpoint population");
+    for (strike, old, now) in [
+        (PRIMITIVE_LIGHT_STRIKE, 9, LIGHT_FLINCH_TICKS),
+        (PRIMITIVE_HEAVY_STRIKE, 18, HEAVY_FLINCH_TICKS),
+    ] {
+        let mut sim = first_contact(&bundle, strike);
+        let today = format!("\"hitstun_ticks\":{now}");
+        let with = |sim: &Simulation, ticks: u8| {
+            forged(&bundle, sim, &today, &format!("\"hitstun_ticks\":{ticks}"))
+        };
+        let mut swings = 0;
+        while sim.fighter(0).unwrap().action == CombatActionState::Active {
+            let loaded = with(&sim, old).unwrap();
+            assert_eq!(loaded.fighter(0), sim.fighter(0));
+            assert_eq!(loaded.digest().unwrap(), sim.digest().unwrap());
+            round_trip(&bundle, &loaded);
+            // No other hitstun is let through.
+            for wrong in [0, old - 1, old + 1, now + 1] {
+                assert_eq!(with(&sim, wrong).err(), invalid, "{wrong}");
+            }
+            sim.step(&[IDLE]).unwrap();
+            swings += 1;
+        }
+        assert!(swings > 5, "{swings}");
+    }
+}
+
+/// The same for a world of regions, which also caches its save's digest.
+#[test]
+fn a_world_saved_mid_swing_under_the_old_hitstun_leaves_no_stale_digest() {
+    let source = |id| Ok::<_, &'static str>(clearing_region(id));
+    let mut atlas = Atlas::new(48, 1, source).unwrap();
+    atlas.step(&[IDLE]).unwrap();
+    atlas.enable_living();
+    let stride = MM_PER_TICK as i16;
+    for (axis, step) in [(2, [0, 0, stride]), (0, [stride, 0, 0])] {
+        while atlas.whereabouts(0).unwrap().1.0[axis] < CLEARING[axis / 2] {
+            atlas.step(&[RegionIntent::Move(step)]).unwrap();
+        }
+    }
+    atlas.step(&[skill(PRIMITIVE_HEAVY_STRIKE)]).unwrap();
+    let action = |atlas: &Atlas| atlas.region([0, 0]).unwrap().fighter(0).unwrap().action;
+    while action(&atlas) == CombatActionState::Startup {
+        atlas.step(&[IDLE]).unwrap();
+    }
+    assert_eq!(action(&atlas), CombatActionState::Active);
+    let saved = atlas.save().unwrap();
+    let today = format!("\"hitstun_ticks\":{HEAVY_FLINCH_TICKS}");
+    assert_eq!(payload(&saved).matches(&today).count(), 1);
+    let old = resealed(payload(&saved).replace(&today, "\"hitstun_ticks\":18"));
+    let mut old = Atlas::restore(source, &old).unwrap();
+    assert_eq!(old.digest().unwrap(), atlas.digest().unwrap());
+    for _ in 0..60 {
+        let again = Atlas::restore(source, &old.save().unwrap()).unwrap();
+        assert_eq!(again.digest().unwrap(), old.digest().unwrap());
+        old.step(&[IDLE]).unwrap();
+        atlas.step(&[IDLE]).unwrap();
+        assert_eq!(old.digest().unwrap(), atlas.digest().unwrap());
+    }
+}
+
+/// An idle fighter takes blow after blow and is always free again well before
+/// the next one, from a flinch or a stagger.
+#[test]
+fn repeated_spirit_strikes_never_stunlock_an_idle_fighter() {
+    let bundle = clearing_bundle(49);
+    let mut sim = duelist(&bundle);
+    sim.step(&[skill(PRIMITIVE_LIGHT_STRIKE)]).unwrap();
+    let (mut blows, mut staggers, mut locked, mut free) = (0, 0, 0_u8, 0_u32);
+    let mut hp = sim.fighter(0).unwrap().hp;
+    for _ in 0..3_600 {
+        sim.step(&[IDLE]).unwrap();
+        let fighter = sim.fighter(0).unwrap();
+        if fighter.hp < hp {
+            // The first blow follows the strike that woke the spirit.
+            assert!(blows == 0 || free >= 60, "blow {blows}: {free} free ticks");
+            hp = fighter.hp;
+            blows += 1;
+            free = 0;
+            staggers += u32::from(matches!(
+                fighter.action,
+                CombatActionState::Staggered { .. }
+            ));
+        }
+        if sim.check(0, RegionIntent::Move([1, 0, 0])).is_ok() {
+            free += 1;
+            locked = 0;
+        } else {
+            locked += 1;
+            assert!(locked <= LONGEST_HITSTOP_TICKS + LONGEST_FLINCH_TICKS);
+        }
+    }
+    assert!(blows >= 15, "{blows}");
+    assert!(staggers >= 2 && staggers < blows, "{staggers} of {blows}");
+}
+
+/// Reaction lengths are simulation rules, not registry rules, so this digest
+/// must not move with them.
+#[test]
+fn the_builtin_rules_digest_did_not_move_with_the_reaction_counts() {
+    assert_eq!(
+        elnath_core::rules_digest_hex(&elnath_core::builtin_rules_digest()),
+        "7e2e222bddd6641860fcb1d0a06aa71416dde8853ddffdf1837fc8f50d633534"
     );
 }

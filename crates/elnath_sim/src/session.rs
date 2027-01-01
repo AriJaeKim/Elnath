@@ -25,6 +25,13 @@
 //! recording from before it that holds a dodge, a strike or a ledge jump can
 //! fail to load, on a refused input or as `Session digest mismatch`.
 //!
+//! Flinch, stagger, guard break and the hitstun bonuses and decay were later
+//! doubled to 60 Hz counts too, without a new living revision. A revision 1
+//! recording from before it that holds a connecting strike, a stagger or a guard
+//! break can fail to load in the same two ways. Revision 0 has no region melee
+//! and is unaffected. Saves load: a reaction under way runs out the ticks it was
+//! saved with, and an ordinary strike saved mid-swing gets today's hitstun.
+//!
 //! No shipped caller records at revision 1 and no such recording is committed,
 //! so these rules have no version of their own.
 use crate::{

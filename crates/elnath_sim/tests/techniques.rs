@@ -8,8 +8,8 @@ use elnath_core::skill_forge::{
 };
 use elnath_core::{DISCIPLINE_COMBAT, DISCIPLINE_SMITHING, Maker, RulesRegistry};
 use elnath_sim::combat::{
-    COUNTER_HIT_DAMAGE_PERMILLE, CombatActionState, PUNISH_COUNTER_DAMAGE_PERMILLE,
-    STAGGER_DURATION_TICKS, StrikeSpec, classify_spacing,
+    COUNTER_HIT_DAMAGE_PERMILLE, CombatActionState, GUARD_BROKEN_DURATION_TICKS,
+    PUNISH_COUNTER_DAMAGE_PERMILLE, STAGGER_DURATION_TICKS, StrikeSpec, classify_spacing,
 };
 use elnath_sim::fighter::{Fighter, SPIRIT_MAX_HP, SpiritPhase, TechniqueSwing};
 use elnath_sim::*;
@@ -424,7 +424,7 @@ fn use_refusals_change_nothing() {
     .unwrap();
     for (action, ticks, reason) in [
         ("Staggered", STAGGER_DURATION_TICKS, "Staggered"),
-        ("GuardBroken", 24, "Guard broken"),
+        ("GuardBroken", GUARD_BROKEN_DURATION_TICKS, "Guard broken"),
     ] {
         let held = format!("\"action\":{{\"{action}\":{{\"remaining_ticks\":{ticks}}}}}");
         let mut held = forged(&bundle, &sim, "\"action\":\"Neutral\"", &held).unwrap();

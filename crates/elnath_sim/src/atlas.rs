@@ -1102,7 +1102,7 @@ impl Atlas {
             .collect::<Result<_, &'static str>>()?;
         for (actor, mut saved) in save.actors.into_iter().enumerate() {
             // Like the caps above, this leaves the file's hash out of date.
-            clamped |= saved.crafter.upgrade_legacy_dodge();
+            clamped |= saved.crafter.upgrade_legacy_combat();
             let at = saved.region;
             atlas.load(at)?;
             let region = atlas.sim_mut(at).ok_or("Region not loaded")?;

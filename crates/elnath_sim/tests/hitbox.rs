@@ -530,7 +530,8 @@ fn a_guard_reduces_damage_and_hitstop_from_the_front() {
     };
     assert_eq!(dummy.take(origin, &heavy), Ok(blocked));
     assert_eq!(dummy.health(), DUMMY_HEALTH - 3);
-    assert_eq!(dummy.reaction().motion_ticks(), 9);
+    // Half of an open heavy flinch.
+    assert_eq!(dummy.reaction().motion_ticks(), 18);
     // Turned away, the same guard stops nothing.
     dummy.set_guard(Some([1, 0])).unwrap();
     let open = StrikeOutcome::Hit {
@@ -583,7 +584,7 @@ fn dodge_offsets_four_to_fifteen_evade_and_every_other_tick_is_hit() {
 
 #[test]
 fn hitstop_holds_both_sides_for_its_ticks_before_they_move() {
-    for (weight, hitstop, flinch) in [(StrikeWeight::Light, 3, 9), (StrikeWeight::Heavy, 6, 18)] {
+    for (weight, hitstop, flinch) in [(StrikeWeight::Light, 3, 18), (StrikeWeight::Heavy, 6, 36)] {
         let mut dummy = PracticeDummy::new(DUMMY_AT);
         let strike = Strike::practice(weight, [1, 0]);
         let outcome = dummy.take(beside_dummy(-1_500, 0), &strike).unwrap();
@@ -597,8 +598,9 @@ fn hitstop_holds_both_sides_for_its_ticks_before_they_move() {
             assert_eq!(dummy.reaction().motion_ticks(), flinch);
             assert_eq!(attacker.motion_ticks(), 24);
         }
-        // Both are released on the same tick.
-        for tick in 0..24_u8 {
+        // Both are released on the same tick. A light flinch ends before the
+        // attacker's recovery, a heavy one after it.
+        for tick in 0..flinch.max(24) {
             let left = dummy.reaction().motion_ticks();
             assert_eq!(left, flinch.saturating_sub(tick));
             dummy.step();
