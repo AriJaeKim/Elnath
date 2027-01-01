@@ -82,6 +82,7 @@ impl Zone {
             ZoneView {
                 stamp: None,
                 poses: Default::default(),
+                actions: Default::default(),
                 owner: None
             }
         );

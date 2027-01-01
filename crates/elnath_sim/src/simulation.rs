@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
+mod action_view;
 mod check;
 mod civics;
 mod duels;
@@ -45,6 +46,7 @@ mod techniques;
 mod views;
 mod wilds;
 
+pub use action_view::{ActionContact, ActionKind, ActionTracker, ActorAction};
 pub use civics::{Civics, CivicsView, NoticeEscrow};
 pub use duels::{ActiveDuel, DuelOfferRecord, Duels, DuelsView, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS};
 pub use living::{LIVING_REV, LivingRegion};
@@ -54,7 +56,7 @@ pub use melee::FighterView;
 #[cfg(test)]
 pub(crate) use persist::RefOrBox;
 pub(crate) use persist::{EncodedDelta, RegionDelta};
-pub use plots::{MAX_REGION_PLOTS, PlotAction, Plots, PlotsView};
+pub use plots::{MAX_REGION_PLOTS, PlotAction, PlotSiteView, Plots, PlotsView};
 pub use progression::ProgressionView;
 pub use sanctuary::{SANCTUARY_MARGIN_MM, SanctuaryRect};
 pub use techniques::{TechniqueBeltView, TechniqueSlotSummary};

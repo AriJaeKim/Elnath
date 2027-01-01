@@ -762,6 +762,7 @@ mod tests {
                 board: Default::default(),
                 world_id: WorldInstanceId::from_bytes([7; 16]),
                 world_generation: 2,
+                plot_sites: vec![],
                 help: None,
             },
             poses,

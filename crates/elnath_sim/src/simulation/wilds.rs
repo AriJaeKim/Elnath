@@ -118,6 +118,19 @@ pub struct WildlifeView {
 pub struct WildsView {
     pub ecology: Option<RegionEcology>,
     pub wildlife: Vec<WildlifeView>,
+    /// Taken from the region since the last midnight. Together with `ecology`
+    /// it is what the flora forecast for the next one reads. A message with a
+    /// rate outside `0..=CAPACITY_BP` is refused.
+    #[serde(deserialize_with = "read_pressure")]
+    pub pressure: HarvestPressure,
+}
+
+fn read_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HarvestPressure, D::Error> {
+    let pressure = HarvestPressure::deserialize(d)?;
+    if !pressure.within_bounds() {
+        return Err(serde::de::Error::custom("harvest pressure out of bounds"));
+    }
+    Ok(pressure)
 }
 
 /// Pure, derived spawn definition for one wildlife member (never persisted).
@@ -846,6 +859,7 @@ pub(super) fn midnight_days(
 
 pub(super) fn view_into(wilds: &Wilds, out: &mut WildsView) {
     out.ecology = wilds.ecology;
+    out.pressure = wilds.pressure_today;
     out.wildlife.clear();
     out.wildlife.extend(
         wilds
@@ -1025,6 +1039,33 @@ mod tests {
     fn region(seed: u64) -> Simulation {
         let id = RegionId { seed, x: 0, z: 0 };
         Simulation::new(&generate(id).unwrap(), 1).unwrap()
+    }
+
+    #[test]
+    fn a_wilds_view_with_pressure_out_of_bounds_is_refused() {
+        use crate::ecology::CAPACITY_BP;
+        let read = |[flora_bp, prey_bp, predator_bp]: [u16; 3]| {
+            let pressure = HarvestPressure {
+                flora_bp,
+                prey_bp,
+                predator_bp,
+            };
+            let sent = WildsView {
+                pressure,
+                ..Default::default()
+            };
+            let read = serde_json::from_str::<WildsView>(&serde_json::to_string(&sent).unwrap());
+            read.map(|view| assert_eq!(view, sent))
+        };
+        read([CAPACITY_BP; 3]).unwrap();
+        for field in 0..3 {
+            for bp in [CAPACITY_BP + 1, u16::MAX] {
+                let mut rates = [0; 3];
+                rates[field] = bp;
+                let error = read(rates).unwrap_err().to_string();
+                assert!(error.contains("harvest pressure out of bounds"), "{error}");
+            }
+        }
     }
 
     /// Whether a creature walking from `from` reaches `home`. The next step

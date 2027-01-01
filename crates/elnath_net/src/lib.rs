@@ -51,7 +51,9 @@ use bevy_ecs::component::Component;
 use elnath_core::{
     Disciplines, Inventory, ItemKind, PositionMm, RegionId, RulesDigest, Skills, TICKS_PER_SECOND,
 };
-use elnath_sim::{OwnerMastery, RegionBoard, RegionIntent, Task};
+use elnath_sim::{
+    ActorAction, MAX_REGION_PLOTS, OwnerMastery, PlotSiteView, RegionBoard, RegionIntent, Task,
+};
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -61,6 +63,11 @@ pub use lightyear::prelude::{Authentication, PeerId};
 
 /// One authoritative simulation tick. Both sides run Lightyear on this step.
 pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
+/// Version 15 shows other players' fights and the land. Player bodies carry an
+/// [`ActorAction`], `WildsView` ends in the region's harvest pressure, and
+/// `OwnerState` and `OwnerLedgerDelta` carry the region's plot sites, the latter
+/// with `REGION`. The tick ack, the channels and the handshake layout are those
+/// of version 14.
 /// Version 14 runs the 60 Hz combat windows. The tick ack packs six-bit regen
 /// delay and dodge counts and drops the invulnerability flag, which the dodge
 /// count implies. A body's footing byte carries its coyote ticks, and `Fighter`
@@ -85,7 +92,7 @@ pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND
 /// one tick per sequence.
 /// Version 9 paid for a market piece with three slots instead of one.
 /// Version 8 numbered submissions per seat instead of per link.
-pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000E;
+pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;
 
 // Submission numbers wrap. Half the range is ambiguous and never newer.
 fn newer(seq: u32, previous: u32) -> bool {
@@ -137,7 +144,7 @@ pub enum Who {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pose(pub PositionMm, pub elnath_sim::RegionCoord);
 
-/// Current public state. Protocol 14 has one tick, also used for movement pacing.
+/// Current public state. Protocol 15 has one tick, also used for movement pacing.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneStamp {
     /// The same public board for every admitted seat, even outside pose AOI.
@@ -221,6 +228,11 @@ pub struct OwnerState {
     /// built. `OwnerLedgerDelta` leaves both alone, and `ZoneStamp` stays current.
     pub world_id: WorldInstanceId,
     pub world_generation: u64,
+    /// Every plot site of `region`, at most [`MAX_REGION_PLOTS`]. The
+    /// index is the slot. Empty in a world without the living rules. A longer
+    /// list fails to decode.
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
+    pub plot_sites: Vec<PlotSiteView>,
     /// Only for a completed Help with this sequence. Lightyear
     /// messages are individually framed. A postcard reader without it consumes
     /// just the prefix, and a sender without it omits this trailer.
@@ -236,6 +248,18 @@ pub struct OwnerState {
 // decoding any field in the authoritative prefix still reject the message.
 fn read_help<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HelpReply>, D::Error> {
     Ok(Option::deserialize(d).unwrap_or(None))
+}
+
+/// [`OwnerLedgerDelta::plot_sites`], with the bound of [`OwnerState::plot_sites`].
+fn read_plot_sites<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<PlotSiteView>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Sites(
+        #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
+        Vec<PlotSiteView>,
+    );
+    Ok(Option::<Sites>::deserialize(d)?.map(|Sites(sites)| sites))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +297,8 @@ pub const MAX_OWNER_TICK_ACK_BYTES: usize = 24;
 /// replication is deferred to a later wave per `docs/BACKLOG.md`), so these
 /// flags cover every slow-path field present in [`OwnerState`].
 pub mod ledger_dirty {
+    /// `region` and its `plot_sites`, which are fixed for as long as an owner
+    /// stays there.
     pub const REGION: u16 = 1 << 0;
     pub const INVENTORY: u16 = 1 << 1;
     pub const EXPEDITION: u16 = 1 << 2;
@@ -463,6 +489,10 @@ pub struct OwnerLedgerDelta {
     pub help: Option<Option<HelpReply>>,
     pub mastery: Option<OwnerMastery>,
     pub board: Option<RegionBoard>,
+    /// Sent with `region`, and neither applies without the other. A list longer
+    /// than [`MAX_REGION_PLOTS`] fails to decode.
+    #[serde(deserialize_with = "read_plot_sites")]
+    pub plot_sites: Option<Vec<PlotSiteView>>,
 }
 
 impl OwnerLedgerDelta {
@@ -470,9 +500,10 @@ impl OwnerLedgerDelta {
     pub fn apply_ledger(&self, state: &mut OwnerState) {
         use ledger_dirty::*;
         if (self.dirty & REGION) != 0
-            && let Some(region) = self.region
+            && let (Some(region), Some(plot_sites)) = (self.region, &self.plot_sites)
         {
             state.region = region;
+            state.plot_sites.clone_from(plot_sites);
         }
         if (self.dirty & INVENTORY) != 0
             && let Some(inventory) = &self.inventory
@@ -555,11 +586,12 @@ struct UnreliableTick;
 
 /// Registered identically on both sides. Lightyear's `ProtocolCheckPlugin`
 /// hashes the exact channel, component, and message sets on connect, so
-/// `PROTOCOL_ID` (Version 14) cleanly separates builds with the 60 Hz combat windows
-/// and their tick ack from Protocol 13.
+/// `PROTOCOL_ID` (Version 15) cleanly separates builds with [`ActorAction`],
+/// harvest pressure and plot sites from Protocol 14.
 fn protocol(app: &mut App) {
     app.component::<Who>().replicate();
     app.component::<Pose>().replicate();
+    app.component::<ActorAction>().replicate();
     app.component::<ZoneStamp>().replicate();
     app.add_channel::<Ordered>(ChannelSettings {
         mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
@@ -655,6 +687,7 @@ mod tests {
             board: Default::default(),
             world_id: Default::default(),
             world_generation: 0,
+            plot_sites: vec![],
             help: None,
         }
     }
@@ -704,6 +737,49 @@ mod tests {
             assert_eq!(decoded.stamina_regen_delay(), stamina.regen_delay());
             assert_eq!(decoded.region_epoch(), 7);
         }
+    }
+
+    #[test]
+    fn what_protocol_15_added_stays_small() {
+        use bevy_replicon::postcard;
+        use elnath_sim::ecology::{CAPACITY_BP, HarvestPressure};
+        use elnath_sim::{ActionContact, ActionKind};
+
+        fn size<T: Serialize>(value: &T) -> usize {
+            let mut buf = [0u8; 64];
+            postcard::to_slice(value, &mut buf).unwrap().len()
+        }
+        let pressure = |bp| HarvestPressure {
+            flora_bp: bp,
+            prey_bp: bp,
+            predator_bp: bp,
+        };
+        assert_eq!(size(&pressure(0)), 3);
+        assert_eq!(size(&pressure(CAPACITY_BP)), 6);
+
+        // Sites on the far corner, with every cell of the region upstream.
+        let region = elnath_worldgen::generate(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap()
+        .region;
+        let far = (i32::from(region.side) - 1) * region.spacing_mm as i32;
+        let site = PlotSiteView {
+            xz_mm: [far; 2],
+            flow: region.heights_mm.len() as u32,
+        };
+        let sites = vec![site; MAX_REGION_PLOTS];
+        assert_eq!(size(&sites), 33);
+
+        let action = ActorAction {
+            kind: ActionKind::GuardBroken,
+            seq: u8::MAX,
+            contact: ActionContact::Struck,
+            contacts: u8::MAX,
+        };
+        assert_eq!(size(&action), 4);
     }
 
     #[test]

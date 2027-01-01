@@ -391,8 +391,8 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 };
                 let secondary_color = if selected { LIME } else { MUTED };
 
-                // Protocol 14 sends planted slots and owners, but no site list,
-                // coordinates, terrain flow or reach. An absent slot may not exist.
+                // Connected play has the sites in `OwnerState::plot_sites`, but
+                // this panel does not read them yet, so it shows no reach there.
                 let reach = if entry.in_reach {
                     speech.label("plots-reach-near")
                 } else if let Some(dist) = entry.distance_m {

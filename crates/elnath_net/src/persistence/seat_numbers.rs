@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn interrupted_atomic_atlas_write_keeps_the_old_bytes_but_fences_their_restore() {
-        assert_eq!(crate::PROTOCOL_ID, 0x454C_4E41_5448_000E);
+        assert_eq!(crate::PROTOCOL_ID, 0x454C_4E41_5448_000F);
         assert_eq!(elnath_sim::ATLAS_SCHEMA, 1);
         let (dir, save) = scratch("interrupted-atlas");
         let mut atlas = crate::load_atlas(None, SEED, 2).unwrap();

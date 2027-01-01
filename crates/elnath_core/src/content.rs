@@ -12,9 +12,10 @@ const MAX_ROWS: usize = 1024;
 const MAX_INPUTS: usize = 16;
 const MAX_ID_BYTES: usize = 128;
 
-// Enforce bounds while decoding, before allocating the entire input. The
-// validator also checks in-memory catalogs built without deserialization.
-fn bounded<'de, D, T, const LIMIT: usize>(d: D) -> Result<Vec<T>, D::Error>
+/// Enforce bounds while decoding, before allocating the entire input. The
+/// catalog validator also checks in-memory catalogs built without
+/// deserialization.
+pub fn bounded<'de, D, T, const LIMIT: usize>(d: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

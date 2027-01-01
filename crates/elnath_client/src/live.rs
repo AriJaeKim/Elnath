@@ -1706,6 +1706,7 @@ pub(crate) mod tests {
             board: Default::default(),
             world_id: default(),
             world_generation: 0,
+            plot_sites: vec![],
             help: None,
         };
         crate::online::Snapshot {

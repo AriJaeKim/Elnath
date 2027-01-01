@@ -120,12 +120,13 @@ pub use routine::{
 };
 pub use session::SessionJournal;
 pub use simulation::{
-    ActiveDuel, CHECKPOINT_SCHEMA, Civics, CivicsView, DuelOfferRecord, Duels, DuelsView,
-    FighterView, IntentCadence, LIVING_REV, LivingRegion, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS,
-    MAX_REGION_PLOTS, MAX_WILDS_CREATURES, MasteryView, NOT_YET_IMPLEMENTED, NoticeEscrow,
-    OwnerMastery, PlotAction, Plots, PlotsView, ProgressionView, RegionBoard, RegionIntent,
-    Resident, SANCTUARY_MARGIN_MM, SanctuaryRect, Simulation, TechniqueBeltView,
-    TechniqueSlotSummary, Whereabouts, WildlifeView, Wilds, WildsView,
+    ActionContact, ActionKind, ActionTracker, ActiveDuel, ActorAction, CHECKPOINT_SCHEMA, Civics,
+    CivicsView, DuelOfferRecord, Duels, DuelsView, FighterView, IntentCadence, LIVING_REV,
+    LivingRegion, MAX_ACTIVE_DUELS, MAX_DUEL_OFFERS, MAX_REGION_PLOTS, MAX_WILDS_CREATURES,
+    MasteryView, NOT_YET_IMPLEMENTED, NoticeEscrow, OwnerMastery, PlotAction, PlotSiteView, Plots,
+    PlotsView, ProgressionView, RegionBoard, RegionIntent, Resident, SANCTUARY_MARGIN_MM,
+    SanctuaryRect, Simulation, TechniqueBeltView, TechniqueSlotSummary, Whereabouts, WildlifeView,
+    Wilds, WildsView,
 };
 pub use social::{
     Boundaries, CONFIDE_TRUST, GOSSIP_DAYS, HeardFrom, MAX_HEARSAY, MAX_HOPS, MAX_REPUTATION,

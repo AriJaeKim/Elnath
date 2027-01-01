@@ -7,7 +7,7 @@ use crate::{
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::PositionMm;
-use elnath_sim::RegionIntent;
+use elnath_sim::{ActorAction, RegionIntent};
 use lightyear::crossbeam::CrossbeamIo;
 use lightyear::prelude::client::*;
 use lightyear::prelude::*;
@@ -133,7 +133,8 @@ impl Owner {
             return;
         }
         if region_changed {
-            let Some(Some(next_region)) = delta.region else {
+            // Without its plot sites, the new region would show the old ones.
+            let (Some(Some(next_region)), Some(_)) = (delta.region, &delta.plot_sites) else {
                 return;
             };
             if state
@@ -452,6 +453,9 @@ pub struct ZoneView {
     pub stamp: Option<ZoneStamp>,
     /// Bodies inside this client's area of interest.
     pub poses: BTreeMap<Who, PositionMm>,
+    /// What the players among `poses` are doing in a fight. A body seen for the
+    /// first time, or again, starts a new baseline for `seq` and `contacts`.
+    pub actions: BTreeMap<Who, ActorAction>,
     pub owner: Option<OwnerState>,
 }
 
@@ -465,18 +469,26 @@ impl ZoneView {
         }
         let world = client.world_mut();
         let mut stamps = world.query_filtered::<&ZoneStamp, With<Remote>>();
-        let mut bodies = world.query_filtered::<(&Who, &Pose), With<Remote>>();
+        let mut bodies =
+            world.query_filtered::<(&Who, &Pose, Option<&ActorAction>), With<Remote>>();
         // The ordered owner channel and replicated components can arrive
         // separately. Never interpret another region's local pose here.
         let owner = world.resource::<Owner>().state.clone();
         let region = owner.as_ref().and_then(|o| o.region).map(|id| [id.x, id.z]);
+        let (mut poses, mut actions) = (BTreeMap::new(), BTreeMap::new());
+        for (who, pose, action) in bodies.iter(world) {
+            if Some(pose.1) != region {
+                continue;
+            }
+            poses.insert(*who, pose.0);
+            if let Some(action) = action {
+                actions.insert(*who, *action);
+            }
+        }
         Self {
             stamp: stamps.iter(world).next().cloned(),
-            poses: bodies
-                .iter(world)
-                .filter(|(_, pose)| Some(pose.1) == region)
-                .map(|(who, pose)| (*who, pose.0))
-                .collect(),
+            poses,
+            actions,
             owner,
         }
     }
@@ -486,7 +498,8 @@ impl ZoneView {
         self.poses.get(&Who::Actor(slot)).copied()
     }
     /// BLAKE3 of the stamp and the visible poses. Owner state is left out, so
-    /// two clients with the same area of interest agree.
+    /// two clients with the same area of interest agree. `actions` are left out
+    /// too, which keeps the digest what it was before Protocol 15.
     pub fn digest(&self) -> serde_json::Result<String> {
         elnath_core::digest(&Shared(&self.stamp, self.poses.iter().collect()))
     }
@@ -497,6 +510,7 @@ mod tests {
     use super::*;
     use crate::ledger_dirty;
     use elnath_core::{ItemKind, RegionId};
+    use elnath_sim::PlotSiteView;
 
     const TARGET: RetryTarget = RetryTarget {
         seed: Some(8),
@@ -644,6 +658,7 @@ mod tests {
             board: Default::default(),
             world_id: Default::default(),
             world_generation: 0,
+            plot_sites: vec![],
             help: None,
         };
         Owner {
@@ -670,6 +685,7 @@ mod tests {
             rejected: None,
             mastery: None,
             board: None,
+            plot_sites: None,
             help: None,
         }
     }
@@ -716,6 +732,7 @@ mod tests {
                 z: 0,
             });
             delta.region = Some(region);
+            delta.plot_sites = Some(vec![]);
             body.position.0[0] += 75;
             let newest = OwnerTickAck::new(0, 0, 7, body, None, None, 0);
             let movements = [
@@ -806,6 +823,7 @@ mod tests {
             z: 0,
         });
         delta.region = Some(region);
+        delta.plot_sites = Some(vec![]);
         owner.apply_ledger_delta(delta);
         owner.apply_tick_ack(OwnerTickAck::new(12, 5, 0, old.body, None, None, 0));
         let state = owner.state.as_ref().unwrap();
@@ -834,6 +852,7 @@ mod tests {
         let mut valid_cross = ledger(cross_ack);
         valid_cross.dirty |= ledger_dirty::REGION;
         valid_cross.region = Some(Some(east));
+        valid_cross.plot_sites = Some(vec![]);
         owner.apply_ledger_delta(valid_cross.clone());
         assert_eq!(owner.region_epoch, 1);
         assert_eq!(owner.state.as_ref().unwrap().region, Some(east));
@@ -888,6 +907,7 @@ mod tests {
             let mut bad = ledger(OwnerTickAck::new(25, 7, 0, start_body, None, None, epoch));
             bad.dirty |= ledger_dirty::REGION;
             bad.region = region;
+            bad.plot_sites = Some(vec![]);
             bad.met = Some(vec![7]);
             owner.apply_ledger_delta(bad);
             assert_eq!(owner.region_epoch, 1);
@@ -895,6 +915,47 @@ mod tests {
             assert_eq!(owner.settled, Some(3));
             assert_eq!(owner.state, snapshot_state);
         }
+    }
+
+    #[test]
+    fn a_crossing_replaces_the_plot_sites_or_is_rejected_whole() {
+        let site = |x| PlotSiteView {
+            xz_mm: [x, 0],
+            flow: 1,
+        };
+        let mut owner = paused_owner();
+        owner.state.as_mut().unwrap().plot_sites = vec![site(1)];
+        let before = owner.state.clone();
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let body = before.as_ref().unwrap().body;
+        let mut delta = ledger(OwnerTickAck::new(20, 4, 0, body, None, None, 1));
+        delta.dirty |= ledger_dirty::REGION;
+        delta.region = Some(Some(east));
+        owner.apply_ledger_delta(delta.clone());
+        assert_eq!(owner.state, before);
+        assert_eq!((owner.region_epoch, owner.last_ack), (0, None));
+        assert_eq!(owner.settled, None);
+
+        // Sites without their region are no better.
+        let mut orphan = delta.clone();
+        orphan.region = None;
+        orphan.plot_sites = Some(vec![site(2)]);
+        owner.apply_ledger_delta(orphan);
+        assert_eq!(owner.state, before);
+        assert_eq!(owner.region_epoch, 0);
+
+        delta.plot_sites = Some(vec![site(2)]);
+        owner.apply_ledger_delta(delta);
+        let state = owner.state.unwrap();
+        assert_eq!(
+            (state.region, state.plot_sites),
+            (Some(east), vec![site(2)])
+        );
+        assert_eq!(owner.region_epoch, 1);
     }
 
     #[test]
@@ -910,6 +971,7 @@ mod tests {
             let mut delta = ledger(ack);
             delta.dirty |= ledger_dirty::REGION;
             delta.region = Some(Some(RegionId { seed: 8, x, z: 0 }));
+            delta.plot_sites = Some(vec![]);
             delta
         };
 
@@ -977,6 +1039,7 @@ mod tests {
         let mut first_cross = ledger(first_ack);
         first_cross.dirty |= ledger_dirty::REGION;
         first_cross.region = Some(Some(east));
+        first_cross.plot_sites = Some(vec![]);
         owner.apply_ledger_delta(first_cross);
         assert_eq!(owner.region_epoch, 1);
 
@@ -991,6 +1054,7 @@ mod tests {
         let mut second_cross = ledger(second_ack);
         second_cross.dirty |= ledger_dirty::REGION;
         second_cross.region = Some(Some(far_east));
+        second_cross.plot_sites = Some(vec![]);
         owner.apply_ledger_delta(second_cross);
         assert_eq!(owner.region_epoch, 2);
         assert_eq!(owner.state.as_ref().unwrap().region, Some(far_east));

@@ -16,8 +16,8 @@ use bevy_ecs::prelude::*;
 use bevy_replicon::prelude::AppVisibilityExt;
 use elnath_core::{Disciplines, Inventory, ItemKind, PositionMm, RegionId, Skills, WorldBundle};
 use elnath_sim::{
-    Atlas, Boosts, Commission, FighterView, MasteryView, OwnerMastery, RegionBoard, RegionCoord,
-    RegionIntent, Simulation, Task,
+    ActionTracker, ActorAction, Atlas, Boosts, Commission, FighterView, MasteryView, OwnerMastery,
+    PlotSiteView, RegionBoard, RegionCoord, RegionIntent, Simulation, Task,
 };
 use elnath_worldgen::Prefetcher;
 use lightyear::connection::client::Disconnecting;
@@ -241,6 +241,8 @@ struct Seat {
     /// The token was revoked. `links` closes the link on its next pass.
     revoked: bool,
     body: Option<Body>,
+    /// What `body` shows of its fight. It lasts exactly as long as the body.
+    action: ActionTracker,
     hold: Option<Submit>,
     /// Newest accepted submission. Kept across disconnects and peers so a
     /// resent submission stays a duplicate. Saved beside the atlas.
@@ -364,7 +366,7 @@ impl Seat {
         sim: &Simulation,
         slot: usize,
         (at_region, at): (RegionCoord, PositionMm),
-        (orders, now_board): (&[Option<Commission>], &RegionBoard),
+        (orders, now_board, sites): (&[Option<Commission>], &RegionBoard, &mut PlotSites),
         revision: WorldRevision,
     ) -> Option<OwnerUpdate<'_>> {
         /// Assign `now` and report whether that changed anything.
@@ -437,6 +439,7 @@ impl Seat {
             board: RegionBoard::default(),
             world_id: revision.world_id,
             world_generation: revision.generation,
+            plot_sites: Vec::new(),
             help: None,
         });
         // No `..`, so a new field does not compile until it is kept fresh here.
@@ -462,6 +465,7 @@ impl Seat {
             // As of the initial sync. `ZoneStamp` carries every later commit.
             world_id: _,
             world_generation: _,
+            plot_sites,
             help,
         } = &mut *state;
 
@@ -472,6 +476,9 @@ impl Seat {
 
         let mut dirty: u16 = 0;
         if set(region, now_region) {
+            // Sites never move, so only a join or a crossing reads them.
+            plot_sites.clear();
+            plot_sites.extend_from_slice(sites.of(at_region, sim));
             dirty |= ledger_dirty::REGION;
         }
         if set(expedition, now_expedition) {
@@ -633,6 +640,7 @@ impl Seat {
                 help: ((dirty & ledger_dirty::HELP) != 0).then_some(*help),
                 mastery: ((dirty & ledger_dirty::MASTERY) != 0).then(|| mastery.clone()),
                 board: ((dirty & ledger_dirty::BOARD) != 0).then(|| board.clone()),
+                plot_sites: ((dirty & ledger_dirty::REGION) != 0).then(|| plot_sites.clone()),
             };
             return Some(OwnerUpdate::LedgerDelta(Box::new(delta)));
         }
@@ -660,7 +668,7 @@ impl Seat {
         whereabouts: (RegionCoord, PositionMm),
         orders: &[Option<Commission>],
     ) -> Option<OwnerUpdate<'_>> {
-        let public = (orders, &sim.region_board());
+        let public = (orders, &sim.region_board(), &mut PlotSites::default());
         self.update_owner(atlas, sim, slot, whereabouts, public, REVISION)
     }
 
@@ -685,6 +693,7 @@ impl Seat {
     fn vacate(&mut self, world: &mut World, cells: &mut Cells, tick: u64, seq: u64) {
         if let Some(body) = self.body.take() {
             cells.despawn(world, body);
+            self.action = ActionTracker::default();
         }
         if let Some(view) = self.view {
             // The link may already be gone, or may outlive Connected.
@@ -841,6 +850,10 @@ impl Cells {
                 Replicate::to_clients(NetworkTarget::All),
             ))
             .id();
+        // Residents and wildlife do not fight.
+        if matches!(who, Who::Actor(_)) {
+            world.entity_mut(entity).insert(ActorAction::default());
+        }
         Body { entity, region, at }
     }
 
@@ -993,6 +1006,33 @@ impl RegionalListing {
     }
 }
 
+/// The plot sites of every region an owner has been sent, derived once each.
+/// They come from the generated land alone and the atlas never forgets a region,
+/// so nothing here goes stale or outgrows it.
+#[derive(Default)]
+struct PlotSites {
+    regions: BTreeMap<RegionCoord, Vec<PlotSiteView>>,
+    #[cfg(test)]
+    builds: usize,
+}
+
+impl PlotSites {
+    /// Turn the living world on before serving. Until then there are no sites,
+    /// and that is not remembered.
+    fn of(&mut self, region: RegionCoord, sim: &Simulation) -> &[PlotSiteView] {
+        if sim.living_rev() == 0 {
+            return &[];
+        }
+        self.regions.entry(region).or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.builds += 1;
+            }
+            sim.plot_site_views()
+        })
+    }
+}
+
 #[derive(Resource)]
 pub struct ZoneServer {
     atlas: Atlas,
@@ -1012,6 +1052,7 @@ pub struct ZoneServer {
     endpoint: Entity,
     cells: Cells,
     scratch: Scratch,
+    plot_sites: PlotSites,
     frames: Frames,
     record_frames: bool,
     frames_truncated: bool,
@@ -1492,6 +1533,7 @@ impl ZoneServer {
             link: Some(link),
             token: Some(token),
             body: seat.body,
+            action: seat.action,
             view,
             seq: seat.seq,
             started: seat.started,
@@ -1640,7 +1682,7 @@ impl ZoneServer {
         }
         self.digest_dirty = false;
         if self.stamped != shown || refresh_digest {
-            // Protocol 14 uses this tick for input pacing. Only send a hash
+            // Protocol 15 uses this tick for input pacing. Only send a hash
             // when it describes that tick, including a same-tick checkpoint.
             let digest = self
                 .latest_digest()
@@ -1662,6 +1704,7 @@ impl ZoneServer {
             residents,
             cells,
             scratch,
+            plot_sites,
             revision,
             ..
         } = self;
@@ -1704,6 +1747,13 @@ impl ZoneServer {
             };
             if let Some(body) = &mut seat.body {
                 cells.place(world, body, region, at);
+                // Written only when it changes, so a steady action is not resent.
+                if let Some(sim) = atlas.region(region)
+                    && seat.action.observe(sim, slot)
+                    && let Some(mut shown) = world.get_mut::<ActorAction>(body.entity)
+                {
+                    *shown = seat.action.view();
+                }
             }
             let Some(link) = seat.link else {
                 continue;
@@ -1719,7 +1769,8 @@ impl ZoneServer {
             let Some(sim) = atlas.region(region) else {
                 continue;
             };
-            let public = scratch.listing(region, sim);
+            let (orders, board) = scratch.listing(region, sim);
+            let public = (orders, board, &mut *plot_sites);
             match seat.update_owner(atlas, sim, slot, (region, at), public, world_revision) {
                 Some(OwnerUpdate::Full(state)) => {
                     let cloned = state.clone();
@@ -2067,6 +2118,7 @@ pub fn server(atlas: Atlas, key: Key, seat_key: SeatKey, listen: Option<SocketAd
             retiring: Vec::new(),
         },
         scratch: Scratch::default(),
+        plot_sites: PlotSites::default(),
         frames: Frames::default(),
         record_frames: true,
         frames_truncated: false,
@@ -2100,6 +2152,7 @@ mod tests {
 
     mod board_cache;
     mod drain_freeze;
+    mod protocol15;
     #[allow(dead_code)]
     #[path = "../../../../elnath_sim/tests/support/village.rs"]
     mod village;
@@ -2631,6 +2684,7 @@ mod tests {
             board: sim.region_board(),
             world_id: REVISION.world_id,
             world_generation: REVISION.generation,
+            plot_sites: sim.plot_site_views(),
             help: seat.help,
         }
     }
@@ -2879,6 +2933,7 @@ mod tests {
             // Fixed for the link, as `update_owner` says.
             world_id: _,
             world_generation: _,
+            plot_sites: _,
             help: _,
         } = &now;
         // The dirty mask each stale field must produce. 0 is a tick ack.
@@ -2887,7 +2942,11 @@ mod tests {
             ("body", 0, |s| s.body.position.0[1] += 5),
             ("seq", 0, |s| s.seq = 5),
             ("remaining", 0, |s| s.remaining = 30),
-            ("region", REGION, |s| s.region = None),
+            // Its plot sites only ever go out with it.
+            ("region", REGION, |s| {
+                s.region = None;
+                s.plot_sites.clear();
+            }),
             ("inventory", INVENTORY, |s| {
                 s.inventory
                     .add(elnath_core::Item::raw_with_purity(ItemKind::Ore, 77))
@@ -3729,6 +3788,7 @@ mod tests {
             help: None,
             mastery: None,
             board: None,
+            plot_sites: None,
         });
 
         // 3. Live Lightyear server + client integration parity check across walking + gather.
@@ -4040,22 +4100,22 @@ mod tests {
     }
 
     #[test]
-    fn protocol_13_token_and_handshake_are_refused_by_protocol_14_server() {
-        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000E);
+    fn protocol_14_token_and_handshake_are_refused_by_protocol_15_server() {
+        assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000F);
         let (mut app, mut zone) = zone(2);
         let world = app.world_mut();
         let now = crate::unix_now();
-        // A token that claims Protocol 13 fails the MAC, which covers the protocol.
-        let p13_bytes = {
+        // A token that claims Protocol 14 fails the MAC, which covers the protocol.
+        let p14_bytes = {
             let mut b = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600)
                 .unwrap()
                 .to_bytes();
-            b[..8].copy_from_slice(&0x454C_4E41_5448_000Du64.to_le_bytes());
+            b[..8].copy_from_slice(&0x454C_4E41_5448_000Eu64.to_le_bytes());
             b
         };
-        let p13_tampered = SeatToken::from_bytes(&p13_bytes).unwrap();
+        let p14_tampered = SeatToken::from_bytes(&p14_bytes).unwrap();
         assert_eq!(
-            p13_tampered.verify(&TEST_KEYS.1, 91, now),
+            p14_tampered.verify(&TEST_KEYS.1, 91, now),
             Err(Refusal::Forged)
         );
         // The handshake refuses it too, before any seat is taken.
@@ -4066,20 +4126,20 @@ mod tests {
                 world,
                 refused,
                 PeerId::Netcode(91),
-                Some(&p13_tampered.user_data_with_rules(rules))
+                Some(&p14_tampered.user_data_with_rules(rules))
             ),
             Err(Refusal::Forged)
         );
         assert!(zone.seats.iter().all(|seat| seat.owner.is_none()));
-        // Validly signed Protocol 14 token admits cleanly.
-        let p14 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
+        // Validly signed Protocol 15 token admits cleanly.
+        let p15 = SeatToken::issue(&TEST_KEYS.1, Some(0), 91, now, 3_600).unwrap();
         let link = world.spawn_empty().id();
         assert_eq!(
             zone.seat(
                 world,
                 link,
                 PeerId::Netcode(91),
-                Some(&p14.user_data_with_rules(rules))
+                Some(&p15.user_data_with_rules(rules))
             ),
             Ok(0)
         );

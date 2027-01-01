@@ -414,6 +414,7 @@ mod tests {
             board: Default::default(),
             world_id: Default::default(),
             world_generation: 0,
+            plot_sites: vec![],
             help: None,
         };
         (bundle, owner)
@@ -451,7 +452,7 @@ mod tests {
         use crate::{HelpLine, HelpReply, Rejection, WorldInstanceId};
         use bevy_replicon::postcard::{from_bytes, take_from_bytes, to_slice};
         use elnath_core::{Disciplines, Inventory, Skills};
-        use elnath_sim::{Body, Boosts, Commission, OwnerMastery, RegionBoard, Task};
+        use elnath_sim::{Body, Boosts, Commission, OwnerMastery, PlotSiteView, RegionBoard, Task};
         // Field order without the help trailer, independent of the extended struct.
         // Postcard writes the inner tuple in place, and serde stops at 16 members.
         type Legacy = (
@@ -476,9 +477,14 @@ mod tests {
                 RegionBoard,
                 WorldInstanceId,
                 u64,
+                Vec<PlotSiteView>,
             ),
         );
         let (_, mut owner) = fixture();
+        owner.plot_sites = vec![PlotSiteView {
+            xz_mm: [64_000, -2_000],
+            flow: 300,
+        }];
         let mut bytes = [0; 1024];
         let prefix = to_slice(&owner, &mut bytes).unwrap().to_vec();
         assert_eq!(from_bytes::<OwnerState>(&prefix).unwrap(), owner);

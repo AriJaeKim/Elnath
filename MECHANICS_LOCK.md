@@ -147,6 +147,8 @@ Start ready. After recovery, return to ready. Evade cancels a queued combo. The 
 
 Protocol 14 counts these windows at 60 Hz and refuses protocol 13 peers. Saves are not refused for it: a dodge saved partway under the 30 Hz counts (10 motion, 12 recovery, 30-tick stamina delay) is moved to twice its elapsed ticks, with the matching stamina delay, after the save's digest is checked. Old recordings are not converted.
 
+Protocol 15 (`0x454C_4E41_5448_000F`) shows each player's action and last contact to others nearby and refuses protocol 14 peers. It changes no window, save, recording or rule in this section.
+
 Flinch, stagger and guard-break counts doubled later, with no new protocol or living revision. Saves from before load. A reaction under way runs out the ticks it was saved with. An ordinary strike saved in its active ticks is given today's hitstun after the digest check. Recordings at living revision 1 that hold a connecting strike, a stagger or a guard break may be refused.
 
 **M3 progression experiment.** The public receipt and inspection are the only M0 advancement. Later, one distinct completed contract gives one practice mark per credited role, unique by character, contract and role. Three maker marks unlock a cosmetic stamp, three delivery marks unlock a route journal. No power increase or gate on essential routes. A second submission of the same contract grants nothing. Show the next unlock and provenance on the workbench. Guilds may pool contributions to a separate public project only through signed deposits. Leaving preserves past credits. No shared withdrawal or guild-exclusive route in the trial.
