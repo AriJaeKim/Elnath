@@ -1,6 +1,6 @@
 # Pass 181 · Reed pads and cup handle
 
-Implementation `ff0f0f02880af016a08d44c5780459e7d8ea2d67` on `e1b9855321d42b249a6efa5af9d8960df870b11b`.
+Implementation `ff0f0f02880af016a08d44c5780459e7d8ea2d67` (test/doc follow-up `09a22d22c282eedc000aed4556acdf3a85b99c2d`) on `e1b9855321d42b249a6efa5af9d8960df870b11b`.
 
 ## Geometry
 
@@ -34,8 +34,8 @@ Windows CPU tests on the rebased commit with `CARGO_BUILD_JOBS=4`, `CARGO_PROFIL
 | Command | Result |
 | --- | --- |
 | `cargo fmt --all -- --check` | Exit 0, no output |
-| `cargo test -p elnath_client --bin elnath_client carried_props -- --test-threads=2` | `test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1593 filtered out; finished in 13.19s` |
-| `cargo test -p elnath_client --bin elnath_client tea -- --test-threads=2` | `test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 1549 filtered out; finished in 113.94s` |
+| `cargo test -p elnath_client --bin elnath_client carried_props -- --test-threads=2` | `test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1593 filtered out; finished in 16.68s` (on `09a22d22`) |
+| `cargo test -p elnath_client --bin elnath_client tea -- --test-threads=2` | `test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 1549 filtered out; finished in 113.94s` (on `ff0f0f02`; only the `carried_props_cup` test changed in `09a22d22`) |
 | `python -I -B tools/generate_architecture_map.py --check` | Exit 0, `docs/ARCHITECTURE_MAP.md is current` |
 | `python -I -B tools/audit_privacy.py` | Exit 0, `privacy audit OK: 0 findings across tracked files.` |
 | `git diff --check origin/main..HEAD` | Exit 0, no output |
