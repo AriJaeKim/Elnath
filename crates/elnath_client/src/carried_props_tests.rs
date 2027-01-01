@@ -192,10 +192,19 @@ fn startup_keeps_one_closed_vertex_painted_mesh_per_grip() {
         }
         let (slot, triangles) = match prop.0 {
             Held::Tool => (0, 60),
-            Held::Bundle => (1, 84),
+            Held::Bundle => (1, 84 + 2 * 12),
         };
         batches[slot] += 1;
         assert_eq!(points.len(), triangles * 3);
+        // Every fitting is a convex 12-triangle shell. A matching normal
+        // alone would also accept a completely inside-out solid.
+        for solid in points.chunks_exact(36) {
+            let centre = solid.iter().copied().map(Vec3::from).sum::<Vec3>() / 36.;
+            for &[a, b, c] in solid.as_chunks::<3>().0 {
+                let [a, b, c] = [a, b, c].map(Vec3::from);
+                assert!((b - a).cross(c - a).dot(a - centre) > 0.);
+            }
+        }
         // Brush splits vertices at every face. Pair edges by position to
         // detect cracks, duplicate facets and inconsistent winding.
         let mut edges = std::collections::HashSet::new();
@@ -234,15 +243,29 @@ fn startup_keeps_one_closed_vertex_painted_mesh_per_grip() {
                 }
             }
             Held::Bundle => {
-                assert!(points.iter().all(|p| p[1] >= -1e-6));
+                assert!(points.iter().all(|p| p[1] >= 0.));
                 // The middle reed spans both palm centres at every tested reach.
                 for &[x, y, z] in &points[36..72] {
                     assert!((x.abs() - 0.2015).abs() < 1e-6 && (z.abs() - 0.0155).abs() < 1e-6);
                     assert!((y - 0.0005).abs() < 1e-6 || (y - 0.0315).abs() < 1e-6);
                 }
-                for (strap, sign) in points[180..].as_chunks::<36>().0.iter().zip([-1., 1.]) {
+                for (pair, sign) in points[180..].chunks_exact(72).zip([-1., 1.]) {
+                    let (strap, pad) = pair.split_at(36);
+                    let crown = strap.iter().map(|p| p[1]).fold(0_f32, f32::max);
+                    let reed_top = points[..180].iter().map(|p| p[1]).fold(0_f32, f32::max);
+                    for &[x, y, z] in pad {
+                        assert!(y < crown && (z.abs() - 0.032).abs() < 1e-6);
+                        let half_width = if (y - reed_top).abs() < 1e-6 {
+                            0.019
+                        } else {
+                            assert!((y - 0.067).abs() < 1e-6);
+                            0.014
+                        };
+                        assert!(((x * sign - 0.095).abs() - half_width).abs() < 1e-6);
+                    }
                     for &[x, y, z] in strap {
                         assert!(((x * sign - 0.095).abs() - 0.009).abs() < 1e-6);
+                        assert!(y == 0. || y == 0.068);
                         let width = if y < 1e-6 { 0.055 } else { 0.041 };
                         assert!((z.abs() - width).abs() < 1e-6);
                     }

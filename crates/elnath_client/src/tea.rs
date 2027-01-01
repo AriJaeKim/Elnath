@@ -5,7 +5,7 @@ use crate::{
     Chase, RegionVisual, Valley,
     avatar::PlayerRig,
     expression::Performance,
-    facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, lathe, turned},
+    facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, extrude, lathe, turned},
     garden::Brush,
     ik::{TwoBone, solve_two_bone_ik},
     input::PadState,
@@ -268,7 +268,6 @@ fn cup(kit: &mut Kit) {
         turned(brush, &bowl, Vec3::ZERO, PORCELAIN, 16);
         for (at, size) in [
             ([-0.048, 0.043, 0.], [0.026, 0.006, 0.007]),
-            ([-0.06, 0.031, 0.], [0.006, 0.03, 0.007]),
             ([-0.046, 0.018, 0.], [0.032, 0.006, 0.007]),
         ] {
             cuboid(
@@ -278,6 +277,21 @@ fn cup(kit: &mut Kit) {
                 GLAZE,
             );
         }
+        // Keep the outside grip at -63 mm. Pack the lower corner more
+        // deeply than the upper one without adding a fourth handle solid.
+        extrude(
+            brush,
+            &[
+                Vec2::new(-0.063, 0.016),
+                Vec2::new(-0.04576, 0.016),
+                Vec2::new(-0.05176, 0.046),
+                Vec2::new(-0.063, 0.046),
+            ],
+            &[[0, 1, 2], [0, 2, 3]],
+            [-0.0035, 0.0035],
+            Transform::IDENTITY,
+            |_| GLAZE,
+        );
         let tea = [(0., 0.044), (0.0352, 0.044), (0.0352, 0.0465), (0., 0.0465)];
         turned(brush, &tea, Vec3::ZERO, TEA, 16);
         let band = [(0., 0.026), (0.0358, 0.026), (0.0378, 0.032), (0., 0.032)];
@@ -978,6 +992,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn carried_props_cup_packs_the_lower_handle_without_moving_the_grip() {
+        let mut kit = Kit::default();
+        cup(&mut kit);
+        assert_eq!(kit.0.len(), 1);
+        assert_eq!(batch(kit.0.iter()).len(), 1);
+        let mesh = &kit.0[0].mesh;
+        assert!(volume(mesh).unwrap() > 0.);
+        let points = vectors(mesh, Mesh::ATTRIBUTE_POSITION);
+        let normals = vectors(mesh, Mesh::ATTRIBUTE_NORMAL);
+        // Same 16-sided bowl, three handle solids, tea and painted band.
+        assert_eq!(points.len(), (192 + 3 * 12 + 64 + 64) * 3);
+        assert_eq!(normals.len(), points.len());
+        let mut start = 0;
+        for triangles in [192, 12, 12, 12, 64, 64] {
+            let end = start + triangles * 3;
+            let mut signed = 0.;
+            for i in (start..end).step_by(3) {
+                let [a, b, c] = [points[i], points[i + 1], points[i + 2]];
+                let face = (b - a).cross(c - a);
+                signed += a.dot(face);
+                for n in &normals[i..i + 3] {
+                    assert!(n.is_normalized() && n.dot(face.normalize()) > 0.99999);
+                }
+            }
+            assert!(signed > 0.);
+            start = end;
+        }
+
+        // Read the negative-X silhouette in mm, rounded to the nearest micron.
+        let mm = |v: f32| (f64::from(v) * 1e6).round() / 1000.;
+        let (bowl, bars) = points.split_at(192 * 3);
+        let [top, bottom, outer] = bars[..108].as_chunks::<36>().0 else {
+            unreachable!()
+        };
+        let lo = bottom
+            .iter()
+            .map(|p| mm(p.y))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let hi = top.iter().map(|p| mm(p.y)).fold(f64::INFINITY, f64::min);
+        assert_eq!((lo, hi), (21., 40.));
+        let radius = |y| {
+            bowl.iter()
+                .filter(|p| mm(p.y) == y)
+                .map(|p| mm(-p.x))
+                .fold(0., f64::max)
+        };
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let r_lo = lerp(radius(8.), radius(28.), (lo - 8.) / 20.);
+        let r_hi = lerp(radius(28.), radius(56.), (hi - 28.) / 28.);
+        let bowl_area =
+            ((r_lo + radius(28.)) * (28. - lo) + (radius(28.) + r_hi) * (hi - 28.)) / 2.;
+        let inner = |y| {
+            outer
+                .iter()
+                .filter(|p| mm(p.y) == y)
+                .map(|p| mm(-p.x))
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(inner(16.) < inner(46.));
+        for p in outer {
+            assert!([16., 46.].contains(&mm(p.y)));
+            assert!(mm(-p.x) == 63. || mm(-p.x) == inner(mm(p.y)));
+            assert_eq!(mm(p.z.abs()), 3.5);
+        }
+        assert_eq!(outer.iter().map(|p| mm(-p.x)).fold(0., f64::max), 63.);
+        // Integrate the linear inner edge at the aperture midpoint. The old
+        // rectangular bar was centred at 60 mm with a 3 mm half-width.
+        let mid = lerp(inner(16.), inner(46.), ((lo + hi) / 2. - 16.) / 30.);
+        let before = 57. * (hi - lo) - bowl_area;
+        let after = mid * (hi - lo) - bowl_area;
+        assert!((before - 398.15).abs() < 1e-9 && (after - 239.69).abs() < 1e-9);
+        assert!(((1. - after / before) * 100. - 39.799070702).abs() < 1e-9);
     }
 
     #[test]
