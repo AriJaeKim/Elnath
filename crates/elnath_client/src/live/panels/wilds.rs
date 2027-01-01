@@ -11,7 +11,7 @@ use crate::{
 use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_core::{ItemKind, RegionId};
 use elnath_sim::{
-    DAY_TICKS, RegionIntent, Simulation, Task,
+    ActionKind, DAY_TICKS, RegionIntent, Simulation, Task,
     combat::CombatActionState,
     ecology::{
         AbundanceTier, BiomeEcologyParams, BiomeKind, CAPACITY_BP, HarvestPressure, RegionEcology,
@@ -257,13 +257,14 @@ impl NextGather {
         })
     }
 
-    /// The refusals a client can see. Flinching and dodging are not in the
-    /// snapshot, so the server may still refuse a gather shown as ready.
+    /// The refusals of `Simulation::check`, from replicated state. Only the
+    /// public action says that the player is dodging or flinching.
     fn connected(snapshot: &Snapshot) -> Self {
         let owner = &snapshot.owner;
         Self::of(owner.work_ticks[0], owner.task, snapshot.tick, || {
             owner.inventory.is_full()
                 || owner.mastery.mastery.is_active()
+                || matches!(snapshot.action.kind, ActionKind::Dodge | ActionKind::Flinch)
                 || matches!(
                     owner.mastery.fighter.action,
                     CombatActionState::Staggered { .. } | CombatActionState::GuardBroken { .. }
@@ -1666,6 +1667,35 @@ mod tests {
         refused(&|owner| {
             owner.mastery.fighter.action = CombatActionState::Staggered { remaining_ticks: 5 };
         });
+    }
+
+    #[test]
+    fn connected_gather_is_blocked_only_while_dodging_or_flinching() {
+        use elnath_sim::StrikeWeight::{Heavy, Light};
+        let base = gathered_atlas();
+        let safe = last_safe_gathers(base.region([0, 0]).unwrap().wilds_biome());
+        let ready = seated(&with_gathers(&base, safe));
+        assert_eq!(ready.action.kind, ActionKind::Neutral);
+        let (mut world, mut update) = session_world(ready, "en-US");
+        for (kind, expected) in [
+            (ActionKind::Neutral, NextGather::Ready),
+            (ActionKind::Dodge, NextGather::Blocked),
+            (ActionKind::Neutral, NextGather::Ready),
+            (ActionKind::Flinch, NextGather::Blocked),
+            // The simulation accepts a gather in all of these.
+            (ActionKind::Startup(Light), NextGather::Ready),
+            (ActionKind::Active(Heavy), NextGather::Ready),
+            (ActionKind::Recovery, NextGather::Ready),
+            (ActionKind::Guard, NextGather::Ready),
+        ] {
+            let mut snapshot = world.resource_mut::<Snapshot>();
+            snapshot.action.kind = kind;
+            assert_eq!(NextGather::connected(&snapshot), expected, "{kind:?}");
+            update.run(&mut world);
+            let (row, _) = forecast(&mut world);
+            let blocked = expected == NextGather::Blocked;
+            assert_eq!(row.ends_with("+1 BLOCKED"), blocked, "{kind:?}: {row}");
+        }
     }
 
     #[test]

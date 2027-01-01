@@ -1717,6 +1717,7 @@ pub(crate) mod tests {
             },
             region,
             me,
+            action: default(),
             owner,
             tick: 50,
             world_generation: 0,
