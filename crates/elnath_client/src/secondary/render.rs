@@ -65,6 +65,10 @@ impl MaterialExtension for Probe {
 type Body = ExtendedMaterial<Silk, Regional>;
 type Observed = ExtendedMaterial<Body, Probe>;
 
+// Regional anchors, limbs and skin sites, then garment shifts and QA originals.
+const RIG_POSES: usize = 9 + 12 + 9;
+const MAX_SKIN_POSES: usize = RIG_POSES + 9 + 9;
+
 #[derive(Component)]
 pub(crate) struct Skin {
     pub(crate) healthy: bool,
@@ -72,7 +76,7 @@ pub(crate) struct Skin {
     cages: Vec<Cage>,
     clock: clock::Clock,
     offsets: Handle<ShaderBuffer>,
-    frozen: Option<Vec<Transform>>,
+    frozen: Option<[Transform; 9]>,
     probes: Vec<Vec<(Vec4, f32)>>,
     sites: Vec<contact::Site>,
     rig: Option<corrective::Rig>,
@@ -577,6 +581,13 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
     } else {
         cloth.then(|| cloth::Cloth::install(world, owner))
     };
+    let pose_capacity = if garment.is_some() {
+        MAX_SKIN_POSES
+    } else if rig.is_some() {
+        RIG_POSES
+    } else {
+        cages.len()
+    };
     world.entity_mut(owner).insert(Skin {
         garment,
         sites,
@@ -590,8 +601,9 @@ fn install_binding(world: &mut World, owner: Entity, binding: bind::Binding) -> 
         offsets,
         frozen: None,
         probes,
-        poses_scratch: default(),
-        fractions_scratch: default(),
+        poses_scratch: Vec::with_capacity(pose_capacity),
+        // Clock emits one spring fraction per two of at most four steps.
+        fractions_scratch: Vec::with_capacity(2),
     });
     Some(())
 }
@@ -792,7 +804,9 @@ impl Skin {
         let controlled =
             metrics.is_some() && (!(240..1140).contains(&frame) || (780..1020).contains(&frame));
         if controlled {
-            let frozen = self.frozen.get_or_insert_with(|| poses[..9].to_vec());
+            let frozen = self
+                .frozen
+                .get_or_insert_with(|| std::array::from_fn(|i| poses[i]));
             poses[..9].copy_from_slice(frozen);
             if frame < 240 {
                 for pose in &mut poses[..9] {
@@ -822,7 +836,7 @@ impl Skin {
         let mut valid = true;
         let (clock, fractions) = (&mut self.clock, &mut self.fractions_scratch);
         let batch = clock.advance_into(now, packet, poses, fractions, |samples| {
-            let mut world: [clock::Anchor; 48] = std::array::from_fn(|_| default());
+            let mut world: [clock::Anchor; MAX_SKIN_POSES] = std::array::from_fn(|_| default());
             let anchors = if self.rig.is_some() {
                 let hips = samples.get(41).unwrap_or(&samples[2]).pose;
                 for (i, (dest, source)) in world.iter_mut().zip(samples).enumerate() {
@@ -1691,6 +1705,15 @@ mod tests {
 
     #[test]
     fn a_warm_skin_update_never_allocates() {
+        check_skin_updates(false);
+    }
+
+    #[test]
+    fn skin_reuses_bound_buffers_bit_for_bit_across_pauses_and_hitches() {
+        check_skin_updates(true);
+    }
+
+    fn check_skin_updates(hitches: bool) {
         use bevy::ecs::system::SystemState;
         use bevy::mesh::VertexAttributeValues;
         use bevy_vrm1::prelude::*;
@@ -1750,6 +1773,15 @@ mod tests {
             let world = app.world_mut();
             let mut skin = world.entity_mut(owner).take::<Skin>().unwrap();
             assert!(skin.rig.is_some() && skin.garment.is_some());
+            let scratch = |s: &Skin| {
+                (
+                    s.poses_scratch.as_ptr(),
+                    s.poses_scratch.capacity(),
+                    s.fractions_scratch.as_ptr(),
+                    s.fractions_scratch.capacity(),
+                )
+            };
+            let bound = scratch(&skin);
             let response = super::super::Response::default();
             let mut state = SystemState::<(
                 Query<&GlobalTransform>,
@@ -1758,7 +1790,9 @@ mod tests {
             )>::new(world);
             let (mut allocs, mut frames) = (0, Vec::new());
             for i in 1..=WARM + MEASURED {
-                let t = i as f32 / 60.;
+                // Alternate a four-step catch-up with a repeated timestamp.
+                let tick = if hitches { i - i % 2 } else { i };
+                let t = tick as f32 / 60.;
                 for (j, &joint) in joints.iter().enumerate() {
                     let pose = Transform::from_xyz(0.02 * (9. * t).sin(), 1. + 0.03 * t, 0.)
                         .with_rotation(Quat::from_rotation_y(0.2 * t * (j as f32 + 1.)));
@@ -1772,7 +1806,7 @@ mod tests {
                 let mut updated = None;
                 let count = crate::heap::allocs(|| {
                     updated = skin.update(
-                        f64::from(i as u32) / 60.,
+                        f64::from(tick as u32) / 60.,
                         None,
                         &globals,
                         &morphs,
@@ -1783,17 +1817,33 @@ mod tests {
                     );
                 });
                 updated.unwrap();
+                if reuse {
+                    assert_eq!(scratch(&skin), bound, "scratch changed at frame {i}");
+                }
                 if i > WARM {
+                    if hitches {
+                        assert_eq!(skin.fractions_scratch.len(), if i % 2 == 0 { 2 } else { 0 });
+                    }
                     allocs += count;
                     let buffer = buffers.get(&skin.offsets).unwrap();
-                    frames.push(buffer.cast_slice::<Vec4>().unwrap().to_vec());
+                    frames.push(
+                        buffer
+                            .cast_slice::<Vec4>()
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.to_array().map(f32::to_bits))
+                            .collect::<Vec<_>>(),
+                    );
                 }
             }
             (allocs, frames)
         };
         let (fresh_allocs, fresh) = run(false);
         let (allocs, reused) = run(true);
-        println!("skin update allocations over {MEASURED} frames: {fresh_allocs} -> {allocs}");
+        println!(
+            "skin update allocations over {MEASURED} frames (hitches={hitches}): {fresh_allocs} -> {allocs}, {} offset rows/frame",
+            reused[0].len()
+        );
         assert_eq!(allocs, 0);
         assert!(fresh_allocs >= 2 * MEASURED as u64);
         assert_eq!(reused, fresh);

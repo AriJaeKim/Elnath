@@ -536,6 +536,7 @@ enum Response {
 // boxes only the faces that can be in reach.
 #[derive(Default)]
 struct Prune {
+    faces: Range<usize>,
     // (low x, highest x up to here, face), ordered by low x.
     sorted: Vec<(f32, f32, u16)>,
     // The last query's faces, in index order.
@@ -543,6 +544,8 @@ struct Prune {
     // Box pairs compared.
     #[cfg(test)]
     checks: usize,
+    #[cfg(test)]
+    sorts: usize,
     // Test every face, as the solver did before pruning.
     #[cfg(test)]
     brute: bool,
@@ -554,10 +557,20 @@ impl Prune {
         self.near.reserve_exact(faces);
     }
 
-    fn sort(&mut self, bounds: &[Bounds], faces: Range<usize>) {
+    // One index serves every inner sheet until the outer bounds change.
+    // Build it lazily so a sheet rejected by the coarse box costs no sort.
+    fn invalidate(&mut self, faces: Range<usize>) {
+        self.faces = faces;
         self.sorted.clear();
+    }
+
+    fn sort(&mut self, bounds: &[Bounds]) {
+        #[cfg(test)]
+        {
+            self.sorts += 1;
+        }
         // `apart` never rejects a NaN side, so neither may the prune.
-        self.sorted.extend(faces.map(|f| {
+        self.sorted.extend(self.faces.clone().map(|f| {
             let (lo, hi) = bounds[f];
             let lo = if lo.x.is_nan() {
                 f32::NEG_INFINITY
@@ -578,6 +591,20 @@ impl Prune {
     /// The sorted faces numbered `first` or higher whose box is within `reach`
     /// of `under`, left in `near` in index order.
     fn query(&mut self, bounds: &[Bounds], under: Bounds, reach: f32, first: usize) {
+        self.near.clear();
+        #[cfg(test)]
+        if self.brute {
+            self.checks += self.faces.end - first;
+            self.near.extend(
+                (first..self.faces.end)
+                    .filter(|&f| !apart(bounds[f], under, reach))
+                    .map(|f| f as u16),
+            );
+            return;
+        }
+        if self.sorted.is_empty() {
+            self.sort(bounds);
+        }
         // Both cuts use the same x comparisons as `apart`, so they only drop
         // faces it would reject.
         let start = self
@@ -587,13 +614,6 @@ impl Prune {
         let end = self
             .sorted
             .partition_point(|&(low, ..)| !(low - reach > under.1.x));
-        #[cfg(test)]
-        let (start, end) = if self.brute {
-            (0, self.sorted.len())
-        } else {
-            (start, end)
-        };
-        self.near.clear();
         for &(.., face) in self.sorted.get(start..end).unwrap_or_default() {
             if usize::from(face) < first {
                 continue;
@@ -656,6 +676,21 @@ impl Incident {
 // A face's unit normal as wound, and as `layer_faces` turns it when the face is
 // the inner one of a pair.
 type Normals = Option<[Vec3; 2]>;
+
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+enum SweepEvent {
+    Pair {
+        pass: u32,
+        outer: usize,
+        inner: usize,
+    },
+    Query {
+        kind: usize,
+        ids: [usize; 4],
+        hit: bool,
+    },
+}
 
 #[derive(Default)]
 pub(super) struct Cloth {
@@ -744,6 +779,8 @@ pub(super) struct Cloth {
     ccd_calls: [usize; 2],
     #[cfg(test)]
     ccd_hits: [usize; 2],
+    #[cfg(test)]
+    sweep_trace: Option<Vec<SweepEvent>>,
     // Where each node's target, or a pin's anchor, starts and ends this step.
     paths: Vec<(Vec3, Vec3)>,
     // Where the solver left each node and its travel, before the last fit.
@@ -1766,12 +1803,12 @@ impl Cloth {
                 continue;
             }
             let outer_box = sheet(outer);
+            let outers = self.sheets[outer as usize].clone();
+            self.prune.invalidate(outers.clone());
             for &inner in inners {
                 if apart(outer_box, sheet(inner), reach) {
                     continue;
                 }
-                let outers = self.sheets[outer as usize].clone();
-                self.prune.sort(&self.bounds, outers.clone());
                 for i in self.sheets[inner as usize].clone() {
                     if apart(outer_box, self.bounds[i], reach) {
                         continue;
@@ -2338,8 +2375,10 @@ impl Cloth {
     // `mend` may then still move a non-rigid pin.
     fn sweep_layers(&mut self, scale: f32) {
         self.swept_substeps = self.swept_substeps.wrapping_add(1);
-        // `from` holds for the whole substep, and so do its normals.
+        // Across response passes only node_moved can change an end normal.
+        // At a new substep both endpoints may have changed.
         self.from_normals.clear();
+        self.to_normals.clear();
         self.response = Response::Push;
         self.sweep_pass(scale);
         #[cfg(test)]
@@ -2386,7 +2425,6 @@ impl Cloth {
             self.incident = Incident::new(&self.faces, nodes);
         }
         self.from_normals.resize(faces, None);
-        self.to_normals.clear();
         self.to_normals.resize(faces, None);
         self.stale.clear();
         self.stale.resize(nodes, false);
@@ -2396,13 +2434,13 @@ impl Cloth {
                 continue;
             }
             let outers = self.sheets[outer as usize].clone();
+            self.prune.invalidate(outers.clone());
             for &inner in inners {
                 let mut outer_box = self.bounds[outers.clone()]
                     .iter()
                     .copied()
                     .fold(none, joined);
                 let hits = self.stats.self_hits;
-                self.prune.sort(&self.bounds, outers.clone());
                 for i in self.sheets[inner as usize].clone() {
                     let mut under_box = self.bounds[i];
                     if apart(outer_box, under_box, BOX_SLACK_M) {
@@ -2429,7 +2467,7 @@ impl Cloth {
                                     .iter()
                                     .copied()
                                     .fold(none, joined);
-                                self.prune.sort(&self.bounds, outers.clone());
+                                self.prune.invalidate(outers.clone());
                                 first = o + 1;
                                 break;
                             }
@@ -2439,6 +2477,7 @@ impl Cloth {
                 // A push can carry outer faces out of their boxes, and the
                 // next sheet, or the next layer, culls against them.
                 if self.stats.self_hits != hits {
+                    self.prune.invalidate(outers.clone());
                     for o in outers.clone() {
                         self.bounds[o] = self.swept_bounds(self.faces[o]);
                     }
@@ -2520,6 +2559,12 @@ impl Cloth {
     // wound or 1 turned for the inner face of a pair.
     fn normals(&mut self, f: usize, side: usize) -> [Vec3; 2] {
         let ids = self.faces[f];
+        #[cfg(test)]
+        if self.prune.brute {
+            let from = self.face_normals(ids, |i| self.from[i]);
+            let to = self.face_normals(ids, |i| self.nodes[i].p);
+            return [from[side], to[side]];
+        }
         let from = match self.from_normals[f] {
             Some(n) => n,
             None => {
@@ -2536,16 +2581,18 @@ impl Cloth {
                 n
             }
         };
-        #[cfg(test)]
-        if self.prune.brute {
-            let from = self.face_normals(ids, |i| self.from[i]);
-            let to = self.face_normals(ids, |i| self.nodes[i].p);
-            return [from[side], to[side]];
-        }
         [from[side], to[side]]
     }
 
     fn sweep_pair(&mut self, o: usize, i: usize, max_push_m: f32) {
+        #[cfg(test)]
+        if let Some(trace) = &mut self.sweep_trace {
+            trace.push(SweepEvent::Pair {
+                pass: self.pass,
+                outer: o,
+                inner: i,
+            });
+        }
         let [outer, under] = self.layer_faces((o as u16, i as u16));
         // Both ends of the substep, facing out of the inner layer.
         let out = self.normals(i, 1);
@@ -2662,6 +2709,9 @@ impl Cloth {
         {
             self.ccd_calls[kind] += 1;
             self.ccd_hits[kind] += usize::from(hit);
+            if let Some(trace) = &mut self.sweep_trace {
+                trace.push(SweepEvent::Query { kind, ids, hit });
+            }
         }
         hit
     }
@@ -6018,6 +6068,114 @@ mod tests {
         stays_finite_and_clear_at_144_hz(Sweep::ArmDodge);
     }
 
+    #[test]
+    fn swept_candidates_match_index_order_including_ties_and_restarts() {
+        let x_box = |lo, hi| (Vec3A::new(lo, 0., 0.), Vec3A::new(hi, 1., 1.));
+        // An enclosing interval, equal lows, signed zero, exact slack,
+        // non-finite endpoints and a face separated only on y.
+        let mut boxes = [
+            x_box(-1., 1.),
+            x_box(1., 2.),
+            x_box(-3., 3.),
+            x_box(-0., 0.),
+            x_box(1., 1.),
+            x_box(0., 0.),
+            x_box(f32::NAN, 2.),
+            x_box(-1., f32::NAN),
+            (Vec3A::new(0., 2., 0.), Vec3A::new(1., 3., 1.)),
+        ];
+        let faces = 1..boxes.len();
+        let mut sap = Prune::default();
+        sap.reserve(boxes.len());
+        let mut queries = 0;
+        let allocs = crate::heap::allocs(|| {
+            for x in [1., -4.] {
+                boxes[1] = x_box(x, x + 1.);
+                sap.invalidate(faces.clone());
+                for under in [
+                    x_box(-4., -4.),
+                    x_box(0., 1.),
+                    x_box(-BOX_SLACK_M, -BOX_SLACK_M),
+                    x_box(4., 5.),
+                ] {
+                    for reach in [0., BOX_SLACK_M] {
+                        for first in faces.start..=faces.end {
+                            sap.query(&boxes, under, reach, first);
+                            let expected =
+                                (first..faces.end).filter(|&f| !apart(boxes[f], under, reach));
+                            assert!(sap.near.iter().copied().map(usize::from).eq(expected));
+                            queries += 1;
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!((queries, sap.sorts, allocs), (144, 2, 0));
+    }
+
+    #[test]
+    fn swept_sheet_reuses_one_sort_until_its_bounds_change() {
+        let mut c = Cloth::pattern();
+        c.from.resize(c.nodes.len(), Vec3::ZERO);
+        // One stationary, overlapping triangle per sheet.
+        for sheet in &mut c.sheets {
+            sheet.end = sheet.start + 1;
+            for (i, p) in c.faces[sheet.start].into_iter().zip(INNER) {
+                c.from[i] = p;
+                c.nodes[i].p = p;
+            }
+        }
+        c.sweep_layers(1.);
+        // Five layer combinations, but only three outer sheets.
+        assert_eq!((c.prune.checks, c.prune.sorts), (5, 3));
+        for i in c.faces[c.sheets[Layer::Sleeve as usize].start] {
+            c.nodes[i].p.x += 1.;
+            c.from[i] = c.nodes[i].p;
+        }
+        c.sweep_layers(1.);
+        // The whole sleeve is now out of reach. No sort for it.
+        assert_eq!((c.prune.checks, c.prune.sorts), (7, 5));
+    }
+
+    #[test]
+    fn cached_sweep_normals_match_fresh_bits_after_shared_node_moves() {
+        let mut c = Cloth::pattern();
+        c.reseed(&standing());
+        c.from.extend(c.nodes.iter().map(|n| n.p));
+        let scarf = c.sheets[Layer::Scarf as usize].start;
+        let node = c.faces[scarf][1];
+        c.sweep_dry = true;
+        c.sweep_layers(1.);
+        let bits = |n: Vec3| n.to_array().map(f32::to_bits);
+        let compare_normals = |c: &mut Cloth| {
+            for f in 0..c.faces.len() {
+                let ids = c.faces[f];
+                let from = c.face_normals(ids, |i| c.from[i]);
+                let to = c.face_normals(ids, |i| c.nodes[i].p);
+                for side in 0..2 {
+                    assert_eq!(
+                        c.normals(f, side).map(bits),
+                        [bits(from[side]), bits(to[side])]
+                    );
+                }
+            }
+        };
+        compare_normals(&mut c);
+        assert!(c.incident.of_node(node).len() > 1);
+        let before = c.normals(scarf, 1);
+        c.nodes[node].p.z += 0.01;
+        c.node_moved(node);
+        for &f in c.incident.of_node(node) {
+            assert!(c.to_normals[usize::from(f)].is_none());
+        }
+        assert!(c.to_normals[0].is_some());
+        compare_normals(&mut c);
+        assert_ne!(bits(c.normals(scarf, 1)[1]), bits(before[1]));
+        c.from[node] = c.nodes[node].p;
+        c.sweep_layers(1.);
+        compare_normals(&mut c);
+    }
+
     // `brute` runs the all-pairs scan with every normal and box recomputed, as
     // the pass did before sweep-and-prune.
     #[test]
@@ -6032,19 +6190,32 @@ mod tests {
                 let mut c = Cloth::pattern();
                 c.unaudited = true;
                 c.prune.brute = brute;
+                c.sweep_trace = Some(Vec::new());
                 c.reseed(&poses[0]);
                 c
             };
             let (mut pruned, mut brute) = (cloth(false), cloth(true));
             let mut us = [Vec::new(), Vec::new()];
             let mut allocs = 0;
+            let mut pairs = 0;
             for pose in &poses {
-                let began = std::time::Instant::now();
-                allocs += crate::heap::allocs(|| assert!(pruned.step(pose)));
-                us[0].push(began.elapsed().as_secs_f64() * 1e6);
+                brute.sweep_trace.as_mut().unwrap().clear();
                 let began = std::time::Instant::now();
                 assert!(brute.step(pose));
                 us[1].push(began.elapsed().as_secs_f64() * 1e6);
+                // Only the test recorder reserves space outside the measured step.
+                let expected = brute.sweep_trace.as_ref().unwrap();
+                let trace = pruned.sweep_trace.as_mut().unwrap();
+                trace.clear();
+                trace.reserve(expected.len());
+                let began = std::time::Instant::now();
+                allocs += crate::heap::allocs(|| assert!(pruned.step(pose)));
+                us[0].push(began.elapsed().as_secs_f64() * 1e6);
+                assert_eq!(pruned.sweep_trace.as_ref().unwrap(), expected, "{sweep:?}");
+                pairs += expected
+                    .iter()
+                    .filter(|e| matches!(e, SweepEvent::Pair { .. }))
+                    .count();
                 assert_eq!(history_bits(&pruned), history_bits(&brute), "{sweep:?}");
                 assert_eq!(
                     serde_json::to_string(&pruned.stats).unwrap(),
@@ -6059,12 +6230,17 @@ mod tests {
                 );
                 assert_eq!(pruned.put_backs, brute.put_backs, "{sweep:?}");
                 assert_eq!(pruned.ccd_calls, brute.ccd_calls, "{sweep:?}");
+                assert_eq!(pruned.ccd_hits, brute.ccd_hits, "{sweep:?}");
             }
             let p95 = |us: &mut Vec<f64>| {
                 us.sort_by(f64::total_cmp);
                 us[us.len() * 95 / 100]
             };
             let [fast, slow] = &mut us;
+            println!(
+                "{sweep:?}: {pairs} ordered pairs, CCD calls {:?}, hits {:?}, {} sorts",
+                pruned.ccd_calls, pruned.ccd_hits, pruned.prune.sorts
+            );
             println!(
                 "{sweep:?}: AABB pair checks {} -> {}, step p95 {:.0} -> {:.0} us, \
                  allocations {allocs}, put-backs {:?}",
