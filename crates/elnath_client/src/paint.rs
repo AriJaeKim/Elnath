@@ -1,7 +1,10 @@
 //! World surfaces share Bevy's forward vertex stage and sun shadow atlas.
-use crate::{atmosphere::Air, scenery::Shade};
+use crate::{
+    atmosphere::Air,
+    scenery::Shade,
+    shaders::{self, FORWARD, MASK},
+};
 use bevy::{
-    asset::uuid_handle,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
@@ -11,10 +14,6 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-
-const WORLD: Handle<Shader> = uuid_handle!("e42ce018-d111-4fb7-8358-6b35bb31997f");
-
-const MASK: Handle<Shader> = uuid_handle!("613bb3ac-4003-43a5-88ea-70ac0c279e66");
 
 /// Matches the forward, impostor and shadow cutouts.
 pub(crate) const LEAF_CUT: f32 = 0.42;
@@ -227,33 +226,8 @@ fn leaf_sheet(bytes: &[u8]) -> Image {
 }
 
 pub fn register(app: &mut App) {
-    // Bevy 0.20 links its view, light and shadow modules through WESL.
-    let source = concat!(
-        include_str!("forward.wesl"),
-        include_str!("lantern.wgsl"),
-        "\n",
-        include_str!("gleam.wgsl"),
-        "\n",
-        include_str!("mist.wgsl"),
-        "\n",
-        include_str!("fade.wgsl"),
-        "\n",
-        include_str!("world.wgsl")
-    );
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(WORLD.id(), Shader::from_wesl(source, "elnath_world.wesl"))
-        .unwrap();
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(
-            MASK.id(),
-            Shader::from_wesl(
-                concat!(include_str!("mask.wesl"), "\n", include_str!("fade.wgsl")),
-                "elnath_mask.wesl",
-            ),
-        )
-        .unwrap();
+    shaders::insert(app, &FORWARD);
+    shaders::insert(app, &MASK);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     for (paint, bytes) in [
         (
@@ -378,7 +352,7 @@ pub(crate) fn soak(
 
 impl Material for Paint {
     fn fragment_shader() -> ShaderRef {
-        WORLD.into()
+        FORWARD.into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

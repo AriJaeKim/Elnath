@@ -156,6 +156,14 @@ class CliTests(unittest.TestCase):
         self.assertIn("--features dev-fast -- --render-style zzz --dry-run", out)
         run.assert_not_called()
 
+    def test_shader_note_only_when_shaders_reload(self):
+        for flags, noted in (([], False), (["--dynamic"], True), (["--shader-watch"], True)):
+            with mock.patch("builtins.print") as shown:
+                invoke(["run", "--dry-run", *flags])
+            notes = [call for call in shown.mock_calls if call.args == (dev_fast.SHADER_NOTE,)]
+            self.assertEqual(len(notes), noted, flags)
+        self.assertIn("reload in the open window", dev_fast.SHADER_NOTE)
+
     def test_run_without_linker_sets_no_flags(self):
         _, out, run = invoke(["run", "--profile", "dev"])
         self.assertNotIn("RUSTFLAGS", out)

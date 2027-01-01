@@ -32,7 +32,7 @@ struct Regional {
 }
 impl MaterialExtension for Regional {
     fn prepass_vertex_shader() -> ShaderRef {
-        silk::SHADER.into()
+        crate::shaders::SILK.into()
     }
     fn specialize(
         _: &MaterialExtensionPipeline,

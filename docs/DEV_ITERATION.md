@@ -42,8 +42,8 @@ It inherits `dev`, drops debug info, turns incremental compilation off and build
 
 | Feature | Enables | Flag |
 |---|---|---|
-| `dev-fast` | `bevy/dynamic_linking`, `bevy/file_watcher` | `run --dynamic` |
-| `shader-watch` | `bevy/file_watcher` | `run --shader-watch` |
+| `dev-fast` | `bevy/dynamic_linking`, `shader-watch` | `run --dynamic` |
+| `shader-watch` | `bevy/file_watcher`, shader reload on save | `run --shader-watch` |
 
 The `dev-fast` feature and the `dev-fast` profile are separate: the profile is the default for `run`, the feature needs `--dynamic`. Never ship a build with dynamic linking, because the executable then needs the Bevy and Rust libraries from `target/`.
 
@@ -104,9 +104,21 @@ python -I -B tools/build_hygiene.py watch --interval-minutes 10
 
 ## Shaders
 
-**Shader edits are not hot-reloaded.** The client compiles its `.wgsl` and `.wesl` sources into the binary with `include_str!`, so Bevy's `file_watcher` never sees them. Rebuild and restart to see a shader change. The `shader-watch` feature only reloads assets that Bevy loads from disk. Live shader reload needs a change to how the client loads shaders.
+Start the client with `--shader-watch` or `--dynamic`, then save a `.wgsl` or `.wesl` file in `crates/elnath_client/src`. The open window redraws with the edit. No rebuild or restart.
 
-What you can do without a build is check shaders as you save:
+```sh
+python -I -B tools/dev_fast.py run --shader-watch
+```
+
+- A shared file such as `fade.wgsl` updates every shader that includes it. The log names them.
+- A syntax error logs a warning and keeps the last good shader. Fix the file and save again.
+- A file that parses but has a wrong type or name is not caught. Bevy logs the pipeline error and objects with that shader disappear until you save a fix.
+- Edits made since the build apply at startup.
+- Smoke, QA, motion, render and inspection runs always draw the compiled-in shaders. Rebuild before a capture. F12 photos show the window, edits included.
+- The client watches the source folder it was built from, so do not ship a `shader-watch` build.
+- A new shader file, a new uniform or binding, or a changed file list in `shaders.rs` still needs a rebuild.
+
+To check shaders without a build:
 
 ```sh
 python -I -B tools/dev_fast.py watch-shaders

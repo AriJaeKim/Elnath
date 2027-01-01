@@ -54,6 +54,7 @@ mod room;
 mod scaffold;
 mod scenery;
 mod secondary;
+mod shaders;
 mod shake;
 mod silk;
 mod smoke;
@@ -458,6 +459,7 @@ fn main() -> AppExit {
         eprintln!("Cannot write the photo: {err}. Choose a new file.");
         return AppExit::error();
     }
+    shaders::watch(&mut app, output.is_some());
     app.add_plugins((
         DefaultPlugins
             .set(secondary::soft_tissue::gltf_plugin())

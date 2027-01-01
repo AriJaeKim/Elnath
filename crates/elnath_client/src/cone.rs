@@ -28,9 +28,9 @@
 use crate::{
     atmosphere::{GASLAMP_COLOR, STREET_LUMENS},
     detail::{Effects, GLOW_M, MIST_CLEAR, MIST_RAIN},
+    shaders::{self, CONE},
 };
 use bevy::{
-    asset::uuid_handle,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -41,8 +41,6 @@ use bevy::{
     shader::ShaderRef,
 };
 use std::f32::consts::PI;
-
-const SHADER: Handle<Shader> = uuid_handle!("6e2e2d48-7b5d-4a93-9b8f-2e57c04d81c2");
 
 /// Outer gaslamp air-glow radius in metres (matches `detail::GLOW_M`).
 pub(crate) const CONE_RADIUS_M: f32 = GLOW_M;
@@ -232,11 +230,11 @@ impl GaslampConeUniform {
 
 impl Material for GaslampConeUniform {
     fn vertex_shader() -> ShaderRef {
-        SHADER.into()
+        CONE.into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        CONE.into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -276,10 +274,7 @@ fn draw_back_faces_over_scene(descriptor: &mut RenderPipelineDescriptor) {
 
 /// Registers the `cone.wesl` shader and `MaterialPlugin<GaslampConeUniform>`.
 pub(crate) fn register(app: &mut App) {
-    let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(
-        SHADER.id(),
-        Shader::from_wesl(include_str!("cone.wesl"), "elnath_cone.wesl"),
-    );
+    shaders::insert(app, &CONE);
     app.add_plugins(MaterialPlugin::<GaslampConeUniform>::default());
 }
 
@@ -567,7 +562,7 @@ mod tests {
         assert!(
             app.world()
                 .resource::<Assets<Shader>>()
-                .get(SHADER.id())
+                .get(CONE.id())
                 .is_some()
         );
         assert!(

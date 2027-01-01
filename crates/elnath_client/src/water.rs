@@ -15,9 +15,12 @@
 
 #[cfg(test)]
 use crate::scenery::{hour, hour_light, slate};
-use crate::{masonry, scenery::Shade};
+use crate::{
+    masonry,
+    scenery::Shade,
+    shaders::{self, WATER},
+};
 use bevy::{
-    asset::uuid_handle,
     ecs::system::SystemParamItem,
     prelude::*,
     render::{
@@ -32,9 +35,6 @@ use bevy::{
 use elnath_sim::TimeOfDay;
 #[cfg(test)]
 use std::f32::consts::TAU;
-
-/// Handle for the embedded `water.wesl` fragment shader.
-pub const SHADER: Handle<Shader> = uuid_handle!("4f2c9a6e-8b14-4d3b-9c52-1a7e6f0d8b31");
 
 /// Minimum safe denominator guarding divisions and vector normalization.
 pub const MIN_DENOM: f32 = 1e-5;
@@ -143,25 +143,10 @@ const GLITTER_HORIZON_FADE: f32 = 0.08;
 #[cfg(test)]
 const GLITTER_REFERENCE_LUX: f32 = 15500.0;
 
-/// Inserts the embedded `water.wesl` shader into `shaders` under [`SHADER`].
-pub fn insert_shader(shaders: &mut Assets<Shader>) -> bool {
-    shaders
-        .insert(
-            SHADER.id(),
-            Shader::from_wesl(
-                concat!(include_str!("water.wesl"), "\n", include_str!("mist.wgsl")),
-                "elnath_water.wesl",
-            ),
-        )
-        .is_ok()
-}
-
 /// Registers the embedded `water.wesl` shader, `MaterialPlugin<WaterOptics>` and
 /// the weather. The plugin needs a renderer; tests call [`controls`] alone.
 pub fn register(app: &mut App) {
-    if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-        let _ = insert_shader(&mut shaders);
-    }
+    shaders::insert(app, &WATER);
     app.add_plugins(MaterialPlugin::<WaterOptics>::default());
     controls(app);
 }
@@ -666,7 +651,7 @@ impl WaterOptics {
 
 impl Material for WaterOptics {
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        WATER.into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -2188,8 +2173,6 @@ mod tests {
             !src.contains("PREPASS_PIPELINE"),
             "prepass-excluded water shader should not compile prepass paths"
         );
-        let mut shaders = Assets::<Shader>::default();
-        assert!(insert_shader(&mut shaders));
-        assert!(shaders.get(SHADER.id()).is_some());
+        assert!(!shaders::embedded(&WATER).imports.is_empty());
     }
 }

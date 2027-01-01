@@ -4,9 +4,10 @@ use crate::{
     atmosphere::Air,
     garden::{self, TreeSite},
     paint::{LEAF_CUT, coverage_scale},
+    shaders::{self, IMPOSTOR},
 };
 use bevy::{
-    asset::{RenderAssetUsages, uuid_handle},
+    asset::RenderAssetUsages,
     camera::primitives::Aabb,
     image::ImageSampler,
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues},
@@ -19,8 +20,6 @@ use bevy::{
     shader::ShaderRef,
 };
 use std::sync::OnceLock;
-
-const SHADER: Handle<Shader> = uuid_handle!("9a51d1b0-3f0e-4c58-9d0b-6a0c5be0d6f4");
 
 /// Frames along each side of a species' sheet.
 const GRID: usize = 8;
@@ -381,11 +380,11 @@ impl Impostor {
 
 impl Material for Impostor {
     fn vertex_shader() -> ShaderRef {
-        SHADER.into()
+        IMPOSTOR.into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        IMPOSTOR.into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {
@@ -412,22 +411,7 @@ impl Material for Impostor {
 }
 
 pub(crate) fn register(app: &mut App) {
-    let source = concat!(
-        include_str!("impostor.wesl"),
-        "\n",
-        include_str!("mist.wgsl"),
-        "\n",
-        include_str!("fade.wgsl"),
-        "\n",
-        include_str!("world.wgsl")
-    );
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(
-            SHADER.id(),
-            Shader::from_wesl(source, "elnath_impostor.wesl"),
-        )
-        .unwrap();
+    shaders::insert(app, &IMPOSTOR);
     app.add_plugins(MaterialPlugin::<Impostor>::default());
 }
 

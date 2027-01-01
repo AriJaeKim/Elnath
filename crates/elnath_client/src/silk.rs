@@ -1,6 +1,5 @@
 //! Only the bundled rig guarantees rigid joints, longitudinal UVs and the RG sweep map.
 use bevy::{
-    asset::uuid_handle,
     camera::visibility::DynamicSkinnedMeshBounds,
     gltf::{GltfMaterialName, GltfMeshName},
     light::NotShadowCaster,
@@ -23,25 +22,14 @@ use bevy_vrm1::prelude::{
 };
 use elnath_core::AnimePalette;
 
-use crate::{avatar::ShippedId, secondary::soft_tissue};
-
-pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
-
-const SHADER_SOURCE: &str = concat!(
-    include_str!("silk.wesl"),
-    "\n",
-    include_str!("mist.wgsl"),
-    "\n",
-    include_str!("lantern.wgsl")
-);
+use crate::{
+    avatar::ShippedId,
+    secondary::soft_tissue,
+    shaders::{self, SILK},
+};
 
 pub fn register(app: &mut App) {
-    if let Err(err) = app.world_mut().resource_mut::<Assets<Shader>>().insert(
-        SHADER.id(),
-        Shader::from_wesl(SHADER_SOURCE, "elnath_silk.wesl"),
-    ) {
-        error!("failed to insert silk shader: {err}");
-    }
+    shaders::insert(app, &SILK);
     // A material without soft tissue points here. Nothing reads or writes it, but
     // a missing buffer would keep that material from ever being drawn.
     if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderBuffer>>()
@@ -677,17 +665,17 @@ impl From<&Silk> for bool {
 
 impl Material for Silk {
     fn vertex_shader() -> ShaderRef {
-        SHADER.into()
+        SILK.into()
     }
     fn fragment_shader() -> ShaderRef {
-        SHADER.into()
+        SILK.into()
     }
     // Blink and body sizing move vertices, so depth and shadows need them too.
     fn prepass_vertex_shader() -> ShaderRef {
-        SHADER.into()
+        SILK.into()
     }
     fn prepass_fragment_shader() -> ShaderRef {
-        SHADER.into()
+        SILK.into()
     }
     fn specialize(
         _: &MaterialPipeline,
@@ -1815,7 +1803,7 @@ mod tests {
     #[test]
     fn silk_wesl_parses_with_shared_shader_modules() {
         // Bevy returns an empty import list if the WESL translation unit fails to parse.
-        let shader = Shader::from_wesl(SHADER_SOURCE, "elnath_silk.wesl");
+        let shader = shaders::embedded(&SILK);
         assert!(!shader.imports.is_empty());
     }
 

@@ -1443,6 +1443,7 @@ Limits: a dry run does not run the configured commands, so it cannot predict a f
 | Show the environment and linker | `python -I -B tools/dev_fast.py env` |
 | Run focused tests | `python -I -B tools/dev_fast.py test --filter silk` |
 | Run the client on `[profile.dev-fast]` | `python -I -B tools/dev_fast.py run` |
+| Reload shaders on each save | `python -I -B tools/dev_fast.py run --shader-watch` |
 | Audit shaders on each save | `python -I -B tools/dev_fast.py watch-shaders` (`--once` for one audit) |
 | Test the tool | `python -I -B -m unittest discover -s tools -p test_dev_fast.py` |
 | Preview worktree and cache cleanup | `python -I -B tools/build_hygiene.py self-heal --dry-run --json` |
@@ -1452,7 +1453,9 @@ Limits: a dry run does not run the configured commands, so it cannot predict a f
 
 The profile and the `shader-watch` and `dev-fast` client features are opt-in. Default builds and CI do not use them.
 
-Limits: shader edits still need a rebuild. The client embeds its shaders with `include_str!`, so live hot-reload awaits a future change to the `.rs` loader. `watch-shaders` runs the static audit and does not compile shaders. No build-time saving was measured for this rollup.
+`crates/elnath_client/src/shaders.rs` lists the ten shaders with their handles, labels and ordered files. Every material registers through it. With `shader-watch` and no capture output, `shaders::watch` adds an `elnath_shaders` asset source on the source folder before `DefaultPlugins`. Each file loads as text. A save rebuilds only the shaders that use the file and stores them under the same handles, so Bevy requeues their pipelines. Bevy's own shader loader is not used because most files are fragments. [Evidence](evidence/2027-01-02-client-shader-hot-reload.md).
+
+Limits: the syntax guard does not catch type errors, which hide the affected objects until the next good save. New bindings and files need a rebuild. File saves, in place and by rename, were checked on Windows only. `watch-shaders` runs the static audit and does not compile shaders. No build-time saving was measured for this rollup.
 
 ## Architecture map
 

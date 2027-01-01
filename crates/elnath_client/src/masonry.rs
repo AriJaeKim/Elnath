@@ -7,6 +7,7 @@ use crate::{
     atmosphere::{self, Air, PaneGlow, RAIN_MASK_SIDE},
     facade, paint,
     scenery::Shade,
+    shaders::{self, FADE_PREPASS, MASONRY},
     silk::RenderStyleMode,
 };
 use bevy::{
@@ -25,7 +26,6 @@ use bevy::{
 use elnath_core::{Building, BuildingKind, RegionId};
 use elnath_sim::TimeOfDay;
 
-const MASONRY: Handle<Shader> = uuid_handle!("0b0c61d4-6a0c-4b43-9d6c-2f6a4f1f7c31");
 /// The exposure mask of a region without roofs.
 const OPEN_SKY: Handle<Image> = uuid_handle!("5f3a8c2e-91d4-4a6b-8e57-3b2c0d9f6a14");
 
@@ -147,7 +147,7 @@ impl MaterialExtension for Weathered {
     }
 
     fn prepass_fragment_shader() -> ShaderRef {
-        crate::fade::PREPASS.into()
+        FADE_PREPASS.into()
     }
 
     fn specialize(
@@ -345,24 +345,7 @@ impl Stuff {
 }
 
 pub fn register(app: &mut App) {
-    let source = concat!(
-        include_str!("masonry.wesl"),
-        "\n",
-        include_str!("gleam.wgsl"),
-        "\n",
-        include_str!("mist.wgsl"),
-        "\n",
-        include_str!("fade.wgsl"),
-        "\n",
-        include_str!("world.wgsl")
-    );
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(
-            MASONRY.id(),
-            Shader::from_wesl(source, "elnath_masonry.wesl"),
-        )
-        .unwrap();
+    shaders::insert(app, &MASONRY);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     images.insert(OPEN_SKY.id(), mask_image(1, &[0])).unwrap();
     for (i, sheet) in SHEETS.iter().enumerate() {
