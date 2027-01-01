@@ -145,7 +145,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Capture Rank 7 and Rank 9 on the RTX 2080 Ti in a release build. GPU p95 is at most 10.77 ms at 1080p ([evidence](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)).
 - [ ] Compare Rank 7 and Rank 9 images and frame cost with the previous build.
 - [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
-- [ ] Change the `.rs` shader loader so `file_watcher` can reload shaders. `include_str!` embeds them today.
+- [x] Reload `.wgsl` and `.wesl` edits in an open window with `shader-watch`. Captures and default builds keep the compiled-in shaders ([evidence](evidence/2027-01-02-client-shader-hot-reload.md)).
+- [ ] Edit a shader in a live `shader-watch` window on a GPU and confirm the picture changes.
 - [x] Buffer early presses in region melee, and apply flinch to fighters there ([evidence](evidence/2027-01-01-sim-region-melee-buffer-flinch.md)).
 - [x] Rescale flinch, its counter and punish bonuses, combo decay, stagger and guard break to 60 Hz. Hitstop, technique timings and the 22-tick guard keep their counts ([evidence](evidence/2027-01-02-sim-combat-60hz-reactions.md)).
 - [ ] Have a person judge the longer flinch, stagger and guard break in play.

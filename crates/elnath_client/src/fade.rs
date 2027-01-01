@@ -1,17 +1,13 @@
 //! LOD crossfades. Two versions of a thing overlap for a few metres and split
 //! the pixels between them by interleaved gradient noise. Presentation only.
+use crate::shaders::{self, FADE_PREPASS, PANE};
 use bevy::{
-    asset::uuid_handle,
     camera::visibility::VisibilityRange,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-
-/// Draws depth and normals for any extension of [`StandardMaterial`].
-pub(crate) const PREPASS: Handle<Shader> = uuid_handle!("5d0c3f0e-3a51-4c0b-9b0e-6f3d2c8a7e14");
-const PANE: Handle<Shader> = uuid_handle!("c8b7f7a2-51f4-4b7c-8d55-0e6b1a9d4f23");
 
 /// Lamp paper and window glass: the standard material with a crossfade.
 pub(crate) type Pane = ExtendedMaterial<StandardMaterial, Fading>;
@@ -25,7 +21,7 @@ impl MaterialExtension for Fading {
     }
 
     fn prepass_fragment_shader() -> ShaderRef {
-        PREPASS.into()
+        FADE_PREPASS.into()
     }
 }
 
@@ -56,27 +52,8 @@ pub(crate) fn crossfade(start_m: f32, end_m: f32) -> [VisibilityRange; 2] {
 }
 
 pub(crate) fn register(app: &mut App) {
-    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-    for (handle, source, path) in [
-        (
-            PREPASS,
-            concat!(
-                include_str!("fade_prepass.wesl"),
-                "\n",
-                include_str!("fade.wgsl")
-            ),
-            "elnath_fade_prepass.wesl",
-        ),
-        (
-            PANE,
-            concat!(include_str!("pane.wesl"), "\n", include_str!("fade.wgsl")),
-            "elnath_pane.wesl",
-        ),
-    ] {
-        shaders
-            .insert(handle.id(), Shader::from_wesl(source, path))
-            .unwrap();
-    }
+    shaders::insert(app, &FADE_PREPASS);
+    shaders::insert(app, &PANE);
     app.add_plugins(MaterialPlugin::<Pane>::default());
 }
 

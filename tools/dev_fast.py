@@ -41,8 +41,8 @@ DISPOSABLE_ENV = {
     "RUST_TEST_THREADS": "1",
 }
 SHADER_NOTE = (
-    "note: Elnath shaders are compiled in with include_str!, so file_watcher "
-    "does not reload .wgsl/.wesl edits. Rebuild and restart to see them."
+    "note: saved .wgsl/.wesl edits in crates/elnath_client/src reload in the open "
+    "window. Captures draw the compiled-in shaders, so rebuild before one."
 )
 
 
@@ -202,8 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--dry-run", action="store_true", help="print the command only")
 
     run = commands.add_parser("run", help="launch the client; args after -- go to the client")
-    run.add_argument("--dynamic", action="store_true", help="link Bevy dynamically")
-    run.add_argument("--shader-watch", action="store_true", help="watch disk assets")
+    run.add_argument("--dynamic", action="store_true", help="link Bevy dynamically and reload shaders on save")
+    run.add_argument("--shader-watch", action="store_true", help="reload shaders on save")
     run.add_argument("--profile", default="dev-fast", help="Cargo profile (default: dev-fast)")
     run.add_argument("--dry-run", action="store_true", help="print the command only")
     for build in (test, run):

@@ -7,7 +7,7 @@
 // coordinates; clamps finite inputs and scales vectors by `max_abs` before
 // squaring to prevent overflow, division-by-zero, and pow/sqrt edge hazards.
 //
-// `insert_shader` in water.rs joins mist.wgsl to this file for `mist`.
+// shaders.rs joins mist.wgsl to this file for `mist`.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,

@@ -1,7 +1,9 @@
 //! Shared opaque lamp paper with a house-local interior on near panes.
-use crate::fade::Pane;
+use crate::{
+    fade::Pane,
+    shaders::{self, FADE_PREPASS, ROOM},
+};
 use bevy::{
-    asset::uuid_handle,
     material::OpaqueRendererMethod,
     mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
@@ -10,7 +12,6 @@ use bevy::{
     shader::ShaderRef,
 };
 
-const ROOM: Handle<Shader> = uuid_handle!("5e371a20-6df2-4fa7-820e-d780da288ba9");
 pub(crate) type RoomMaterial = ExtendedMaterial<StandardMaterial, Room>;
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -33,26 +34,12 @@ impl MaterialExtension for Room {
     }
 
     fn prepass_fragment_shader() -> ShaderRef {
-        crate::fade::PREPASS.into()
+        FADE_PREPASS.into()
     }
 }
 
-const SHADER_SOURCE: &str = concat!(
-    include_str!("room.wesl"),
-    "\n",
-    include_str!("fade.wgsl"),
-    "\n",
-    include_str!("mist.wgsl")
-);
-
 pub(crate) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<Assets<Shader>>()
-        .insert(
-            ROOM.id(),
-            Shader::from_wesl(SHADER_SOURCE, "elnath_room.wesl"),
-        )
-        .unwrap();
+    shaders::insert(app, &ROOM);
     app.add_plugins(MaterialPlugin::<RoomMaterial>::default());
 }
 
@@ -135,7 +122,7 @@ mod tests {
     #[test]
     fn room_wesl_parses_with_shared_shader_modules() {
         // Bevy returns an empty import list if the WESL translation unit fails to parse.
-        let shader = Shader::from_wesl(SHADER_SOURCE, "elnath_room.wesl");
+        let shader = shaders::embedded(&ROOM);
         assert!(!shader.imports.is_empty());
     }
 
