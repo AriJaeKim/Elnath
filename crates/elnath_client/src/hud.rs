@@ -399,6 +399,11 @@ pub(crate) fn panel(
 #[derive(Component)]
 pub(crate) struct Guidance;
 
+impl Guidance {
+    const WIDTH_PX: f32 = 454.;
+    const PHOTO_WIDTH_PX: f32 = 640.;
+}
+
 #[derive(SystemParam)]
 pub(crate) struct GuidanceVisibility<'w, 's> {
     owner: Res<'w, crate::live::input_owner::InputOwner>,
@@ -411,8 +416,8 @@ pub(crate) fn guidance(
     visibility: GuidanceVisibility,
     scaffold: Res<crate::scaffold::OnboardingScaffold>,
     speech: Res<Speech>,
-    mut last: Local<Option<(bool, Option<crate::scaffold::ScaffoldPrompt>)>>,
-    mut label: Single<(&mut Text, &mut Node), With<Guidance>>,
+    mut last: Local<Option<(Option<bool>, Option<crate::scaffold::ScaffoldPrompt>)>>,
+    mut label: Single<(&mut Text, &mut Node, &mut Fit), With<Guidance>>,
 ) {
     let GuidanceVisibility {
         owner,
@@ -420,22 +425,31 @@ pub(crate) fn guidance(
         rig,
         cards,
     } = visibility;
-    let photo = rig.is_some_and(|rig| rig.active);
+    // In photo mode, whether reduced motion is on. The strip names it.
+    let motion = rig.and_then(|rig| rig.active.then_some(rig.reduce_motion));
+    let photo = motion.is_some();
     let prompt = if !owner.gameplay() || photo || studio.open || !cards.is_empty() {
         None
     } else {
         scaffold.active_prompt()
     };
-    if *last == Some((photo, prompt)) && !speech.is_changed() {
+    if *last == Some((motion, prompt)) && !speech.is_changed() {
         return;
     }
-    *last = Some((photo, prompt));
-    let (text, node) = &mut *label;
+    *last = Some((motion, prompt));
+    let (text, node, fit) = &mut *label;
     // The F1 card starts at the top. Keep the exit hint below it.
     node.top = if photo { Val::Auto } else { px(20) };
     node.bottom = if photo { px(20) } else { Val::Auto };
-    text.0 = if photo {
-        speech.label("photo-controls")
+    // Photo mode hides the plates to the right, so its strip may run wider.
+    fit.width = if photo {
+        Guidance::PHOTO_WIDTH_PX
+    } else {
+        Guidance::WIDTH_PX
+    };
+    text.0 = if let Some(reduced) = motion {
+        let motion = speech.label(crate::framing::motion_message(reduced));
+        tr!(speech, "photo-controls", motion = motion)
     } else {
         prompt.map_or_else(String::new, |p| p.format(&speech))
     };
@@ -463,7 +477,7 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
         TextLayout::no_wrap(),
         Fit {
             size: 14.,
-            width: 454.,
+            width: Guidance::WIDTH_PX,
         },
         TextColor(LIME),
         BackgroundColor(INK),
@@ -680,9 +694,29 @@ pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Ass
                 TextFont::from_font_size(15.),
                 TextColor(AQUA),
                 TextLayout::no_wrap(),
+                // Ends before the motion label at 220 px, padding included.
                 Fit {
                     size: 15.,
-                    width: 430.,
+                    width: 180.,
+                },
+            ));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(220),
+                    top: px(-56),
+                    padding: UiRect::axes(px(12), px(3)),
+                    ..default()
+                },
+                BackgroundColor(INK),
+                crate::framing::MotionLabel,
+                Text::new(speech.label(crate::framing::motion_message(false))),
+                TextFont::from_font_size(15.),
+                TextColor(AQUA),
+                TextLayout::no_wrap(),
+                Fit {
+                    size: 15.,
+                    width: 222.,
                 },
             ));
             for (key, action, x, label, width) in [
@@ -2763,6 +2797,14 @@ pub(crate) mod tests {
                 .max_by_key(String::len)
                 .unwrap()
         };
+        let motion = {
+            let s = app.world().resource::<Speech>();
+            [false, true]
+                .map(|on| s.label(crate::framing::motion_message(on)))
+                .into_iter()
+                .max_by_key(String::len)
+                .unwrap()
+        };
         app.world_mut().resource_scope(|world, s: Mut<Speech>| {
             for (field, mut text) in world.query::<(&Field, &mut Text)>().iter_mut(world) {
                 text.0 = widest(&s, field);
@@ -2778,6 +2820,12 @@ pub(crate) mod tests {
                 .iter_mut(world)
             {
                 text.0.clone_from(&style);
+            }
+            for mut text in world
+                .query_filtered::<&mut Text, With<crate::framing::MotionLabel>>()
+                .iter_mut(world)
+            {
+                text.0.clone_from(&motion);
             }
         });
     }
@@ -2833,7 +2881,7 @@ pub(crate) mod tests {
             }
             let rows: Vec<_> = texts.iter().filter(|text| text.0 == card).collect();
             let expected = match (more, connected) {
-                (true, _) => 32,
+                (true, _) => 34,
                 (false, true) => 39,
                 (false, false) => 48,
             };
@@ -2849,6 +2897,29 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_photo_strip_and_motion_label_fit_at_full_size() {
+        for tag in ["en-US", "ja-JP"] {
+            let speech = Speech::new(tag);
+            for reduced in [false, true] {
+                let motion = speech.label(crate::framing::motion_message(reduced));
+                let label = Fit {
+                    size: 15.,
+                    width: 222.,
+                };
+                assert_eq!(label.font_size(&motion), 15., "{tag} {motion}");
+                let strip = tr!(speech, "photo-controls", motion = motion);
+                let fit = Fit {
+                    size: 14.,
+                    width: Guidance::PHOTO_WIDTH_PX,
+                };
+                assert_eq!(fit.font_size(&strip), 14., "{tag} {strip}");
+            }
+        }
+        // The strip starts at 412 px with 10 px of padding on each side.
+        const { assert!(412. + 20. + Guidance::PHOTO_WIDTH_PX < 1280.) };
     }
 
     #[test]
@@ -3559,9 +3630,18 @@ pub(crate) mod tests {
                                 assert!(mine < rect_gap(shown, other), "{case}: wrong anchor");
                             }
 
-                            let mut photo = crate::framing::PhotoCameraRig::default();
-                            photo.reduce_motion = true;
-                            app.insert_resource(photo);
+                            // F11 pins the caption through the player's own system.
+                            app.init_resource::<crate::framing::PhotoCameraRig>();
+                            app.init_resource::<crate::live::input_owner::InputOwner>();
+                            let mut keys = ButtonInput::default();
+                            keys.press(KeyCode::F11);
+                            app.insert_resource(keys);
+                            app.world_mut()
+                                .run_system_cached(crate::framing::toggle_motion)
+                                .unwrap();
+                            let rig = app.world().resource::<crate::framing::PhotoCameraRig>();
+                            assert!(rig.reduce_motion, "{case}");
+                            app.insert_resource(ButtonInput::<KeyCode>::default());
                             for z in [1.0_f32, 0.] {
                                 frame(&mut app, z);
                                 let toast = toast_entity(app.world_mut());

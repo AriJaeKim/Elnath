@@ -39,7 +39,7 @@ impl InputOwner {
         self.current == Owner::Gameplay && !self.leaving_panel
     }
 
-    pub(super) fn photo(&self) -> bool {
+    pub(crate) fn photo(&self) -> bool {
         self.current == Owner::Photo
     }
 
@@ -231,6 +231,85 @@ mod tests {
         let mut app = client();
         crate::framing::register(&mut app);
         app
+    }
+
+    fn reduced(app: &App) -> bool {
+        app.world().resource::<PhotoCameraRig>().reduce_motion
+    }
+
+    #[test]
+    fn f11_changes_reduced_motion_only_while_play_or_photo_owns_the_keys() {
+        for (open, panel) in [
+            (KeyB, PanelId::Civics),
+            (KeyY, PanelId::Plots),
+            (KeyP, PanelId::Focus),
+            (KeyX, PanelId::Forge),
+        ] {
+            let mut app = photo_client();
+            chord(&mut app, &[F11]);
+            assert!(reduced(&app));
+            // The opening frame, the open panel and its Escape frame ignore F11.
+            chord(&mut app, &[open, F11]);
+            assert!(app.world().resource::<InputOwner>().owns(panel));
+            chord(&mut app, &[F11]);
+            chord(&mut app, &[Escape, F11]);
+            assert!(reduced(&app), "{panel:?}");
+            chord(&mut app, &[F11]);
+            assert!(!reduced(&app), "{panel:?}");
+            assert_empty(&app);
+        }
+
+        let mut app = photo_client();
+        // The customizer ignores it from the frame K opens it to the one that closes it.
+        chord(&mut app, &[KeyK, F11]);
+        assert!(app.world().resource::<Studio>().open);
+        chord(&mut app, &[F11]);
+        chord(&mut app, &[KeyK, F11]);
+        assert!(!app.world().resource::<Studio>().open && !reduced(&app));
+        // Photo mode takes it, and leaving Photo keeps the choice.
+        chord(&mut app, &[F10]);
+        assert!(app.world().resource::<PhotoCameraRig>().active);
+        chord(&mut app, &[F11]);
+        assert!(reduced(&app));
+        chord(&mut app, &[F10]);
+        assert!(!app.world().resource::<PhotoCameraRig>().active && reduced(&app));
+        // Holding the key is one press.
+        press(&mut app, F11);
+        for _ in 0..3 {
+            frame(&mut app, 0);
+            assert!(!reduced(&app));
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        // A capture owns play, and still ignores the key.
+        app.insert_resource(Capture::marker());
+        chord(&mut app, &[F11]);
+        assert!(app.world().resource::<InputOwner>().gameplay() && !reduced(&app));
+        assert_empty(&app);
+    }
+
+    #[test]
+    fn f11_waits_when_f12_takes_a_photo_on_the_same_frame() {
+        let mut app = photo_client();
+        chord(&mut app, &[F10]);
+        app.world_mut()
+            .resource_mut::<PhotoCameraRig>()
+            .set_roll_deg(20.);
+        for before in [false, true] {
+            let framing = *app.world().resource::<PhotoCameraRig>();
+            for keys in [[F11, F12], [F12, F11]] {
+                chord(&mut app, &keys);
+                let rig = app.world().resource::<PhotoCameraRig>();
+                assert!(rig.active);
+                assert_eq!(rig.reduce_motion, before, "{keys:?}");
+                assert_eq!(rig.effective_roll_deg(), framing.effective_roll_deg());
+            }
+            // F11 alone still works on the next press.
+            chord(&mut app, &[F11]);
+            assert_eq!(reduced(&app), !before);
+        }
+        assert_empty(&app);
     }
 
     // No fixed tick: inspect both queue slots before even rejected submissions

@@ -127,6 +127,8 @@ Press F8 to cycle Silk character shading on opaque avatar surfaces (custom VRM a
 
 Press **F9** to turn fine shading off or on: darkening in corners, contact shadows and the glow in the air around lit lamps. It starts on. Pass `--detail low` to start with it off on a slower GPU. Weather, wet paving and lamp light stay the same. The choice only changes this window.
 
+Press **F11** to turn reduced motion on or off, in play or in photo mode. It starts off. On, the camera does not shake, photo roll stays level and `[` `]` do nothing, the photo camera and brightness change without easing, and replies stay in the fixed toast instead of following the speaker. The label beside the style label, the photo strip and the F1 card show the current state. The choice lasts until you close the game.
+
 Within two metres, press E to greet a resident and E again to help. A resident may ask for a commission or pass along plaza news once they trust you. G gives your newest craft. The HUD and the resident's mouth use the same reply. Pass `--locale ja-JP` for romanized Japanese dialogue, valley HUD and customizer labels in solo and connected play. Missing or unsupported locales use `en-US`, as does any single line the chosen locale lacks.
 
 For the traveler, pass `--voice-pcm <file.pcm>` to play one raw mono 16 kHz signed 16-bit little-endian clip (25 ms to 60 seconds, no WAV header). With an audio output device, mouth shapes follow the playback position. Smoke mode mutes playback. No microphone, speech synthesis, upload or voice replication is involved.

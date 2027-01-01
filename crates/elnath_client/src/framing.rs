@@ -4,7 +4,8 @@
 //!
 //! F10 toggles Photo, Escape exits, F1 shows controls. A/D or comma/period
 //! orbit, W/S or Page Up/Down tilt, Home and End move in and out,
-//! `-` `=` change the lens, `[` `]` roll, Backspace starts over.
+//! `-` `=` change the lens, `[` `]` roll, Backspace starts over. F11 turns
+//! reduced motion on or off here and in play.
 use crate::customizer::Studio;
 use crate::dialogue::Speech;
 use crate::hud::{INK, LIME, row};
@@ -1218,13 +1219,57 @@ const PHOTO_ENTRY_YAW_RAD: f32 = 0.35;
 
 /// F10 photo mode. Nothing registered here writes the controls or the journal.
 pub(crate) fn register(app: &mut App) {
-    app.init_resource::<PhotoCameraRig>().add_systems(
-        Update,
-        (pose, clear_view)
-            .chain()
-            .after(crate::customizer::edit)
-            .before(crate::follow),
-    );
+    app.init_resource::<PhotoCameraRig>()
+        .init_resource::<Speech>()
+        .add_systems(
+            PreUpdate,
+            toggle_motion.after(crate::live::input_owner::resolve),
+        )
+        .add_systems(
+            Update,
+            (pose, clear_view)
+                .chain()
+                .after(crate::customizer::edit)
+                .before(crate::follow),
+        );
+}
+
+/// HUD strip that names F11 and the current reduced-motion state.
+#[derive(Component)]
+pub(crate) struct MotionLabel;
+
+/// The message that names F11 and the state it is in.
+pub(crate) fn motion_message(reduced: bool) -> &'static str {
+    if reduced { "motion-on" } else { "motion-off" }
+}
+
+/// F11 flips reduced motion while play or photo mode owns the keys. The
+/// customizer, an open panel and a capture ignore it, and so does the frame F12
+/// takes a photo on, so the picture keeps the framing on screen. Camera shake,
+/// photo roll and boom, the exposure ease and the speech caption read the flag.
+pub(crate) fn toggle_motion(
+    keys: Res<ButtonInput<KeyCode>>,
+    owner: Option<Res<crate::live::input_owner::InputOwner>>,
+    capture: Option<Res<Capture>>,
+    speech: Res<Speech>,
+    mut rig: ResMut<PhotoCameraRig>,
+    mut shown: Local<Option<bool>>,
+    mut labels: Query<&mut Text, With<MotionLabel>>,
+) {
+    if keys.just_pressed(KeyCode::F11)
+        && !keys.just_pressed(KeyCode::F12)
+        && capture.is_none()
+        && owner.is_some_and(|owner| owner.gameplay() || owner.photo())
+    {
+        rig.reduce_motion = !rig.reduce_motion;
+    }
+    if *shown == Some(rig.reduce_motion) && !speech.is_changed() {
+        return;
+    }
+    *shown = Some(rig.reduce_motion);
+    for mut label in &mut labels {
+        label.0 = speech.label(motion_message(rig.reduce_motion));
+    }
 }
 
 pub(crate) fn pose(
@@ -1273,9 +1318,12 @@ pub(crate) fn pose(
     rig.nudge(turn, tilt, reach);
     let focal = rig.focal_mm + held(KeyCode::Minus, KeyCode::Equal) * PHOTO_FOCAL_MM_PER_S;
     rig.set_focal_mm(focal);
-    let roll =
-        rig.roll_deg + held(KeyCode::BracketLeft, KeyCode::BracketRight) * PHOTO_ROLL_DEG_PER_S;
-    rig.set_roll_deg(roll);
+    // Reduced motion shows no roll, so the keys must not store one to jump to later.
+    if !rig.reduce_motion {
+        let roll =
+            rig.roll_deg + held(KeyCode::BracketLeft, KeyCode::BracketRight) * PHOTO_ROLL_DEG_PER_S;
+        rig.set_roll_deg(roll);
+    }
 }
 
 /// A root UI node that photo mode took off the screen.
@@ -1612,6 +1660,37 @@ mod tests {
         tap(&mut app, F10);
         assert_eq!(unseen(&mut app), [roots, 0]);
         assert_eq!((camera(&mut app), camera_fov_deg(&mut app)), before);
+    }
+
+    #[test]
+    fn roll_keys_store_nothing_while_reduced_motion_hides_the_roll() {
+        let mut app = photo_client();
+        tap(&mut app, F10);
+        let roll = |app: &mut App, key| {
+            press(app, key);
+            for _ in 0..10 {
+                frame(app, FRAME_MS);
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(key);
+            photo(app).roll_deg
+        };
+        let chosen = roll(&mut app, BracketRight);
+        assert!(chosen > 0.);
+        app.world_mut()
+            .resource_mut::<PhotoCameraRig>()
+            .reduce_motion = true;
+        for key in [BracketLeft, BracketRight, BracketRight] {
+            assert_eq!(roll(&mut app, key), chosen);
+            assert_eq!(photo(&app).effective_roll_deg(), 0.);
+        }
+        // Turning it off returns to the roll the player last saw, and the keys work.
+        app.world_mut()
+            .resource_mut::<PhotoCameraRig>()
+            .reduce_motion = false;
+        assert_eq!(photo(&app).effective_roll_deg(), chosen);
+        assert!(roll(&mut app, BracketLeft) < chosen);
     }
 
     #[test]

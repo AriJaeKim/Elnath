@@ -190,8 +190,12 @@ const GROUPS: [Group; 4] = [
     },
 ];
 
-/// The second page. `framing::pose`, `photo_export::shoot` and `sound::toggle`
-/// read these keys.
+/// The F11 row names its own state, so it has one message for each.
+const MOTION_OFF: &str = "help-motion-off";
+const MOTION_ON: &str = "help-motion-on";
+
+/// The second page. `framing::pose`, `framing::toggle_motion`,
+/// `photo_export::shoot` and `sound::toggle` read these keys.
 const MORE: [Group; 2] = [
     Group {
         title: "help-photo",
@@ -205,6 +209,7 @@ const MORE: [Group; 2] = [
             (Cap::Key("[ ]"), "help-photo-roll"),
             (Cap::Key("BACKSPACE"), "help-photo-reset"),
             (Cap::Key("F12"), "help-photo-save"),
+            (Cap::Key("F11"), MOTION_OFF),
         ],
     },
     Group {
@@ -221,12 +226,13 @@ const MORE: [Group; 2] = [
     },
 ];
 
-/// The page, device and onboarding prompt the open card shows.
+/// The page, device, motion state and onboarding prompt the open card shows.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(crate) struct Card {
     /// The second page, with photo mode and sound.
     more: bool,
     photo: bool,
+    reduce_motion: bool,
     family: GlyphFamily,
     prompt: Option<ScaffoldPrompt>,
 }
@@ -249,10 +255,12 @@ fn toggle(
     mut commands: Commands,
 ) {
     let pressed = keys.just_pressed(KeyCode::F1);
-    let photo = prompts.rig.is_some_and(|ref rig| rig.active);
+    let rig = prompts.rig.as_deref();
+    let photo = rig.is_some_and(|rig| rig.active);
     let mut current = Card {
         photo,
         more: photo,
+        reduce_motion: rig.is_some_and(|rig| rig.reduce_motion),
         family: prompts.glyphs.active(),
         prompt: if photo {
             None
@@ -292,6 +300,7 @@ pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool, m
     let card = Card {
         more,
         photo: false,
+        reduce_motion: false,
         family: glyphs.active(),
         prompt: None,
     };
@@ -355,7 +364,11 @@ fn spawn_for(
             for &(cap, action) in group.rows {
                 let cap = cap.text(glyphs, hotbar);
                 p.spawn(hud::row(cap, 14., AQUA, [16, y], 92));
-                let action = speech.label(action);
+                let action = speech.label(if card.reduce_motion && action == MOTION_OFF {
+                    MOTION_ON
+                } else {
+                    action
+                });
                 p.spawn(hud::row(action, 14., Color::WHITE, [116, y], 356));
                 y += ROW;
             }
