@@ -118,6 +118,7 @@ fn spawn(mut commands: Commands) {
     commands
         .spawn((
             Panel,
+            Name::new("Region combat panel"),
             hud::panel(368, 84, 231, px(8), Val::Auto, hud::AQUA),
             Visibility::Hidden,
         ))

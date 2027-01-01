@@ -61,6 +61,7 @@ impl Plugin for RegionPlugin {
         wet_surfaces(app);
         if app.world().contains_resource::<crate::online::Snapshot>() {
             crate::online::register(app);
+            crate::shake::register(app);
             app.add_systems(Update, observe);
         } else {
             crate::practice::register(app);
@@ -895,7 +896,7 @@ pub(crate) fn advance(
     mut journal: ResMut<RegionJournal>,
     mut controls: ResMut<Controls>,
     mut conversation: Conversation,
-    mut sounds: MessageWriter<crate::sound::Cue>,
+    mut audio: crate::sound::RegionAudio,
     valley: Res<Valley>,
     mut scaffold: ResMut<OnboardingScaffold>,
     mut actors: Query<(&mut Motion, &Transform, Option<&Resident>)>,
@@ -943,6 +944,14 @@ pub(crate) fn advance(
         }
         None => controls.intent(input, &valley),
     };
+    let combat_xp = |journal: &RegionJournal| {
+        journal
+            .sim()
+            .disciplines(0)
+            .unwrap()
+            .xp(elnath_core::DISCIPLINE_COMBAT)
+    };
+    let before = combat_xp(&journal);
     let result = chosen.and_then(|intent| {
         let gift = match intent {
             RegionIntent::Gift(_, slot) | RegionIntent::UseItem(slot) => {
@@ -958,6 +967,9 @@ pub(crate) fn advance(
         }
         Ok((intent, gift))
     });
+    if let Ok(intent) = chosen {
+        audio.craft(intent, result.is_ok());
+    }
     // Prompts advance on what the simulation accepted, never on a key.
     let end = journal.sim().actor(0).map(|at| (journal.region(), at));
     if result.is_ok() && end.is_some_and(|end| travelled(start, end)) {
@@ -970,6 +982,13 @@ pub(crate) fn advance(
                 .submit(RegionIntent::Move([0; 3]))
                 .expect("valid idle tick");
             conversation.rejection(journal.sim().tick(), reason);
+        }
+        Ok((RegionIntent::Buy { .. }, _)) => {
+            let item = journal.sim().inventory(0).unwrap().items().last().unwrap();
+            conversation.feedback.show(
+                journal.sim().tick(),
+                format!("Bought {}", conversation.speech.item(item.kind)),
+            );
         }
         Ok((RegionIntent::UseItem(_), Some(item))) => {
             conversation.feedback.show(
@@ -989,7 +1008,7 @@ pub(crate) fn advance(
             let reply = recipient.gift_reply(0, item);
             let filled = matches!(reply, elnath_core::Dialogue::OrderFilled { .. });
             if filled {
-                sounds.write(crate::sound::Cue::Order);
+                audio.cues.write(crate::sound::Cue::Order);
             }
             let label = tr!(
                 conversation.speech,
@@ -1020,7 +1039,7 @@ pub(crate) fn advance(
         {
             let item = journal.sim().inventory(0).unwrap().items().last().unwrap();
             scaffold.record_action(produced(item));
-            sounds.write(if item.provenance.is_some() {
+            audio.cues.write(if item.provenance.is_some() {
                 crate::sound::Cue::Forge
             } else {
                 crate::sound::Cue::Gather
@@ -1031,6 +1050,7 @@ pub(crate) fn advance(
         }
         _ => {}
     }
+    audio.impact(before, combat_xp(&journal));
     if journal.sim().task(0).is_none() {
         controls.work = None;
     }
@@ -5723,6 +5743,47 @@ pub(crate) mod tests {
         assert_eq!(run(&mut world), 0);
         let texts = rows(&mut world).map(|(text, _)| text);
         assert_eq!(texts, ["Order unknown", "Gift Tonic / order unknown / 2 m"]);
+    }
+
+    #[test]
+    fn craft_audio_follows_each_resolved_step_solo_and_connected() {
+        use crate::sound::Feedback::{self, CraftFailure, CraftStart, CraftWork};
+        for connected in [false, true] {
+            let (journal, _) = super::panels::craft::tests::forge_journal(false);
+            let (mut app, mut server) = if connected {
+                let (app, server) = connect(journal.atlas, "en-US");
+                (app, Some(server))
+            } else {
+                (client_from(journal.atlas), None)
+            };
+            for (step, expected) in [
+                (CraftStep::Work, CraftFailure),
+                (CraftStep::Start, CraftStart),
+                (CraftStep::Work, CraftWork),
+            ] {
+                app.world_mut().resource_mut::<QueuedIntent>().0 =
+                    Some(RegionIntent::CraftAction {
+                        recipe: elnath_core::RECIPE_BLADE,
+                        step,
+                        option: elnath_core::craft_session::StepOption::None,
+                        catalyst: elnath_core::craft_session::Catalyst::None,
+                    });
+                let mut heard = Vec::new();
+                for _ in 0..15 {
+                    frame(&mut app, 17);
+                    if let Some(server) = &mut server {
+                        server.update();
+                    }
+                    heard.extend(
+                        app.world_mut()
+                            .resource_mut::<Messages<Feedback>>()
+                            .drain()
+                            .filter(|f| matches!(f, CraftFailure | CraftStart | CraftWork)),
+                    );
+                }
+                assert_eq!(heard, [expected], "connected={connected}, {step:?}");
+            }
+        }
     }
 
     fn craft_step(step: CraftStep) -> RegionIntent {

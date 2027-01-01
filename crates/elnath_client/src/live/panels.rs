@@ -60,6 +60,7 @@ mod duel;
 pub(super) mod focus;
 pub(crate) mod forge;
 pub(super) mod plots;
+mod stall;
 mod wilds;
 
 pub(super) fn register(app: &mut App) {
@@ -68,6 +69,7 @@ pub(super) fn register(app: &mut App) {
         craft::register,
         combat::register,
         wilds::register,
+        stall::register,
         plots::register,
         civics::register,
         forge::register,

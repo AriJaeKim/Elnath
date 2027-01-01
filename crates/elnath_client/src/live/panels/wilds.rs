@@ -68,8 +68,83 @@ pub(crate) fn register(app: &mut App) {
     if crate::qa::staged(app.world()) {
         return;
     }
+    if app.world().contains_resource::<crate::online::Snapshot>() {
+        app.add_systems(Update, warnings);
+    } else {
+        app.add_systems(FixedUpdate, warnings.after(crate::live::advance));
+    }
     app.add_systems(Startup, spawn)
         .add_systems(Update, (refresh, sync_wildlife_meshes));
+}
+
+use elnath_sim::pve::{AcousticCue, MAX_PACK_SIZE, WildlifeStateDelta};
+
+type PackCues = [AcousticCue; MAX_PACK_SIZE];
+
+/// A missing delta on the region board means calm. Never compare two
+/// different regions, owners or restored journals.
+#[derive(Default)]
+struct Warnings {
+    session: Option<super::PanelSession>,
+    pack: Option<PackCues>,
+}
+
+impl Warnings {
+    fn observe(
+        &mut self,
+        session: super::PanelSession,
+        pack: PackCues,
+        mut emit: impl FnMut(crate::sound::Feedback),
+    ) {
+        if self.session.is_some_and(|old| session.continues(old))
+            && let Some(old) = self.pack
+        {
+            for (before, now) in old.into_iter().zip(pack) {
+                if let Some(cue) = crate::sound::Feedback::wildlife(Some(before), now) {
+                    emit(cue);
+                }
+            }
+        }
+        self.session = Some(session);
+        self.pack = Some(pack);
+    }
+}
+
+fn warnings(
+    data: super::PanelData,
+    mut last: Local<Warnings>,
+    mut audio: MessageWriter<crate::sound::Feedback>,
+) {
+    let mut pack = [AcousticCue::Silent; MAX_PACK_SIZE];
+    let session = if let Some(snapshot) = &data.online {
+        for animal in &snapshot.owner.board.wilds.wildlife {
+            if let Some(slot) = pack.get_mut(usize::from(animal.slot)) {
+                *slot = WildlifeStateDelta {
+                    state: animal.state,
+                    ..default()
+                }
+                .acoustic_cue();
+            }
+        }
+        data.session()
+    } else if let Some(journal) = &data.journal {
+        let sim = journal.sim();
+        for (&id, delta) in &sim.living().wilds.states.active_deltas {
+            if let Some(slot) = pack.get_mut(id as usize) {
+                *slot = delta.acoustic_cue();
+            }
+        }
+        super::PanelSession {
+            owner: Some((journal.added(), journal.region(), 0)),
+            tick: sim.tick(),
+        }
+    } else {
+        *last = default();
+        return;
+    };
+    last.observe(session, pack, |cue| {
+        audio.write(cue);
+    });
 }
 
 fn spawn(mut commands: Commands) {
@@ -692,7 +767,77 @@ mod tests {
     use bevy::{ecs::system::RunSystemOnce, ui::UiGlobalTransform};
     use elnath_sim::{Atlas, TICKS_PER_SECOND};
 
-    /// Build a solo `Atlas` whose `[0, 0]` region has `living_rev = 1`.
+    #[test]
+    fn warnings_follow_individual_slots_and_reset_on_rewind() {
+        use crate::sound::Feedback::*;
+        let mut last = Warnings::default();
+        let mut pack = [AcousticCue::Silent; MAX_PACK_SIZE];
+        let mut heard = Vec::new();
+        let mut observe = |tick, pack| {
+            last.observe(
+                super::super::PanelSession { tick, ..default() },
+                pack,
+                |cue| heard.push(cue),
+            )
+        };
+        pack[1] = AcousticCue::WarningGrowl;
+        observe(1, pack);
+        observe(2, pack);
+        pack[0] = AcousticCue::AlertRustle;
+        pack[1] = AcousticCue::ChargeSnap;
+        observe(3, pack);
+        pack[0] = AcousticCue::WarningGrowl;
+        observe(4, pack);
+        pack[1] = AcousticCue::AlarmCall;
+        observe(0, pack);
+        assert_eq!(heard, [AlertRustle, ChargeSnap, WarningGrowl]);
+    }
+
+    #[test]
+    fn connected_board_emits_one_warning_per_calm_to_warning_edge() {
+        use crate::{live::tests::network_snapshot, online::Snapshot, sound::Feedback};
+        let mut app = App::new();
+        let mut snapshot = network_snapshot();
+        snapshot.owner.board.wilds.wildlife.clear();
+        app.insert_resource(snapshot)
+            .add_message::<Feedback>()
+            .add_systems(Update, warnings);
+        app.update();
+        for _ in 0..2 {
+            app.world_mut()
+                .resource_mut::<Snapshot>()
+                .owner
+                .board
+                .wilds
+                .wildlife
+                .push(elnath_sim::WildlifeView {
+                    slot: 2,
+                    state: WildlifeState::Warning,
+                    target_actor: Some(0),
+                    threat_level: 1,
+                    alarm_active: false,
+                });
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world_mut()
+                    .resource_mut::<Messages<Feedback>>()
+                    .drain()
+                    .collect::<Vec<_>>(),
+                [Feedback::WarningGrowl]
+            );
+            app.world_mut()
+                .resource_mut::<Snapshot>()
+                .owner
+                .board
+                .wilds
+                .wildlife
+                .clear();
+            app.update();
+        }
+    }
+
+    /// Build a solo `Atlas` whose home region has living systems enabled.
     fn living_atlas() -> Atlas {
         living_atlas_from(crate::REGION.seed)
     }

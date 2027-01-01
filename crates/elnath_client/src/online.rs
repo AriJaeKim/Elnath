@@ -317,7 +317,7 @@ fn receive(
     mut snapshot: ResMut<Snapshot>,
     mut conversation: Conversation,
     mut exit: MessageWriter<AppExit>,
-    mut sounds: MessageWriter<crate::sound::Cue>,
+    mut audio: crate::sound::RegionAudio,
     mut scaffold: ResMut<OnboardingScaffold>,
     mut controls: ResMut<Controls>,
 ) {
@@ -346,7 +346,24 @@ fn receive(
             || next.owner != snapshot.owner
             || next.poses != snapshot.poses)
     {
-        crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut sounds);
+        if snapshot.owner.world_id == next.owner.world_id && snapshot.owner.slot == next.owner.slot
+        {
+            let xp = |owner: &net::OwnerState| owner.disciplines.xp(elnath_core::DISCIPLINE_COMBAT);
+            audio.impact(xp(&snapshot.owner), xp(&next.owner));
+            if next.owner.seq == link.seq
+                && next.owner.remaining == 0
+                && (snapshot.owner.seq != link.seq || snapshot.owner.remaining != 0)
+            {
+                audio.craft(
+                    link.sent,
+                    next.owner
+                        .rejected
+                        .as_ref()
+                        .is_none_or(|r| r.seq != link.seq),
+                );
+            }
+        }
+        crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut audio.cues);
         if let Some(item) = finished(&snapshot.owner, &next.owner) {
             conversation
                 .feedback
