@@ -13,7 +13,7 @@ use crate::{
         RegionJournal,
         input_owner::{InputOwner, resolve},
     },
-    locomotion::{CUP_GRIP_M, SAUCER_GRIP_M, Skeleton, smooth},
+    locomotion::{SAUCER_GRIP_M, Skeleton, smooth},
     paint::Paint,
     practice::Bout,
     secondary::Response,
@@ -23,6 +23,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::VisibilitySystems,
     light::{NotShadowCaster, NotShadowReceiver},
+    math::Affine3A,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -61,6 +62,12 @@ const LOWER_S: f32 = 1.2;
 /// The cup meets its saucer, which is what `Cue::TeaSip` sounds like.
 const CLINK_S: f32 = LOWER_AT_S + LOWER_S;
 const CYCLE_S: f32 = 5.6;
+// The fingers close on the handle before the cup leaves the saucer, and let go
+// once it is back.
+const CLOSE_AT_S: f32 = 0.5;
+const CLOSE_S: f32 = 0.35;
+const OPEN_AT_S: f32 = CLINK_S + 0.05;
+const OPEN_S: f32 = 0.35;
 /// A stalled frame advances this far at most, so it cannot skip a sip.
 const MAX_STEP_S: f32 = 0.25;
 const CALM: f32 = 0.6;
@@ -82,7 +89,22 @@ const GLAZE: u32 = 0x3f7f9c;
 const TEA: u32 = 0xb5652a;
 const CUP_RIM_M: f32 = 0.056;
 /// The cup's foot above the saucer's.
-const SEAT_M: f32 = 0.01;
+pub(crate) const SEAT_M: f32 = 0.01;
+/// The middle of the handle's outer bar, from the cup's foot.
+pub(crate) const CUP_HANDLE_M: Vec3 = Vec3::new(-0.0559, 0.031, 0.);
+/// The raised foot, from the wrist of a straight hand at the mouth: along the
+/// hand, then out of the palm. It fixes the rim at the lips.
+const SIP_FOOT_M: Vec2 = Vec2::new(0.085, 0.03);
+/// An open hand waits outside the handle. Fingers that opened in place would
+/// pass through it.
+const STAND_OFF_M: Vec3 = Vec3::new(-0.04, 0., 0.);
+/// Yaw, pitch and roll of the cup hand from the bind pose, in degrees. The
+/// thumb is on top at the saucer and the palm faces the handle. At the mouth a
+/// thumb that high would roll the forearm past 80 degrees, so it leans back.
+/// Both put the wrist along the cup's -X, so the handle faces the hand and the
+/// cup needs no yaw of its own.
+const SEAT_HAND_DEG: Vec3 = Vec3::new(127., -34., -54.);
+const SIP_HAND_DEG: Vec3 = Vec3::new(146., -57., -32.);
 
 /// Two mats cut from one 304 x 150 mm case lid, less a 4 mm saw kerf.
 const MAT_SIDE_M: f32 = 0.15;
@@ -135,6 +157,14 @@ impl TeaBreak {
         })
     }
 
+    /// How far the right fingers have closed on the handle. It is 1 for as long
+    /// as the cup is off its saucer.
+    pub(crate) fn grip(&self) -> f32 {
+        self.clock.map_or(0., |[_, sip]| {
+            smooth((sip - CLOSE_AT_S) / CLOSE_S) * (1. - smooth((sip - OPEN_AT_S) / OPEN_S))
+        })
+    }
+
     fn tilt(&self) -> f32 {
         self.clock.map_or(0., |[_, sip]| {
             let drink = ((sip - RAISE_AT_S - RAISE_S) / DRINK_S).clamp(0., 1.);
@@ -153,27 +183,26 @@ pub(crate) struct Arm {
 }
 
 impl Arm {
-    /// Model-space turns of the shoulder, elbow and wrist from the bind pose.
-    /// The left arm carries the saucer and the right one the cup. None when
-    /// the arm has no length to solve with.
-    pub(crate) fn hold(&self, right: bool, lift: f32) -> Option<[Quat; 3]> {
+    fn length(&self) -> f32 {
+        self.shoulder.distance(self.elbow) + self.elbow.distance(self.wrist)
+    }
+
+    /// A point `at` arm lengths from the head's axis at height `y`, so any
+    /// avatar's hands meet its mouth.
+    fn near_head(&self, y: f32, at: [f32; 3]) -> Vec3 {
+        Vec3::new(self.head.x, y, self.head.z) + Vec3::from(at) * self.length()
+    }
+
+    /// Model-space turns of the shoulder and elbow from the bind pose that put
+    /// the wrist at `target`, and where it ends up. `out` is the X direction
+    /// away from the body. None when the arm has no length to solve with.
+    fn solve(&self, out: f32, target: Vec3) -> Option<([Quat; 2], Vec3)> {
         let [upper, lower] = [self.elbow - self.shoulder, self.wrist - self.elbow];
         let [u, l] = [upper.length(), lower.length()];
         let reach = u + l;
-        if !(u > 0.01 && l > 0.01 && reach.is_finite() && self.head.is_finite()) {
+        if !(u > 0.01 && l > 0.01 && reach.is_finite() && target.is_finite()) {
             return None;
         }
-        let out = if right { -1. } else { 1. };
-        // Wrist targets in arm lengths, so any avatar's hands meet its mouth.
-        let from = |y: f32, at: [f32; 3]| {
-            Vec3::new(self.head.x, y, self.head.z) + Vec3::from(at) * Vec3::new(out, 1., 1.) * reach
-        };
-        let target = if right {
-            from(self.shoulder.y, [0.142, -0.325, 0.446])
-                .lerp(from(self.head.y, [0.14, -0.1, 0.345]), lift.clamp(0., 1.))
-        } else {
-            from(self.shoulder.y, [0.18, -0.365, 0.487])
-        };
         // Keep the tea pose clear of a fully folded or locked elbow. Extreme
         // segment ratios can leave no usable range, so keep the clip instead.
         let near = (u - l).abs() + 0.01 * reach;
@@ -199,10 +228,111 @@ impl Arm {
             Quat::from_rotation_arc(upper / u, (pose.mid - self.shoulder).try_normalize()?);
         let fore = shoulder.inverse() * (pose.tip - pose.mid).try_normalize()?;
         let elbow = Quat::from_rotation_arc(lower / l, fore);
+        Some(([shoulder, elbow], pose.tip))
+    }
+
+    fn along(&self) -> Vec3 {
+        (self.wrist - self.elbow).normalize_or_zero()
+    }
+}
+
+/// What a rig brings to a tea break. None of it changes after the bind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reach {
+    /// The left arm carries the saucer and the right one the cup.
+    pub arms: [Arm; 2],
+    /// Where the right index finger and thumb close on the handle, from the
+    /// wrist. None on a hand without those bones.
+    pub pinch: Option<Vec3>,
+}
+
+/// Both arms and the cup at one moment, in model space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hold {
+    /// Turns of each shoulder, elbow and wrist from the bind pose.
+    pub turns: [[Quat; 3]; 2],
+    pub grip: f32,
+    // The cup hand: its wrist in the bind pose and now, and its turn.
+    bind: Vec3,
+    wrist: Vec3,
+    hand: Quat,
+    // Undoes the lean of the trunk, so the cup stands upright on it.
+    upright: Quat,
+    // The foot of the cup on the saucer and now.
+    seat: Vec3,
+    foot: Vec3,
+}
+
+impl Reach {
+    pub(crate) fn hold(&self, tea: &TeaBreak, trunk: Quat) -> Option<Hold> {
+        self.at(tea.lift(), tea.tilt(), tea.grip(), trunk)
+    }
+
+    // The cup leads. Its foot runs from the saucer to the mouth, and the hand
+    // goes wherever its pinch meets the handle.
+    fn at(&self, lift: f32, tilt: f32, grip: f32, trunk: Quat) -> Option<Hold> {
+        let upright = trunk.inverse();
+        let [left, right] = &self.arms;
+        let plate = left.near_head(left.shoulder.y, [0.18, -0.365, 0.487]);
+        let ([shoulder, elbow], wrist) = left.solve(1., plate)?;
         // Half in the forearm and half in the wrist turns the left palm up.
-        let twist = Quat::from_axis_angle(lower / l, if right { 0. } else { -0.65 });
-        let turns = [shoulder, elbow * twist, twist];
-        turns.iter().all(|q| q.is_normalized()).then_some(turns)
+        let twist = Quat::from_axis_angle(left.along(), -0.65);
+        let saucer = [shoulder, elbow * twist, twist];
+        let [along, down] = SAUCER_GRIP_M.to_array();
+        let palm = shoulder * elbow * twist * twist;
+        let seat =
+            wrist + palm * (left.along() * along - Vec3::Y * down) + upright * Vec3::Y * SEAT_M;
+
+        let lips = right.near_head(right.head.y, [-0.14, -0.1, 0.345]);
+        let ([shoulder, elbow], wrist) = right.solve(-1., lips)?;
+        let [along, down] = SIP_FOOT_M.to_array();
+        let straight = right.along() * along - Vec3::Y * down;
+        let lift = lift.clamp(0., 1.);
+        let foot = seat.lerp(wrist + shoulder * elbow * straight, lift);
+
+        let turn = |deg: Vec3| {
+            let [yaw, pitch, roll] = deg.to_array().map(f32::to_radians);
+            Quat::from_euler(EulerRot::YZX, yaw, pitch, roll)
+        };
+        let hand = turn(SEAT_HAND_DEG).slerp(turn(SIP_HAND_DEG), lift);
+        let handle = foot + upright * Quat::from_rotation_x(-tilt) * CUP_HANDLE_M;
+        let wrist = handle - hand * self.pinch.unwrap_or(straight) + STAND_OFF_M * (1. - grip);
+        let ([shoulder, elbow], _) = right.solve(-1., wrist)?;
+        // The roll about the forearm is shared with the elbow, like the left one.
+        let bent = (shoulder * elbow).inverse() * hand;
+        let bent = if bent.w < 0. { -bent } else { bent };
+        let roll = 2. * bent.xyz().dot(right.along()).atan2(bent.w);
+        let half = Quat::from_axis_angle(right.along(), roll / 2.);
+        let cup = [shoulder, elbow * half, (half.inverse() * bent).normalize()];
+        let turns = [saucer, cup];
+        turns
+            .iter()
+            .flatten()
+            .all(|q| q.is_normalized())
+            .then_some(Hold {
+                turns,
+                grip,
+                bind: right.wrist,
+                wrist,
+                hand,
+                upright,
+                seat,
+                foot,
+            })
+    }
+}
+
+impl Hold {
+    /// Where the posed hand carries the cup's foot, in world space: for a cup
+    /// still on its saucer, and now. `moved` maps the hand from the bind pose
+    /// to the world, so a trunk that leans or breathes takes the cup along. The
+    /// cup itself stays upright apart from its sip.
+    fn carried(&self, moved: &Affine3A, yaw: Quat, size: f32, tilt: f32) -> [Vec3; 2] {
+        [(self.seat, 0.), (self.foot, tilt)].map(|(foot, tilt)| {
+            let handle = Quat::from_rotation_x(-tilt) * CUP_HANDLE_M;
+            let in_hand = self.hand.inverse() * (foot + self.upright * handle - self.wrist);
+            moved.transform_point3(self.bind + in_hand) - yaw * handle * size
+        })
     }
 }
 
@@ -557,11 +687,20 @@ fn unpack(
 }
 
 /// The held saucer and cup. The cup's seat grows with the saucer, so it never
-/// hangs over the well while the pair scales in.
-fn held_wares(yaw: Quat, size: f32, saucer: Vec3, hand: Vec3, tea: &TeaBreak) -> [Transform; 2] {
+/// hangs over the well while the pair scales in. `carried` is where the hand
+/// would have the cup at rest and has it now.
+fn held_wares(
+    yaw: Quat,
+    size: f32,
+    saucer: Vec3,
+    carried: [Vec3; 2],
+    tea: &TeaBreak,
+) -> [Transform; 2] {
     let seat = saucer + Vec3::Y * SEAT_M * size;
-    // Exactly on the saucer at rest and in the hand once raised.
-    let cup = seat.lerp(hand, tea.lift());
+    let [rest, now] = carried;
+    // Exactly on the saucer at rest and in the hand once raised. In between,
+    // what the two arms disagree on fades out.
+    let cup = seat.lerp(rest, tea.lift()) + (now - rest);
     let pose = |at, turn| {
         Transform::from_translation(at)
             .with_rotation(turn)
@@ -590,10 +729,11 @@ fn serve(
             let (root, rig) = rigs.iter().next()?;
             let root = globals.get(root).ok()?.compute_transform();
             let scale = root.scale.y;
-            let [saucer, hand] = rig.grips([SAUCER_GRIP_M, CUP_GRIP_M], |e| {
-                globals.get(e).ok().copied()
-            })?;
-            let wares = held_wares(root.rotation, scale * weight, saucer, hand, &tea);
+            let (saucer, hand, trunk) = rig.tea_hands(|e| globals.get(e).ok().copied())?;
+            let hold = rig.tea_hold(&tea, root.rotation.inverse() * trunk)?;
+            let size = scale * weight;
+            let carried = hold.carried(&hand, root.rotation, size, tea.tilt());
+            let wares = held_wares(root.rotation, size, saucer, carried, &tea);
             wares
                 .iter()
                 .all(|w| w.translation.is_finite())
@@ -624,6 +764,22 @@ fn serve(
         *global = GlobalTransform::from(*local);
         shown.set_if_neq(Visibility::Inherited);
     }
+}
+
+/// The saucer and the cup as drawn. None while they are put away.
+#[cfg(test)]
+pub(crate) fn shown(world: &mut World) -> Option<[Transform; 2]> {
+    let mut out = [None; 2];
+    let mut wares = world.query::<(&Ware, &Transform, &Visibility)>();
+    for (ware, at, shown) in wares.iter(world) {
+        let slot = match ware {
+            Ware::Saucer => 0,
+            Ware::Cup => 1,
+            Ware::Puff(_) => continue,
+        };
+        out[slot] = (*shown != Visibility::Hidden).then_some(*at);
+    }
+    Some([out[0]?, out[1]?])
 }
 
 #[cfg(test)]
@@ -660,6 +816,23 @@ mod tests {
             wrist: Vec3::new(0.5542 * out, 1.3019, -0.0293) * size,
             head: Vec3::new(0., 1.4184, -0.0059) * size,
         }
+    }
+
+    // Where the closed index finger and thumb of each avatar meet, from
+    // `Hands::bind` on the same bones as `tea_grip_tests`.
+    const TRAVELER_PINCH: Vec3 = Vec3::new(-0.0389, -0.0229, 0.0402);
+    const YURA_PINCH: Vec3 = Vec3::new(-0.0522, -0.0437, 0.0457);
+
+    // The traveler, then Yura, as if the whole body had been modelled at `size`.
+    fn rigs(size: f32) -> [Reach; 2] {
+        [
+            ([arm(false, size), arm(true, size)], TRAVELER_PINCH),
+            ([yura(false, size), yura(true, size)], YURA_PINCH),
+        ]
+        .map(|(arms, pinch)| Reach {
+            arms,
+            pinch: Some(pinch * size),
+        })
     }
 
     fn posed(arm: &Arm, [shoulder, elbow, _]: [Quat; 3]) -> [Vec3; 2] {
@@ -845,107 +1018,237 @@ mod tests {
     }
 
     #[test]
+    fn the_grip_closes_before_the_cup_leaves_and_opens_after_it_lands() {
+        let mut tea = started();
+        for tick in 1..=336 * 3 {
+            tea.step(DT_S);
+            let sip = tick % 336;
+            assert!((0. ..=1.).contains(&tea.grip()));
+            assert_eq!(tea.grip() > 1. - 1e-6, (51..=279).contains(&sip), "{tick}");
+            assert_eq!(tea.grip() > 1e-6, (31..300).contains(&sip), "{tick}");
+            assert!(tea.lift() == 0. || (54..=276).contains(&sip), "{tick}");
+        }
+        assert_eq!(TeaBreak::default().grip(), 0.);
+    }
+
+    #[test]
+    fn the_handle_constant_is_the_middle_of_the_outer_bar() {
+        let mut kit = Kit::default();
+        cup(&mut kit);
+        // Where the handle's surface crosses the height of its middle. The bowl
+        // and the two short bars do not reach out this far.
+        let points = vectors(&kit.0[0].mesh, Mesh::ATTRIBUTE_POSITION);
+        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+        for tri in points.as_chunks::<3>().0 {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let t = (CUP_HANDLE_M.y - a.y) / (b.y - a.y);
+                let p = a.lerp(b, t);
+                if (0. ..=1.).contains(&t) && p.x < -0.045 {
+                    low = low.min(p);
+                    high = high.max(p);
+                }
+            }
+        }
+        let middle = (low + high) / 2.;
+        assert!(middle.distance(CUP_HANDLE_M) < 1e-4, "{low} {high}");
+    }
+
+    #[test]
     fn both_hands_meet_their_targets_on_every_size_of_rig() {
         for size in [0.6, 1., 1.4] {
-            let mouth = Vec3::new(0., 1.45, 0.11) * size;
-            let [right, left] = [arm(true, size), arm(false, size)];
-            let hand = |arm: &Arm, right, lift| posed(arm, arm.hold(right, lift).unwrap());
-            let [low, high] = [0., 1.].map(|lift| hand(&right, true, lift));
-            let [_, plate] = hand(&left, false, 0.);
-            assert!(high[1].distance(mouth) < 0.15 * size, "{high:?}");
-            assert!(high[1].z > 0.12 * size, "{high:?}");
-            assert!(low[1].distance(plate) < 0.2 * size, "{low:?} {plate}");
-            assert!(high[1].y - low[1].y > 0.2 * size);
-            let mut last = low;
-            for i in 0..=50 {
-                let next = hand(&right, true, i as f32 / 50.);
-                // Neither joint snaps, enters the chest or rises past the chin.
-                for (a, b) in next.into_iter().zip(last) {
-                    assert!(a.distance(b) < 0.025 * size);
+            for (rig, mouth) in rigs(size).into_iter().zip([1.45, 1.458]) {
+                let mouth = Vec3::new(0., mouth, 0.11) * size;
+                let hand = |lift, side: usize| {
+                    let hold = rig.at(lift, 0., 1., Quat::IDENTITY).unwrap();
+                    posed(&rig.arms[side], hold.turns[side])
+                };
+                let [low, high] = [0., 1.].map(|lift| hand(lift, 1));
+                let [_, plate] = hand(0., 0);
+                assert!(high[1].distance(mouth) < 0.19 * size, "{high:?}");
+                assert!(low[1].distance(plate) < 0.29 * size, "{low:?} {plate}");
+                assert!(high[1].y - low[1].y > 0.2 * size);
+                let mut last = low;
+                for i in 0..=50 {
+                    let next = hand(i as f32 / 50., 1);
+                    // Neither joint snaps, enters the chest or rises past the chin.
+                    for (a, b) in next.into_iter().zip(last) {
+                        assert!(a.distance(b) < 0.025 * size);
+                    }
+                    assert!(next[0].x < -0.16 * size, "{next:?}");
+                    assert!(
+                        next[0].y < 1.36 * size && next[1].z > 0.08 * size,
+                        "{next:?}"
+                    );
+                    last = next;
                 }
-                assert!(next[0].x < -0.16 * size, "{next:?}");
-                assert!(
-                    next[0].y < 1.26 * size && next[1].z > 0.1 * size,
-                    "{next:?}"
-                );
-                last = next;
+                assert_eq!(hand(0., 0), hand(1., 0));
             }
-            assert_eq!(hand(&left, false, 0.), hand(&left, false, 1.));
         }
     }
 
     #[test]
     fn tea_wrists_track_the_original_targets_with_elbows_on_the_pole_side() {
-        // Model-space metres for the unscaled traveler, before grip offsets.
-        let cup = Vec3::new(-0.070006, 1.099775, 0.219878);
-        let sip = Vec3::new(-0.06902, 1.3607, 0.170085);
-        let saucer = Vec3::new(0.08874, 1.080055, 0.240091);
+        // Model-space metres for the unscaled rigs: the left wrist, then the
+        // foot of the cup on the saucer and at the mouth. The raised foot is
+        // where the cup stood when the hand still held it by the bowl.
+        let targets = [
+            [
+                Vec3::new(0.08874, 1.080055, 0.240091),
+                Vec3::new(0.036356, 1.128218, 0.283777),
+                Vec3::new(0.006272, 1.408466, 0.156873),
+            ],
+            [
+                Vec3::new(0.0789844, 1.1407372, 0.2077967),
+                Vec3::new(0.028891, 1.180487, 0.259745),
+                Vec3::new(0.01549, 1.418842, 0.16025),
+            ],
+        ];
         for size in [0.6, 1., 1.4] {
-            for right in [false, true] {
-                let arm = arm(right, size);
-                let pole = Vec3::new(if right { -1. } else { 1. }, -1.1, -0.45);
+            for (rig, [saucer, seat, sip]) in rigs(size).into_iter().zip(targets) {
                 for step in 0..=50 {
                     let lift = step as f32 / 50.;
-                    let target = if right { cup.lerp(sip, lift) } else { saucer } * size;
-                    let turns = arm.hold(right, lift).unwrap();
-                    let [elbow, wrist] = posed(&arm, turns);
-                    assert!(wrist.distance(target) < 1e-6, "{wrist} vs {target}");
-                    let aim = (target - arm.shoulder).normalize();
-                    let side = (elbow - arm.shoulder).reject_from_normalized(aim);
-                    let expected = pole.reject_from_normalized(aim);
-                    assert!(side.normalize().dot(expected.normalize()) > 0.99999);
-                    let twist = Quat::from_rotation_x(if right { 0. } else { -0.65 });
-                    assert!(turns[2].abs_diff_eq(twist, 1e-6));
+                    for (tilt, grip) in [(0., 1.), (0.5, 1.), (0., 0.)] {
+                        let hold = rig.at(lift, tilt, grip, Quat::IDENTITY).unwrap();
+                        let [left, right] = [0, 1].map(|i| posed(&rig.arms[i], hold.turns[i]));
+                        assert!(left[1].distance(saucer * size) < 1e-6, "{left:?}");
+
+                        // The cup leads. At size 1 its path is the old one.
+                        if size == 1. {
+                            let path = seat.lerp(sip, lift);
+                            assert!(hold.foot.distance(path) < 1e-4, "{} {path}", hold.foot);
+                            // The point of the rim at the lips, against today's.
+                            let rim = |foot| {
+                                foot + Quat::from_rotation_x(-tilt)
+                                    * Vec3::new(0., CUP_RIM_M, -0.043)
+                            };
+                            assert!(rim(hold.foot).distance(rim(path)) < 0.001);
+                        }
+                        // The hand follows: its pinch is on the handle, or waits
+                        // outside it while open.
+                        let [s, e, w] = hold.turns[1];
+                        let pinch = right[1] + s * e * w * rig.pinch.unwrap();
+                        let handle = hold.foot + Quat::from_rotation_x(-tilt) * CUP_HANDLE_M;
+                        let want = handle + STAND_OFF_M * (1. - grip);
+                        assert!(pinch.distance(want) < 1e-5, "{pinch} vs {want}");
+                        // The handle points at the wrist with no yaw on the cup.
+                        let to = (right[1] - hold.foot).xz().normalize();
+                        assert!(to.dot(Vec2::NEG_X) > 20_f32.to_radians().cos(), "{to}");
+
+                        for (i, [elbow, wrist]) in [left, right].into_iter().enumerate() {
+                            let arm = &rig.arms[i];
+                            let pole = Vec3::new([1., -1.][i], -1.1, -0.45);
+                            let aim = (wrist - arm.shoulder).normalize();
+                            let side = (elbow - arm.shoulder).reject_from_normalized(aim);
+                            let expected = pole.reject_from_normalized(aim);
+                            assert!(side.normalize().dot(expected.normalize()) > 0.99999);
+                        }
+                    }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cup_hand_is_thumb_up_and_shares_its_roll_with_the_forearm() {
+        for size in [0.6, 1., 1.4] {
+            for rig in rigs(size) {
+                let along = rig.arms[1].along();
+                let (mut swing, mut roll) = (0_f32, 0_f32);
+                let mut last: Option<[Quat; 3]> = None;
+                for step in 0..=50 {
+                    let lift = step as f32 / 50.;
+                    let hold = rig.at(lift, 0., 1., Quat::IDENTITY).unwrap();
+                    let [s, e, w] = hold.turns[1];
+                    let hand = s * e * w;
+                    assert!(hand.dot(hold.hand).abs() > 1. - 1e-5);
+                    // Right hand: palm -Y and thumb +Z in the bind pose.
+                    let thumb = (hand * Vec3::Z).y;
+                    assert!(thumb > 0.65 - 0.4 * lift, "{lift}: {thumb}");
+                    let palm = hand * Vec3::NEG_Y;
+                    assert!(palm.x > 0.8, "{lift}: {palm}");
+                    let about = |q: Quat| 2. * (q.xyz().dot(along) / q.w).atan();
+                    swing = swing.max((w * along).angle_between(along));
+                    roll = roll.max(about(w).abs());
+                    // Half of the roll, as on the left. The elbow's own turn is
+                    // a shortest arc and has none.
+                    let fore = (e * along).normalize();
+                    let bend = Quat::from_rotation_arc(along, fore);
+                    let share = about(bend.inverse() * e);
+                    let bent = bend.inverse() * e * w;
+                    assert!((about(bent) - 2. * share).abs() < 0.02, "{share}");
+                    if let Some(last) = last {
+                        for (a, b) in hold.turns[1].into_iter().zip(last) {
+                            assert!(a.angle_between(b).to_degrees() < 5.);
+                        }
+                    }
+                    last = Some(hold.turns[1]);
+                }
+                let [swing, roll] = [swing, roll].map(f32::to_degrees);
+                println!("{size}x wrist swing {swing:.1}, roll {roll:.1}");
+                // A smaller body gets the same cup here, which asks more of it.
+                let [most_swing, most_roll] = if size < 1. { [50., 50.] } else { [45., 36.] };
+                assert!(swing < most_swing && roll < most_roll, "{swing} {roll}");
             }
         }
     }
 
     #[test]
     fn yura_keeps_the_saucer_palm_up_and_both_grips_steady() {
-        // Wrist targets in model metres at 1x, before the hand offsets.
-        let saucer = Vec3::new(0.0789844, 1.1407372, 0.2077967);
-        let cup = Vec3::new(-0.0623099, 1.1582893, 0.1898058);
-        let sip = Vec3::new(-0.0614323, 1.3745198, 0.1454868);
         for size in [1., 0.6, 1.4] {
-            for right in [false, true] {
-                let arm = yura(right, size);
-                let mut straight = arm;
-                straight.wrist.y = arm.elbow.y;
-                straight.wrist.z = arm.elbow.z;
-                let offset = if right { CUP_GRIP_M } else { SAUCER_GRIP_M };
-                let grip = |a: &Arm, wrist: Vec3, hand: Quat| {
-                    let along = (a.wrist - a.elbow).normalize();
-                    wrist + hand * (along * offset.x - Vec3::Y * offset.y)
-                };
-                for step in 0..=50 {
-                    let lift = step as f32 / 50.;
-                    let turns = arm.hold(right, lift).unwrap();
-                    let reference = straight.hold(right, lift).unwrap();
-                    let [s, e, w] = turns;
-                    let [s0, e0, w0] = reference;
-                    let hand = s * e * w;
-                    let hand0 = s0 * e0 * w0;
-                    if !right {
-                        let palm_y = (hand * -Vec3::Y).y;
-                        if step == 0 {
-                            println!("Yura {size}x left palm Y = {palm_y}");
-                        }
-                        assert!(palm_y > 0.8, "{size}x palm Y = {palm_y}");
+            let [_, rig] = rigs(size);
+            // Her wrist is a millimetre above the elbow in the bind pose. That
+            // must not turn into a tilt of either hand.
+            let mut straight = rig;
+            for arm in &mut straight.arms {
+                arm.wrist.y = arm.elbow.y;
+                arm.wrist.z = arm.elbow.z;
+            }
+            for step in 0..=50 {
+                let lift = step as f32 / 50.;
+                let [a, b] =
+                    [rig, straight].map(|rig| rig.at(lift, 0., 1., Quat::IDENTITY).unwrap());
+                let [s, e, w] = a.turns[0];
+                let palm_y = (s * e * w * -Vec3::Y).y;
+                assert!(palm_y > 0.8, "{size}x palm Y = {palm_y}");
+                for side in 0..2 {
+                    let [s, e, w] = a.turns[side];
+                    let [s0, e0, w0] = b.turns[side];
+                    for (q, q0) in [(s, s0), (s * e, s0 * e0), (s * e * w, s0 * e0 * w0)] {
+                        let degrees = q.angle_between(q0).to_degrees();
+                        assert!(degrees < 2., "{size}x side {side} lift={lift}: {degrees}°");
                     }
-                    for (a, b) in [(s, s0), (s * e, s0 * e0), (hand, hand0)] {
-                        let degrees = a.angle_between(b).to_degrees();
-                        assert!(
-                            degrees < 2.,
-                            "{size}x right={right} lift={lift}: {degrees}°"
-                        );
-                    }
-                    let wrist = posed(&arm, turns)[1];
-                    let target = if right { cup.lerp(sip, lift) } else { saucer } * size;
-                    assert!(wrist.distance(target) < 1e-6, "{wrist} vs {target}");
-                    let baseline = grip(&straight, posed(&straight, reference)[1], hand0);
-                    let held = grip(&arm, wrist, hand);
-                    assert!(held.distance(baseline) < 0.001, "{held} vs {baseline}");
+                }
+                assert!(a.seat.distance(b.seat) < 0.001 && a.foot.distance(b.foot) < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn a_leaning_trunk_takes_the_cup_along_and_keeps_it_upright() {
+        let yaw = Quat::from_rotation_y(0.7);
+        for rig in rigs(1.) {
+            for lean in [0., 0.1, -0.15] {
+                let body = Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(1.3),
+                    yaw * Quat::from_rotation_z(lean) * Quat::from_rotation_x(lean / 2.),
+                    Vec3::new(4., 1., -2.),
+                );
+                for (lift, tilt) in [(0., 0.), (0.4, 0.), (1., 0.), (1., 0.5)] {
+                    let trunk = yaw.inverse() * body.to_scale_rotation_translation().1;
+                    let hold = rig.at(lift, tilt, 1., trunk).unwrap();
+                    let [s, e, w] = hold.turns[1];
+                    let [_, wrist] = posed(&rig.arms[1], hold.turns[1]);
+                    let moved = body
+                        * Affine3A::from_rotation_translation(s * e * w, wrist)
+                        * Affine3A::from_translation(-rig.arms[1].wrist);
+                    let [rest, now] = hold.carried(&moved, yaw, 1.3, tilt);
+                    // Both arms agree on where the saucer is, at any lean.
+                    assert!(rest.distance(body.transform_point3(hold.seat)) < 1e-4);
+                    let turn = yaw * Quat::from_rotation_x(-tilt);
+                    let handle = now + turn * CUP_HANDLE_M * 1.3;
+                    let pinch = moved.transform_point3(rig.arms[1].wrist + rig.pinch.unwrap());
+                    assert!(handle.distance(pinch) < 1e-4, "{handle} {pinch}");
+                    assert!(now.distance(body.transform_point3(hold.foot)) < 1e-4);
                 }
             }
         }
@@ -955,36 +1258,36 @@ mod tests {
     fn unreachable_and_pole_aligned_tea_targets_keep_a_finite_bend() {
         for size in [0.6, 1., 1.4] {
             for right in [false, true] {
-                let mut arm = arm(right, size);
-                let reach = arm.shoulder.distance(arm.wrist);
-                arm.head.z = 4. * size;
-                let turns = arm.hold(right, 0.).unwrap();
-                let [_, wrist] = posed(&arm, turns);
-                assert!((wrist.distance(arm.shoulder) - 0.98 * reach).abs() < 1e-6);
-
-                // Shift the head so the resting wrist lies on the elbow pole.
-                let (out, drop, forward, lateral) = if right {
-                    (-1., 0.325, 0.446, 0.142)
-                } else {
-                    (1., 0.365, 0.487, 0.18)
+                let arm = arm(right, size);
+                let out = if right { -1. } else { 1. };
+                let reach = arm.length();
+                let bend = |target| {
+                    let ([shoulder, elbow], tip) = arm.solve(out, target).unwrap();
+                    let [bend, wrist] = posed(&arm, [shoulder, elbow, Quat::IDENTITY]);
+                    assert!(bend.is_finite() && wrist.distance(tip) < 1e-6);
+                    wrist
                 };
-                let target = arm.shoulder + Vec3::new(out, -1.1, -0.45) * (drop * reach / 1.1);
-                arm.head.x = target.x - out * lateral * reach;
-                arm.head.z = target.z - forward * reach;
-                let turns = arm.hold(right, 0.).unwrap();
-                assert!(turns.iter().all(|q| q.is_finite() && q.is_normalized()));
-                let [elbow, wrist] = posed(&arm, turns);
-                assert!(elbow.is_finite() && wrist.distance(target) < 1e-6);
+                let wrist = bend(arm.shoulder + Vec3::new(0., -0.3, 4.) * size);
+                assert!((wrist.distance(arm.shoulder) - 0.98 * reach).abs() < 1e-6);
+                // The target lies on the elbow pole.
+                let target = arm.shoulder + Vec3::new(out, -1.1, -0.45) * (0.3 * reach);
+                assert!(bend(target).distance(target) < 1e-6);
             }
         }
     }
 
     #[test]
     fn holding_tea_never_allocates() {
+        let rigs = rigs(1.);
+        let mut tea = started();
         let allocs = crate::heap::allocs(|| {
-            for step in 0..=100 {
-                for right in [false, true] {
-                    std::hint::black_box(arm(right, 1.).hold(right, step as f32 / 100.).unwrap());
+            for _ in 0..400 {
+                tea.step(DT_S);
+                for rig in &rigs {
+                    let hold = rig.hold(&tea, Quat::IDENTITY).unwrap();
+                    let moved = Affine3A::from_translation(Vec3::Y);
+                    let carried = hold.carried(&moved, Quat::IDENTITY, 1., tea.tilt());
+                    std::hint::black_box(held_wares(Quat::IDENTITY, 1., Vec3::ZERO, carried, &tea));
                 }
             }
         });
@@ -994,35 +1297,45 @@ mod tests {
     #[test]
     fn arms_without_a_usable_length_keep_the_clip() {
         for size in [0.6, 1., 1.4] {
-            for right in [false, true] {
-                let good = arm(right, size);
-                for bad in [
-                    Arm {
-                        elbow: good.shoulder,
-                        ..good
-                    },
-                    Arm {
-                        wrist: good.elbow,
-                        ..good
-                    },
-                    Arm {
-                        wrist: good.elbow + 30. * Vec3::X,
-                        ..good
-                    },
-                    Arm {
-                        wrist: Vec3::NAN,
-                        ..good
-                    },
-                    Arm {
-                        head: Vec3::INFINITY,
-                        ..good
-                    },
-                ] {
-                    assert!(bad.hold(right, 1.).is_none(), "{bad:?}");
+            for rig in rigs(size) {
+                for side in 0..2 {
+                    let good = rig.arms[side];
+                    for bad in [
+                        Arm {
+                            elbow: good.shoulder,
+                            ..good
+                        },
+                        Arm {
+                            wrist: good.elbow,
+                            ..good
+                        },
+                        Arm {
+                            wrist: good.elbow + 30. * Vec3::X,
+                            ..good
+                        },
+                        Arm {
+                            wrist: Vec3::NAN,
+                            ..good
+                        },
+                        Arm {
+                            head: Vec3::INFINITY,
+                            ..good
+                        },
+                    ] {
+                        let mut broken = rig;
+                        broken.arms[side] = bad;
+                        assert!(broken.at(1., 0., 1., Quat::IDENTITY).is_none(), "{bad:?}");
+                    }
                 }
-                for lift in [-9., 0., 0.5, 1., 9.] {
-                    for q in good.hold(right, lift).unwrap() {
-                        assert!(q.is_finite() && q.is_normalized());
+                // A hand without finger bones still takes the cup.
+                for pinch in [rig.pinch, None] {
+                    for lift in [-9., 0., 0.5, 1., 9.] {
+                        let hold = Reach { pinch, ..rig }
+                            .at(lift, 0., 1., Quat::IDENTITY)
+                            .unwrap();
+                        for q in hold.turns.into_iter().flatten() {
+                            assert!(q.is_finite() && q.is_normalized());
+                        }
                     }
                 }
             }
@@ -1146,7 +1459,7 @@ mod tests {
                         Quat::from_rotation_y(yaw),
                         scale * tea.weight(),
                         Vec3::new(2., 1.1, -3.),
-                        Vec3::new(1.8, 1.16, -3.),
+                        [Vec3::new(1.8, 1.16, -3.); 2],
                         &tea,
                     );
                     assert!(gap(wares) <= 1e-4, "{scale} {yaw}: {} m", gap(wares));

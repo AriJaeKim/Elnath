@@ -31,7 +31,7 @@ mod hand_pose;
 use crate::ajian_gestures::Legs;
 use ajian_gait::{Cadence, SHOE_ENDS_M, Turn, rocker, shoe_ends, soft_over};
 use gesture_track::{Hold, Take};
-pub(crate) use hand_pose::{CUP_GRIP_M, SAUCER_GRIP_M};
+pub(crate) use hand_pose::SAUCER_GRIP_M;
 
 /// The nod and reach of an avatar that is too busy for a full gesture.
 const SOCIAL_S: f32 = 0.65;
@@ -1457,6 +1457,12 @@ impl Joint {
         (self.rest.rotation * basis.inverse() * delta * basis).normalize()
     }
 
+    /// The delta that `rotated` took to this pose.
+    fn turn_of(self, posed: Quat) -> Quat {
+        let basis = self.model.rotation;
+        basis * self.rest.rotation.inverse() * posed * basis.inverse()
+    }
+
     // The same delta on top of the current pose, which the clip and the gait
     // keep shaping underneath.
     fn over(self, posed: Quat, delta: Quat) -> Quat {
@@ -1588,18 +1594,55 @@ impl Skeleton {
             .then_some(GripFrame { position, rotation })
     }
 
-    fn tea_arms(&self, lift: f32) -> Option<[[Quat; 3]; 2]> {
-        let arm = |i: usize| {
-            let side = self.sides[i];
-            crate::tea::Arm {
+    /// Both arms and the cup at this moment of a tea break, in model space.
+    /// `trunk` is how far the body under the arms has turned from the bind pose.
+    pub(crate) fn tea_hold(
+        &self,
+        tea: &crate::tea::TeaBreak,
+        trunk: Quat,
+    ) -> Option<crate::tea::Hold> {
+        let arm = |side: Side| {
+            Some(crate::tea::Arm {
                 shoulder: side.arm.model.translation,
                 elbow: side.elbow.model.translation,
                 wrist: side.wrist?.model.translation,
                 head: self.head.model.translation,
-            }
-            .hold(i == 1, lift)
+            })
         };
-        Some([arm(0)?, arm(1)?])
+        let [left, right] = self.sides;
+        crate::tea::Reach {
+            arms: [arm(left)?, arm(right)?],
+            pinch: self.hands.pinch,
+        }
+        .hold(tea, trunk)
+    }
+
+    // The joints that carry the right arm, from the pelvis out.
+    fn trunk(&self) -> impl DoubleEndedIterator<Item = Joint> {
+        let [_, right] = &self.sides;
+        [
+            Some(self.hips),
+            Some(self.spine),
+            self.chest,
+            right.shoulder,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Where the left hand holds the saucer, the map that takes the right hand
+    /// from the bind pose to where it is now, and the turn of the trunk under
+    /// it. All are in world space.
+    pub(crate) fn tea_hands(
+        &self,
+        global: impl Fn(Entity) -> Option<GlobalTransform>,
+    ) -> Option<(Vec3, Affine3A, Quat)> {
+        let saucer = self.grip_frame(0, SAUCER_GRIP_M, &global)?.position;
+        let wrist = self.sides[1].wrist?;
+        let moved = global(wrist.entity)?.affine() * wrist.model.compute_affine().inverse();
+        let under = self.trunk().next_back()?;
+        let trunk = global(under.entity)?.rotation() * under.model.rotation.inverse();
+        (moved.is_finite() && trunk.is_normalized()).then_some((saucer, moved, trunk))
     }
 
     // Every joint `pose` writes except the optional fingers.
@@ -1994,6 +2037,20 @@ fn bind(
 // tracks. Never feed last frame's procedural contribution back into a blend.
 #[derive(Resource, Default)]
 struct ClipPose(Vec<(Entity, Quat, Vec3)>);
+
+impl ClipPose {
+    fn repose(
+        &mut self,
+        bones: &mut Query<&mut Transform>,
+        id: Entity,
+        pose: impl Fn(Quat) -> Quat,
+    ) {
+        if let Ok(mut bone) = bones.get_mut(id) {
+            self.0.push((id, bone.rotation, bone.translation));
+            bone.rotation = pose(bone.rotation);
+        }
+    }
+}
 
 fn restore_clip(mut saved: ResMut<ClipPose>, mut bones: Query<&mut Transform>) {
     // Newest first, so a joint posed twice ends on its sampled value.
@@ -2632,7 +2689,7 @@ fn pose(
                 * (1. - moving)
                 * (1. - gait.blow.weight)
                 * (1. - gait.combat.weight());
-            (weight > 0.).then_some((weight, rig.tea_arms(tea.lift())?))
+            (weight > 0.).then_some((weight, **tea))
         });
         // Procedural leg deltas before curb/slope Foot-IK and world-space pinning.
         let mut thigh_deltas = [Quat::IDENTITY; 2];
@@ -2924,26 +2981,39 @@ fn pose(
                 apply(side.arm, arms[i][0], weight);
                 apply(side.elbow, arms[i][1], weight);
             }
-            if let Some((weight, arms)) = tea {
-                apply(side.arm, arms[i][0], weight);
-                apply(side.elbow, arms[i][1], weight);
-            }
         }
-        let mut repose = |id: Entity, pose: &dyn Fn(Quat) -> Quat| {
-            if let Ok(mut bone) = bones.get_mut(id) {
-                saved.0.push((id, bone.rotation, bone.translation));
-                bone.rotation = pose(bone.rotation);
-            }
-        };
-        let mut wrists = [None; 2];
-        if let Some(gesture) = gesture {
+        if let Some(gesture) = &gesture {
             let turns = gesture.trunk(rig.chest.is_some(), rig.neck.is_some());
             let trunk = [Some(rig.spine), rig.chest, rig.neck, Some(rig.head)];
             for (joint, delta) in trunk.into_iter().zip(turns) {
                 if let Some(joint) = joint {
-                    repose(joint.entity, &|posed| joint.over(posed, delta));
+                    saved.repose(&mut bones, joint.entity, |posed| joint.over(posed, delta));
                 }
             }
+        }
+        // The stance has bent the trunk by now, and the cup stands upright on it.
+        let tea = tea.and_then(|(weight, tea)| {
+            let trunk = rig.trunk().fold(Quat::IDENTITY, |turn, joint| {
+                turn * bones
+                    .get(joint.entity)
+                    .map_or(Quat::IDENTITY, |bone| joint.turn_of(bone.rotation))
+            });
+            Some((weight, rig.tea_hold(&tea, trunk.normalize())?))
+        });
+        let mut repose = |id: Entity, pose: &dyn Fn(Quat) -> Quat| {
+            saved.repose(&mut bones, id, pose);
+        };
+        if let Some((weight, hold)) = &tea {
+            for (side, [upper, fore, _]) in rig.sides.iter().zip(hold.turns) {
+                for (joint, delta) in [(side.arm, upper), (side.elbow, fore)] {
+                    repose(joint.entity, &|posed| {
+                        blend(posed, joint.rotated(delta), *weight)
+                    });
+                }
+            }
+        }
+        let mut wrists = [None; 2];
+        if let Some(gesture) = gesture {
             for (i, side) in rig.sides.iter().enumerate() {
                 let Some([blade, upper, fore, wrist]) = gesture.arm(i, side.shoulder.is_some())
                 else {
@@ -2980,7 +3050,11 @@ fn pose(
                 blend(posed, joint.rotated(delta), weight)
             });
         });
-        let tea = tea.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
+        let tea = tea.map(|(weight, hold)| hand_pose::Tea {
+            weight,
+            grip: hold.grip,
+            wrists: hold.turns.map(|[_, _, wrist]| wrist),
+        });
         let bundle = bundle.map(|(weight, arms)| (weight, arms.map(|[_, _, wrist]| wrist)));
         rig.hands
             .blend_hands(&gait.hands, bundle, wrists, tea, &mut repose);
@@ -3065,6 +3139,10 @@ pub(crate) fn fit_rig(world: &mut World, rig: Entity, at: impl Fn(&str) -> Vec3)
         *world.get_mut::<Transform>(entity).unwrap() = rest;
     }
 }
+
+#[cfg(test)]
+#[path = "tea_grip_tests.rs"]
+mod tea_grip_tests;
 
 #[cfg(test)]
 #[path = "gait_continuity.rs"]
@@ -3649,7 +3727,7 @@ mod tests {
                 rest: model,
             });
         }
-        let grips = [SAUCER_GRIP_M, CUP_GRIP_M];
+        let grips = [SAUCER_GRIP_M, Vec2::new(0.085, 0.03)];
         for bent in [
             Quat::IDENTITY,
             pitch(0.7),
