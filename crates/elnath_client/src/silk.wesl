@@ -924,14 +924,18 @@ fn lobe_spread(spread: f32, t: f32, gain: f32) -> f32 {
 // the strand toward the normal, which slides the band along it.
 fn anisotropic_sheen(n: vec3<f32>, up: vec3<f32>, eye: vec3<f32>, halfway: vec3<f32>, tilt: f32, spread: f32) -> f32 {
     let tangent = up - n * dot(n, up);
-    let strand = tangent / max(length(tangent), 1e-5) + n * tilt;
+    // Projected up has no azimuth at either pole. Fade the directional
+    // contribution before normalizing so noise cannot flip a full-strength band.
+    let projected = length(tangent);
+    let coherence = smoothstep(0.0, 0.08, projected);
+    let strand = tangent / max(projected, 1e-5) + n * tilt;
     let th = dot(strand, halfway) / max(length(strand), 1e-5);
     // Water smooths the strands as it does the round highlight in `response`.
     let rough = silk.fabric.y * (1.0 - 0.25 * silk.wet);
     let lobe = calm(mix(8.0, 64.0, silk.fabric.z) / max(rough, 0.2), lobe_spread(spread, th, 1.0));
     let band = lobe.y * pow(max(sqrt(max(0.0, 1.0 - th * th)), 0.0), max(lobe.x, 1e-4));
     let schlick = 0.25 + 0.75 * pow(max(1.0 - saturate(dot(eye, halfway)), 0.0), 5.0);
-    return band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
+    return coherence * band * schlick * smoothstep(0.0, 0.3, dot(n, halfway));
 }
 
 // Staggered round eyelets. Far away this settles to their mean coverage. A soft
@@ -1178,8 +1182,13 @@ fn sun_specular(n: vec3<f32>, eye: vec3<f32>, sun: vec3<f32>, f0: vec3<f32>, alp
     return limit * lobe / max(limit + held, vec3<f32>(1e-5));
 }
 
-// The highlight of each lamp in this cluster. Same falloff as `lantern`, which
-// has pi folded in. A lamp is a globe, so its reflection is never a point.
+// World links lantern.wgsl with gleam.wgsl. Keep the same range predicate
+// here for the standalone silk pipeline.
+@if(!PREPASS_PIPELINE)
+fn lamp_in_range(d2: f32, lamp_color_inv_sq: vec4<f32>) -> bool {
+    return d2 * lamp_color_inv_sq.w < 1.0 && any(lamp_color_inv_sq.rgb != vec3<f32>(0.0));
+}
+
 @if(!PREPASS_PIPELINE)
 fn lamp_specular(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, f0: vec3<f32>, alpha: f32) -> vec3<f32> {
     let z = (view.view_from_world * vec4<f32>(point, 1.0)).z;
@@ -1191,7 +1200,10 @@ fn lamp_specular(pixel: vec2<f32>, point: vec3<f32>, n: vec3<f32>, eye: vec3<f32
         let lamp = clustered_lights.data[clusters::get_clusterable_object_id(i)];
         let delta = lamp.position_radius.xyz - point;
         let d2 = dot(delta, delta);
-        let falloff = max(0.0, 1.0 - d2 * lamp.color_inverse_square_range.w);
+        if !lamp_in_range(d2, lamp.color_inverse_square_range) {
+            continue;
+        }
+        let falloff = 1.0 - d2 * lamp.color_inverse_square_range.w;
         let light = delta * inverseSqrt(max(0.001, d2));
         glow += lamp.color_inverse_square_range.rgb * (0.008 * falloff * falloff / (1.6 + d2))
             * 3.1416 * ggx(n, eye, light, f0, soft);

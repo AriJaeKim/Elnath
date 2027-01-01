@@ -23,6 +23,8 @@ pub(crate) struct Room {
     fresnel_f0: f32,
     #[uniform(100)]
     feather: f32,
+    #[uniform(100)]
+    pub(crate) air: crate::atmosphere::Air,
 }
 
 impl MaterialExtension for Room {
@@ -35,15 +37,20 @@ impl MaterialExtension for Room {
     }
 }
 
+const SHADER_SOURCE: &str = concat!(
+    include_str!("room.wesl"),
+    "\n",
+    include_str!("fade.wgsl"),
+    "\n",
+    include_str!("mist.wgsl")
+);
+
 pub(crate) fn register(app: &mut App) {
     app.world_mut()
         .resource_mut::<Assets<Shader>>()
         .insert(
             ROOM.id(),
-            Shader::from_wesl(
-                concat!(include_str!("room.wesl"), "\n", include_str!("fade.wgsl")),
-                "elnath_room.wesl",
-            ),
+            Shader::from_wesl(SHADER_SOURCE, "elnath_room.wesl"),
         )
         .unwrap();
     app.add_plugins(MaterialPlugin::<RoomMaterial>::default());
@@ -53,6 +60,8 @@ pub(crate) fn window(paper: &StandardMaterial) -> RoomMaterial {
     RoomMaterial {
         base: StandardMaterial {
             opaque_render_method: OpaqueRendererMethod::Forward,
+            // room.wesl applies the world veil before Bevy post-processing.
+            fog_enabled: false,
             ..paper.clone()
         },
         extension: Room {
@@ -60,6 +69,7 @@ pub(crate) fn window(paper: &StandardMaterial) -> RoomMaterial {
             fade_end_m: 28.,
             fresnel_f0: 0.04,
             feather: 0.008,
+            air: crate::atmosphere::Air::NEUTRAL,
         },
     }
 }
@@ -101,7 +111,8 @@ mod tests {
             Vec3::splat(10_000.),
             travel / speed.max(Vec3::splat(1e-6)),
         );
-        Some(p + time.min_element() * d)
+        let t = time.min_element().max(0.);
+        (t > 0.).then_some(p + t * d)
     }
 
     // Intersect all six planes in f64 without normalising the direction.
@@ -119,6 +130,42 @@ mod tests {
             }
         }
         p + first * ray
+    }
+
+    #[test]
+    fn room_wesl_parses_with_shared_shader_modules() {
+        // Bevy returns an empty import list if the WESL translation unit fails to parse.
+        let shader = Shader::from_wesl(SHADER_SOURCE, "elnath_room.wesl");
+        assert!(!shader.imports.is_empty());
+    }
+
+    #[test]
+    fn backward_exits_skip_the_room_and_reflection() {
+        for axis in [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::NEG_X,
+            Vec3::NEG_Y,
+            Vec3::NEG_Z,
+        ] {
+            for distance in [1., 1.0001, 2.] {
+                let p = axis * distance;
+                assert!(exit(p, axis, -Vec3::ONE, Vec3::ONE).is_none());
+                assert!(
+                    exit(p, -axis, -Vec3::ONE, Vec3::ONE)
+                        .unwrap()
+                        .distance(-axis)
+                        < 1e-6
+                );
+            }
+        }
+        let shader = include_str!("room.wesl");
+        let (_, tail) = shader
+            .split_once("let exit_t = max(0.0, min(times.x, min(times.y, times.z)));")
+            .unwrap();
+        let guard = tail.split_once("let hit =").unwrap().0;
+        assert!(guard.contains("if exit_t <= 0.0") && guard.contains("return paper;"));
     }
 
     #[test]

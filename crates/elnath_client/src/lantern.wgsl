@@ -24,7 +24,10 @@ fn lantern_scattered(pixel: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, scat
         let lamp = clustered_lights.data[clusters::get_clusterable_object_id(i)];
         let delta = lamp.position_radius.xyz - point;
         let d2 = dot(delta, delta);
-        let falloff = max(0.0, 1.0 - d2 * lamp.color_inverse_square_range.w);
+        if !lamp_in_range(d2, lamp.color_inverse_square_range) {
+            continue;
+        }
+        let falloff = 1.0 - d2 * lamp.color_inverse_square_range.w;
         let facing = dot(normal, delta * inverseSqrt(max(0.001, d2)));
         let wrap = max(0.0, 0.38 + 0.62 * facing);
         glow += lamp.color_inverse_square_range.rgb * (0.008 * falloff * falloff / (1.6 + d2))
