@@ -163,9 +163,9 @@ pub(crate) fn sort(hits: &mut [Hit]) {
 /// MECHANICS_LOCK §4 proposes one.
 pub const LIGHT_HITSTOP_TICKS: u8 = 3;
 pub const HEAVY_HITSTOP_TICKS: u8 = 6;
-/// Ticks a target flinches once its hitstop ends.
-pub const LIGHT_FLINCH_TICKS: u8 = 9;
-pub const HEAVY_FLINCH_TICKS: u8 = 18;
+/// 60 Hz ticks a target flinches once its hitstop ends: 300 ms and 600 ms.
+pub const LIGHT_FLINCH_TICKS: u8 = 18;
+pub const HEAVY_FLINCH_TICKS: u8 = 36;
 /// A guarded strike deals this fraction of its damage, rounded down.
 pub const GUARD_CHIP_DIVISOR: u16 = 4;
 /// A guarded strike has this fraction of its hitstop and flinch, rounded down.
@@ -622,7 +622,7 @@ mod tests {
         dummy.step();
         dummy.take(ORIGIN, &light).unwrap();
         let reaction = dummy.reaction();
-        assert_eq!((reaction.hitstop_ticks(), reaction.motion_ticks()), (5, 18));
+        assert_eq!((reaction.hitstop_ticks(), reaction.motion_ticks()), (5, 36));
         for _ in 0..4 {
             dummy.take(ORIGIN, &heavy).unwrap();
         }

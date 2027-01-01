@@ -1050,7 +1050,7 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::POST_STAGGER_IMMUNITY_TICKS as WINDOW;
+    use crate::combat::{COMBO_HITSTUN_DECAY_PER_HIT, POST_STAGGER_IMMUNITY_TICKS as WINDOW};
     use elnath_core::RegionId;
 
     const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
@@ -1304,7 +1304,7 @@ mod tests {
         assert_eq!(fighter(&mut sim).flinch_ticks, HEAVY_FLINCH_TICKS);
         assert_eq!(fighter(&mut sim).combo_hits, 1);
 
-        // Wait out hitstop + half of flinch: combo_hits must stay 1 while flinching.
+        // Wait out hitstop + 5 ticks of flinch: combo_hits must stay 1 while flinching.
         let hitstop = fighter(&mut sim).hitstop_ticks;
         for _ in 0..hitstop + 5 {
             sim.step(&[IDLE]).unwrap();
@@ -1313,10 +1313,13 @@ mod tests {
         assert_eq!(fighter(&mut sim).combo_hits, 1);
 
         // Second non-staggering blow during flinch: combo_hits -> 2, flinch takes max
-        // (with -2 hitstun decay -> 16 ticks > remaining flinch).
+        // (with -4 hitstun decay -> 32 ticks > remaining flinch).
         hit_once(&mut sim);
         assert_eq!(fighter(&mut sim).combo_hits, 2);
-        assert_eq!(fighter(&mut sim).flinch_ticks, HEAVY_FLINCH_TICKS - 2);
+        assert_eq!(
+            fighter(&mut sim).flinch_ticks,
+            HEAVY_FLINCH_TICKS - COMBO_HITSTUN_DECAY_PER_HIT
+        );
 
         // Wait until late flinch and buffer a Light Strike, then land a poise-breaking blow.
         while fighter(&mut sim).hitstop_ticks > 0 || fighter(&mut sim).flinch_ticks > 3 {

@@ -336,10 +336,16 @@ impl Crafter {
         }
     }
 
-    /// Bring a dodge saved under the 30 Hz counts to the current ones. Returns
-    /// whether anything changed. Call it after the save's digest is checked and
-    /// before it is validated.
-    pub(crate) fn upgrade_legacy_dodge(&mut self) -> bool {
+    /// Bring a dodge or a strike saved under older tick counts to the current
+    /// ones. Returns whether anything changed. Call it after the save's digest
+    /// is checked and before it is validated.
+    pub(crate) fn upgrade_legacy_combat(&mut self) -> bool {
+        let dodge = self.upgrade_legacy_dodge();
+        self.fighter.upgrade_legacy_strike() || dodge
+    }
+
+    /// Dodges were first counted at 30 Hz.
+    fn upgrade_legacy_dodge(&mut self) -> bool {
         let upgraded = self
             .dodge
             .and_then(|dodge| dodge.upgrade_legacy(self.stamina));

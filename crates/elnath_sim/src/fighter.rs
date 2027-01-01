@@ -36,6 +36,10 @@ pub const MAX_RECOVERY_PHASE_TICKS: u8 = STRIKE_RECOVERY_TICKS + 12;
 /// Ordinary strike damage matching `MECHANICS_LOCK.md` §4 and `hitbox.rs`.
 const LIGHT_STRIKE_DAMAGE: u32 = 10;
 const HEAVY_STRIKE_DAMAGE: u32 = 15;
+/// Hitstun of an ordinary strike in saves from before flinches were rescaled to
+/// 60 Hz. See [`Fighter::upgrade_legacy_strike`].
+const LEGACY_LIGHT_HITSTUN_TICKS: u8 = 9;
+const LEGACY_HEAVY_HITSTUN_TICKS: u8 = 18;
 
 /// Final recovery ticks from which a dodge may start (`MECHANICS_LOCK.md` §4).
 pub const DODGE_CANCEL_RECOVERY_TICKS: u8 = 12;
@@ -492,6 +496,28 @@ impl Fighter {
                 ..StrikeSpec::heavy(attack_id, facing)
             },
         }
+    }
+
+    /// Give an ordinary strike saved mid-swing with the old hitstun today's
+    /// value, which validation requires. Returns whether anything changed. Any
+    /// other difference is left for [`Self::valid`] to refuse.
+    pub(crate) fn upgrade_legacy_strike(&mut self) -> bool {
+        let (Some(saved), None) = (self.active_strike, self.technique) else {
+            return false;
+        };
+        let current = self.strike_spec(saved.weight, saved.attack_id, saved.facing);
+        let legacy = StrikeSpec {
+            hitstun_ticks: match saved.weight {
+                StrikeWeight::Light => LEGACY_LIGHT_HITSTUN_TICKS,
+                StrikeWeight::Heavy => LEGACY_HEAVY_HITSTUN_TICKS,
+            },
+            ..current
+        };
+        if saved != legacy {
+            return false;
+        }
+        self.active_strike = Some(current);
+        true
     }
 
     pub(crate) fn startup_ticks(&self) -> u8 {

@@ -145,7 +145,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
 - [ ] Change the `.rs` shader loader so `file_watcher` can reload shaders. `include_str!` embeds them today.
 - [x] Buffer early presses in region melee, and apply flinch to fighters there ([evidence](evidence/2027-01-01-sim-region-melee-buffer-flinch.md)).
-- [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
+- [x] Rescale flinch, its counter and punish bonuses, combo decay, stagger and guard break to 60 Hz. Hitstop, technique timings and the 22-tick guard keep their counts ([evidence](evidence/2027-01-02-sim-combat-60hz-reactions.md)).
+- [ ] Have a person judge the longer flinch, stagger and guard break in play.
 
 ### [Engine Stream 20: basin rain distance, settled volume writes and panel text churn](evidence/2026-12-30-audio-volume-hud-churn-perf.md)
 
@@ -675,7 +676,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Settle the dodge burst at 60 Hz: 20 ticks, then 24 recovery ticks and a 60-tick stamina delay ([BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md)).
   - [ ] Settle the stamina recovery rate (product decision). The code uses 6 per tick.
   - [x] Headless strike outcomes in `hitbox.rs`: hit, miss, dodge evasion at offsets 4–15, guard over the front 180° (side-on inclusive), 3 and 6 tick hitstop, and a practice dummy with its own save. Region checkpoints and replay digests are unchanged.
-  - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 9 and 18 flinch ticks.
+  - [ ] Settle guard and hitstop values (product decision). The code uses a quarter of the damage and half the hitstop and flinch, 3 and 6 hitstop ticks and 18 and 36 flinch ticks.
   - [x] Solo practice dummy in the client: J light, N heavy, H dummy guard, 12/6/24 ticks, sight, one hit per activation, hitstop pose, cues and a readout. It is outside the journal and saves.
   - [ ] Playtest the practice dummy: strike timing, hitstop feel, arm pose on custom VRMs, and the three cues. Only stills have been checked.
   - [ ] Wire strikes between region actors and in connected play (M1/M2): an intent, checkpointed health, stamina cost and a `PROTOCOL_ID` bump. Decide whether actor capsules should push each other; today they are query hitboxes only.

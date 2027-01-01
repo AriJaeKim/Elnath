@@ -23,7 +23,7 @@ const DOWN_TICKS: u16 = 120;
 const FALL_TICKS: u16 = 18;
 const FALL_RAD: f32 = 1.4;
 // The first backward lean of a flinch, for each tick the flinch lasts.
-const LEAN_RAD_PER_TICK: f32 = 0.016;
+const LEAN_RAD_PER_TICK: f32 = 0.008;
 /// The readout stays up this long after the last input or landed strike.
 const READOUT_TICKS: u16 = 300;
 /// Rows 1 through 4 hold swings, between health and key hints.

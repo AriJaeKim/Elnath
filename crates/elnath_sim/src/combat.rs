@@ -21,11 +21,11 @@
 //!    `riposte_ready`, `10..=15` [`CombatEvent::StandardEvade`]), frontal
 //!    [`CombatEvent::Blocked`] (`guard_ticks <= 4` Just Guard with 0 chip, `-2`
 //!    blockstun, and halved stamina drain), [`CombatEvent::GuardBroken`]
-//!    (`24` ticks when stamina < cost), and exhausted guard penalties (`+4`
+//!    (`48` ticks when stamina < cost), and exhausted guard penalties (`+4`
 //!    blockstun and doubled chip).
 //! 4. **Damage, Poise (*Kuzushi*), Combo Proration & Post-Stagger Immunity:**
 //!    Apply integer combo proration `[1000, 850, 700, 550, 400]` permille,
-//!    `-2` hitstun decay per consecutive combo hit, cumulative poise break into
+//!    `-4` hitstun decay per consecutive combo hit, cumulative poise break into
 //!    [`CombatEvent::Staggered`] with `>= 6` ticks of post-stagger immunity,
 //!    and integer `pushback_mm` on hit and block.
 
@@ -61,11 +61,11 @@ pub const JAM_POISE_PERMILLE: u32 = 700;
 /// Damage, poise, and hitstun bonuses for counter and punish-counter hits.
 pub const COUNTER_HIT_DAMAGE_PERMILLE: u32 = 1_200;
 pub const COUNTER_HIT_POISE_PERMILLE: u32 = 1_250;
-pub const COUNTER_HIT_HITSTUN_BONUS_TICKS: u8 = 3;
+pub const COUNTER_HIT_HITSTUN_BONUS_TICKS: u8 = 6;
 
 pub const PUNISH_COUNTER_DAMAGE_PERMILLE: u32 = 1_300;
 pub const PUNISH_COUNTER_POISE_PERMILLE: u32 = 1_350;
-pub const PUNISH_COUNTER_HITSTUN_BONUS_TICKS: u8 = 5;
+pub const PUNISH_COUNTER_HITSTUN_BONUS_TICKS: u8 = 10;
 
 /// Minimum equal pushback applied to both actors on a mutual blade clash.
 pub const CLASH_MIN_PUSHBACK_MM: u32 = 450;
@@ -93,18 +93,18 @@ pub const LIGHT_GUARD_STAMINA_COST: u16 = 60;
 pub const HEAVY_GUARD_STAMINA_COST: u16 = 150;
 /// Default chip damage ratio on a normal guard, in permille (25%).
 pub const DEFAULT_CHIP_PERMILLE: u16 = 250;
-/// Guard-broken duration when defender stamina cannot cover guard cost.
-pub const GUARD_BROKEN_DURATION_TICKS: u8 = 24;
+/// Guard-broken duration when defender stamina cannot cover guard cost (800 ms).
+pub const GUARD_BROKEN_DURATION_TICKS: u8 = 48;
 /// Extra blockstun ticks added when guarding while exhausted (`stamina == 0` / `exhausted`).
 pub const EXHAUSTED_BLOCKSTUN_PENALTY_TICKS: u8 = 4;
 
 /// Integer combo proration table in permille (1st hit through 5th+ hit).
 pub const COMBO_PRORATION_PERMILLE: [u16; 5] = [1_000, 850, 700, 550, 400];
 /// Hitstun decay per consecutive combo hit, in ticks.
-pub const COMBO_HITSTUN_DECAY_PER_HIT: u8 = 2;
+pub const COMBO_HITSTUN_DECAY_PER_HIT: u8 = 4;
 
-/// Stagger duration on poise (*kuzushi*) break, in ticks.
-pub const STAGGER_DURATION_TICKS: u8 = 18;
+/// Stagger duration on poise (*kuzushi*) break, in ticks (600 ms).
+pub const STAGGER_DURATION_TICKS: u8 = 36;
 /// Post-stagger immunity ticks granted after stagger recovery ends to prevent
 /// infinite stunlocks. Never decrements while `CombatActionState::Staggered`.
 pub const POST_STAGGER_IMMUNITY_TICKS: u8 = 6;
@@ -2241,7 +2241,7 @@ mod tests {
         assert_eq!(sg_out.blockstun_ticks, HEAVY_BLOCKSTUN_TICKS);
         assert_eq!(sg_out.guard_broken_ticks, 0);
 
-        // 3. GuardBroken when stamina < guard_stamina_cost (150): 24 ticks guard break.
+        // 3. GuardBroken when stamina < guard_stamina_cost (150): 48 ticks guard break.
         let mut low_def = std_def;
         low_def.stamina = 100;
         let gb = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, low_def]).unwrap();
@@ -2306,7 +2306,7 @@ mod tests {
         defender.poise_threshold = 70;
 
         let expected_damages = [100_u32, 85, 70, 55, 40, 40];
-        let expected_hitstuns = [9_u8, 7, 5, 3, 1, 0];
+        let expected_hitstuns = [18_u8, 14, 10, 6, 2, 0];
         let mut stagger_ticks = Vec::new();
 
         for (step, (&exp_dmg, &exp_stun)) in expected_damages
@@ -2357,7 +2357,7 @@ mod tests {
     }
 
     #[test]
-    fn post_stagger_immunity_holds_across_18_stagger_and_6_recovery_ticks() {
+    fn post_stagger_immunity_holds_across_36_stagger_and_6_recovery_ticks() {
         let mut attacker = fighter(1, 0);
         attacker.action = CombatActionState::Active;
         let mut heavy = StrikeSpec::heavy(1, [1, 0]);
@@ -2370,7 +2370,7 @@ mod tests {
         defender.max_hp = 10_000;
         defender.poise_threshold = 70;
 
-        // Tick 0: initial poise break triggers 18-tick stagger + 6-tick immunity.
+        // Tick 0: initial poise break triggers 36-tick stagger + 6-tick immunity.
         attacker.active_strike = Some(heavy);
         let tick0 = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, defender]).unwrap();
         let out0 = tick0.outcomes[&ActorId(2)];
@@ -2382,8 +2382,8 @@ mod tests {
         attacker = apply_outcome(&attacker, &tick0.outcomes[&ActorId(1)]);
         defender = apply_outcome(&defender, &out0);
 
-        // Ticks 1..=18: while Staggered, poise breaks are rejected and immunity
-        // MUST NOT decrement (remains 6 throughout all 18 stagger ticks).
+        // Ticks 1..=36: while Staggered, poise breaks are rejected and immunity
+        // MUST NOT decrement (remains 6 throughout all 36 stagger ticks).
         for stagger_tick in 0..STAGGER_DURATION_TICKS {
             heavy.attack_id = 10 + u32::from(stagger_tick);
             attacker.active_strike = Some(heavy);
@@ -2410,7 +2410,7 @@ mod tests {
             defender = apply_outcome(&defender, &out);
         }
 
-        // Ticks 19..=24: stagger recovery ended; immunity counts down 6 -> 0
+        // Ticks 37..=42: stagger recovery ended; immunity counts down 6 -> 0
         // across 6 recovery ticks while continuing to reject poise breaks.
         defender.action = CombatActionState::Neutral;
         for recovery_tick in 0..POST_STAGGER_IMMUNITY_TICKS {
@@ -2433,14 +2433,14 @@ mod tests {
         }
         assert_eq!(defender.post_stagger_immunity_ticks, 0);
 
-        // Tick 25: after all 18 stagger + 6 post-stagger ticks, poise can break again.
+        // Tick 43: after all 36 stagger + 6 post-stagger ticks, poise can break again.
         heavy.attack_id = 200;
         attacker.active_strike = Some(heavy);
-        let tick25 = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, defender]).unwrap();
-        let out25 = tick25.outcomes[&ActorId(2)];
-        assert_eq!(out25.staggered_ticks, STAGGER_DURATION_TICKS);
+        let tick43 = resolve_combat_tick(CombatRuleset::PvpDuel, &[attacker, defender]).unwrap();
+        let out43 = tick43.outcomes[&ActorId(2)];
+        assert_eq!(out43.staggered_ticks, STAGGER_DURATION_TICKS);
         assert_eq!(
-            out25.post_stagger_immunity_ticks,
+            out43.post_stagger_immunity_ticks,
             POST_STAGGER_IMMUNITY_TICKS
         );
 
