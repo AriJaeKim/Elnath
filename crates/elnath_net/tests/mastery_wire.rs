@@ -194,6 +194,11 @@ fn sites() -> Vec<PlotSiteView> {
     vec![site(20_250, 99_750, 84), site(31_500, 7_000, 300)]
 }
 
+const NEXT_DOOR: RegionId = RegionId {
+    x: HOME.x + 1,
+    ..HOME
+};
+
 /// A new owner in a new world.
 fn owner_state() -> OwnerState {
     let atlas = common::hamlet(1);
@@ -228,7 +233,7 @@ fn delta(state: &OwnerState, dirty: u16) -> OwnerLedgerDelta {
     OwnerLedgerDelta {
         dirty,
         ack: OwnerTickAck::new(9, state.seq, state.remaining, state.body, None, None, 0),
-        region: None,
+        region: Some(Some(NEXT_DOOR)),
         inventory: None,
         expedition: None,
         skills: None,
@@ -306,9 +311,72 @@ fn owner_ledger_delta_round_trips_and_applies_only_its_dirty_fields() {
             expected.board = board();
         }
         if dirty & REGION != 0 {
+            expected.region = Some(NEXT_DOOR);
             expected.plot_sites.clear();
         }
         assert_eq!(state, expected, "dirty {dirty:#06x}");
+    }
+}
+
+#[test]
+fn a_region_and_its_plot_sites_apply_together_or_not_at_all() {
+    let before = owner_state();
+    let whole = delta(&before, ledger_dirty::REGION);
+    let mut no_sites = whole.clone();
+    no_sites.plot_sites = None;
+    let mut no_region = whole;
+    no_region.region = None;
+    for half in [no_sites, no_region] {
+        let mut state = before.clone();
+        half.apply_ledger(&mut state);
+        assert_eq!(state, before);
+    }
+}
+
+#[test]
+fn more_plot_sites_than_a_region_can_have_are_refused() {
+    let listed = |count| vec![sites()[0]; count];
+    let state = |count| OwnerState {
+        plot_sites: listed(count),
+        ..owner_state()
+    };
+    let crossing = |count| OwnerLedgerDelta {
+        plot_sites: Some(listed(count)),
+        ..delta(&owner_state(), ledger_dirty::REGION)
+    };
+    let full = (state(MAX_REGION_PLOTS), crossing(MAX_REGION_PLOTS));
+    assert_eq!(postcard::from_bytes(&wire(&full.0)), Ok(full.0));
+    assert_eq!(postcard::from_bytes(&wire(&full.1)), Ok(full.1));
+    for count in [MAX_REGION_PLOTS + 1, 64] {
+        assert!(postcard::from_bytes::<OwnerState>(&wire(&state(count))).is_err());
+        assert!(postcard::from_bytes::<OwnerLedgerDelta>(&wire(&crossing(count))).is_err());
+    }
+    let long = serde_json::to_string(&crossing(MAX_REGION_PLOTS + 1)).unwrap();
+    let error = serde_json::from_str::<OwnerLedgerDelta>(&long).unwrap_err();
+    assert!(error.to_string().contains("at most 4 entries"), "{error}");
+}
+
+#[test]
+fn harvest_pressure_above_the_whole_stock_is_refused() {
+    use elnath_sim::ecology::CAPACITY_BP;
+    let over = |bp| {
+        let mut board = board();
+        board.wilds.pressure.flora_bp = bp;
+        let mut sent = delta(&owner_state(), ledger_dirty::BOARD);
+        sent.board = Some(board.clone());
+        let state = OwnerState {
+            board,
+            ..owner_state()
+        };
+        (wire(&state), wire(&sent))
+    };
+    let (state, sent) = over(CAPACITY_BP);
+    assert!(postcard::from_bytes::<OwnerState>(&state).is_ok());
+    assert!(postcard::from_bytes::<OwnerLedgerDelta>(&sent).is_ok());
+    for bp in [CAPACITY_BP + 1, u16::MAX] {
+        let (state, sent) = over(bp);
+        assert!(postcard::from_bytes::<OwnerState>(&state).is_err());
+        assert!(postcard::from_bytes::<OwnerLedgerDelta>(&sent).is_err());
     }
 }
 

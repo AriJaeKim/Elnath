@@ -51,7 +51,9 @@ use bevy_ecs::component::Component;
 use elnath_core::{
     Disciplines, Inventory, ItemKind, PositionMm, RegionId, RulesDigest, Skills, TICKS_PER_SECOND,
 };
-use elnath_sim::{ActorAction, OwnerMastery, PlotSiteView, RegionBoard, RegionIntent, Task};
+use elnath_sim::{
+    ActorAction, MAX_REGION_PLOTS, OwnerMastery, PlotSiteView, RegionBoard, RegionIntent, Task,
+};
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -226,8 +228,10 @@ pub struct OwnerState {
     /// built. `OwnerLedgerDelta` leaves both alone, and `ZoneStamp` stays current.
     pub world_id: WorldInstanceId,
     pub world_generation: u64,
-    /// Every plot site of `region`, at most `elnath_sim::MAX_REGION_PLOTS`. The
-    /// index is the slot. Empty in a world without the living rules.
+    /// Every plot site of `region`, at most [`MAX_REGION_PLOTS`]. The
+    /// index is the slot. Empty in a world without the living rules. A longer
+    /// list fails to decode.
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
     pub plot_sites: Vec<PlotSiteView>,
     /// Only for a completed Help with this sequence. Lightyear
     /// messages are individually framed. A postcard reader without it consumes
@@ -244,6 +248,18 @@ pub struct OwnerState {
 // decoding any field in the authoritative prefix still reject the message.
 fn read_help<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HelpReply>, D::Error> {
     Ok(Option::deserialize(d).unwrap_or(None))
+}
+
+/// [`OwnerLedgerDelta::plot_sites`], with the bound of [`OwnerState::plot_sites`].
+fn read_plot_sites<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<PlotSiteView>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Sites(
+        #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
+        Vec<PlotSiteView>,
+    );
+    Ok(Option::<Sites>::deserialize(d)?.map(|Sites(sites)| sites))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,7 +489,9 @@ pub struct OwnerLedgerDelta {
     pub help: Option<Option<HelpReply>>,
     pub mastery: Option<OwnerMastery>,
     pub board: Option<RegionBoard>,
-    /// Sent with `region`.
+    /// Sent with `region`, and neither applies without the other. A list longer
+    /// than [`MAX_REGION_PLOTS`] fails to decode.
+    #[serde(deserialize_with = "read_plot_sites")]
     pub plot_sites: Option<Vec<PlotSiteView>>,
 }
 
@@ -482,13 +500,9 @@ impl OwnerLedgerDelta {
     pub fn apply_ledger(&self, state: &mut OwnerState) {
         use ledger_dirty::*;
         if (self.dirty & REGION) != 0
-            && let Some(region) = self.region
+            && let (Some(region), Some(plot_sites)) = (self.region, &self.plot_sites)
         {
             state.region = region;
-        }
-        if (self.dirty & REGION) != 0
-            && let Some(plot_sites) = &self.plot_sites
-        {
             state.plot_sites.clone_from(plot_sites);
         }
         if (self.dirty & INVENTORY) != 0
@@ -756,7 +770,7 @@ mod tests {
             xz_mm: [far; 2],
             flow: region.heights_mm.len() as u32,
         };
-        let sites = vec![site; elnath_sim::MAX_REGION_PLOTS];
+        let sites = vec![site; MAX_REGION_PLOTS];
         assert_eq!(size(&sites), 33);
 
         let action = ActorAction {
