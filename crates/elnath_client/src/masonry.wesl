@@ -629,6 +629,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     // Broad patches break up the repeat of the sheets.
     let patches = wash(p.xz * 0.43 + p.y * 0.31);
     var albedo = surface.material.base_color.rgb * (0.84 + 0.32 * patches);
+    var porosity = masonry.porosity;
+    // Vertex alpha 0 marks bare iron inside another finish, such as the shop
+    // badge in its plaster banner. It takes the constants of Stuff::Iron.
+    @if(VERTEX_COLORS) {
+        if in.color.a < 0.5 {
+            albedo = in.color.rgb * (0.84 + 0.32 * patches);
+            surface.N = face;
+            surface.material.perceptual_roughness = 0.46;
+            surface.material.metallic = 0.8;
+            orm_occlusion = 1.0;
+            porosity = 0.0;
+        }
+    }
 
     // Rain soaks into stone, pools in mortar joints first, then floods low basins.
     // Roofs keep the ground and ledges under them dry. Walls keep their film.
@@ -677,7 +690,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             ring = rings(p.xz, globals.time) * ripple_weight;
         }
     }
-    albedo *= 1.0 - masonry.porosity * film * mix(0.36, 0.52, puddle);
+    albedo *= 1.0 - porosity * film * mix(0.36, 0.52, puddle);
     let water = safe_normalize(face + vec3<f32>(ring.x, 0.0, ring.y), face);
     let n = safe_normalize(mix(surface.N, water, 0.95 * puddle), face);
     var rough = surface.material.perceptual_roughness;

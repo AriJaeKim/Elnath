@@ -623,22 +623,29 @@ pub(crate) fn badge_corner(ring: Vec2, side: f32, k: usize) -> Vec3 {
     Vec3::new(side * ring.y, at.x, side * at.y)
 }
 
-/// One closed solid: a bevelled rim, a sunk field and a small boss on both faces.
+/// One closed solid: a bevelled iron rim, a sunk painted field and a small iron
+/// boss on both faces. The iron is a vertex mask, so the badge stays in the
+/// cloth's plaster batch.
 fn medallion(brush: &mut Brush) {
     let pose = badge_pose();
-    let mut quad = |points: [Vec3; 4], rgb| {
+    let mut quad = |points: [Vec3; 4], iron: bool| {
         let [a, b, c, d] = points.map(|p| pose.transform_point(p));
-        brush.triangle([a, b, c], rgb);
-        brush.triangle([a, c, d], rgb);
+        for half in [[a, b, c], [a, c, d]] {
+            if iron {
+                brush.iron_triangle(half, IRON);
+            } else {
+                brush.triangle(half, BADGE_FIELD);
+            }
+        }
     };
     for side in [-1., 1.] {
         let at = |ring, k| badge_corner(ring, side, k);
-        for (outer, inner, rgb) in [
-            (BADGE_EDGE_M, BADGE_CREST_OUT_M, TRIM),
-            (BADGE_CREST_OUT_M, BADGE_CREST_IN_M, TRIM),
-            (BADGE_CREST_IN_M, BADGE_FIELD_OUT_M, TRIM),
-            (BADGE_FIELD_OUT_M, BADGE_FIELD_IN_M, BADGE_FIELD),
-            (BADGE_FIELD_IN_M, BADGE_BOSS_M, TRIM),
+        for (outer, inner, iron) in [
+            (BADGE_EDGE_M, BADGE_CREST_OUT_M, true),
+            (BADGE_CREST_OUT_M, BADGE_CREST_IN_M, true),
+            (BADGE_CREST_IN_M, BADGE_FIELD_OUT_M, true),
+            (BADGE_FIELD_OUT_M, BADGE_FIELD_IN_M, false),
+            (BADGE_FIELD_IN_M, BADGE_BOSS_M, true),
         ] {
             for k in 0..4 {
                 let points = [
@@ -647,16 +654,16 @@ fn medallion(brush: &mut Brush) {
                     at(inner, k + 1),
                     at(inner, k),
                 ];
-                quad(points, rgb);
+                quad(points, iron);
             }
         }
-        quad([0, 1, 2, 3].map(|k| at(BADGE_BOSS_M, k)), TRIM);
+        quad([0, 1, 2, 3].map(|k| at(BADGE_BOSS_M, k)), true);
     }
     // The outer wall joins the two faces.
     let front = |k| badge_corner(BADGE_EDGE_M, 1., k);
     let back = |k| front(k) * Vec3::new(-1., 1., 1.);
     for k in 0..4 {
-        quad([back(k), back(k + 1), front(k + 1), front(k)], TRIM);
+        quad([back(k), back(k + 1), front(k + 1), front(k)], true);
     }
 }
 
@@ -859,11 +866,14 @@ pub(crate) fn lights(props: &[Prop]) -> impl Iterator<Item = Vec3> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::facade::{
-        EAVE_M, Facade,
-        tests::{HEAD_ROOM_M, TOLERANCE_M, bundles, vectors, volume},
+    use crate::{
+        facade::{
+            EAVE_M, Facade,
+            tests::{HEAD_ROOM_M, TOLERANCE_M, bundles, vectors, volume},
+        },
+        masonry::tests::floats,
     };
     use elnath_sim::Simulation;
 
@@ -871,6 +881,51 @@ mod tests {
     const HALF_DOOR_M: f32 = 0.66;
     const HALF_STEPS_M: f32 = 0.775;
     const LANE_HALF_M: f32 = 1.5;
+    /// Four quads of field on each face of the badge.
+    const BADGE_FIELD_VERTICES: usize = 6 * 4 * 2;
+    /// Rim, boss sides and boss cap on each face, then the outer wall.
+    pub(crate) const BADGE_IRON_VERTICES: usize = 6 * (17 * 2 + 4);
+
+    /// Seed, lamps and banners of every 9-lot test town. Each has 9 planter pairs.
+    const NINE_LOT_TOWNS: [(u64, usize, usize); 37] = [
+        (0, 21, 5),
+        (1, 21, 5),
+        (4, 21, 6),
+        (5, 22, 3),
+        (8, 22, 6),
+        (10, 22, 7),
+        (12, 22, 6),
+        (14, 20, 7),
+        (15, 20, 7),
+        (17, 21, 10),
+        (18, 21, 7),
+        (20, 21, 4),
+        (21, 20, 5),
+        (23, 21, 4),
+        (24, 21, 5),
+        (25, 22, 5),
+        (28, 21, 4),
+        (30, 21, 8),
+        (31, 22, 8),
+        (32, 21, 4),
+        (34, 22, 5),
+        (35, 20, 6),
+        (37, 22, 5),
+        (40, 21, 5),
+        (44, 22, 4),
+        (45, 21, 3),
+        (46, 22, 3),
+        (47, 21, 8),
+        (48, 20, 8),
+        (51, 21, 6),
+        (53, 22, 6),
+        (55, 22, 5),
+        (56, 22, 7),
+        (58, 21, 5),
+        (59, 20, 9),
+        (61, 22, 3),
+        (62, 22, 8),
+    ];
 
     fn settled(region: &Region) -> Valley {
         Valley::new(region)
@@ -948,6 +1003,53 @@ mod tests {
         const { assert!(BADGE_EDGE_M.x - BADGE_FIELD_OUT_M.x <= 0.02) };
         let normals = vectors(&relief, Mesh::ATTRIBUTE_NORMAL);
         assert!(normals.iter().any(|n| (0.5..0.95).contains(&n.x.abs())));
+
+        // The badge comes last in the one plaster mesh. All of it but the sunk
+        // field is masked as iron, and nothing before it is.
+        let linear = |rgb: u32, alpha| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            let color = Color::srgb_u8(r, g, b).to_linear();
+            color.with_alpha(alpha).to_f32_array()
+        };
+        let painted = floats::<4>(&relief, Mesh::ATTRIBUTE_COLOR);
+        let count = |want| painted.iter().filter(|&&c| c == want).count();
+        assert_eq!(painted.len(), 6 * (2 * 21 + 4));
+        assert_eq!(count(linear(BADGE_FIELD, 1.)), BADGE_FIELD_VERTICES);
+        assert_eq!(count(linear(IRON, 0.)), BADGE_IRON_VERTICES);
+        assert_eq!(painted.len(), BADGE_FIELD_VERTICES + BADGE_IRON_VERTICES);
+        let depth = BADGE_FIELD_OUT_M.y;
+        for (at, color) in rim.iter().zip(&painted) {
+            let field = color[3] == 1.;
+            assert!(!field || (at.x.abs() - depth).abs() < 1e-6, "{at}");
+        }
+        let colors = floats::<4>(&model[0].mesh, Mesh::ATTRIBUTE_COLOR);
+        let (cloth, badge) = colors.split_at(colors.len() - painted.len());
+        assert_eq!(badge, painted);
+        assert!(cloth.iter().all(|c| c[3] == 1.));
+    }
+
+    #[test]
+    fn only_the_badge_is_masked_as_iron() {
+        for kind in PropKind::ALL {
+            for part in kind.model() {
+                let colors = floats::<4>(&part.mesh, Mesh::ATTRIBUTE_COLOR);
+                let masked = colors.iter().filter(|c| c[3] != 1.).count();
+                let badge = kind == PropKind::Banner;
+                assert_eq!(masked, usize::from(badge) * BADGE_IRON_VERTICES, "{kind:?}");
+            }
+        }
+        let mut walls = 0;
+        for bundle in bundles() {
+            for house in &settled(&bundle.region).houses {
+                let Facade { near, far } = Facade::build(house);
+                for part in near.iter().chain(&far) {
+                    let colors = floats::<4>(&part.mesh, Mesh::ATTRIBUTE_COLOR);
+                    assert!(colors.iter().all(|c| c[3] == 1.), "{}", part.name);
+                    walls += 1;
+                }
+            }
+        }
+        assert!(walls > 0);
     }
 
     #[test]
@@ -1041,6 +1143,7 @@ mod tests {
         let models = PropKind::ALL.map(points);
         let mut largest = [0; 5];
         let mut full_town = 0;
+        let mut nine_lots = Vec::new();
         for bundle in bundles() {
             let region = &bundle.region;
             let valley = settled(region);
@@ -1122,6 +1225,10 @@ mod tests {
                 full_town += 1;
                 assert_eq!([lamps, banners, planters], [7, 3, 4]);
             }
+            if lots == 9 {
+                assert_eq!(planters, 9);
+                nine_lots.push((region.id.seed, lamps, banners));
+            }
             println!(
                 "seed {}: {lots} lots, {lamps} lamps, {banners} banners, {planters} planter pairs, {houses_used} + {props_used} entities",
                 region.id.seed
@@ -1137,6 +1244,7 @@ mod tests {
             }
         }
         assert!(full_town > 0);
+        assert_eq!(nine_lots, NINE_LOT_TOWNS);
         println!("largest lamps, banners, planter pairs, props, total: {largest:?}");
     }
 

@@ -130,7 +130,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Pass 11 E32: place a reply beside the speaker's face, with the fixed toast as fallback ([evidence](evidence/2026-12-28-client-holistic-pass11-c33-e32.md)).
 - [x] Pass 11 A31: put a gilded leaf on one study window in the first world ([evidence](evidence/2026-12-28-client-holistic-pass11-a31-n32-f32.md)).
 - [x] Pass 11 F32: report from geometry how readable the shop badge is at 36 views ([evidence](evidence/2026-12-28-client-holistic-pass11-a31-n32-f32.md)).
-- [ ] Pass 11 N32: give the badge an iron finish without a new entity. The two-entity banner was rejected because it displaced lamps and planters.
+- [x] Pass 11 N32: give the badge an iron finish without a new entity. The two-entity banner was rejected because it displaced lamps and planters. The rim and boss are now a vertex-alpha mask in the banner's one plaster mesh ([evidence](evidence/2027-01-02-client-iron-badge-alpha-mask.md)).
 - [ ] Measure highlight shimmer in motion, and SMAA Ultra and edge filter GPU cost in a release build.
 - [ ] Review the blue shade, haze, captions, leaf and badge with a human player.
 - [x] Give players a way to turn on reduced motion: F11 in play or photo mode sets `PhotoCameraRig::reduce_motion` ([evidence](evidence/2027-01-01-client-reduced-motion-toggle.md)).
