@@ -1060,6 +1060,21 @@ mod tests {
             assert_eq!(mm(p.z.abs()), 3.5);
         }
         assert_eq!(outer.iter().map(|p| mm(-p.x)).fold(0., f64::max), 63.);
+        // Verify both horizontal bars bridge the bowl and outer handle without
+        // protruding past the outer grip before integrating the enclosed opening.
+        let span_x = |bar: &[Vec3]| {
+            bar.iter()
+                .map(|p| mm(-p.x))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x), b.max(x))
+                })
+        };
+        let (bottom_in, bottom_out) = span_x(bottom);
+        let (top_in, top_out) = span_x(top);
+        let inner_lo = lerp(inner(16.), inner(46.), (lo - 16.) / 30.);
+        let inner_hi = lerp(inner(16.), inner(46.), (hi - 16.) / 30.);
+        assert!(bottom_in < r_lo && bottom_out > inner_lo && bottom_out <= 63.);
+        assert!(top_in < r_hi && top_out > inner_hi && top_out <= 63.);
         // Integrate the linear inner edge at the aperture midpoint. The old
         // rectangular bar was centred at 60 mm with a 3 mm half-width.
         let mid = lerp(inner(16.), inner(46.), ((lo + hi) / 2. - 16.) / 30.);

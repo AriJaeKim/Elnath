@@ -185,7 +185,7 @@ graph TD
 | `crates/elnath_client/src/street.rs` | elnath_client | bin | 1376 | 27 | 12 |
 | `crates/elnath_client/src/svf_gi.rs` | elnath_client | bin | 1210 | 40 | 12 |
 | `crates/elnath_client/src/sway.rs` | elnath_client | bin | 1325 | 32 | 13 |
-| `crates/elnath_client/src/tea.rs` | elnath_client | bin | 1189 | 23 | 14 |
+| `crates/elnath_client/src/tea.rs` | elnath_client | bin | 1204 | 23 | 14 |
 | `crates/elnath_client/src/trails.rs` | elnath_client | bin | 1139 | 24 | 11 |
 | `crates/elnath_client/src/vfx.rs` | elnath_client | bin | 1621 | 40 | 17 |
 | `crates/elnath_client/src/viseme.rs` | elnath_client | bin | 711 | 13 | 9 |
@@ -14094,9 +14094,9 @@ Crates with no test functions: none.
 | `holding_tea_never_allocates` | `crates/elnath_client/src/tea.rs:948` | - | - |
 | `arms_without_a_usable_length_keep_the_clip` | `crates/elnath_client/src/tea.rs:960` | - | `ShortCord3::is_finite` |
 | `carried_props_cup_packs_the_lower_handle_without_moving_the_grip` | `crates/elnath_client/src/tea.rs:998` | - | `Atlas::cross`, `batch`, `cup`, `inner`, `lerp`, `volume` |
-| `the_cup_base_rests_on_the_saucer_well_within_0_1_mm` | `crates/elnath_client/src/tea.rs:1073` | - | `held_wares` |
-| `tea_things_are_closed_and_hold_their_dimensions` | `crates/elnath_client/src/tea.rs:1113` | - | `ShortCord3::is_finite`, `puff`, `table`, `volume` |
-| `the_table_blocks_no_route_and_touches_no_prop` | `crates/elnath_client/src/tea.rs:1136` | - | `PositionMm::metres`, `Simulation::bench`, `Simulation::doorstep`, `Simulation::new`, `Simulation::plaza`, `Simulation::plot`, `Simulation::residents`, `Valley::new`, `dress`, `generate`, `site`, `tree_sites`, `verge` |
+| `the_cup_base_rests_on_the_saucer_well_within_0_1_mm` | `crates/elnath_client/src/tea.rs:1088` | - | `held_wares` |
+| `tea_things_are_closed_and_hold_their_dimensions` | `crates/elnath_client/src/tea.rs:1128` | - | `ShortCord3::is_finite`, `puff`, `table`, `volume` |
+| `the_table_blocks_no_route_and_touches_no_prop` | `crates/elnath_client/src/tea.rs:1151` | - | `PositionMm::metres`, `Simulation::bench`, `Simulation::doorstep`, `Simulation::new`, `Simulation::plaza`, `Simulation::plot`, `Simulation::residents`, `Valley::new`, `dress`, `generate`, `site`, `tree_sites`, `verge` |
 | `trails_system_records_steps_and_skids_erases_in_rain_and_caps_at_128` | `crates/elnath_client/src/trails.rs:579` | - | `Shape::world` |
 | `recording_and_drawing_a_full_pool_allocate_nothing_after_startup` | `crates/elnath_client/src/trails.rs:627` | - | `PgStore::run` |
 | `marks_tilt_with_a_crowned_street_and_stay_level_on_flat_slabs_and_edges` | `crates/elnath_client/src/trails.rs:658` | - | `Paving::crowned_slab`, `Paving::height`, `Paving::slab`, `surface_normal` |
