@@ -161,6 +161,99 @@ fn sockets_match_an_independent_rotated_parent_and_flexed_wrist_within_point_one
 }
 
 #[test]
+fn startup_keeps_one_closed_vertex_painted_mesh_per_grip() {
+    use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x4};
+
+    let (mut app, _) = scene(ASTER);
+    let world = app.world_mut();
+    let mut props = world.query::<(&CarriedProp, &Mesh3d, &MeshMaterial3d<Paint>)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut batches = [0; 2];
+    let mut material = None;
+    for (prop, handle, paint) in props.iter(world) {
+        assert_eq!(*material.get_or_insert(paint.0.id()), paint.0.id());
+        let mesh = meshes.get(handle).unwrap();
+        assert!(mesh.indices().is_none());
+        assert_eq!(
+            mesh.primitive_topology(),
+            bevy::mesh::PrimitiveTopology::TriangleList
+        );
+        let triples = |attr| mesh.attribute(attr).unwrap().as_float3().unwrap();
+        let points = triples(Mesh::ATTRIBUTE_POSITION);
+        let normals = triples(Mesh::ATTRIBUTE_NORMAL);
+        let Some(Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+            panic!("missing UVs")
+        };
+        let Some(Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
+            panic!("missing paint")
+        };
+        for len in [normals.len(), uv.len(), colors.len()] {
+            assert_eq!(len, points.len());
+        }
+        let (slot, triangles) = match prop.0 {
+            Held::Tool => (0, 60),
+            Held::Bundle => (1, 84),
+        };
+        batches[slot] += 1;
+        assert_eq!(points.len(), triangles * 3);
+        // Brush splits vertices at every face. Pair edges by position to
+        // detect cracks, duplicate facets and inconsistent winding.
+        let mut edges = std::collections::HashSet::new();
+        for i in (0..points.len()).step_by(3) {
+            let [a, b, c] = [i, i + 1, i + 2].map(|j| Vec3::from(points[j]));
+            let face = (b - a).cross(c - a);
+            assert!(face.is_finite() && face.length() > 1e-8);
+            let [u, v, w] = [i, i + 1, i + 2].map(|j| Vec2::from(uv[j]));
+            assert!((v - u).perp_dot(w - u).abs() > 1e-8);
+            for j in 0..3 {
+                let normal = Vec3::from(normals[i + j]);
+                assert!(normal.is_normalized() && normal.dot(face.normalize()) > 0.99999);
+                assert!(Vec2::from(uv[i + j]).is_finite());
+                let key = |k: usize| points[i + k].map(f32::to_bits);
+                assert!(edges.insert((key(j), key((j + 1) % 3))));
+            }
+        }
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+        match prop.0 {
+            Held::Tool => {
+                // The first solid is the shaft through the wrist socket.
+                for &[x, y, z] in &points[..36] {
+                    assert!((x.abs() - 0.013).abs() < 1e-6 && (y.abs() - 0.013).abs() < 1e-6);
+                    assert!((z + 0.090).abs() < 1e-6 || (z - 0.174).abs() < 1e-6);
+                }
+                for solid in points[36..].as_chunks::<36>().0 {
+                    assert!(
+                        solid.iter().all(|p| p[2] <= -0.08299)
+                            || solid.iter().all(|p| p[2] >= 0.12199)
+                    );
+                }
+                let polished = Color::srgb_u8(0xbf, 0xc9, 0xcf).to_linear().to_f32_array();
+                assert_eq!(colors.iter().filter(|&&c| c == polished).count(), 6);
+                for ((p, n), c) in points.iter().zip(normals).zip(colors) {
+                    assert_eq!(*c == polished, p[0] == 0.070 && n[0] > 0.99);
+                }
+            }
+            Held::Bundle => {
+                assert!(points.iter().all(|p| p[1] >= -1e-6));
+                // The middle reed spans both palm centres at every tested reach.
+                for &[x, y, z] in &points[36..72] {
+                    assert!((x.abs() - 0.2015).abs() < 1e-6 && (z.abs() - 0.0155).abs() < 1e-6);
+                    assert!((y - 0.0005).abs() < 1e-6 || (y - 0.0315).abs() < 1e-6);
+                }
+                for (strap, sign) in points[180..].as_chunks::<36>().0.iter().zip([-1., 1.]) {
+                    for &[x, y, z] in strap {
+                        assert!(((x * sign - 0.095).abs() - 0.009).abs() < 1e-6);
+                        let width = if y < 1e-6 { 0.055 } else { 0.041 };
+                        assert!((z.abs() - width).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(batches, [1, 1]);
+}
+
+#[test]
 fn the_hammer_handle_is_seated_in_its_fittings() {
     let mut kit = Kit::default();
     kit.shape("smith's hammer", Finish::Plaster, tool);

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     avatar::PlayerRig,
-    facade::{Finish, IRON, Kit, TRIM, cuboid},
+    facade::{Finish, IRON, Kit, TRIM, cuboid, extrude},
     garden::Brush,
     ik::{TwoBone, solve_two_bone_ik},
     paint::Paint,
@@ -130,29 +130,75 @@ fn bundle(brush: &mut Brush) {
             [0x957042, 0xe0ba73, 0xc79c5e][i % 3],
         );
     }
+    // The strap follows the narrower top row. Its brass keeper spans the crown.
+    // Leave the underside flush with the palm plane, even under the bindings.
     for x in [-0.095, 0.095] {
-        cuboid(
+        extrude(
             brush,
-            Transform::from_xyz(x, 0.033, 0.),
-            Vec3::new(0.018, 0.07, 0.103),
-            0x386456,
+            &[
+                Vec2::new(-0.055, 0.),
+                Vec2::new(0.055, 0.),
+                Vec2::new(0.041, 0.068),
+                Vec2::new(-0.041, 0.068),
+            ],
+            &QUAD,
+            [-0.009, 0.009],
+            Transform::from_xyz(x, 0., 0.)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+            |n| if n.y > 0.99 { TRIM } else { 0x386456 },
         );
     }
 }
 
-// A smith's hammer. The handle passes through the socket across the palm, and
-// both ends stop inside their fittings: the butt cap and the middle of the head.
-// The ferrule ends where the head's collar starts.
+const QUAD: [[usize; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+
+// The butt and ferrule flare away from the grip. Local Y runs along the haft.
 fn tool(brush: &mut Brush) {
-    for (z, size, color) in [
-        (0.042, [0.026, 0.026, 0.264], 0x824728),
-        (-0.09, [0.033, 0.033, 0.014], TRIM),
-        (0.13225, [0.034, 0.034, 0.0205], TRIM),
-        (0.174, [0.14, 0.052, 0.057], IRON),
-        (0.174, [0.048, 0.055, 0.063], 0x697587),
+    cuboid(
+        brush,
+        Transform::from_xyz(0., 0., 0.042),
+        Vec3::new(0.026, 0.026, 0.264),
+        0x824728,
+    );
+    for (base, neck, lo, hi) in [
+        (0.019, 0.015, -0.097, -0.083),
+        (0.015, 0.021, 0.122, 0.1425),
     ] {
-        cuboid(brush, Transform::from_xyz(0., 0., z), size.into(), color);
+        extrude(
+            brush,
+            &[
+                Vec2::new(-base, lo),
+                Vec2::new(base, lo),
+                Vec2::new(neck, hi),
+                Vec2::new(-neck, hi),
+            ],
+            &QUAD,
+            [-0.017, 0.017],
+            Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            |n| if n.y.abs() > 0.99 { 0xdac18d } else { TRIM },
+        );
     }
+    // A narrow peen opposite the broad, burnished striking face. Keep the
+    // cheeks dark and seat both the wood and the head inside the steel collar.
+    extrude(
+        brush,
+        &[
+            Vec2::new(-0.070, -0.016),
+            Vec2::new(0.070, -0.026),
+            Vec2::new(0.070, 0.026),
+            Vec2::new(-0.070, 0.016),
+        ],
+        &QUAD,
+        [0.1455, 0.2025],
+        Transform::IDENTITY,
+        |n| if n.x > 0.99 { 0xbfc9cf } else { IRON },
+    );
+    cuboid(
+        brush,
+        Transform::from_xyz(0., 0., 0.174),
+        Vec3::new(0.048, 0.055, 0.063),
+        0x697587,
+    );
 }
 
 fn unpack(
