@@ -81,7 +81,10 @@ fn hidden_holdout_keeps_the_aster_colour_check() {
 fn check_holdout(avatar: Option<&str>) {
     let (dir, report) = capture("--qa-holdout", avatar);
     let mut pixels = HashSet::new();
-    for (split, angles) in [("tune", &[-60, -30, 30, 60][..]), ("holdout", &[-45, 45])] {
+    for (split, angles) in [
+        ("tune", &[-90, -60, -30, 0, 30, 60, 90][..]),
+        ("holdout", &[-45, 45]),
+    ] {
         assert_eq!(report[split]["passed"], true);
         let shots = report[split]["shots"].as_array().unwrap();
         assert_eq!(shots.len(), angles.len());
@@ -100,6 +103,21 @@ fn check_holdout(avatar: Option<&str>) {
             assert_eq!(frame.dimensions(), (1280, 720));
             assert!(pixels.insert(frame.into_raw()));
         }
+    }
+    let seeded = &report["seeded"];
+    assert_eq!(seeded["passed"], true);
+    let yaw = seeded["yaw_deg"].as_i64().unwrap();
+    let name = format!("seeded-yaw{yaw:+}.png");
+    assert_eq!(seeded["shot"]["path"], name);
+    let frame = image::open(dir.join(name)).unwrap().into_rgb8();
+    assert!(pixels.insert(frame.into_raw()));
+    let pairs = report["parity"].as_array().unwrap();
+    assert_eq!(pairs.len(), 10);
+    for pair in pairs {
+        assert_eq!(pair["passed"], true, "{pair}");
+        let name = format!("clay-{}.png", pair["name"].as_str().unwrap());
+        let frame = image::open(dir.join(name)).unwrap().into_rgb8();
+        assert!(pixels.insert(frame.into_raw()));
     }
 }
 

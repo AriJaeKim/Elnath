@@ -267,6 +267,11 @@ fn pad(mut meshes: Query<(&mut Aabb, &mut Padding, Option<&GlobalTransform>), Bo
     }
 }
 
+/// Takes off the materials that only this module knows. For Render QA's Clay.
+pub(crate) fn undress(part: &mut EntityCommands) {
+    part.remove::<(MeshMaterial3d<Body>, MeshMaterial3d<Observed>)>();
+}
+
 fn detach(world: &mut World, owner: Entity) {
     let Ok(mut rig) = world.get_entity_mut(owner) else {
         return;

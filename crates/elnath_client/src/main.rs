@@ -395,15 +395,19 @@ fn main() -> AppExit {
                 }
             }
         } else {
+            let avatar = std::path::Path::new(&path);
+            let sweep = match holdout.then(|| motion_qa::sha256(avatar)).transpose() {
+                Ok(hash) => hash.map(holdout::Sweep::new),
+                Err(err) => {
+                    eprintln!("Cannot read the QA avatar: {err}");
+                    return AppExit::error();
+                }
+            };
             let mut suite = qa::Suite::new(path);
-            if holdout {
-                suite.sweep = Some(holdout::Sweep::default());
-                app.add_systems(Startup, holdout::backdrop.after(stream))
-                    .add_systems(Update, holdout::isolate)
-                    .add_systems(
-                        PostUpdate,
-                        holdout::measure_scalp.after(TransformSystems::Propagate),
-                    );
+            if sweep.is_some() {
+                suite.sweep = sweep;
+                app.add_systems(Startup, holdout::backdrop.after(stream));
+                holdout::register(&mut app);
             }
             app.insert_resource(suite)
                 .add_systems(Update, qa::stage_shot.after(follow))

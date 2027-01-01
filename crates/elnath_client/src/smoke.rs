@@ -619,6 +619,8 @@ fn save(
             println!("Captured {}", path.display());
             if !sweep.record(frame) {
                 capture.frames = 0;
+                // Every shot has the whole limit, because the sweep takes many.
+                capture.started = Instant::now();
                 return Ok(false);
             }
             destination = &report_path;
@@ -725,7 +727,7 @@ mod tests {
             std::env::temp_dir().join(format!("elnath-outputs-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let mut suite = Suite::new("hero.vrm".into());
-        suite.sweep = Some(crate::holdout::Sweep::default());
+        suite.sweep = Some(crate::holdout::Sweep::new("test".into()));
         check_output(&dir, Some(&suite), false).unwrap();
         let png = dir.join("tune-yaw-60.png");
         std::fs::write(&png, b"prior").unwrap();

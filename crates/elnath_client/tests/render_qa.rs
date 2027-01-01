@@ -33,8 +33,12 @@ fn run(part: &str) -> serde_json::Value {
 #[ignore = "requires Vulkan, a desktop session and the bundled VRM"]
 fn hidden_prepass_leaves_no_holes() {
     let report = run("fit");
-    // No pass captures a Beauty and Clay pair yet, so no parity is claimed.
-    assert_eq!(report["parity"], serde_json::json!([]));
+    let pairs = report["parity"].as_array().unwrap();
+    assert_eq!(pairs.len(), 2);
+    for (pair, view) in pairs.iter().zip(["face", "body"]) {
+        assert_eq!(pair["name"], view);
+        assert_eq!(pair["passed"], true, "{pair}");
+    }
     let scenes = report["scenes"].as_array().unwrap();
     // The prepass alone, then with occlusion culling, in each direction.
     assert_eq!(scenes.len(), 8);

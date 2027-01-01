@@ -1,7 +1,8 @@
 //! Hidden 1080p Vulkan check of the shared lighting. It times the scene, looks
 //! for prepass holes and walks the player's avatar from sun into building shade.
 //! Nothing here enters the region journal.
-mod parity;
+pub(crate) mod clay;
+pub(crate) mod parity;
 
 use crate::{
     Chase, Player, RegionJournal, Resident, Valley,
@@ -43,6 +44,7 @@ use bevy_vrm1::prelude::{ExpressionOverrides, VrmSystemSets};
 use elnath_core::Proportions;
 use elnath_sim::{TimeOfDay, Weather};
 use image::RgbImage;
+use parity::Geometry;
 use serde_json::{Value, json};
 use std::{
     any::TypeId,
@@ -223,6 +225,12 @@ enum Step {
         view: View,
         sun: Sunlight,
     },
+    /// Each view in Beauty, then each again in Clay. The avatar keeps the clay,
+    /// so these come last.
+    Parity {
+        view: View,
+        clay: bool,
+    },
 }
 
 pub(crate) const LIGHTS: [(TimeOfDay, Weather, Vec3); 3] = [
@@ -292,7 +300,7 @@ fn plan(part: Option<Part>) -> Vec<Step> {
     steps.retain(|step| match step {
         Step::Isolate => part.is_none_or(|p| p == Part::Fit || p == Part::Shade),
         Step::Time { .. } => part.is_none_or(|p| p == Part::Timing),
-        Step::Scene { .. } | Step::Hole { .. } | Step::Soft { .. } => {
+        Step::Scene { .. } | Step::Hole { .. } | Step::Soft { .. } | Step::Parity { .. } => {
             part.is_none_or(|p| p == Part::Fit)
         }
         Step::Look(_) => part.is_none_or(|p| p == Part::Look),
@@ -351,6 +359,9 @@ fn all_steps() -> Vec<Step> {
             shoot(view, &[Sunlight::Open, Sunlight::Cast, Sunlight::Blocked]);
         }
     }
+    for clay in [false, true] {
+        steps.extend([View::Face, View::Body].map(|view| Step::Parity { view, clay }));
+    }
     steps
 }
 
@@ -393,7 +404,11 @@ pub(crate) struct Run {
     poses: Vec<RgbImage>,
     shade: Vec<Value>,
     bodies: Vec<f64>,
-    /// One record per Beauty and Clay pair. No step captures a pair yet.
+    /// The posed geometry of the parity shot being taken.
+    sampled: Option<Geometry>,
+    /// The Beauty geometry of each view that still waits for its Clay.
+    beauty: Vec<(View, Option<Geometry>)>,
+    /// One record per Beauty and Clay pair.
     parity: Vec<Value>,
     failures: Vec<String>,
 }
@@ -432,6 +447,8 @@ impl Run {
             poses: Vec::new(),
             shade: Vec::new(),
             bodies: Vec::new(),
+            sampled: None,
+            beauty: Vec::new(),
             parity: Vec::new(),
             failures: Vec::new(),
         })
@@ -471,26 +488,17 @@ impl Run {
     }
 
     /// Holds a Beauty and Clay capture of one frozen pose to zero-pixel
-    /// geometry parity. No render pass reads IDs and depth back yet, so only
-    /// tests call this.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no ID and depth capture yet"))]
+    /// geometry parity.
     fn parity(
         &mut self,
         name: &str,
-        beauty: &parity::Geometry,
-        clay: &parity::Geometry,
+        beauty: Option<&Geometry>,
+        clay: Option<&Geometry>,
         clay_color: &RgbImage,
     ) {
-        match parity::evaluate(beauty, clay, clay_color) {
-            Ok(record) => {
-                if !record.passed() {
-                    self.failures
-                        .push(format!("parity {name}: {:?}", record.mismatches));
-                }
-                self.parity.push(record.json(name));
-            }
-            Err(err) => self.failures.push(format!("parity {name}: {err}")),
-        }
+        let verdict = parity::judge(name, beauty, clay, clay_color);
+        self.parity.push(verdict.report);
+        self.failures.extend(verdict.failure);
     }
 
     /// The finished step's frame, after any frames held for the same comparison.
@@ -646,6 +654,20 @@ impl Run {
                     "stop": stop, "view": format!("{view:?}"), "position_m": self.walk[stop].to_array(),
                     "mean_shade": shade.mean, "max_step": shade.step, "face_px": shade.pixels,
                 }));
+            }
+            Step::Parity { view, clay } => {
+                let frame = self.held.pop().unwrap();
+                let name = format!("{view:?}").to_lowercase();
+                let pass = if clay { "clay" } else { "beauty" };
+                self.save(&frame, &format!("parity-{name}-{pass}.png"))?;
+                let geometry = self.sampled.take();
+                if clay {
+                    let at = self.beauty.iter().position(|(v, _)| *v == view);
+                    let beauty = at.and_then(|i| self.beauty.swap_remove(i).1);
+                    self.parity(&name, beauty.as_ref(), geometry.as_ref(), &frame);
+                } else {
+                    self.beauty.push((view, geometry));
+                }
             }
             _ => {}
         }
@@ -1051,6 +1073,15 @@ impl AssetCost {
     }
 }
 
+/// The spring bones carry their momentum on every frame, so without this hair
+/// coasts while the clock is held.
+pub(crate) fn hold_springs(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        VrmSystemSets::SpringBone.run_if(|time: Res<Time>| !time.delta().is_zero()),
+    );
+}
+
 pub(crate) fn register(app: &mut App) {
     let cost = AssetCost {
         began: Instant::now(),
@@ -1061,13 +1092,13 @@ pub(crate) fn register(app: &mut App) {
     app.insert_resource(cost.clone())
         .add_plugins(RenderDiagnosticsPlugin)
         .add_systems(Update, drive.after(crate::follow))
-        .add_systems(PostUpdate, blink.before(VrmSystemSets::Expressions))
-        // The spring bones carry their momentum on every frame, so without this
-        // hair coasts while the clock is held.
-        .configure_sets(
-            PostUpdate,
-            VrmSystemSets::SpringBone.run_if(|time: Res<Time>| !time.delta().is_zero()),
-        );
+        .add_systems(PostUpdate, blink.before(VrmSystemSets::Expressions));
+    hold_springs(app);
+    clay::on_shots(app, |mut run: ResMut<Run>, posed: clay::Posed| {
+        if matches!(run.steps.get(run.index), Some(Step::Parity { .. })) {
+            run.sampled = posed.geometry();
+        }
+    });
     let render = app.sub_app_mut(RenderApp);
     render
         .insert_resource(cost)
@@ -1484,6 +1515,18 @@ fn advance(
             }
             run.blink = Some(0.);
             frame_on(view, AVATAR, shape.height);
+        }
+        Step::Parity { view, clay } => {
+            hold = POSE_FRAMES;
+            let shape = BODIES[0].1;
+            if props.studio.profile.body != shape {
+                props.studio.profile.body = shape;
+            }
+            run.blink = Some(0.);
+            frame_on(view, AVATAR, shape.height);
+            if clay {
+                commands.run_system_cached(clay::dress);
+            }
         }
         Step::Shade { stop, view, sun } => {
             if props.studio.profile.body != BODIES[0].1 {
@@ -1970,19 +2013,66 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("elnath-parity-{}", std::process::id()));
         let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let mut run = Run::new(&avatar, &dir, Some(Part::Fit)).unwrap();
-        run.parity("same", &geometry(), &geometry(), &clay_color());
+        run.parity("same", Some(&geometry()), Some(&geometry()), &clay_color());
         assert!(run.failures.is_empty(), "{:?}", run.failures);
         let mut shifted = geometry();
         shifted.ids[1] = 2;
-        run.parity("shifted", &geometry(), &shifted, &clay_color());
-        run.parity("short", &geometry(), &geometry(), &RgbImage::new(1, 1));
+        run.parity("shifted", Some(&geometry()), Some(&shifted), &clay_color());
+        run.parity(
+            "short",
+            Some(&geometry()),
+            Some(&geometry()),
+            &RgbImage::new(1, 1),
+        );
         std::fs::remove_dir_all(dir).unwrap();
         let passed: Vec<_> = run.parity.iter().map(|r| r["passed"] == true).collect();
-        assert_eq!(passed, [true, false]);
+        assert_eq!(passed, [true, false, false]);
         assert_eq!(run.parity[1]["id_mismatches"], 1);
         assert_eq!(run.failures.len(), 2, "{:?}", run.failures);
         assert!(run.failures[0].starts_with("parity shifted"));
         assert!(run.failures[1].starts_with("parity short"));
+    }
+
+    /// Takes the planned steps as a run does, with the CPU geometry and no GPU.
+    #[test]
+    fn parity_steps_pair_each_view_and_report_a_moved_vertex() {
+        use clay::tests::{grey, parts, shoot};
+        let avatar = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let steps = plan(Some(Part::Fit));
+        let first = steps.len() - 4;
+        assert!(matches!(steps[first - 1], Step::Soft { .. }));
+        assert_eq!(steps[first..], all_steps()[all_steps().len() - 4..]);
+        for moved in [false, true] {
+            let dir =
+                std::env::temp_dir().join(format!("elnath-pair-{}-{moved}", std::process::id()));
+            let mut run = Run::new(&avatar, &dir, Some(Part::Fit)).unwrap();
+            run.index = first;
+            for (i, step) in steps[first..].iter().enumerate() {
+                let mut scene = parts();
+                if moved && i == 3 {
+                    scene[1].vertices[2].position.z += 1e-3;
+                }
+                // Full-size buffers, because a frame must be 1080p.
+                let small = shoot(&scene);
+                let at = |x: u32, y: u32| (y / 23 * 64 + (x / 30).min(63)) as usize;
+                let pixels = || (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y)));
+                run.sampled = Some(Geometry {
+                    size: SIZE,
+                    coverage: pixels().map(|(x, y)| small.coverage[at(x, y)]).collect(),
+                    ids: pixels().map(|(x, y)| small.ids[at(x, y)]).collect(),
+                    depth_m: pixels().map(|(x, y)| small.depth_m[at(x, y)]).collect(),
+                });
+                run.record(*step, grey(SIZE)).unwrap();
+            }
+            let names: Vec<_> = run.parity.iter().map(|r| r["name"].clone()).collect();
+            assert_eq!(names, ["face", "body"]);
+            assert_eq!(run.parity[0]["passed"], true);
+            assert_eq!(run.parity[1]["passed"], !moved);
+            assert_eq!(run.failures.len(), usize::from(moved));
+            assert!(run.beauty.is_empty());
+            assert!(dir.join("parity-body-clay.png").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// No site is set, so judging before the last still would panic here.
