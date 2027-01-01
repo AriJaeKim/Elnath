@@ -1866,13 +1866,11 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
         || matches!(sky.0.weather, Weather::Rain | Weather::Storm),
         |s| s.wet >= WET_COBBLE_THRESHOLD,
     );
-    let surface = player.single().ok().map_or_else(
-        || {
-            if wet {
-                Surface::WetCobble
-            } else {
-                Surface::DryCobble
-            }
+    let surface = player.single().ok().map_or(
+        if wet {
+            Surface::WetCobble
+        } else {
+            Surface::DryCobble
         },
         |pose| {
             let houses = valley.as_deref().map_or(&[][..], |v| v.houses.as_slice());

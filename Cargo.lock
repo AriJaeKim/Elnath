@@ -237,6 +237,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ajian-motion"
+version = "0.1.0"
+source = "git+https://github.com/AriJaeKim/ajian-motion-rs?rev=c451782e7cbbae79dc8dd93636d5b6541056b168#c451782e7cbbae79dc8dd93636d5b6541056b168"
+dependencies = [
+ "glam 0.30.10",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3407,6 +3418,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "elnath_client"
 version = "0.1.0"
 dependencies = [
+ "ajian-motion",
  "bevy",
  "bevy_grass",
  "bevy_symbios_ground",
@@ -4033,6 +4045,9 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glam"

@@ -9,9 +9,9 @@
 //! The envelope is evaluated at the time of each frame and never filtered, so a
 //! short accent keeps its dip and recovery.
 
-use super::{ease, elbow};
+use super::elbow;
+use ajian_motion::conversational_hands as upstream;
 use bevy::math::{Mat3, Quat, Vec3};
-use std::f32::consts::PI;
 
 /// Upstream's shortest gesture, recovery included, in seconds.
 const MIN_S: f32 = 0.86;
@@ -24,10 +24,6 @@ const LAGS: [f32; 4] = [0., 0.033, 0.055, 0.075];
 const TURN_LEAD_S: f32 = 0.12;
 /// Shortest span, hold included, of a last stroke that may come down early.
 const TURN_SPAN_S: f32 = 0.8;
-/// Downward accent of a beat in radians.
-const BEAT_RAD: f32 = 0.26;
-/// Sweep of a traced path in radians.
-const PATH_RAD: f32 = 0.68;
 /// Anatomical bounds. Upstream leaves them to the host.
 const MAX_FLEX_RAD: f32 = 2.5;
 const MAX_TWIST_RAD: f32 = 1.9;
@@ -89,6 +85,24 @@ impl Phrase {
     pub(crate) fn end_s(&self) -> f32 {
         self.strokes().last().map_or(0., |s| s.until)
     }
+}
+
+/// A listener answers with one small beat, never the speaker's whole phrase.
+/// The gesture track reserves the waving arm or both arms during an offer.
+pub(crate) fn acknowledgement(line: &str) -> Phrase {
+    let mut phrase = plan(line);
+    if phrase.len > 0 {
+        phrase.len = 1;
+        phrase.strokes[0] = Stroke {
+            form: Form::Beat,
+            at: 0.,
+            duration: MIN_S,
+            until: MIN_S,
+            range: 0.2,
+            emphasis: 0.25,
+        };
+    }
+    phrase
 }
 
 fn pauses(c: char) -> bool {
@@ -162,7 +176,13 @@ struct Target {
 }
 
 /// `locus` is -1, 0 or 1 for left, unknown or right of the speaker.
-fn target(form: Form, side: usize, lead: usize, range: f32, locus: f32) -> Target {
+fn sampler_target(
+    form: Form,
+    side: usize,
+    lead: usize,
+    range: f32,
+    locus: f32,
+) -> upstream::Target {
     let out = if side == 1 { 1. } else { -1. };
     let mut offset = out * locus;
     let anchor = form == Form::Landmark && side != lead;
@@ -229,18 +249,34 @@ fn target(form: Form, side: usize, lead: usize, range: f32, locus: f32) -> Targe
     let (a, b) = azimuth.sin_cos();
     let (p, q) = pitch.sin_cos();
     let (y, x) = roll.sin_cos();
-    // The mirror into VRM space flips X.
-    let model = |v: Vec3| Vec3::new(-v.x, v.y, v.z);
-    Target {
-        upper: model(Vec3::new(out * outward, up, forward).normalize()),
-        lower: model(Vec3::new(out * a * q, p, b * q)),
-        palm: model(Vec3::new(
-            -out * (x * b + y * a * p),
-            y * q,
-            x * a - y * b * p,
-        )),
-        curl,
-        spread,
+    // Use plain arrays across the two glam versions.
+    upstream::Target {
+        upper: Vec3::new(out * outward, up, forward)
+            .normalize()
+            .to_array()
+            .map(f64::from)
+            .into(),
+        lower: [out * a * q, p, b * q].map(f64::from).into(),
+        palm: [-out * (x * b + y * a * p), y * q, x * a - y * b * p]
+            .map(f64::from)
+            .into(),
+        curl: curl.map(f64::from),
+        spread: spread.into(),
+        emphasis: 0.,
+    }
+}
+
+impl From<upstream::Target> for Target {
+    fn from(held: upstream::Target) -> Self {
+        // Reflect X once, after the sampler applies its accent.
+        let model = |[x, y, z]: [f64; 3]| Vec3::new(-x as f32, y as f32, z as f32);
+        Self {
+            upper: model(held.upper.to_array()),
+            lower: model(held.lower.to_array()),
+            palm: model(held.palm.to_array()),
+            curl: held.curl.map(|x| x as f32),
+            spread: held.spread as f32,
+        }
     }
 }
 
@@ -320,23 +356,6 @@ fn pose(target: Target, side: usize, weights: [f32; 4], stress: f32) -> Hand {
     }
 }
 
-/// The moving part of a stroke on its lead hand.
-fn accent(mut held: Target, form: Form, side: usize, progress: f32) -> Target {
-    // X is mirrored, which leaves a turn about X alone and reverses one about Y.
-    let turn = match form {
-        // Extending a hold cannot replay it.
-        Form::Beat => Quat::from_rotation_x(BEAT_RAD * (progress * PI).sin().powi(2)),
-        Form::Path | Form::Landmark => {
-            let sweep = if side == 0 { 1. } else { -1. };
-            Quat::from_rotation_y(PATH_RAD * sweep * (1. - progress))
-        }
-        _ => return held,
-    };
-    held.lower = turn * held.lower;
-    held.palm = turn * held.palm;
-    held
-}
-
 /// The hands of `stroke` at `time` seconds into the line, led by `lead`.
 pub(crate) fn sample(stroke: &Stroke, lead: usize, time: f32) -> [Option<Hand>; 2] {
     recovering(stroke, lead, time, 0.)
@@ -376,32 +395,58 @@ fn recovering(stroke: &Stroke, lead: usize, time: f32, early: f32) -> [Option<Ha
     if !(time > stroke.at && time < stroke.until && stroke.duration > 0.) {
         return [None; 2];
     }
-    let t = time - stroke.at;
-    let span = stroke.until - stroke.at;
-    let duration = stroke.duration;
-    // Holds move the recovery without slowing the stroke.
-    let (rise, fall) = ramps(duration);
-    let down = span - lead_out(stroke, early);
-    let weights = LAGS.map(|lag| ease((t - lag) / rise) * ease((down - t) / (fall + lag)));
-    let stress = ease(t / (0.45 * duration).min(0.45)) * ease((duration.min(0.85) - t) / 0.32);
-    let progress = ease((t - 0.64 * rise) / (0.42 * duration).min(0.62));
+    // Keep the allocation-free viseme planner and hand arbitration. The
+    // upstream batch planner owns strings and vectors. A stack Decision
+    // samples the same envelope, accent, wrist and digit lags without them.
+    use upstream::Form as F;
+    let form = match stroke.form {
+        Form::Palm => F::Palm,
+        Form::Beat => F::Beat,
+        Form::Path => F::Path,
+        Form::Point => F::Point,
+        Form::Extent => F::Extent,
+        Form::Handle => F::Handle,
+        Form::Landmark => F::Landmark,
+    };
+    let decision = upstream::Decision {
+        index: 0,
+        at: stroke.at.into(),
+        duration: stroke.duration.into(),
+        until: (stroke.until - lead_out(stroke, early)).into(),
+        form: Some(form),
+        locus: upstream::Locus::Unknown,
+        choice: upstream::Choice::Launch,
+        reason: "dialogue",
+        lead: Some(upstream::SIDES[lead]),
+        extends: None,
+        referent: None,
+        feature: None,
+        hands: [0, 1].map(|side| {
+            (side == lead || stroke.form.two_handed()).then(|| upstream::Target {
+                emphasis: if side == lead { emphasis.into() } else { 0. },
+                ..sampler_target(stroke.form, side, lead, range, 0.)
+            })
+        }),
+    };
     [0, 1].map(|side| {
-        (side == lead || stroke.form.two_handed()).then(|| {
-            let mut held = target(stroke.form, side, lead, range, 0.);
-            let stress = if side == lead {
-                held = accent(held, stroke.form, side, progress);
-                stress * emphasis
-            } else {
-                0.
-            };
-            pose(held, side, weights, stress)
-        })
+        let sample = decision.sample(upstream::SIDES[side], time.into())?;
+        let weights = [sample.upper, sample.lower, sample.wrist, sample.digits].map(|w| w as f32);
+        Some(pose(
+            sample.target.into(),
+            side,
+            weights,
+            sample.stress as f32,
+        ))
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(form: Form, side: usize, lead: usize, range: f32, locus: f32) -> Target {
+        sampler_target(form, side, lead, range, locus).into()
+    }
 
     const FORMS: [Form; 7] = [
         Form::Point,

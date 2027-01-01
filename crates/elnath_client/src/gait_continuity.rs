@@ -1390,17 +1390,28 @@ fn moving_jumping_or_dodging_out_of_a_gesture_never_snaps() {
 
 #[test]
 fn a_spoken_line_moves_the_speakers_hand_and_releases_it() {
+    check_reply_hand(false);
+}
+
+#[test]
+fn player_acknowledges_a_reply_with_the_free_hand_then_releases_it() {
+    check_reply_hand(true);
+}
+
+fn check_reply_hand(player: bool) {
     use bevy::ecs::system::RunSystemOnce;
-    // The left arm and forearm of a resident, one pose tick at a time. An
+    // Follow the free arm, wrist and index finger one pose tick at a time. An
     // unhappy reply also waves with the right hand, so the left one speaks.
     let posed = |line: &str| {
         let mut rig = Rig::built(0., &YURA);
+        let left = rig.articulate()[0];
         rig.hang_arms();
         let world = rig.app.world_mut();
-        world
-            .entity_mut(rig.actor)
-            .remove::<Player>()
-            .insert(Resident { slot: 3 });
+        if player {
+            world.entity_mut(rig.actor).insert(Player);
+        } else {
+            world.entity_mut(rig.actor).insert(Resident { slot: 3 });
+        }
         world.init_resource::<Messages<Reply>>();
         world.init_resource::<Messages<crate::sound::Cue>>();
         world.write_message(Reply {
@@ -1414,8 +1425,8 @@ fn a_spoken_line_moves_the_speakers_hand_and_releases_it() {
             .map(|_| {
                 rig.gait().advance(Vec3::ZERO, Vec3::ZERO, 0., STEP_S, None);
                 rig.app.update();
-                [side.arm, side.elbow].map(|joint| {
-                    let bone = rig.app.world().get::<Transform>(joint.entity);
+                [side.arm.entity, side.elbow.entity, left[0], left[2]].map(|joint| {
+                    let bone = rig.app.world().get::<Transform>(joint);
                     bone.unwrap().rotation
                 })
             })
@@ -1429,7 +1440,20 @@ fn a_spoken_line_moves_the_speakers_hand_and_releases_it() {
             .into_iter()
             .fold(0., f32::max)
     };
+    for joint in [2, 3] {
+        let delta = |tick: usize| silent[tick][joint].angle_between(spoken[tick][joint]);
+        let peak = (0..420).map(delta).fold(0., f32::max);
+        eprintln!("reply player={player} joint={joint} peak {peak:.6} rad");
+        assert!(peak > 0.05 && delta(0) < 1e-3 && delta(419) < 1e-3);
+    }
     let peak = (0..420).map(apart).fold(0., f32::max);
+    eprintln!(
+        "reply player={player} peak {peak:.6} rad, final {:.6} rad",
+        apart(419)
+    );
+    if player {
+        assert!(apart(60) < 1e-3);
+    }
     assert!(peak > 0.4, "{peak}");
     assert!(apart(0) < 0.05 && apart(419) < 1e-3, "{}", apart(419));
     for tick in 1..420 {

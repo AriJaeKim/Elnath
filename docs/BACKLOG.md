@@ -12,6 +12,8 @@ Owned and prioritized in this repository. All external references follow [SPEC.m
 
 ## Integrated desktop and zone
 
+- [x] Use the pinned MIT Ajian Rust stride and conversational hand samplers for swing clearance and free-hand replies. [CPU checks](evidence/2027-01-01-ajian-motion-rs-stride-hands.md). Visual review remains open.
+
 The playable desktop uses Atlas for solo play and connects to a loopback Atlas server. Both modes use the same controls. The terminal still runs the separate flooded-road fixture. See the [feature catalog](FEATURE_CATALOG.md) for caller and test evidence.
 
 - The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
