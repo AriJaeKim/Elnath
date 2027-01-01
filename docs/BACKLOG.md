@@ -18,6 +18,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
+- Protocol 15 (`0x454C_4E41_5448_000F`) sends each player's public combat action (`ActorAction`), the region's harvest pressure (`WildsView::pressure`) and its plot sites (`OwnerState::plot_sites`). Protocol 14 and older builds are refused; reissue their tokens. Saves and recordings are unchanged. No client panel, pose or cue reads the new data yet. [Evidence](evidence/2027-01-02-net-protocol15-foundation.md).
 - Protocol 14 (`0x454C_4E41_5448_000E`) counts strike, dodge and stamina windows in 60 Hz ticks, repacks the tick acknowledgement and adds coyote and hitstop counts. Protocol 13 and older builds are refused; reissue their tokens. Saves convert a dodge in progress, but may be refused in the middle of a strike. [BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md).
 - Protocol 13 (`0x454C_4E41_5448_000D`) adds a world ID and generation to `ZoneStamp` and `OwnerState`, an optional world fence after the seat token and rules digest, and the `TeaLeaf` material. A server with `--save` keeps the world ID in `<save>.seats` and brackets each checkpoint with a pending and then committed revision in `<save>.mark`. Both zone loaders reject an ambiguous restart. Retry an interrupted `--import-solo` with its original atlas. For a server write, recover the matching pair or use `--restore-backup` with a valid backup. Protocol 12 and older builds are refused; reissue their tokens.
 - Protocol 12 (`0x454C_4E41_5448_000C`) adds `OwnerMastery` (10 Hz craft-counter throttle) and `RegionBoard` to `OwnerState`/`OwnerLedgerDelta`, `Who::Wildlife`, and opt-in `Atlas::enable_living()` activation in `open_atlas` (`load_atlas`/`load_zone`). Protocol 11 and older builds are refused; reissue their tokens.
@@ -45,7 +46,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Blend the bundled traveler's sleeve weights across the elbow. The outer wedge of 59 to 79 degrees at the two tea bends is gone in a [CPU skinning check](evidence/2027-01-01-traveler-elbow-smooth-weights.md). The sleeve narrows at the elbow as it bends.
 - [x] Close the fingers on the cup handle. The cup now leads and the right hand follows it. On both bundled avatars the thumb and index finger stay within 0.1 mm of the handle for the whole sip in the [handle grip checks](evidence/2027-01-02-client-tea-handle-grip.md), on the CPU.
 - [ ] Replicate the tea break in connected play. Review the handle grip and the raised sleeve on screen.
-- [ ] Write the strike and guard cues from region-actor combat. Dodge plays on Shift in solo play. Connected play needs replicated dodge state.
+- [x] Send other players' strikes, guards, dodges, flinches, staggers and contacts to connected clients (`ActorAction`, [evidence](evidence/2027-01-02-net-protocol15-foundation.md)).
+- [ ] Write the strike and guard cues from region-actor combat, and pose other players from `ZoneView::actions`. Dodge plays on Shift in solo play. `ActorAction` carries no facing or dodge direction, so take those from movement or add them in a later protocol.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
@@ -98,7 +100,9 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Stream residents into Atlas saves without staging lists. Skip dormant eviction scans while within budget.
 - [x] Build one region board per active region and publication. 100 alternating seats need 120 builds per second instead of 6,000.
 - [x] Give the repair worker one budget of five attempts and one second of pauses. Keep a repair pending after a conflict on its last attempt. Reuse prepared statements per connection.
-- [ ] Send plot coordinates to connected clients so the panel can show reach. This needs a protocol change.
+- [x] Send plot coordinates and stream flow to connected clients ([evidence](evidence/2027-01-02-net-protocol15-foundation.md)).
+- [ ] Show distance and reach in the connected plots panel from `OwnerState::plot_sites`.
+- [ ] Measure the first plot site read on a loaded server. It bakes the region's hydrology during publication, once per region. Consider baking it with the region prefetch.
 - [ ] Run the PostgreSQL tests against a live server. Request write-through renames on Windows.
 - [ ] Review the craft and plots panels on a GPU and with a human player.
 
@@ -111,7 +115,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Narrow the lamp core, dim the halo above it and grow a shaft below it in rain ([evidence](evidence/2026-12-28-lookdev-silver-palace-lamp-halo-shaft.md)).
 - [x] Mirror house walls in wet paving and filter masonry mips in linear light ([evidence](evidence/2026-12-28-lookdev-silver-palace-wet-cobble-reflections.md)).
 - [x] Run Hybrid hair highlights along the sheet's strands ([evidence](evidence/2026-12-28-lookdev-silver-palace-hybrid-hair-sheen.md)).
-- [ ] Show the ford forecast on the desktop and the flora forecast in connected play.
+- [ ] Show the ford forecast on the desktop and the flora forecast in connected play. Protocol 15 sends the harvest pressure the flora forecast needs.
 - [x] Silver Palace lookdev audit Rank 4: show lit front windows in wet setts ([evidence](evidence/2026-12-30-lookdev-wet-window-reflections.md)).
 - [x] Mirror doors, roofs, porch lanterns, oriel windows and the balcony's cover over windows in wet paving ([evidence](evidence/2027-01-02-client-wet-paving-mirrors.md)).
 - [ ] Mirror the dark street lamp posts in wet paving. `Weathered` has no free slot for their positions, so the uniform has to grow.
@@ -675,7 +679,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [ ] Region load and restore were not made faster. Most of that time is navigation baking and integrity hashing in `elnath_worldgen`.
   - [x] Headless stamina and directional dodge in `elnath_core` and `elnath_sim` (`RegionIntent::Dodge`). Checkpoint and Atlas schemas are unchanged, and a world without a dodge keeps its bytes and digest.
   - [x] Solo desktop dodge on Shift with a dash pose, the whoosh, translated refusals and a stamina bar.
-  - [ ] Connected dodge: replicate dodge state and stamina with a `PROTOCOL_ID` bump first, then bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
+  - [ ] Connected dodge: the owner has its dodge and stamina in `OwnerTickAck`, and other players see `ActionKind::Dodge` in `ActorAction`. Bind Shift in `online.rs`, add client prediction and show the bar, pose and cue.
   - [ ] Bind dodge in the terminal client.
   - [ ] Have a person review the solo dodge: dash pose, cue timing and bar legibility.
   - [x] Settle the dodge burst at 60 Hz: 20 ticks, then 24 recovery ticks and a 60-tick stamina delay ([BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md)).

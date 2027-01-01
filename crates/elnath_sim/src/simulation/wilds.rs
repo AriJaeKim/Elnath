@@ -118,6 +118,9 @@ pub struct WildlifeView {
 pub struct WildsView {
     pub ecology: Option<RegionEcology>,
     pub wildlife: Vec<WildlifeView>,
+    /// Taken from the region since the last midnight. Together with `ecology`
+    /// it is what the flora forecast for the next one reads.
+    pub pressure: HarvestPressure,
 }
 
 /// Pure, derived spawn definition for one wildlife member (never persisted).
@@ -846,6 +849,7 @@ pub(super) fn midnight_days(
 
 pub(super) fn view_into(wilds: &Wilds, out: &mut WildsView) {
     out.ecology = wilds.ecology;
+    out.pressure = wilds.pressure_today;
     out.wildlife.clear();
     out.wildlife.extend(
         wilds

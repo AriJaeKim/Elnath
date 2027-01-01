@@ -1150,6 +1150,8 @@ mod tests {
             assert!(sim.step(&[forage]).is_err());
             let pending = sim.living().wilds.pressure_today;
             assert_eq!(pending.flora_bp, 2 * pressure);
+            // The board a client gets carries what the forecast reads.
+            assert_eq!(sim.region_board().wilds.pressure, pending);
             let mut restored = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
             assert_eq!(restored.living().wilds.pressure_today, pending);
             for run in [&mut sim, &mut restored] {

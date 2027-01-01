@@ -81,6 +81,7 @@ fn alternating_and_grouped_publications_preserve_protocol_13_bytes() {
         active: REGIONS.to_vec(),
         ..Default::default()
     };
+    let mut sites = PlotSites::default();
     let mut kinds = [0; 5];
     let walk = RegionIntent::Move([0, 0, 30]);
     for tick in 0..PUBLICATIONS {
@@ -102,7 +103,8 @@ fn alternating_and_grouped_publications_preserve_protocol_13_bytes() {
         for (slot, seat) in old.iter_mut().enumerate() {
             let at = atlas.whereabouts(slot).unwrap();
             let sim = atlas.region(at.0).unwrap();
-            let public = previous.listing(at.0, sim);
+            let (orders, board) = previous.listing(at.0, sim);
+            let public = (orders, board, &mut sites);
             let bytes = wire(seat.update_owner(&atlas, sim, slot, at, public, REVISION));
             kinds[bytes.0 as usize] += 1;
             expected.push(bytes);
@@ -114,7 +116,8 @@ fn alternating_and_grouped_publications_preserve_protocol_13_bytes() {
             for &slot in order {
                 let at = atlas.whereabouts(slot).unwrap();
                 let sim = atlas.region(at.0).unwrap();
-                let public = scratch.listing(at.0, sim);
+                let (orders, board) = scratch.listing(at.0, sim);
+                let public = (orders, board, &mut sites);
                 let actual = owners[slot].update_owner(&atlas, sim, slot, at, public, REVISION);
                 assert_eq!(wire(actual), expected[slot], "tick {tick} slot {slot}");
             }

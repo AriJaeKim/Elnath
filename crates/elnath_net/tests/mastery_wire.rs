@@ -21,7 +21,7 @@ use elnath_net::*;
 use elnath_sim::{
     arc::{ArcOutcome, ArcPhase},
     combat::CombatActionState,
-    ecology::RegionEcology,
+    ecology::{HarvestPressure, RegionEcology},
     pve::WildlifeState,
     *,
 };
@@ -146,6 +146,11 @@ fn board() -> RegionBoard {
                     alarm_active: true,
                 },
             ],
+            pressure: HarvestPressure {
+                flora_bp: 500,
+                prey_bp: 0,
+                predator_bp: 0,
+            },
         },
         plots: PlotsView {
             plots: vec![(5, TeaPlot::new(Cultivar::Yabukita, 3))],
@@ -181,6 +186,14 @@ fn board() -> RegionBoard {
     }
 }
 
+fn sites() -> Vec<PlotSiteView> {
+    let site = |x, z, flow| PlotSiteView {
+        xz_mm: [x, z],
+        flow,
+    };
+    vec![site(20_250, 99_750, 84), site(31_500, 7_000, 300)]
+}
+
 /// A new owner in a new world.
 fn owner_state() -> OwnerState {
     let atlas = common::hamlet(1);
@@ -206,6 +219,7 @@ fn owner_state() -> OwnerState {
         board: RegionBoard::default(),
         world_id: WorldInstanceId::from_bytes([0xA5; 16]),
         world_generation: 7,
+        plot_sites: sites(),
         help: None,
     }
 }
@@ -229,6 +243,7 @@ fn delta(state: &OwnerState, dirty: u16) -> OwnerLedgerDelta {
         help: None,
         mastery: Some(mastery()),
         board: Some(board()),
+        plot_sites: Some(vec![]),
     }
 }
 
@@ -275,9 +290,9 @@ fn owner_mastery_and_region_board_round_trip_through_postcard() {
 
 #[test]
 fn owner_ledger_delta_round_trips_and_applies_only_its_dirty_fields() {
-    use ledger_dirty::{BOARD, MASTERY};
+    use ledger_dirty::{BOARD, MASTERY, REGION};
     let before = owner_state();
-    for dirty in [0, MASTERY, BOARD, MASTERY | BOARD] {
+    for dirty in [0, MASTERY, BOARD, MASTERY | BOARD, REGION] {
         let sent = delta(&before, dirty);
         assert_round_trip(&sent);
         let received: OwnerLedgerDelta = postcard::from_bytes(&wire(&sent)).unwrap();
@@ -289,6 +304,9 @@ fn owner_ledger_delta_round_trips_and_applies_only_its_dirty_fields() {
         }
         if dirty & BOARD != 0 {
             expected.board = board();
+        }
+        if dirty & REGION != 0 {
+            expected.plot_sites.clear();
         }
         assert_eq!(state, expected, "dirty {dirty:#06x}");
     }

@@ -2003,6 +2003,7 @@ fn guarding_snapshot() -> crate::online::Snapshot {
         board: default(),
         world_id: default(),
         world_generation: 0,
+        plot_sites: vec![],
         help: None,
     };
     owner.mastery.fighter.action = CombatActionState::Guard {

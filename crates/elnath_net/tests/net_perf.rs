@@ -161,6 +161,7 @@ fn owner_state() -> OwnerState {
         board: sim.region_board(),
         world_id: WORLD,
         world_generation: 1 << 40,
+        plot_sites: sim.plot_site_views(),
         help: None,
     };
     assert!(!state.inventory.items().is_empty());
@@ -239,7 +240,7 @@ impl Drop for Dir {
 
 #[test]
 fn message_bytes_are_pinned() {
-    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000E);
+    assert_eq!(PROTOCOL_ID, 0x454C_4E41_5448_000F);
     let mut submits = Vec::new();
     for (i, intent) in intents().into_iter().enumerate() {
         let submit = Submit {
@@ -492,7 +493,8 @@ fn replicated_state_and_saved_files_are_pinned() {
 /// ahead of `N0`'s `PROTOCOL_ID` bump. Protocol 12 added `mastery` (with 1B preview/progress/window
 /// fields) and `board` (with 2C `PlotsView::owners`) to `OwnerState` only. Protocol 13 added
 /// `world_id` (16 B) and `world_generation` (6 B here) to `ZoneStamp` and `OwnerState`, so only
-/// the `Submit` pin is unchanged from Protocol 11.
+/// the `Submit` pin is unchanged from Protocol 11. Protocol 15 added the harvest pressure
+/// (3 B here) and four plot sites (29 B here) to `OwnerState` only.
 const MESSAGES: [(usize, &str); 3] = [
     (
         147,
@@ -503,20 +505,20 @@ const MESSAGES: [(usize, &str); 3] = [
         "9cf4f04a166bc0a4fe7b3fddd2cf27315cc7a2e9043fb433a451dfa959e57118",
     ),
     (
-        1560,
-        "5823f26e178d62c0faaa1aa70cdceb940f699d54bb5110d57054114d908a8872",
+        1592,
+        "da5919af4b92f6d4397a8f85dc8085246bb241114bf5f675e6acef463e81db48",
     ),
 ];
-/// Token user data with fingerprints, then a revocation file (Protocol 14). The
+/// Token user data with fingerprints, then a revocation file (Protocol 15). The
 /// signed bytes hold the protocol, so every fingerprint moves with it.
 const TOKENS: [(usize, &str); 2] = [
     (
         18432,
-        "8e1365ff9e2ffdef3a10ff1c260d86cb09412de318ce17f8a47faef0e1b990b0",
+        "02008442d8c453f01238e8ecfe58e689bcf9dde95d74c739310b7982b32c5821",
     ),
     (
         27374,
-        "6e1c0708d542ef3f44789cd775aaf91bcf2c71ba43d398581c3f1552457f680b",
+        "0f4cccada80eeeca93fdba63a15cd61bfc582c46bf05cadb897b0354e99c5a3a",
     ),
 ];
 /// Final file length, and the BLAKE3 of every revision in order.
@@ -528,15 +530,16 @@ const STORE: (usize, &str) = (
 /// atlas and seat number files of the generated one. Protocol 13 changed the first
 /// two, which hash the owner state and the stamp, and seat file schema 2 the last.
 /// The 20-tick dodges of Protocol 14 moved the players, so all four changed. The
-/// atlas file keeps its Protocol 10 format.
+/// harvest pressure and plot sites of Protocol 15 changed only the two hashes that
+/// cover the owner state. The atlas file keeps its Protocol 10 format.
 const ZONES: [(usize, &str); 4] = [
     (
         902,
-        "658bcd937b863169e1451eca323cf64478c28e8ed2cc884827f929d5bbb0d28c",
+        "55f4ccc21a5322ca22fba126a397974c46768f5e6c1ca2af597350d46078f9e1",
     ),
     (
         527,
-        "c8c234319f3110c8b0e6b1bfe42010f603f1753b0b3d04575221ff94fbb88cfa",
+        "e6f61cf00da85e1314c71df6a9933b0fe1aef6667ae0cdfe9ac9539b63146e1c",
     ),
     (
         3980,

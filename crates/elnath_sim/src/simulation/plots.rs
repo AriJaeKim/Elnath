@@ -86,6 +86,16 @@ impl Plots {
     }
 }
 
+/// One terraced plot site as sent to a client. Its index in the list is the
+/// plot slot, and the terrain under `xz_mm` gives its height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlotSiteView {
+    /// Region-local X and Z.
+    pub xz_mm: [i32; 2],
+    /// Nearby stream flow accumulation, in grid cells.
+    pub flow: u32,
+}
+
 /// Public plots board summary for Wave 1 `N0` protocol wiring.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlotsView {
@@ -337,6 +347,21 @@ impl Simulation {
         self.materials.hydrology.get().is_some()
     }
 
+    /// [`Self::plot_sites`] as a client receives them. Empty at `living_rev == 0`,
+    /// where no plot can be planted, and then no hydrology is baked either.
+    pub fn plot_site_views(&self) -> Vec<PlotSiteView> {
+        if self.living_rev() == 0 {
+            return Vec::new();
+        }
+        self.plot_sites()
+            .into_iter()
+            .map(|(_, at, flow, _)| PlotSiteView {
+                xz_mm: xz(at),
+                flow,
+            })
+            .collect()
+    }
+
     /// Deterministically derived terraced tea plot sites for this region:
     /// `(slot, position_mm, nearby_flow_acc, stream_bonus_bp)`.
     ///
@@ -562,6 +587,33 @@ pub(super) fn view_into(plots: &Plots, out: &mut PlotsView) {
     out.owners.clear();
     out.owners
         .extend(plots.owners.iter().map(|(&k, &v)| (k, v)));
+}
+
+#[test]
+fn site_views_are_the_plot_sites_and_bake_nothing_without_them() {
+    let mut listed = 0;
+    for seed in 0..8 {
+        let region = crate::RegionId { seed, x: 0, z: 0 };
+        let bundle = elnath_worldgen::generate(region).unwrap();
+        let mut sim = Simulation::new(&bundle, 1).unwrap();
+        assert_eq!(sim.living_rev(), 0);
+        assert!(sim.plot_site_views().is_empty());
+        assert!(!sim.hydrology_cached());
+
+        sim.enable_living();
+        let digest = sim.digest().unwrap();
+        let views = sim.plot_site_views();
+        assert_eq!(sim.digest().unwrap(), digest);
+        assert!(views.len() <= MAX_REGION_PLOTS);
+        assert_eq!(views.len(), sim.plot_sites().len());
+        for (index, (view, (slot, at, flow, _))) in views.iter().zip(sim.plot_sites()).enumerate() {
+            assert_eq!(index, usize::from(slot));
+            assert_eq!(view.xz_mm, xz(at));
+            assert_eq!(view.flow, flow);
+        }
+        listed += views.len();
+    }
+    assert!(listed > 0);
 }
 
 #[test]

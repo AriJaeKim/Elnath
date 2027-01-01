@@ -7,7 +7,7 @@ use crate::{
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
 use elnath_core::PositionMm;
-use elnath_sim::RegionIntent;
+use elnath_sim::{ActorAction, RegionIntent};
 use lightyear::crossbeam::CrossbeamIo;
 use lightyear::prelude::client::*;
 use lightyear::prelude::*;
@@ -452,6 +452,9 @@ pub struct ZoneView {
     pub stamp: Option<ZoneStamp>,
     /// Bodies inside this client's area of interest.
     pub poses: BTreeMap<Who, PositionMm>,
+    /// What the players among `poses` are doing in a fight. A body seen for the
+    /// first time, or again, starts a new baseline for `seq` and `contacts`.
+    pub actions: BTreeMap<Who, ActorAction>,
     pub owner: Option<OwnerState>,
 }
 
@@ -465,18 +468,26 @@ impl ZoneView {
         }
         let world = client.world_mut();
         let mut stamps = world.query_filtered::<&ZoneStamp, With<Remote>>();
-        let mut bodies = world.query_filtered::<(&Who, &Pose), With<Remote>>();
+        let mut bodies =
+            world.query_filtered::<(&Who, &Pose, Option<&ActorAction>), With<Remote>>();
         // The ordered owner channel and replicated components can arrive
         // separately. Never interpret another region's local pose here.
         let owner = world.resource::<Owner>().state.clone();
         let region = owner.as_ref().and_then(|o| o.region).map(|id| [id.x, id.z]);
+        let (mut poses, mut actions) = (BTreeMap::new(), BTreeMap::new());
+        for (who, pose, action) in bodies.iter(world) {
+            if Some(pose.1) != region {
+                continue;
+            }
+            poses.insert(*who, pose.0);
+            if let Some(action) = action {
+                actions.insert(*who, *action);
+            }
+        }
         Self {
             stamp: stamps.iter(world).next().cloned(),
-            poses: bodies
-                .iter(world)
-                .filter(|(_, pose)| Some(pose.1) == region)
-                .map(|(who, pose)| (*who, pose.0))
-                .collect(),
+            poses,
+            actions,
             owner,
         }
     }
@@ -486,7 +497,8 @@ impl ZoneView {
         self.poses.get(&Who::Actor(slot)).copied()
     }
     /// BLAKE3 of the stamp and the visible poses. Owner state is left out, so
-    /// two clients with the same area of interest agree.
+    /// two clients with the same area of interest agree. `actions` are left out
+    /// too, which keeps the digest what it was before Protocol 15.
     pub fn digest(&self) -> serde_json::Result<String> {
         elnath_core::digest(&Shared(&self.stamp, self.poses.iter().collect()))
     }
@@ -644,6 +656,7 @@ mod tests {
             board: Default::default(),
             world_id: Default::default(),
             world_generation: 0,
+            plot_sites: vec![],
             help: None,
         };
         Owner {
@@ -670,6 +683,7 @@ mod tests {
             rejected: None,
             mastery: None,
             board: None,
+            plot_sites: None,
             help: None,
         }
     }
