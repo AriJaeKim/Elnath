@@ -17,6 +17,9 @@
 //! - a tea harvest, which used to leave the pack and foraging skill alone;
 //! - a craft option that does not fit its phase, such as a quench below 650 °C.
 //!   `StepOption::None` always fits.
+//! - an unblocked non-staggering melee hit on a fighter, which now applies
+//!   flinch (`Flinching` refusals or changed replay digests; JSON saves remain
+//!   backward-compatible via serde defaults).
 //!
 //! BL-0539 doubled the combat windows to 60 Hz counts at every revision. A
 //! recording from before it that holds a dodge, a strike or a ledge jump can

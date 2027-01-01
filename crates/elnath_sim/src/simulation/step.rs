@@ -574,7 +574,7 @@ impl Simulation {
                     }
                 }
                 None | Some(Move(_)) => {
-                    if let Some(buf) = crafter.fighter().buffered_action {
+                    if can_buffer && let Some(buf) = crafter.fighter().buffered_action {
                         let in_sanctuary = self.sanctuary.contains(xz(actors[i].position));
                         if melee::can_fire_buffered(
                             crafter,

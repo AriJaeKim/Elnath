@@ -1605,7 +1605,8 @@ fn buffered_press_expires_when_blocked_and_forged_buffers_are_rejected() {
     {
         sim.step(&[IDLE]).unwrap();
     }
-    // Buffer a strike 4 ticks before recovery ends, then force a stagger that outlasts it.
+    // Buffer a strike 4 ticks before recovery ends so the saved payload carries
+    // a live `buffered_action` for the forged-restore checks below.
     sim.step(&[light]).unwrap();
     assert!(sim.fighter(0).unwrap().buffered_action.is_some());
     // Also verify walking into sanctuary prevents a buffered strike from firing and expires it.
@@ -1824,4 +1825,172 @@ fn connecting_hit_interrupts_startup_and_rear_guard_while_frontal_guard_avoids_f
     let rg = rear.fighter(0).unwrap();
     assert_eq!(rg.action, CombatActionState::Neutral);
     assert_eq!(rg.flinch_ticks, HEAVY_FLINCH_TICKS);
+}
+
+#[test]
+fn rev_0_restore_rejects_forged_flinch_and_buffered_action() {
+    let bundle = clearing_bundle(42);
+    let mut sim = Simulation::new(&bundle, 1).unwrap();
+    assert_eq!(sim.living_rev(), 0);
+    sim.step(&[IDLE]).unwrap();
+    let invalid = Some("Invalid checkpoint population");
+
+    let flinching = Fighter {
+        flinch_ticks: 3,
+        ..Fighter::default()
+    };
+    let flinch_json = format!(
+        "\"progress\":0,\"fighter\":{}",
+        serde_json::to_string(&flinching).unwrap()
+    );
+    assert_eq!(
+        forged(&bundle, &sim, "\"progress\":0", &flinch_json).err(),
+        invalid
+    );
+
+    let buffered = Fighter {
+        buffered_action: Some(BufferedMeleeAction {
+            kind: BufferedMeleeKind::Dodge {
+                direction: [1_000, 0],
+            },
+            remaining_ticks: MELEE_INPUT_BUFFER_TICKS,
+        }),
+        ..Fighter::default()
+    };
+    let buffer_json = format!(
+        "\"progress\":0,\"fighter\":{}",
+        serde_json::to_string(&buffered).unwrap()
+    );
+    assert_eq!(
+        forged(&bundle, &sim, "\"progress\":0", &buffer_json).err(),
+        invalid
+    );
+}
+
+#[test]
+fn restore_rejects_buffered_action_in_unbufferable_states() {
+    let bundle = clearing_bundle(43);
+    let light = skill(PRIMITIVE_LIGHT_STRIKE);
+    let mut sim = duelist(&bundle);
+    sim.step(&[light]).unwrap();
+    // Save a live buffered action during late recovery, then forge Staggered / GuardBroken
+    // alongside it and confirm both Fighter::valid and Simulation::restore reject it.
+    while sim.fighter(0).unwrap().phase_ticks != 5
+        || !matches!(
+            sim.fighter(0).unwrap().action,
+            CombatActionState::Recovery { .. }
+        )
+    {
+        sim.step(&[IDLE]).unwrap();
+    }
+    sim.step(&[light]).unwrap();
+    assert!(sim.fighter(0).unwrap().buffered_action.is_some());
+
+    let buf = sim.fighter(0).unwrap().buffered_action;
+    for action in [
+        CombatActionState::Staggered { remaining_ticks: 5 },
+        CombatActionState::GuardBroken { remaining_ticks: 5 },
+        CombatActionState::Startup,
+        CombatActionState::Active,
+    ] {
+        let mut bad = *sim.fighter(0).unwrap();
+        bad.action = action;
+        bad.phase_ticks = 0;
+        bad.buffered_action = buf;
+        assert!(!bad.valid(), "must reject buffer during {action:?}");
+    }
+
+    let invalid = Some("Invalid checkpoint population");
+    let rec_action = "\"action\":{\"Recovery\":{\"punishable\":true}}";
+    let rec_phase = format!("\"phase_ticks\":{}", sim.fighter(0).unwrap().phase_ticks);
+    for forged_action in [
+        "\"action\":{\"Staggered\":{\"remaining_ticks\":5}}",
+        "\"action\":{\"GuardBroken\":{\"remaining_ticks\":5}}",
+    ] {
+        let saved = sim.save().unwrap();
+        let text = payload(&saved)
+            .replace(rec_action, forged_action)
+            .replace(&rec_phase, "\"phase_ticks\":0");
+        assert_eq!(
+            Simulation::restore(&bundle, &resealed(text)).err(),
+            invalid,
+            "{forged_action}"
+        );
+    }
+}
+
+#[test]
+fn crossing_a_border_clears_a_pending_buffered_action() {
+    let source = |id| Ok::<_, &'static str>(clearing_region(id));
+    let mut atlas = Atlas::new(44, 1, source).unwrap();
+    atlas.step(&[IDLE]).unwrap();
+    atlas.enable_living();
+
+    let stride = MM_PER_TICK as i16;
+    let position = |atlas: &Atlas| atlas.whereabouts(0).unwrap().1.0;
+    while position(&atlas)[2] < 36_000 {
+        atlas.step(&[RegionIntent::Move([0, 0, stride])]).unwrap();
+    }
+    // Walk close to the eastern border (64_000 mm), then dodge east into recovery
+    // with no awake Training Spirit and walk to the edge before buffering Guard Stance.
+    while position(&atlas)[0] < 61_500 {
+        atlas.step(&[RegionIntent::Move([stride, 0, 0])]).unwrap();
+    }
+    atlas.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
+    while atlas
+        .region([0, 0])
+        .unwrap()
+        .dodge(0)
+        .is_some_and(|d| d.remaining_ticks() > 4)
+    {
+        let step = if position(&atlas)[0] < 63_400 {
+            RegionIntent::Move([stride, 0, 0])
+        } else {
+            IDLE
+        };
+        atlas.step(&[step]).unwrap();
+    }
+    assert_eq!(atlas.whereabouts(0).unwrap().0, [0, 0]);
+    assert!(atlas.region([0, 0]).unwrap().training_spirit(0).is_none());
+    atlas.step(&[skill(PRIMITIVE_GUARD_STANCE)]).unwrap();
+    assert!(
+        atlas
+            .region([0, 0])
+            .unwrap()
+            .fighter(0)
+            .unwrap()
+            .buffered_action
+            .is_some()
+    );
+
+    // Walk east across the border while the buffered action is still pending.
+    let mut crossed = false;
+    for _ in 0..3 {
+        assert!(
+            atlas
+                .region([0, 0])
+                .unwrap()
+                .fighter(0)
+                .unwrap()
+                .buffered_action
+                .is_some(),
+            "buffered action must still be pending right before crossing"
+        );
+        let crossings = atlas.step(&[RegionIntent::Move([stride, 0, 0])]).unwrap();
+        if crossings.first().is_some_and(|c| c.outcome.is_ok()) {
+            crossed = true;
+            break;
+        }
+    }
+    assert!(crossed, "actor must cross into [1, 0]");
+    assert_eq!(atlas.whereabouts(0).unwrap().0, [1, 0]);
+    assert_eq!(
+        atlas
+            .region([1, 0])
+            .unwrap()
+            .fighter(0)
+            .unwrap()
+            .buffered_action,
+        None
+    );
 }

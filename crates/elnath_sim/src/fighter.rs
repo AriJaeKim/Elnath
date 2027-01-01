@@ -698,6 +698,14 @@ impl Fighter {
             || self
                 .buffered_action
                 .is_some_and(|buffered| !buffered.valid())
+            || (self.buffered_action.is_some()
+                && matches!(
+                    self.action,
+                    CombatActionState::Staggered { .. }
+                        | CombatActionState::GuardBroken { .. }
+                        | CombatActionState::Startup
+                        | CombatActionState::Active
+                ))
         {
             return false;
         }
