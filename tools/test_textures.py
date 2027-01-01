@@ -79,11 +79,18 @@ class TravelerPaint(unittest.TestCase):
                 binds = list(read(skin["inverseBindMatrices"], "<16f"))
                 self.assertEqual(len(binds), len(skin["joints"]))
                 weighted = set()
+                elbows = [[roles[side+bone]["node"] for bone in ("UpperArm", "LowerArm")]
+                          for side in ("left", "right")]
                 for part in doc["meshes"][0]["primitives"]:
                     attrs = part["attributes"]
                     for joints, weights in zip(read(attrs["JOINTS_0"], "<4H"),
                                                read(attrs["WEIGHTS_0"], "<4f"), strict=True):
-                        self.assertEqual(weights, (1, 0, 0, 0))
+                        # Only the elbows blend, from the upper arm to the lower arm.
+                        if weights != (1, 0, 0, 0):
+                            blend = [skin["joints"][j] for j in joints[:2]]
+                            self.assertIn(blend, elbows)
+                            self.assertAlmostEqual(sum(weights), 1, places=5)
+                            self.assertEqual(weights[2:], (0, 0))
                         weighted.add(skin["joints"][joints[0]])
 
                 fingers = set()

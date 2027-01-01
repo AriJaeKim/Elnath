@@ -2457,8 +2457,11 @@ mod tests {
     #[test]
     fn aster_survives_the_round_trip() {
         let [near, medium, far] = round_trip("traveler-layered.vrm");
-        assert_eq!(near, 74_816);
-        assert!(medium * 2 < near && far * 2 < medium, "{medium} {far}");
+        assert_eq!(near, 75_776);
+        // Her far tier is 17.6% of the near mesh but just over half of the
+        // medium one, because blended elbows let only the medium sleeve shrink.
+        assert!(medium * 2 < near && far < medium, "{medium} {far}");
+        assert!(far * 5 < near, "{far}");
     }
 
     #[test]

@@ -14,13 +14,13 @@ The metadata of the two traveler VRMs, revisions 1.4 and 1.5, links the standard
 | File | Content | SHA-256 |
 |---|---|---|
 | yura.vrm | Default player rig. VRM 1.0 skinned humanoid in fixed clothing, with expression morphs, 23 springs and 20 colliders | `0d3faa5c92b9d94343b98925779ac026b4d4bb2f9c892f5c4c76ccada086c7ea` |
-| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `30eea45c7d3b3147073435c85ce541f92d1380d8ca79ed9ab73d52eadb0bb731` |
-| traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00` |
+| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `8868731252662f6acfc691f8e5124ac4bcce4c6fa346c2cfa8abcfb6e2fcb7af` |
+| traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `53bfeb47c3a883ff67792f8200dd18850c3b2da36d03df6bfc3e9e924c0c6d3f` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
-Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes one rigid joint per vertex, translation-only inverse binds and a forward axis of +Z. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.
+Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes translation-only inverse binds and a forward axis of +Z. Each vertex follows one joint, except in the sleeves from 50 mm before the elbow to 50 mm past it. There the weight moves smoothly from the upper arm to the lower arm, with one shared value for every layer at the same distance along the arm. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.
 
-Both traveler rigs have 53 joints and 74,816 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
+Both traveler rigs have 53 joints and 75,776 triangles. The layered rig uses 26 materials instead of 15. Both use the same 3.2-second idle clip with 15 rotation channels and matching first and last keys.
 
 Use `--avatar assets/avatars/traveler-layered.vrm` to play as Aster. Use the local override in the [preview instructions](../../README.md#generate-and-preview-a-region) for other models. Keep these public fixtures unchanged when testing private files.
 
@@ -28,7 +28,7 @@ Use `--avatar assets/avatars/traveler-layered.vrm` to play as Aster. Use the loc
 
 Ariel's original dressed avatar, revision 15.4h. The body derives from the Blender Studio Human Base Meshes bundle, which is CC0. The clothing, hair and textures are original Elnath work. She has no generator in this repository, so the file cannot be rebuilt from source here. After export, 46 zero-length normals on the boot soles were replaced in place with the normals of their adjacent faces. A new export needs the same fix.
 
-The file is 43,570,396 bytes, with 146 skin joints, 41 materials, 26 embedded images and 867,696 triangles. Aster has 74,816 triangles. The springs move the hair (6 chains), the apron and the lower edge of the suit and harness (13, named `Skirt_0` to `Skirt_12`), the neck ribbon (2) and the head ribbon (2). She has no clip of her own and plays `traveler.vrma`.
+The file is 43,570,396 bytes, with 146 skin joints, 41 materials, 26 embedded images and 867,696 triangles. Aster has 75,776 triangles. The springs move the hair (6 chains), the apron and the lower edge of the suit and harness (13, named `Skirt_0` to `Skirt_12`), the neck ribbon (2) and the head ribbon (2). She has no clip of her own and plays `traveler.vrma`.
 
 The embedded VRM 1.0 metadata names Ariel as author, links the standard VRM license page (`https://vrm.dev/licenses/1.0/`) and `https://spdx.org/licenses/MIT.html`, and explicitly sets all MIT/SFW permission fields via `tools/patch_vrm_metadata.py --apply-mit` while preserving the BIN chunk byte-for-byte.
 

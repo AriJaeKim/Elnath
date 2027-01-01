@@ -1,7 +1,7 @@
 """Original Elnath traveler and idle motion. Source and both GLBs are MIT (see LICENSE)."""
 from copy import deepcopy
 from collections import defaultdict
-from math import ceil, cos, sin, pi, hypot, exp
+from math import ceil, cos, sin, pi, hypot, exp, isclose
 from pathlib import Path
 import json
 import struct
@@ -48,11 +48,57 @@ for side, s in sides:
     bone(side+"LowerLeg", side+"UpperLeg", s*.083, .47)
     bone(side+"Foot", side+"LowerLeg", s*.083, .096)
 
+# Every sleeve tube and band bends through one shared weight ramp, so nested
+# layers follow the same surface instead of opening a wedge at the pivot.
+ELBOW_START_M = .376
+ELBOW_END_M = .476
+ELBOW_RING_STEPS = 10  # One shared ring every 10 mm across the ramp.
+
 humanoid = dict(humanBones={k: dict(node=v) for k, v in ids.items()})
 palette = dict(ink="191629", hair="393153", lilac="9984e9", skin="ffd6b7", rose="ff425b",
                teal="058b91", gold="ffb423", cream="fff7e7", jade="39fff3", boot="37344a",
                face="ffffff", iris="ffffff", ivory="fffafa", lash="211426", sole="d6d4ee")
-parts = defaultdict(lambda: ([], [], [], [], []))
+parts = defaultdict(lambda: ([], [], [], [], [], []))
+
+
+def elbow_weight(along):
+    """Forearm share at a distance from the body midline, in metres."""
+    t = min(1., max(0., (along-ELBOW_START_M)/(ELBOW_END_M-ELBOW_START_M)))
+    return t*t*(3-2*t)
+
+
+def elbow_skin(side, along):
+    """Joint and weight rows. Zero weights keep joint 0, as glTF requires."""
+    upper, lower = ids[side+"UpperArm"], ids[side+"LowerArm"]
+    w = elbow_weight(along)
+    if w == 0:
+        return (upper, 0, 0, 0), (1, 0, 0, 0)
+    if w == 1:
+        return (lower, 0, 0, 0), (1, 0, 0, 0)
+    return (upper, lower, 0, 0), (1-w, w, 0, 0)
+
+
+def elbow_rings(rows):
+    """Split straight sleeve spans on the shared rings.
+
+    Interpolate finished vertices, so the bind surface, UVs and shading stay put.
+    """
+    grid = [ELBOW_START_M + (ELBOW_END_M-ELBOW_START_M)*i/ELBOW_RING_STEPS
+            for i in range(ELBOW_RING_STEPS+1)]
+    out = rows[:1]
+    for (a, lo), (b, hi) in zip(rows, rows[1:]):
+        for cut in grid:
+            if a < cut < b and not isclose(a, cut) and not isclose(cut, b):
+                t = (cut-a)/(b-a)
+                ring = []
+                for near, far in zip(lo, hi):
+                    point, normal, uv = (tuple(p*(1-t) + q*t for p, q in zip(v, w))
+                                         for v, w in zip(near, far))
+                    length = hypot(*normal)
+                    ring.append((point, tuple(v/length for v in normal), uv))
+                out.append((cut, ring))
+        out.append((b, hi))
+    return out
 
 
 def face_grid(rings):
@@ -134,10 +180,11 @@ def shape(joint, paint, rings, arm=0, n=16, layer="", ring_joints=None):
         layer = "jacket"
     elif joint == "ribbon" or joint == "head" and paint in ("jade", "gold", "rose", "boot"):
         layer = "headgear"
-    points, normals, joints, indices, uvs = parts[layer if layered else "", paint]
+    points, normals, joints, indices, uvs, weights = parts[layer if layered else "", paint]
     start = len(points)
+    rows = []
     for i, (y, x, z, w, d) in enumerate(rings):
-        skin = ids[ring_joints[i] if ring_joints else joint]
+        row = []
         lo, hi = rings[max(i-1, 0)], rings[min(i+1, len(rings)-1)]
         # Duplicate the hidden seam so the final triangle never interpolates
         # across the entire painted sheet.
@@ -160,17 +207,26 @@ def shape(joint, paint, rings, arm=0, n=16, layer="", ring_joints=None):
             if arm:
                 p = arm*y, 1.26-arm*p[0], p[2]
                 normal = arm*normal[1], -arm*normal[0], normal[2]
-            if joint in ("head", "ponytail") or joint.endswith("Eye"):
-                points.append(portrait_point(*p))
-            else:
-                points.append(p)
-            normals.append(normal)
-            joints.append((skin, 0, 0, 0))
             height = (y-rings[0][0])/(rings[-1][0]-rings[0][0])
-            if paint == "iris":
-                uvs.append((.5 + (p[0]-x)/.054, 1-height))
-            else:
-                uvs.append((longitude, 1-height))
+            uv = .5 + (p[0]-x)/.054 if paint == "iris" else longitude, 1-height
+            if joint in ("head", "ponytail") or joint.endswith("Eye"):
+                p = portrait_point(*p)
+            row.append((p, normal, uv))
+        rows.append((y, row))
+    sleeve = joint.endswith(("UpperArm", "LowerArm"))
+    if sleeve:
+        rows = elbow_rings(rows)
+    for i, (along, row) in enumerate(rows):
+        if sleeve:
+            skin, share = elbow_skin(joint[:-len("UpperArm")], along)
+        else:
+            skin, share = (ids[ring_joints[i] if ring_joints else joint], 0, 0, 0), (1, 0, 0, 0)
+        for j, (p, normal, uv) in enumerate(row):
+            points.append(p)
+            normals.append(normal)
+            joints.append(skin)
+            weights.append(share)
+            uvs.append(uv)
             if i and j < n:
                 step = n+1
                 l = start + (i-1)*step + j
@@ -357,7 +413,7 @@ def eyes(side, sign):
         return 1.526 + .02*t - .027*arc(t)
 
     def strip(paint, bottom, top, depth, start=0, end=1):
-        points, normals, joints, indices, uvs = parts["", paint]
+        points, normals, joints, indices, uvs, weights = parts["", paint]
         for i in range(33):
             t = start + (end-start)*i/32
             x = sign*(.027+.111*t)
@@ -369,6 +425,7 @@ def eyes(side, sign):
                 points.append(portrait_point(x, y, z))
                 normals.append((0, 0, 1))
                 joints.append((ids["head"], 0, 0, 0))
+                weights.append((1, 0, 0, 0))
                 uvs.append((t, 1-j))
             if i:
                 k = len(points)-4
@@ -551,7 +608,7 @@ def export(clip):
         doc.update(images=images, textures=[dict(source=i) for i in range(len(images))])
         albedo = dict(face="face", iris="iris", hair="hair", lilac="hair",
                       teal="coat", cream="cloth", boot="cloth", rose="cloth", ink="cloth")
-        for (layer, paint), (points, normals, joints, indices, uvs) in parts.items():
+        for (layer, paint), (points, normals, joints, indices, uvs, weights) in parts.items():
             rgb = [(c/255)**2.2 for c in bytes.fromhex(palette[paint])]
             mtoon = dict(specVersion="1.0", shadeColorFactor=[v*.6 for v in rgb],
                          shadingToonyFactor=.95, outlineWidthMode="worldCoordinates",
@@ -573,7 +630,7 @@ def export(clip):
             mats.append(dict(name=f"{layer}.{paint}" if layer else paint, extensions={toon: mtoon},
                              pbrMetallicRoughness=pbr))
             attrs = dict(POSITION=pack(points, "VEC3", bounds=True), NORMAL=pack(normals, "VEC3"),
-                         TEXCOORD_0=pack(uvs, "VEC2"), JOINTS_0=pack(joints, "VEC4", "H"), WEIGHTS_0=pack([(1,0,0,0)]*len(points), "VEC4"))
+                         TEXCOORD_0=pack(uvs, "VEC2"), JOINTS_0=pack(joints, "VEC4", "H"), WEIGHTS_0=pack(weights, "VEC4"))
             primitives.append(dict(attributes=attrs, material=len(mats)-1,
                                    indices=pack([(i,) for i in indices], "SCALAR", "H")))
         doc.update(materials=mats, meshes=[dict(primitives=primitives)])

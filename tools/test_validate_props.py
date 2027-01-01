@@ -934,7 +934,7 @@ class ValidateProps(unittest.TestCase):
     def test_bundled_avatars_budget_behavior(self):
         traveler = AVATARS / "traveler-layered.vrm"
         yura = AVATARS / "yura.vrm"
-        # Traveler (74,816 tris) passes both standard_lod0 and hero_lod0.
+        # Traveler (75,776 tris) passes both standard_lod0 and hero_lod0.
         self.assertEqual(self.main(traveler, "--enforce-avatar-budget", "--avatar-tier", "standard_lod0"), 0)
         self.assertEqual(self.main(traveler, "--enforce-avatar-budget", "--avatar-tier", "hero_lod0"), 0)
         # Legacy dense Yura (867,696 tris) stays exit 0 unless --enforce-avatar-budget is passed.

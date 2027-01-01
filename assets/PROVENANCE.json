@@ -1,19 +1,19 @@
 {
   "assets/avatars/README.md": {
-    "sha256": "cdbf728d0703d79a4e7c1060ea2ef0f5d79a76e736db1262fe7369ac928ec725",
+    "sha256": "8d6989358c7412ff2a1972e2f711e80d1075d18c7d94cafad990c8633f9dbb6f",
     "license": "MIT",
     "origin": "Original Elnath avatars documentation",
     "author": "Ariel"
   },
   "assets/avatars/traveler-layered.vrm": {
-    "sha256": "5dabf95f7536425eb87e3c12f4f8f75b513c263b8d33df0c0ebac10ec08f2b00",
+    "sha256": "53bfeb47c3a883ff67792f8200dd18850c3b2da36d03df6bfc3e9e924c0c6d3f",
     "license": "MIT",
     "origin": "Original Elnath traveler rig with embedded paint sheets",
     "author": "Ariel",
     "generator": "tools/generate_traveler.py"
   },
   "assets/avatars/traveler.vrm": {
-    "sha256": "30eea45c7d3b3147073435c85ce541f92d1380d8ca79ed9ab73d52eadb0bb731",
+    "sha256": "8868731252662f6acfc691f8e5124ac4bcce4c6fa346c2cfa8abcfb6e2fcb7af",
     "license": "MIT",
     "origin": "Original Elnath traveler rig with embedded paint sheets",
     "author": "Ariel",

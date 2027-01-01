@@ -139,7 +139,7 @@ graph TD
 | `crates/elnath_client/src/look.rs` | elnath_client | bin | 1371 | 34 | 15 |
 | `crates/elnath_client/src/main.rs` | elnath_client | bin | 1157 | 13 | 7 |
 | `crates/elnath_client/src/masonry.rs` | elnath_client | bin | 3917 | 54 | 40 |
-| `crates/elnath_client/src/mesh_lod.rs` | elnath_client | bin | 2721 | 69 | 26 |
+| `crates/elnath_client/src/mesh_lod.rs` | elnath_client | bin | 2724 | 69 | 26 |
 | `crates/elnath_client/src/motion_qa.rs` | elnath_client | bin | 736 | 22 | 0 |
 | `crates/elnath_client/src/motion_qa/angles.rs` | elnath_client | bin | 169 | 11 | 0 |
 | `crates/elnath_client/src/motion_qa/continuity.rs` | elnath_client | bin | 292 | 9 | 3 |
@@ -13469,9 +13469,9 @@ Crates with no test functions: none.
 | `a_dense_prop_gets_tiers_and_a_small_or_faded_one_does_not` | `crates/elnath_client/src/mesh_lod.rs:2218` | - | `Atlas::id`, `Shape::world` |
 | `tiers_add_no_triangle_that_a_morph_target_turns_over` | `crates/elnath_client/src/mesh_lod.rs:2302` | - | `RegionJournal::as_ref`, `build_tiers`, `triangles` |
 | `aster_survives_the_round_trip` | `crates/elnath_client/src/mesh_lod.rs:2458` | - | - |
-| `yura_survives_the_round_trip` | `crates/elnath_client/src/mesh_lod.rs:2465` | - | - |
-| `hidden_aster_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2712` | - | - |
-| `hidden_yura_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2718` | - | - |
+| `yura_survives_the_round_trip` | `crates/elnath_client/src/mesh_lod.rs:2468` | - | - |
+| `hidden_aster_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2715` | - | - |
+| `hidden_yura_crowd_keeps_its_look_with_fewer_triangles` | `crates/elnath_client/src/mesh_lod.rs:2721` | - | - |
 | `antipodal_quaternions_are_one_pose` | `crates/elnath_client/src/motion_qa/continuity.rs:252` | - | - |
 | `a_half_turn_scores_the_same_for_every_quaternion_sign` | `crates/elnath_client/src/motion_qa/continuity.rs:258` | - | - |
 | `steps_near_a_half_turn_keep_their_direction` | `crates/elnath_client/src/motion_qa/continuity.rs:280` | - | - |
