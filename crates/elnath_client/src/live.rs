@@ -654,7 +654,7 @@ fn produced(item: &Item) -> PlayerAction {
 }
 
 /// Whether submission number `seq` is `target` or a later one. They wrap.
-fn reached(seq: u32, target: u32) -> bool {
+pub(crate) fn reached(seq: u32, target: u32) -> bool {
     seq.wrapping_sub(target) <= u32::MAX / 2
 }
 
@@ -5784,6 +5784,37 @@ pub(crate) mod tests {
                 assert_eq!(heard, [expected], "connected={connected}, {step:?}");
             }
         }
+    }
+
+    #[test]
+    fn rejected_craft_waits_for_ordered_result_after_tick_ack() {
+        use crate::sound::Feedback::{self, CraftFailure, CraftWork};
+        let (journal, _) = super::panels::craft::tests::forge_journal(false);
+        let (mut app, mut server) = connect(journal.atlas, "en-US");
+        app.world_mut().resource_mut::<QueuedIntent>().0 = Some(craft_step(CraftStep::Work));
+        frame(&mut app, 17);
+        // No server tick yet. A work step without a session will be rejected.
+        crate::online::deliver(&mut app, |owner| {
+            owner.seq = owner.seq.wrapping_add(1);
+            owner.remaining = 0;
+            owner.rejected = None;
+        });
+        let cues = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Messages<Feedback>>()
+                .drain()
+                .filter(|f| matches!(f, CraftFailure | CraftWork))
+                .collect::<Vec<_>>()
+        };
+        frame(&mut app, 17);
+        assert!(cues(&mut app).is_empty());
+        let mut heard = Vec::new();
+        for _ in 0..15 {
+            server.update();
+            frame(&mut app, 17);
+            heard.extend(cues(&mut app));
+        }
+        assert_eq!(heard, [CraftFailure]);
     }
 
     fn craft_step(step: CraftStep) -> RegionIntent {

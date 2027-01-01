@@ -9,7 +9,8 @@ use elnath_sim::{BUY_COST, ListingId, RegionIntent, Simulation};
 
 #[derive(Component, Default)]
 struct Stall {
-    selected: usize,
+    selected: Option<ListingId>,
+    expired: bool,
     shown: Option<RegionIntent>,
     label_key: Option<(usize, usize, elnath_core::ItemKind, Option<RegionIntent>)>,
 }
@@ -32,8 +33,14 @@ pub(super) fn register(app: &mut App) {
     .add_systems(Update, refresh);
 }
 
-fn offer(sim: &Simulation, selected: usize) -> Option<RegionIntent> {
-    let listing = ListingId::of(*sim.market().get(selected)?)?;
+fn position(sim: &Simulation, selected: ListingId) -> Option<usize> {
+    sim.market()
+        .iter()
+        .position(|item| ListingId::of(*item) == Some(selected))
+}
+
+fn offer(sim: &Simulation, listing: ListingId) -> Option<RegionIntent> {
+    position(sim, listing)?;
     let mut raw = sim
         .inventory(0)?
         .items()
@@ -65,12 +72,18 @@ fn input(
         return;
     }
     if keys.just_pressed(KeyCode::BracketLeft) {
-        stall.selected = (stall.selected + 1) % sim.market().len();
+        let next = stall
+            .selected
+            .and_then(|id| position(sim, id))
+            .map_or(0, |index| (index + 1) % sim.market().len());
+        stall.selected = ListingId::of(sim.market()[next]);
+        stall.expired = false;
     } else if keys.just_pressed(KeyCode::BracketRight)
         && queued.0.is_none()
         && controls.queued.is_none()
         && let Some(intent) = stall.shown
-        && Some(intent) == offer(sim, stall.selected)
+        && let Some(id) = stall.selected
+        && Some(intent) == offer(sim, id)
     {
         queued.0 = Some(intent);
     }
@@ -85,6 +98,12 @@ fn refresh(
 ) {
     let sim = journal.sim();
     let (mut stall, mut visibility, children) = panel.into_inner();
+    let current = stall.selected.and_then(|id| position(sim, id));
+    if stall.selected.is_some() && current.is_none() {
+        stall.selected = None;
+        stall.expired = true;
+        stall.label_key = None;
+    }
     if !owner.gameplay() || !nearby(sim) || sim.market().is_empty() {
         visibility.set_if_neq(Visibility::Hidden);
         stall.shown = None;
@@ -92,12 +111,23 @@ fn refresh(
     }
     visibility.set_if_neq(Visibility::Inherited);
     let count = sim.market().len();
-    if stall.selected >= count {
-        stall.selected = 0;
+    if stall.expired {
+        stall.shown = None;
+        const EXPIRED: &str = "Listing gone. [ Select another";
+        if let Ok(mut label) = labels.get_mut(children[0])
+            && label.0 != EXPIRED
+        {
+            label.0.clear();
+            label.0.push_str(EXPIRED);
+        }
+        return;
     }
-    stall.shown = offer(sim, stall.selected);
-    let kind = sim.market()[stall.selected].kind;
-    let key = (stall.selected, count, kind, stall.shown);
+    let index = current.unwrap_or(0);
+    let piece = sim.market()[index];
+    stall.selected = ListingId::of(piece);
+    stall.shown = stall.selected.and_then(|id| offer(sim, id));
+    let kind = piece.kind;
+    let key = (index, count, kind, stall.shown);
     if stall.label_key == Some(key) && !speech.is_changed() {
         return;
     }
@@ -112,7 +142,7 @@ fn refresh(
     if let Ok(mut label) = labels.get_mut(children[0]) {
         label.set_if_neq(Text::new(format!(
             "[ Next  {}/{count} {name}   {action}",
-            stall.selected + 1
+            index + 1
         )));
     }
 }
@@ -122,16 +152,19 @@ mod tests {
     use super::*;
     use crate::live::tests::{client_from, frame, press, sim};
 
-    #[test]
-    fn buy_press_spends_once_and_journals_the_displayed_listing() {
+    fn stocked(raw: usize) -> elnath_sim::Atlas {
         let mut atlas =
             elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
         let home = |atlas: &elnath_sim::Atlas| atlas.region([0, 0]).unwrap().market().len();
-        while home(&atlas) == 0 && atlas.tick() < elnath_sim::DAY_TICKS {
+        while home(&atlas) < 2 && atlas.tick() < elnath_sim::DAY_TICKS {
             atlas.step(&[]).unwrap();
         }
-        assert!(home(&atlas) > 0);
-        assert_eq!(offer(atlas.region([0, 0]).unwrap(), 0), None);
+        assert!(home(&atlas) >= 2);
+        let region = atlas.region([0, 0]).unwrap();
+        assert_eq!(
+            offer(region, ListingId::of(region.market()[0]).unwrap()),
+            None
+        );
         while atlas
             .region([0, 0])
             .unwrap()
@@ -139,10 +172,108 @@ mod tests {
             .unwrap()
             .items()
             .len()
-            < BUY_COST
+            < raw
         {
             atlas.step(&[RegionIntent::Gather]).unwrap();
         }
+        atlas
+    }
+
+    fn panel(app: &mut App) -> &Stall {
+        app.world_mut()
+            .query::<&Stall>()
+            .single(app.world())
+            .unwrap()
+    }
+
+    #[test]
+    fn cycling_tracks_ids_and_turnover_requires_reselection() {
+        let mut app = client_from(stocked(2 * BUY_COST));
+        let ids: Vec<_> = sim(&app)
+            .market()
+            .iter()
+            .copied()
+            .map(|item| ListingId::of(item).unwrap())
+            .collect();
+        for &id in ids.iter().cycle().skip(1).take(ids.len()) {
+            press(&mut app, KeyCode::BracketLeft);
+            frame(&mut app, 0);
+            assert_eq!(panel(&mut app).selected, Some(id));
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::BracketLeft);
+        }
+        // Sell the first piece under two panels with different selections.
+        let mut second = client_from(stocked(2 * BUY_COST));
+        press(&mut second, KeyCode::BracketLeft);
+        frame(&mut second, 0);
+        assert_eq!(panel(&mut second).selected, Some(ids[1]));
+        for client in [&mut app, &mut second] {
+            let mut journal = client.world_mut().resource_mut::<RegionJournal>();
+            let sale = offer(journal.sim(), ids[0]).unwrap();
+            journal.submit(sale).unwrap();
+            assert!(offer(journal.sim(), ids[1]).is_some());
+        }
+        frame(&mut second, 0);
+        assert_eq!(panel(&mut second).selected, Some(ids[1]));
+        let expected = offer(sim(&second), ids[1]);
+        assert_eq!(panel(&mut second).shown, expected);
+        frame(&mut app, 0);
+        assert_eq!(panel(&mut app).selected, None);
+        assert_eq!(panel(&mut app).shown, None);
+        press(&mut app, KeyCode::BracketRight);
+        frame(&mut app, 50);
+        assert_eq!(panel(&mut app).shown, None);
+        assert!(app.world().resource::<RegionJournal>().changes.iter().all(
+            |(_, intent)| !matches!(intent, RegionIntent::Buy { listing, .. } if *listing != ids[0])
+        ));
+        press(&mut app, KeyCode::BracketLeft);
+        frame(&mut app, 0);
+        assert_eq!(panel(&mut app).selected, Some(ids[1]));
+        assert!(panel(&mut app).shown.is_some());
+    }
+
+    #[test]
+    fn empty_stock_and_panel_input_never_buy() {
+        let mut empty = client_from(
+            elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap(),
+        );
+        assert!(sim(&empty).market().is_empty());
+        press(&mut empty, KeyCode::BracketLeft);
+        frame(&mut empty, 0);
+        assert_eq!(panel(&mut empty).shown, None);
+        let mut app = client_from(stocked(BUY_COST));
+        let first = panel(&mut app).selected;
+        press(&mut app, KeyCode::KeyB);
+        press(&mut app, KeyCode::BracketRight);
+        frame(&mut app, 50);
+        assert!(!app.world().resource::<input_owner::InputOwner>().gameplay());
+        press(&mut app, KeyCode::BracketLeft);
+        frame(&mut app, 50);
+        assert_eq!(panel(&mut app).selected, first);
+        assert_eq!(panel(&mut app).shown, None);
+        assert!(
+            app.world()
+                .resource::<RegionJournal>()
+                .changes
+                .iter()
+                .all(|(_, intent)| !matches!(intent, RegionIntent::Buy { .. }))
+        );
+    }
+
+    #[test]
+    fn connected_client_has_no_stall() {
+        let (mut app, _server) = crate::live::tests::connect(stocked(BUY_COST), "en-US");
+        assert!(!app.world().contains_resource::<RegionJournal>());
+        assert_eq!(
+            app.world_mut().query::<&Stall>().iter(app.world()).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn buy_press_spends_once_and_journals_the_displayed_listing() {
+        let atlas = stocked(BUY_COST);
         let replay =
             elnath_sim::Atlas::restore(elnath_worldgen::generate, &atlas.save().unwrap()).unwrap();
         let mut app = client_from(atlas);

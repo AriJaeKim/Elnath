@@ -7,7 +7,7 @@ use crate::{
     fallback::Avatars,
     live::{
         Controls, GiftTarget, GiftView, InputState, Motion, REACH_SQ_MM, Request, Spending,
-        newest_gift, sample,
+        newest_gift, reached, sample,
     },
     scaffold::{OnboardingScaffold, PlayerAction},
 };
@@ -16,7 +16,7 @@ use elnath_core::{Item, PositionMm, RegionId, Skill, TICKS_PER_SECOND};
 use elnath_net::{self as net, OwnerState, Who, ZoneView};
 use elnath_sim::{RegionIntent, WorldClock};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::SocketAddrV4,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -111,6 +111,8 @@ struct Connection {
     seq: u32,
     /// What was sent that changes the crafts in the pack and has no answer yet.
     spending: Spending,
+    // A tick ack can free the next input before the ordered result arrives.
+    craft_cues: VecDeque<(u32, RegionIntent)>,
 }
 
 impl Drop for Connection {
@@ -198,6 +200,8 @@ pub(crate) fn attach(app: &mut App, client: App, snapshot: Snapshot) {
         sent_tick: 0,
         seq: 0,
         spending: default(),
+        // Reserve one second of submissions outside the receive loop.
+        craft_cues: VecDeque::with_capacity(TICKS_PER_SECOND as usize),
     });
 }
 
@@ -353,15 +357,13 @@ fn receive(
             if next.owner.seq == link.seq
                 && next.owner.remaining == 0
                 && (snapshot.owner.seq != link.seq || snapshot.owner.remaining != 0)
+                && matches!(link.sent, RegionIntent::CraftAction { .. })
             {
-                audio.craft(
-                    link.sent,
-                    next.owner
-                        .rejected
-                        .as_ref()
-                        .is_none_or(|r| r.seq != link.seq),
-                );
+                let cue = (link.seq, link.sent);
+                link.craft_cues.push_back(cue);
             }
+        } else {
+            link.craft_cues.clear();
         }
         crate::sound::confirmed_work(&snapshot.owner, &next.owner, &mut audio.cues);
         if let Some(item) = finished(&snapshot.owner, &next.owner) {
@@ -420,6 +422,20 @@ fn receive(
     if current {
         let settled = link.client.world().resource::<net::Owner>().settled;
         link.spending.confirm(settled);
+        // Settlement can advance without changing the visible snapshot.
+        while let Some(&(seq, intent)) = link.craft_cues.front()
+            && settled.is_some_and(|through| reached(through, seq))
+        {
+            link.craft_cues.pop_front();
+            audio.craft(
+                intent,
+                snapshot
+                    .owner
+                    .rejected
+                    .as_ref()
+                    .is_none_or(|r| r.seq != seq),
+            );
+        }
     }
     // Last, so no other line of this frame hides it.
     if let Err(reason) = press {

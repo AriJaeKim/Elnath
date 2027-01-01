@@ -1,4 +1,4 @@
-//! The solo camera shakes a little when a practice strike lands. Presentation
+//! Practice strikes and region hits shake the camera in solo and connected play. Presentation
 //! only: `follow` places the camera again every frame, so nothing builds up, and
 //! the simulation never sees it.
 //!
