@@ -2363,6 +2363,59 @@ fn gablet(kit: &mut Kit, face: Transform, height: f32) {
     );
 }
 
+// Bolt a replaceable strip to the bottom rail. Boot scuffs cluster on the
+// knob side beside a contrasting, riveted repair.
+fn kickplate(kit: &mut Kit, front: Transform, sill: f32, leaf_face: f32) {
+    let rail = front * Transform::from_xyz(0., sill + 0.075, leaf_face);
+    kit.solid(
+        ("kickplate", Finish::Iron, IRON),
+        rail,
+        [0., 0., 0.003],
+        [0.88, 0.1, 0.008],
+    );
+    kit.solid(
+        ("plate splice", Finish::Iron, TRIM),
+        rail,
+        [0.305, 0., 0.009],
+        [0.13, 0.084, 0.006],
+    );
+
+    // Each small detail is a closed wedge with its rear point buried in
+    // the mounting surface. Two boxes and six wedges use the 48 spare triangles.
+    let mut fit = |name, rgb, at: [f32; 3], size: [f32; 3]| {
+        let centre = Vec3::from_array(at);
+        let Vec3 { x, y, z } = Vec3::from_array(size) * 0.5;
+        let a = centre + Vec3::new(-x, -y, z);
+        let b = centre + Vec3::new(x, 0., z);
+        let c = centre + Vec3::new(-x, y, z);
+        let back = centre - Vec3::Z * z;
+        kit.shape(name, Finish::Iron, |brush| {
+            for face in [[a, b, c], [b, a, back], [c, b, back], [a, c, back]] {
+                brush.triangle(face.map(|point| rail * point), rgb);
+            }
+        });
+    };
+    for x in [-0.407, 0.407] {
+        fit(
+            "plate bolt",
+            BRIGHT_IRON,
+            [x, 0., 0.009],
+            [0.019, 0.019, 0.006],
+        );
+    }
+    for (x, y, width) in [(0.129, -0.016, 0.114), (0.151, 0.002, 0.073)] {
+        fit(
+            "plate scuff",
+            BRIGHT_IRON,
+            [x, y, 0.007],
+            [width, 0.007, 0.002],
+        );
+    }
+    for x in [0.262, 0.348] {
+        fit("splice rivet", IRON, [x, 0., 0.014], [0.016, 0.016, 0.006]);
+    }
+}
+
 fn door(
     kit: &mut Kit,
     front: Transform,
@@ -2465,6 +2518,9 @@ fn door(
         [0., leaf_mid_y, leaf_z],
         [2. * portal.half - 0.08, leaf_h, 0.048],
     );
+    if forge {
+        kickplate(kit, front, portal.sill, leaf_z + 0.024);
+    }
     // Raised Victorian door panels for crisp gray-clay relief inside the recess.
     for side in [-0.22, 0.22] {
         for (py, ph) in [(portal.sill + 0.42, 0.56), (portal.sill + 1.12, 0.54)] {
@@ -4206,6 +4262,102 @@ pub(crate) mod tests {
 
     fn meet([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> bool {
         a.cmplt(d - TOLERANCE_M).all() && b.cmpgt(c + TOLERANCE_M).all()
+    }
+
+    const PLATE_PARTS: [&str; 5] = [
+        "kickplate",
+        "plate bolt",
+        "plate scuff",
+        "plate splice",
+        "splice rivet",
+    ];
+
+    #[test]
+    fn forge_kickplate_fits_the_rail_and_localizes_wear_and_repair() {
+        for house in samples().into_iter().flat_map(dressed) {
+            let parts = pieces(&house);
+            let counts = PLATE_PARTS.map(|name| named(&parts, name).count());
+            if house.kind != BuildingKind::Forge {
+                assert_eq!(counts, [0; 5]);
+                continue;
+            }
+            assert_eq!(counts, [1, 2, 2, 1, 2]);
+            let color = |part: &Part| {
+                let Some(VertexAttributeValues::Float32x4(colors)) =
+                    part.mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+                else {
+                    panic!("missing plate color")
+                };
+                colors[0]
+            };
+            let plate = named(&parts, "kickplate").next().unwrap();
+            let [lo, hi] = bounds(plate);
+            let face = house.size_mm[2] as f32 / 2000. - DOOR_RECESS_M + 0.074;
+            assert!(lo.z < face && hi.z > face && hi.z < face + 0.008);
+            assert!(lo.x > -0.475 && hi.x < 0.475 && (hi.x - lo.x - 0.88).abs() < TOLERANCE_M);
+            assert!(lo.y > STEP_TOP_M + DOOR_THRESHOLD_PROUD_M && hi.y < STEP_TOP_M + 0.14);
+            let patch = named(&parts, "plate splice").next().unwrap();
+            assert_ne!(color(patch), color(plate));
+            let splice = bounds(patch);
+            assert!(splice[0].x > 0.23 && splice[1].x < 0.38);
+            for part in parts.iter().filter(|p| PLATE_PARTS[1..].contains(&p.name)) {
+                let [a, b] = bounds(part);
+                assert_eq!(part.finish, Finish::Iron);
+                let [base, top] = if part.name == "splice rivet" {
+                    assert_ne!(color(part), color(patch));
+                    splice
+                } else {
+                    [lo, hi]
+                };
+                assert!(a.xy().cmpgt(base.xy()).all() && b.xy().cmplt(top.xy()).all());
+                assert!(a.z < top.z && b.z > top.z && b.z < face + 0.018);
+                if part.name == "plate scuff" {
+                    assert!(color(part)[0] > color(plate)[0]);
+                    assert!(a.x > 0.06 && b.x < 0.20 && b.y - a.y < 0.008);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kickplate_reuses_batches_and_preserves_far_bytes() {
+        let mut totals = [[0usize; 2]; 3];
+        let mut forges = 0;
+        for house in houses() {
+            let (mut parts, tread) = assemble(house);
+            let facade = Facade::build(house);
+            parts.retain(|p| !PLATE_PARTS.contains(&p.name));
+            let before = batch(parts.iter());
+            let far = batch(distant(&parts, tread.as_ref()));
+            let forge = house.kind == BuildingKind::Forge;
+            forges += usize::from(forge);
+            assert_eq!(
+                vertices(&facade.near) - vertices(&before),
+                if forge { 144 } else { 0 }
+            );
+            assert!(
+                before
+                    .iter()
+                    .map(|p| p.finish)
+                    .eq(facade.near.iter().map(|p| p.finish))
+            );
+            assert_eq!(far.len(), facade.far.len());
+            for (a, b) in far.iter().zip(&facade.far) {
+                assert_eq!(a.finish, b.finish);
+                assert_eq!(a.mesh.indices(), b.mesh.indices());
+                assert_eq!(
+                    a.mesh.create_packed_vertex_buffer_data(),
+                    b.mesh.create_packed_vertex_buffer_data()
+                );
+            }
+            for (total, set) in totals.iter_mut().zip([&before, &facade.near, &facade.far]) {
+                total[0] += vertices(set);
+                total[1] += set.len();
+            }
+        }
+        assert!(forges > 0);
+        assert_eq!(totals[2], BASE_FAR);
+        println!("{forges} forges, [vertices, batches] near before, near after, far: {totals:?}");
     }
 
     #[test]
