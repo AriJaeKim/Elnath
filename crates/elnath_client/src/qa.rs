@@ -121,8 +121,8 @@ impl Suite {
     }
 
     pub fn planned_pngs(&self) -> Vec<String> {
-        if self.sweep.is_some() {
-            return crate::holdout::planned_pngs();
+        if let Some(sweep) = &self.sweep {
+            return sweep.planned_pngs();
         }
         LIGHTS
             .into_iter()

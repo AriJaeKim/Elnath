@@ -145,8 +145,8 @@ impl Joints {
 /// Why a run of a shipped rig must fail. Only three measured passes return `None`.
 fn regression(sweep: &angles::Sweep, joints: &Joints) -> Option<String> {
     let mut found: Vec<_> = [
-        ("tune_pass", sweep.verdict(&crate::holdout::TUNE)),
-        ("holdout_pass", sweep.verdict(&crate::holdout::HOLDOUT)),
+        ("tune_pass", sweep.verdict(&angles::TUNE)),
+        ("holdout_pass", sweep.verdict(&angles::HOLDOUT)),
         ("joint_continuity_pass", joints.verdict()),
     ]
     .into_iter()

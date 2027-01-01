@@ -4,7 +4,11 @@ use crate::holdout;
 use bevy::prelude::*;
 use serde::Serialize;
 
-pub(crate) const COUNT: usize = holdout::TUNE.len() + holdout::HOLDOUT.len();
+/// Fewer than the pixel turntable shoots. Each angle here also costs a scalp
+/// measurement of a moving rig.
+pub(crate) const TUNE: [i32; 4] = [-60, -30, 30, 60];
+pub(crate) const HOLDOUT: [i32; 2] = holdout::HOLDOUT;
+pub(crate) const COUNT: usize = TUNE.len() + HOLDOUT.len();
 /// Share of the half-frame the avatar may reach before it counts as clipped.
 const MAX_NDC: f32 = 0.98;
 const MAX_YAW_ERROR_DEG: f32 = 0.5;
@@ -12,8 +16,12 @@ const MAX_YAW_ERROR_DEG: f32 = 0.5;
 /// touch the frame edge at the pixel turntable's 0.9 m.
 const FOCUS_M: f32 = 0.85;
 
+pub(crate) fn all() -> impl Iterator<Item = i32> {
+    TUNE.into_iter().chain(HOLDOUT)
+}
+
 pub(crate) fn yaw(index: usize) -> i32 {
-    holdout::angles().nth(index.min(COUNT - 1)).unwrap()
+    all().nth(index.min(COUNT - 1)).unwrap()
 }
 
 pub(crate) fn png(yaw_deg: i32) -> String {
@@ -158,10 +166,10 @@ impl Sweep {
 
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
-            "tune_angles_deg": holdout::TUNE,
-            "holdout_angles_deg": holdout::HOLDOUT,
-            "tune_pass": self.verdict(&holdout::TUNE),
-            "holdout_pass": self.verdict(&holdout::HOLDOUT),
+            "tune_angles_deg": TUNE,
+            "holdout_angles_deg": HOLDOUT,
+            "tune_pass": self.verdict(&TUNE),
+            "holdout_pass": self.verdict(&HOLDOUT),
             "min_scalp_coverage": super::scalp::MIN_COVERAGE,
             "angles": self.0,
         })

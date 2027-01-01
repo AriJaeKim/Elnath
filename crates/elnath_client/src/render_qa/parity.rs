@@ -13,10 +13,16 @@ use sha2::{Digest, Sha256};
 const BIN_M: f64 = 1e-4;
 /// How far red and blue may sit from green on a covered Clay pixel.
 const NEUTRAL_TOLERANCE: u8 = 0;
+/// Least share of the covered pixels that the Clay image must draw. Black is
+/// neutral, so a blank image would pass without this. It is low because shader
+/// soft tissue and edge smoothing move the outline.
+const MIN_DRAWN_PCT: usize = 50;
+/// A channel above this is drawn. The backdrop is black.
+const BLACK: u8 = 8;
 
 /// What one capture drew, row by row. `ids` and `depth_m` mean nothing where
 /// `coverage` is false.
-pub(super) struct Geometry {
+pub(crate) struct Geometry {
     pub size: (u32, u32),
     pub coverage: Vec<bool>,
     /// A surface or part ID that does not change between captures.
@@ -72,7 +78,7 @@ impl Geometry {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub(super) struct Mismatches {
+pub(crate) struct Mismatches {
     pub coverage: usize,
     /// Pixels both captures cover, with different IDs.
     pub id: usize,
@@ -84,7 +90,7 @@ pub(super) struct Mismatches {
 }
 
 #[derive(PartialEq, Debug)]
-pub(super) struct Record {
+pub(crate) struct Record {
     pub beauty_hash: [u8; 32],
     pub clay_hash: [u8; 32],
     pub mismatches: Mismatches,
@@ -111,7 +117,7 @@ impl Record {
 
 /// Compares two captures. An error means they cannot be compared at all. A
 /// comparable pair still fails unless [`Record::passed`].
-pub(super) fn evaluate(
+pub(crate) fn evaluate(
     beauty: &Geometry,
     clay: &Geometry,
     clay_color: &RgbImage,
@@ -149,8 +155,53 @@ pub(super) fn evaluate(
     })
 }
 
+/// One pair as its report entry, and why it fails the run if it does.
+pub(crate) struct Verdict {
+    pub report: Value,
+    pub failure: Option<String>,
+}
+
+/// Holds one captured pair to [`evaluate`]. A capture without geometry fails.
+pub(crate) fn judge(
+    name: &str,
+    beauty: Option<&Geometry>,
+    clay: Option<&Geometry>,
+    clay_color: &RgbImage,
+) -> Verdict {
+    let record = beauty
+        .ok_or("Beauty has no posed geometry".to_owned())
+        .and_then(|beauty| Ok((beauty, clay.ok_or("Clay has no posed geometry")?)))
+        .and_then(|(beauty, clay)| {
+            let record = evaluate(beauty, clay, clay_color)?;
+            let covered = clay.coverage.iter().filter(|&&c| c).count();
+            let drawn = clay_color
+                .pixels()
+                .zip(&clay.coverage)
+                .filter(|(color, covered)| **covered && color.0.iter().any(|&c| c > BLACK))
+                .count();
+            if drawn * 100 < covered * MIN_DRAWN_PCT {
+                return Err(format!("Clay drew {drawn} of {covered} covered pixels"));
+            }
+            Ok(record)
+        });
+    let (report, failure) = match record {
+        Ok(record) => (
+            record.json(name),
+            (!record.passed()).then(|| format!("{:?}", record.mismatches)),
+        ),
+        Err(err) => (
+            json!({ "name": name, "passed": false, "error": err }),
+            Some(err),
+        ),
+    };
+    Verdict {
+        report,
+        failure: failure.map(|why| format!("parity {name}: {why}")),
+    }
+}
+
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A 4x3 target: two parts at two depths, over an uncovered bottom row.
@@ -259,6 +310,24 @@ pub(super) mod tests {
             let record = evaluate(&geometry(), &geometry(), &color).unwrap();
             assert!(!record.passed(), "{tint:?}");
             assert_eq!(record.mismatches.non_neutral_clay, 1, "{tint:?}");
+        }
+    }
+
+    #[test]
+    fn a_blank_clay_image_or_missing_geometry_fails_the_pair() {
+        let scene = geometry();
+        let judged = |beauty, clay, color: &RgbImage| judge("x", beauty, clay, color);
+        let good = judged(Some(&scene), Some(&scene), &clay_color());
+        assert!(good.failure.is_none() && good.report["passed"] == true);
+        let blank = RgbImage::new(4, 3);
+        for (bad, why) in [
+            (judged(Some(&scene), Some(&scene), &blank), "drew 0 of 8"),
+            (judged(None, Some(&scene), &clay_color()), "Beauty has no"),
+            (judged(Some(&scene), None, &clay_color()), "Clay has no"),
+        ] {
+            assert_eq!(bad.report["passed"], false);
+            assert!(bad.report["error"].as_str().unwrap().contains(why));
+            assert!(bad.failure.unwrap().starts_with("parity x: "));
         }
     }
 
