@@ -46,3 +46,29 @@ OK
 ```
 
 Client log SHA-256 `0ebc4284d117e41d361f6434fffcb444000c695da98f0faba0056ff0684ca2a1`. The requested library command cannot run on this binary-only package. The full binary suite above covers its tests.
+
+## R1 follow-up
+
+Implementation `b798f5d8661989d749105d380e60516d147affc6`, 2027-01-01 JST.
+
+- `main` passes the glazing from `atmosphere::spawn` to `scenery::spawn`. Both facade LODs bind the same forward `RoomMaterial` with standard fog off. Only near glass carries the interior tag. The far mesh has no second UV set, so it skips the interior and applies the same world veil to lit paper. Lanterns still bind `Pane`.
+- `both_facade_lods_share_room_mist_but_only_near_glass_has_a_tag` checks the spawned meshes and the headless paper fallback. `room_uses_world_mist_across_weather_and_style_changes` compares the glass uniform against masonry updated by `horizon::match_sky` for 12 weather/style pairs at seven original distances and 17 points from 30 through 34 m. `removing_endfield_restores_hybrid_glass_in_steady_weather` covers resource removal.
+- `masonry::soak` binds the mask by handle. Only shader texture loads need the pixels after upload. `a_region_swap_replaces_the_rain_mask_once` checks the pre-extraction bytes and render-only usage. The 8 MiB CPU pixel buffer is transient. No GPU memory profiling, GPU capture or human playtest ran.
+
+Cargo used two jobs, debug info off and incremental compilation off. The monitor suspended the job at 95.6% CPU and 62.7% RAM and resumed after load fell.
+
+```text
+cargo fmt --check
+PASS
+cargo clippy -p elnath_client --all-targets -- -D warnings
+PASS (3m 43s)
+cargo test -p elnath_client --bin elnath_client -- --test-threads=2
+test result: ok. 1570 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 1339.38s
+python -I -B tools/generate_architecture_map.py --check
+PASS
+python -I -B tools/audit_shaders.py --strict
+SUMMARY status=pass shaders=15 loc=4492 bindings=25 textureSample*=18 guards=26 errors=0 warnings=0
+```
+
+Client log SHA-256 `23af9ef215916a222b78b856261ccaea39501b8479fb7b5d2a034bf234cf3188`.
+Clippy log SHA-256 `fc09dcbbaf7dd9d8d321034ee15fe5c374806d58651e2646a734553516c50aaa`.
