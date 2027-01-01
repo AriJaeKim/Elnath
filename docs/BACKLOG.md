@@ -1025,7 +1025,7 @@ Deduplicated execution queues audited against `origin/main` (`2026-12-31 JST`), 
 
 ### Polymath Passes 180–182 (Silver Palace Craft & Zero-Batch Efficiency)
 Source reference: `elnath-holistic-polymath-pass1.md`.
-- [ ] **Pass 180 #1:** Replaceable forge-door kickplate with localized wear & visible repair (`facade.rs`).
+- [x] **Pass 180 #1:** Replaceable forge-door kickplate with localized wear & visible repair (`facade.rs`). [Geometry, batch and far mesh checks](evidence/2027-01-01-hud-clippy-and-facade-kickplate.md).
 - [x] **Pass 180 #2:** Faceted carried hammer (narrow peen, selectively polished steel striking face, flared brass fittings) and tapered reed-bundle straps with unchanged haft/grip and 60/84-triangle, 1-batch budgets (`carried_props.rs`, [evidence](evidence/2027-01-01-carried-props-craft-pass180.md); GPU draw-call capture and human visual playtest remain open).
 - [ ] **Pass 180 #3:** Offline bridge-repair economics study (`OFFER_TICKS = 900` vs `2,430` elapsed / `1,215` 2-party break-even verified; offline sheet only, zero `elnath_sim` constant edits).
 - [ ] **Pass 181 #1–#3:** Folded protective pads beneath reed ties (`+24` tris, `0` extra draws); asymmetric cup-handle packing recess (`-39.8%` opening, `0` runtime cost); Victorian shopfront retaining lip (`+12` tris, `0` extra batches).

@@ -703,6 +703,8 @@ Hydraulic erosion in `symbios-ground` is still most of an uncached region, about
 
 ## Desktop rendering, efficiency and controls
 
+- [Forge door and guidance checks](evidence/2027-01-01-hud-clippy-and-facade-kickplate.md) cover `door` -> `kickplate` in the near iron batch and `live` -> `hud::guidance`. Two boxes and six closed wedges add 48 triangles per forge. The parity test compares finish order and far mesh bytes with the strip removed. `GuidanceVisibility` groups read-only Bevy inputs and keeps the local prompt cache and walking allocation check. No dependency, save or journal changes.
+
 [Combined verification and slice evidence](evidence/2026-12-28-rollup-154-silver-palace-lookdev-perf-ux.md) covers these Bevy client paths. None adds a simulation authority, network field or dependency.
 
 - `facade::pane_span` and a footprint tag locate each window in a shared house box. `scenery::spawn` reuses one opaque forward `RoomMaterial`. Both glass meshes share its world mist across the 30-34 m crossfade. Only near glass gets the interior tag. Lanterns retain `Pane` and standard fog.

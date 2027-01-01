@@ -399,16 +399,27 @@ pub(crate) fn panel(
 #[derive(Component)]
 pub(crate) struct Guidance;
 
+#[derive(SystemParam)]
+pub(crate) struct GuidanceVisibility<'w, 's> {
+    owner: Res<'w, crate::live::input_owner::InputOwner>,
+    studio: Res<'w, crate::customizer::Studio>,
+    rig: Option<Res<'w, crate::framing::PhotoCameraRig>>,
+    cards: Query<'w, 's, (), With<crate::help::Card>>,
+}
+
 pub(crate) fn guidance(
-    owner: Res<crate::live::input_owner::InputOwner>,
+    visibility: GuidanceVisibility,
     scaffold: Res<crate::scaffold::OnboardingScaffold>,
-    studio: Res<crate::customizer::Studio>,
-    rig: Option<Res<crate::framing::PhotoCameraRig>>,
     speech: Res<Speech>,
-    cards: Query<(), With<crate::help::Card>>,
     mut last: Local<Option<(bool, Option<crate::scaffold::ScaffoldPrompt>)>>,
     mut label: Single<(&mut Text, &mut Node), With<Guidance>>,
 ) {
+    let GuidanceVisibility {
+        owner,
+        studio,
+        rig,
+        cards,
+    } = visibility;
     let photo = rig.is_some_and(|rig| rig.active);
     let prompt = if !owner.gameplay() || photo || studio.open || !cards.is_empty() {
         None

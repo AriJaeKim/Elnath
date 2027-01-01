@@ -431,6 +431,8 @@ The synchronous operator covers one fresh region. It has no GPU or windowless vi
 
 ## World features (`elnath_worldgen`, `elnath_client`)
 
+- [Forge kickplate and HUD guidance](evidence/2027-01-01-hud-clippy-and-facade-kickplate.md) are **Live & Wired**. Through `scenery` and `facade::blocks`, nearby forge doors show two boot scuffs and a riveted repair on a bolted strip. Replacement is visual only. `live` runs `hud::guidance` with the same photo, help and onboarding visibility rules.
+
 - [Constrained settlement grading](evidence/2026-12-27-worldgen-p1-settlement-apron-grading.md) is opt-in through direct and cached `generate_constrained`. A retained settlement must have a dry route from its center to a border. The repaired ridge's 1,000 mm maximum step is specific to that fixture. Legacy `generate` keeps its hashes.
 - [Horizon prefetch](evidence/2026-12-27-worldgen-perf-single-hash-bundle.md) is **Live & Wired** through desktop `Horizon::with_workers` → `Prefetcher::for_horizon`. The worldgen fixture counts 48 → 24 hashes for 24 identical neighbors. The client test `a_warm_horizon_spares_crossings_every_generation_and_changes_no_byte` compares crossings with and without workers.
 - [Settlement search pruning](evidence/2026-12-28-rollup-155-craft-plots-worldgen-sim-net-perf.md) is **Live & Wired** through `generate` and `generate_constrained` → `grade` → `Site::find`. `both_grades_keep_region_terrain_and_settlement_hashes` pins 64 regions in both modes.
