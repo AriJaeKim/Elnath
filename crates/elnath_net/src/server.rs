@@ -599,8 +599,8 @@ impl Seat {
             && ack.dodge_remaining_ticks() == 0
             && (prev_remaining > 0 || seq_changed || body_changed);
         // Send authoritative `Skills` (including exact `stride_mm`) on reliable
-        // settlement so dropped or reordered direction reversals never lose stride.
-        if settling && skills_any_changed {
+        // settlement or region crossing so dropped/reordered updates never lose stride.
+        if (settling || (dirty & ledger_dirty::REGION) != 0) && skills_any_changed {
             dirty |= ledger_dirty::SKILLS;
         }
 
@@ -1473,9 +1473,11 @@ impl ZoneServer {
                 seat.release();
             }
         }
-        if self.seats[slot].body.is_none() {
-            self.seats[slot].body =
-                Some(self.cells.spawn(world, Who::Actor(slot as u16), region, at));
+        match &mut self.seats[slot].body {
+            Some(body) => self.cells.place(world, body, region, at),
+            slot_body @ None => {
+                *slot_body = Some(self.cells.spawn(world, Who::Actor(slot as u16), region, at));
+            }
         }
         world.entity_mut(link).insert(ReplicationSender);
         let mut view = None;
@@ -1594,7 +1596,11 @@ impl ZoneServer {
             };
         for crossing in crossings {
             match crossing.outcome {
-                Ok(()) => self.digest_dirty = true,
+                Ok(()) => {
+                    self.digest_dirty = true;
+                    // Resident indices are region-local; drop any prior region's reply.
+                    self.seats[crossing.actor].help = None;
+                }
                 Err(reason) => self.seats[crossing.actor].reject(tick, reason),
             }
         }
@@ -4530,5 +4536,296 @@ mod tests {
             app.should_exit().is_some_and(|e| e.is_error()),
             "refused commit during drain must exit with AppExit::error(), not Success"
         );
+    }
+
+    #[test]
+    fn crossing_clears_help_reconciles_skills_and_advances_epoch_without_duplicates() {
+        let (mut app, mut zone) = zone_of(Atlas::new(8, 1, village::village).unwrap());
+        let world = app.world_mut();
+        let link = world.spawn_empty().id();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        assert_eq!(
+            zone.seat(world, link, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        // Initial full sync at region_epoch 0.
+        let initial_where = zone.atlas.whereabouts(0).unwrap();
+        let initial_sim = zone.atlas.region(initial_where.0).unwrap();
+        let initial = zone.seats[0].refresh_update(&zone.atlas, initial_sim, 0, initial_where, &[]);
+        assert!(matches!(initial, Some(OwnerUpdate::Full(_))));
+        assert_eq!(zone.seats[0].region_epoch, 0);
+
+        // Start walking north with a live hold, then attach a region-local help
+        // reply *after* `accept_submission` (which clears `help` on new input)
+        // so that only the crossing clear in `ZoneServer::step` can remove it.
+        zone.seats[0].accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Move([0, 0, -75]),
+            ticks: crate::MAX_HOLD_TICKS,
+        });
+        let stale_help = crate::HelpReply {
+            resident: 0,
+            line: crate::HelpLine::Favours(2),
+        };
+        zone.seats[0].help = Some(stale_help);
+        let where_now = zone.atlas.whereabouts(0).unwrap();
+        let sim_now = zone.atlas.region(where_now.0).unwrap();
+        assert!(
+            zone.seats[0]
+                .refresh_update(&zone.atlas, sim_now, 0, where_now, &[])
+                .is_some()
+        );
+        assert_eq!(zone.seats[0].help, Some(stale_help));
+
+        let mut crossed_at = None;
+        for _ in 0..500 {
+            zone.step();
+            let whereabouts = zone.atlas.whereabouts(0).unwrap();
+            if whereabouts.0 != [0, 0] {
+                crossed_at = Some(whereabouts);
+                break;
+            }
+        }
+        let crossed_where = crossed_at.expect("actor crossed north border");
+        assert_eq!(crossed_where.0, [0, -1]);
+        assert!(
+            zone.seats[0].hold.is_some(),
+            "hold should still be active across crossing"
+        );
+        assert_eq!(
+            zone.seats[0].help, None,
+            "crossing must clear prior region's help reply"
+        );
+
+        let sim = zone.atlas.region(crossed_where.0).unwrap();
+        let update = zone.seats[0].refresh_update(&zone.atlas, sim, 0, crossed_where, &[]);
+        let Some(OwnerUpdate::LedgerDelta(delta)) = update else {
+            panic!("crossing must emit an OwnerLedgerDelta");
+        };
+        assert_ne!(delta.dirty & ledger_dirty::REGION, 0);
+        assert_ne!(delta.dirty & ledger_dirty::HELP, 0);
+        assert_ne!(
+            delta.dirty & ledger_dirty::SKILLS,
+            0,
+            "crossing must reconcile authoritative stride_mm even while hold is active"
+        );
+        assert_eq!(
+            delta.region,
+            Some(Some(RegionId {
+                seed: 8,
+                x: 0,
+                z: -1,
+            }))
+        );
+        assert_eq!(delta.help, Some(None));
+        assert_eq!(delta.ack.region_epoch(), 1);
+        assert_eq!(zone.seats[0].region_epoch, 1);
+
+        // Next tick in the new region must not re-emit REGION or bump epoch again.
+        zone.step();
+        let next_where = zone.atlas.whereabouts(0).unwrap();
+        assert_eq!(next_where.0, [0, -1]);
+        let next_sim = zone.atlas.region(next_where.0).unwrap();
+        match zone.seats[0].refresh_update(&zone.atlas, next_sim, 0, next_where, &[]) {
+            Some(OwnerUpdate::LedgerDelta(next_delta)) => {
+                assert_eq!(next_delta.dirty & ledger_dirty::REGION, 0);
+                assert_eq!(next_delta.ack.region_epoch(), 1);
+            }
+            Some(OwnerUpdate::TickAck { ack, .. }) => assert_eq!(ack.region_epoch(), 1),
+            Some(OwnerUpdate::Full(_)) => panic!("unexpected full sync"),
+            None => {}
+        }
+        assert_eq!(zone.seats[0].region_epoch, 1);
+    }
+
+    #[test]
+    fn reconnect_after_crossing_seats_in_new_region_and_blocks_replayed_seq() {
+        let (mut app, mut zone) = zone_of(Atlas::new(8, 1, village::village).unwrap());
+        let world = app.world_mut();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        let link1 = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(world, link1, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        zone.seats[0].accept_submission(Submit {
+            seq: 7,
+            intent: RegionIntent::Move([0, 0, -75]),
+            ticks: crate::MAX_HOLD_TICKS,
+        });
+        for _ in 0..500 {
+            zone.step();
+            if zone.atlas.whereabouts(0).unwrap().0 == [0, -1] {
+                break;
+            }
+        }
+        let (new_region, new_at) = zone.atlas.whereabouts(0).unwrap();
+        assert_eq!(new_region, [0, -1]);
+
+        // Disconnect right after the crossing (even before publish) and reconnect.
+        zone.seats[0].vacate(world, &mut zone.cells, zone.atlas.tick(), 1);
+        zone.cells.recycle();
+        let link2 = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(world, link2, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        assert_eq!(zone.seats[0].region_epoch, 0);
+        assert_eq!(zone.seats[0].view, Some((new_region, cell(new_at))));
+        assert_eq!(zone.seats[0].body.unwrap().region, new_region);
+        assert_eq!(zone.seats[0].seq, 7);
+
+        // Initial update on the new link is a Full snapshot in the new region at epoch 0.
+        let sim = zone.atlas.region(new_region).unwrap();
+        let update = zone.seats[0].refresh_update(&zone.atlas, sim, 0, (new_region, new_at), &[]);
+        let Some(OwnerUpdate::Full(full)) = update else {
+            panic!("reconnect must emit Full owner state");
+        };
+        assert_eq!(
+            full.region,
+            Some(RegionId {
+                seed: 8,
+                x: 0,
+                z: -1,
+            })
+        );
+        assert_eq!(full.seq, 7);
+        assert_eq!(full.remaining, 0);
+
+        // Replaying the crossing submission (seq <= 7) must be ignored.
+        zone.seats[0].accept_submission(Submit {
+            seq: 7,
+            intent: RegionIntent::Move([-75, 0, 0]),
+            ticks: 10,
+        });
+        assert_eq!(zone.seats[0].hold, None);
+        zone.seats[0].accept_submission(Submit {
+            seq: 6,
+            intent: RegionIntent::Move([-75, 0, 0]),
+            ticks: 10,
+        });
+        assert_eq!(zone.seats[0].hold, None);
+    }
+
+    #[test]
+    fn refused_border_crossing_preserves_region_epoch_and_clears_hold() {
+        let atlas = Atlas::new(8, 1, |id| {
+            if id.x == 0 && id.z == 0 {
+                village::village(id).map_err(|_| "encode")
+            } else {
+                Err("barred neighbour")
+            }
+        })
+        .unwrap();
+        let (mut app, mut zone) = zone_of(atlas);
+        let world = app.world_mut();
+        let link = world.spawn_empty().id();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        assert_eq!(
+            zone.seat(world, link, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        let initial_where = zone.atlas.whereabouts(0).unwrap();
+        let initial_sim = zone.atlas.region(initial_where.0).unwrap();
+        assert!(matches!(
+            zone.seats[0].refresh_update(&zone.atlas, initial_sim, 0, initial_where, &[]),
+            Some(OwnerUpdate::Full(_))
+        ));
+
+        zone.seats[0].accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Move([0, 0, -75]),
+            ticks: crate::MAX_HOLD_TICKS,
+        });
+        for _ in 0..500 {
+            zone.step();
+            if zone.seats[0].rejected.is_some() {
+                break;
+            }
+        }
+        assert!(zone.seats[0].rejected.is_some());
+        assert_eq!(zone.seats[0].hold, None);
+        assert_eq!(zone.atlas.whereabouts(0).unwrap().0, [0, 0]);
+        let now_where = zone.atlas.whereabouts(0).unwrap();
+        let now_sim = zone.atlas.region(now_where.0).unwrap();
+        let update = zone.seats[0].refresh_update(&zone.atlas, now_sim, 0, now_where, &[]);
+        let Some(OwnerUpdate::LedgerDelta(delta)) = update else {
+            panic!("refusal must emit LedgerDelta");
+        };
+        assert_eq!(delta.dirty & ledger_dirty::REGION, 0);
+        assert_ne!(delta.dirty & ledger_dirty::REJECTED, 0);
+        assert_eq!(delta.ack.region_epoch(), 0);
+        assert_eq!(zone.seats[0].region_epoch, 0);
+    }
+
+    #[test]
+    fn reseating_with_retained_body_moves_body_and_aoi_to_post_crossing_region() {
+        let (mut app, mut zone) = zone_of(Atlas::new(8, 1, village::village).unwrap());
+        let world = app.world_mut();
+        let token = SeatToken::issue(&TEST_KEYS.1, Some(0), 5, crate::unix_now(), 60)
+            .unwrap()
+            .user_data();
+        let link1 = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(world, link1, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        let original_body = zone.seats[0].body.expect("body spawned in origin");
+        assert_eq!(original_body.region, [0, 0]);
+
+        // Walk across the north border into [0, -1] without calling `publish`,
+        // so `seat.body` still sits at [0, 0] while the atlas is at [0, -1].
+        zone.seats[0].accept_submission(Submit {
+            seq: 1,
+            intent: RegionIntent::Move([0, 0, -75]),
+            ticks: crate::MAX_HOLD_TICKS,
+        });
+        for _ in 0..500 {
+            zone.step();
+            if zone.atlas.whereabouts(0).unwrap().0 == [0, -1] {
+                break;
+            }
+        }
+        let (new_region, new_at) = zone.atlas.whereabouts(0).unwrap();
+        assert_eq!(new_region, [0, -1]);
+        assert_eq!(zone.seats[0].body.unwrap().region, [0, 0]);
+
+        // Disconnect the link while retaining `seat.body` so `ZoneServer::seat`
+        // exercises the `Some(body) => self.cells.place(...)` branch on rejoin.
+        if let Some(view) = zone.seats[0].view.take() {
+            world.entity_mut(link1).remove::<Rooms>();
+            for address in view_cells(view, None) {
+                zone.cells.leave(address, Member::Viewer);
+            }
+        }
+        zone.seats[0].disconnect(zone.atlas.tick(), 1);
+        zone.cells.recycle();
+        assert!(zone.seats[0].body.is_some());
+
+        let link2 = world.spawn_empty().id();
+        assert_eq!(
+            zone.seat(world, link2, PeerId::Netcode(5), Some(&token)),
+            Ok(0)
+        );
+        zone.cells.recycle();
+        let moved_body = zone.seats[0].body.expect("retained body still present");
+        assert_eq!(moved_body.entity, original_body.entity);
+        assert_eq!(moved_body.region, new_region);
+        assert_eq!(moved_body.at, new_at);
+        assert_eq!(
+            *world.get::<Pose>(moved_body.entity).unwrap(),
+            Pose(new_at, new_region)
+        );
+        assert_eq!(zone.seats[0].view, Some((new_region, cell(new_at))));
+        let new_cell = &zone.cells.rooms[&(new_region, cell(new_at))];
+        assert_eq!(new_cell.bodies, 1);
+        assert_eq!(new_cell.viewers, 1);
+        assert!(zone.cells.retiring.is_empty());
     }
 }

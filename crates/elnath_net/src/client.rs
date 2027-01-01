@@ -60,6 +60,11 @@ pub struct Owner {
     /// Movement can beat the ordered crossing. Never apply its coordinates
     /// until the ledger establishes the next region's frame.
     pending_ack: Option<OwnerTickAck>,
+    /// Last accepted `Ordered` ack on this link (updated on ledger deltas and
+    /// reliable `OWNER_KEEPALIVE_TICKS` / settlement acks). Keeps the 16-bit
+    /// wrapping tick reference fresh across long dwells while rejecting
+    /// replayed crossings after the 3-bit `region_epoch` wraps every 8 crossings.
+    last_ordered_ack: Option<OwnerTickAck>,
     /// 3-bit region crossing epoch matching the server's `Seat::region_epoch`.
     region_epoch: u8,
 }
@@ -95,8 +100,9 @@ impl Owner {
             self.last_ack,
             self.settled,
             self.pending_ack,
+            self.last_ordered_ack,
             self.region_epoch,
-        ) = (None, None, None, None, None, 0);
+        ) = (None, None, None, None, None, None, 0);
     }
 
     /// Record an `Ordered` message about submission `seq`. While that one still
@@ -118,14 +124,53 @@ impl Owner {
             return;
         };
         let region_changed = (delta.dirty & crate::ledger_dirty::REGION) != 0;
+        let expected_epoch = if region_changed {
+            (self.region_epoch + 1) & 0x07
+        } else {
+            self.region_epoch
+        };
+        if delta.ack.region_epoch() != expected_epoch {
+            return;
+        }
+        if region_changed {
+            let Some(Some(next_region)) = delta.region else {
+                return;
+            };
+            if state
+                .region
+                .is_some_and(|current| current.seed != next_region.seed || current == next_region)
+            {
+                return;
+            }
+            if self
+                .last_ordered_ack
+                .as_ref()
+                .is_some_and(|prev| advances(prev, &delta.ack))
+            {
+                return;
+            }
+            if self
+                .settled
+                .is_some_and(|settled| newer(settled, delta.ack.seq()))
+            {
+                return;
+            }
+        }
         let skills_changed = (delta.dirty & crate::ledger_dirty::SKILLS) != 0;
         delta.apply_ledger(state);
         self.settle(delta.ack.seq(), delta.ack.remaining());
         if region_changed {
             // The ordered crossing establishes a new coordinate frame. Even
             // an equal tick needs its new body, without travel between regions.
-            self.region_epoch = delta.ack.region_epoch();
+            self.region_epoch = expected_epoch;
+            self.last_ordered_ack = Some(delta.ack);
             self.last_ack = None;
+        } else if self
+            .last_ordered_ack
+            .as_ref()
+            .is_none_or(|old| advances(&delta.ack, old))
+        {
+            self.last_ordered_ack = Some(delta.ack);
         }
         self.apply_ack(delta.ack, region_changed || skills_changed);
         if region_changed && let Some(ack) = self.pending_ack.take() {
@@ -146,6 +191,24 @@ impl Owner {
             return;
         }
         self.apply_ack(ack, false);
+    }
+
+    /// Apply an `OwnerTickAck` received on the reliable `Ordered` channel
+    /// (keepalive or settlement), advancing the ordered tick reference and
+    /// submission settlement alongside the ack itself.
+    pub(crate) fn apply_ordered_tick_ack(&mut self, ack: OwnerTickAck) {
+        self.apply_tick_ack(ack);
+        if self.state.is_some() {
+            if ack.region_epoch() == self.region_epoch
+                && self
+                    .last_ordered_ack
+                    .as_ref()
+                    .is_none_or(|old| advances(&ack, old))
+            {
+                self.last_ordered_ack = Some(ack);
+            }
+            self.settle(ack.seq(), ack.remaining());
+        }
     }
 
     fn apply_ack(&mut self, ack: OwnerTickAck, authoritative_stride: bool) {
@@ -212,6 +275,7 @@ fn receive(
         owner.state = Some(state);
         owner.last_ack = None;
         owner.pending_ack = None;
+        owner.last_ordered_ack = None;
         owner.region_epoch = 0;
     }
     if let Some(mut delta_inbox) = delta_inbox {
@@ -222,10 +286,11 @@ fn receive(
     if let Some(mut ack_inbox) = ack_inbox {
         for message in ack_inbox.receive_with_tick() {
             let ack = message.data;
-            owner.apply_tick_ack(ack);
             // The deltas sent before it were applied above.
-            if message.channel_kind == ChannelKind::of::<Ordered>() && owner.state.is_some() {
-                owner.settle(ack.seq(), ack.remaining());
+            if message.channel_kind == ChannelKind::of::<Ordered>() {
+                owner.apply_ordered_tick_ack(ack);
+            } else {
+                owner.apply_tick_ack(ack);
             }
         }
     }
@@ -752,5 +817,183 @@ mod tests {
         let next = OwnerTickAck::new(12, 5, 0, body, None, None, 1);
         owner.apply_tick_ack(next);
         assert_eq!(owner.last_ack, Some(next));
+    }
+
+    #[test]
+    fn duplicate_stale_and_invalid_crossing_deltas_are_rejected_without_mutation() {
+        let mut owner = paused_owner();
+        let start_body = owner.state.as_ref().unwrap().body;
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let mut east_body = start_body;
+        east_body.position.0[0] = 400;
+        let cross_ack = OwnerTickAck::new(20, 4, 3, east_body, None, None, 1);
+        let mut valid_cross = ledger(cross_ack);
+        valid_cross.dirty |= ledger_dirty::REGION;
+        valid_cross.region = Some(Some(east));
+        owner.apply_ledger_delta(valid_cross.clone());
+        assert_eq!(owner.region_epoch, 1);
+        assert_eq!(owner.state.as_ref().unwrap().region, Some(east));
+        assert_eq!(owner.last_ack, Some(cross_ack));
+        assert_eq!(owner.settled, Some(3));
+
+        // Advance one tick in the new region so a replayed crossing would rewind if accepted.
+        let mut after_body = east_body;
+        after_body.position.0[0] = 475;
+        let after_ack = OwnerTickAck::new(21, 5, 0, after_body, None, None, 1);
+        owner.apply_tick_ack(after_ack);
+        let snapshot_state = owner.state.clone();
+
+        // 1. Duplicate/replayed crossing delta at the already-applied epoch (1) is ignored.
+        owner.apply_ledger_delta(valid_cross);
+        assert_eq!(owner.region_epoch, 1);
+        assert_eq!(owner.last_ack, Some(after_ack));
+        assert_eq!(owner.settled, Some(3));
+        assert_eq!(owner.state, snapshot_state);
+
+        // 2. Stale non-crossing delta from epoch 0 cannot corrupt current-region ledger fields.
+        let mut stale_ledger = ledger(OwnerTickAck::new(22, 6, 0, start_body, None, None, 0));
+        stale_ledger.met = Some(vec![9]);
+        owner.apply_ledger_delta(stale_ledger);
+        assert_eq!(owner.state, snapshot_state);
+        assert_eq!(owner.settled, Some(3));
+
+        // 3. Invalid crossing deltas at the next epoch (2): missing region, None region,
+        //    mismatched seed, self-region, and jumped epoch (3) are all rejected.
+        let bad_cases = [
+            (2, None),
+            (2, Some(None)),
+            (
+                2,
+                Some(Some(RegionId {
+                    seed: 99,
+                    x: 2,
+                    z: 0,
+                })),
+            ),
+            (2, Some(Some(east))),
+            (
+                3,
+                Some(Some(RegionId {
+                    seed: 8,
+                    x: 2,
+                    z: 0,
+                })),
+            ),
+        ];
+        for (epoch, region) in bad_cases {
+            let mut bad = ledger(OwnerTickAck::new(25, 7, 0, start_body, None, None, epoch));
+            bad.dirty |= ledger_dirty::REGION;
+            bad.region = region;
+            bad.met = Some(vec![7]);
+            owner.apply_ledger_delta(bad);
+            assert_eq!(owner.region_epoch, 1);
+            assert_eq!(owner.last_ack, Some(after_ack));
+            assert_eq!(owner.settled, Some(3));
+            assert_eq!(owner.state, snapshot_state);
+        }
+    }
+
+    #[test]
+    fn replayed_crossing_after_eight_crossings_epoch_wrap_is_rejected() {
+        let mut owner = paused_owner();
+        let base_body = owner.state.as_ref().unwrap().body;
+
+        let make_cross = |step: u32, x: i32| {
+            let mut body = base_body;
+            body.position.0[0] = 400 + (step as i32) * 10;
+            let epoch = (step as u8) & 0x07;
+            let ack = OwnerTickAck::new(step * 20, step, 0, body, None, None, epoch);
+            let mut delta = ledger(ack);
+            delta.dirty |= ledger_dirty::REGION;
+            delta.region = Some(Some(RegionId { seed: 8, x, z: 0 }));
+            delta
+        };
+
+        // Crossing #1 lands in region x=1 at epoch 1, tick 20, seq 1.
+        let first_crossing = make_cross(1, 1);
+        owner.apply_ledger_delta(first_crossing.clone());
+        assert_eq!(owner.region_epoch, 1);
+
+        // Cross 7 more times (total 8 crossings), wrapping region_epoch back to 0.
+        for step in 2..=8 {
+            owner.apply_ledger_delta(make_cross(step, step as i32));
+        }
+        assert_eq!(owner.region_epoch, 0);
+        assert_eq!(
+            owner.state.as_ref().unwrap().region,
+            Some(RegionId {
+                seed: 8,
+                x: 8,
+                z: 0
+            })
+        );
+        let state_after_eight = owner.state.clone();
+        let ack_after_eight = owner.last_ack;
+        let settled_after_eight = owner.settled;
+
+        // Replaying crossing #1 now matches `(region_epoch + 1) & 0x07 == 1` and seed,
+        // but must still be rejected by the monotonic crossing freshness check.
+        owner.apply_ledger_delta(first_crossing);
+        assert_eq!(owner.region_epoch, 0);
+        assert_eq!(owner.state, state_after_eight);
+        assert_eq!(owner.last_ack, ack_after_eight);
+        assert_eq!(owner.settled, settled_after_eight);
+
+        // A genuine 9th crossing (epoch 1, tick 180, seq 9) still succeeds cleanly.
+        owner.apply_ledger_delta(make_cross(9, 9));
+        assert_eq!(owner.region_epoch, 1);
+        assert_eq!(
+            owner.state.as_ref().unwrap().region,
+            Some(RegionId {
+                seed: 8,
+                x: 9,
+                z: 0
+            })
+        );
+    }
+
+    #[test]
+    fn genuine_crossing_after_long_keepalive_dwell_past_half_range_is_accepted() {
+        let mut owner = paused_owner();
+        let mut body = owner.state.as_ref().unwrap().body;
+        let east = RegionId {
+            seed: 8,
+            x: 1,
+            z: 0,
+        };
+        let far_east = RegionId {
+            seed: 8,
+            x: 2,
+            z: 0,
+        };
+
+        // Initial crossing at tick 20 establishes epoch 1.
+        body.position.0[0] = 400;
+        let first_ack = OwnerTickAck::new(20, 1, 0, body, None, None, 1);
+        let mut first_cross = ledger(first_ack);
+        first_cross.dirty |= ledger_dirty::REGION;
+        first_cross.region = Some(Some(east));
+        owner.apply_ledger_delta(first_cross);
+        assert_eq!(owner.region_epoch, 1);
+
+        // Dwell 40,000 ticks (> 32,767 16-bit half-range) with Ordered keepalives
+        // every 16,384 ticks refreshing `last_ordered_ack`.
+        owner.apply_ordered_tick_ack(OwnerTickAck::new(20 + 16_384, 1, 0, body, None, None, 1));
+        owner.apply_ordered_tick_ack(OwnerTickAck::new(20 + 32_768, 1, 0, body, None, None, 1));
+
+        // Genuine crossing at tick 40,020 (40,000 ticks after crossing #1) must succeed.
+        body.position.0[0] = 450;
+        let second_ack = OwnerTickAck::new(40_020, 2, 0, body, None, None, 2);
+        let mut second_cross = ledger(second_ack);
+        second_cross.dirty |= ledger_dirty::REGION;
+        second_cross.region = Some(Some(far_east));
+        owner.apply_ledger_delta(second_cross);
+        assert_eq!(owner.region_epoch, 2);
+        assert_eq!(owner.state.as_ref().unwrap().region, Some(far_east));
+        assert_eq!(owner.last_ack, Some(second_ack));
     }
 }

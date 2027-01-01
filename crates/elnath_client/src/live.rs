@@ -1710,6 +1710,7 @@ pub(crate) mod tests {
             me,
             owner,
             tick: 50,
+            world_generation: 0,
             poses: [(Who::Actor(1), me), (Who::Actor(0), other)].into(),
         }
     }

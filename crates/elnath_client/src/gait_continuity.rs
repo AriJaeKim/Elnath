@@ -2010,6 +2010,7 @@ fn guarding_snapshot() -> crate::online::Snapshot {
     Snapshot {
         region: crate::REGION,
         tick: atlas.tick(),
+        world_generation: 0,
         bridge: atlas.bridge(),
         me: body.position,
         owner,

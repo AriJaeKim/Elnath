@@ -779,7 +779,7 @@ fn stream(
         // Rebuild collision data and discard pose history across world seams.
         let prediction = elnath_net::Prediction::new(region, &snapshot.owner)
             .expect("valid zone collision terrain");
-        commands.insert_resource(online::Presentation::new(prediction));
+        commands.insert_resource(online::Presentation::new(snapshot.region, prediction));
     }
     let centre = Vec3::from_array(region.settlement.centre.metres());
     let valley = Valley::new(region);
