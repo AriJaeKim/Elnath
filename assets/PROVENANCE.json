@@ -397,5 +397,19 @@
     "origin": "Original Elnath Yura iris highlight and depth map",
     "author": "Ariel",
     "generator": "tools/generate_yura_face_maps.py"
+  },
+  "docs/evidence/2027-01-01-pass182-case-sorting-control.svg": {
+    "sha256": "6b208b5d050cccbeec113491e45cebc147fba3537c70f87bd34fd77b25c04769",
+    "license": "MIT",
+    "origin": "Original Elnath case sorting control drawing",
+    "author": "Ariel",
+    "generator": "crates/elnath_client/src/case_gauge.rs"
+  },
+  "docs/evidence/2027-01-01-pass182-case-sorting-gauge.svg": {
+    "sha256": "2aaf30e08a2141e0fef37110e75cb7693f5b6d1edb5a64f28c3a2de3f8984b6f",
+    "license": "MIT",
+    "origin": "Original Elnath case sorting gauge drawing",
+    "author": "Ariel",
+    "generator": "crates/elnath_client/src/case_gauge.rs"
   }
 }

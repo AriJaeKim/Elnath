@@ -2,6 +2,8 @@
 mod ajian_gestures;
 mod atmosphere;
 mod avatar;
+#[cfg(test)]
+mod case_gauge;
 mod cone;
 mod customizer;
 #[cfg_attr(
