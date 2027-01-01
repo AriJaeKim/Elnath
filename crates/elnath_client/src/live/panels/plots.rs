@@ -61,12 +61,25 @@ struct SlotDisplay {
     planted: Option<(Option<u16>, TeaPlot)>,
 }
 
+impl SlotDisplay {
+    /// Show this slot's site and how far `actor` stands from it.
+    fn place(&mut self, pos: PositionMm, flow: u32, actor: Option<PositionMm>) {
+        self.site = Some((pos, flow));
+        if let Some(at) = actor {
+            let (metres, near) = range_hint(at, pos);
+            self.distance_m = Some(metres);
+            self.in_reach = near;
+        }
+    }
+}
+
 #[derive(Component, Clone, PartialEq, Eq)]
 struct PlotsPanelRoot {
     selected_slot: u8,
     cultivar: Cultivar,
     slots: [SlotDisplay; MAX_REGION_PLOTS],
-    online: bool,
+    /// Connected to a server that sent no sites, so none can be ruled out.
+    sites_unknown: bool,
     /// Tea leaves in the player's pack.
     leaves: usize,
 }
@@ -214,6 +227,12 @@ fn snapshot_slots(data: &PanelData, cache: &mut SiteCache) -> [SlotDisplay; MAX_
     });
     if let Some(snapshot) = &data.online {
         let plots = &snapshot.owner.board.plots;
+        // Sites and region arrive together, so a crossing never mixes two regions.
+        // The list is empty without living rules.
+        for (entry, site) in out.iter_mut().zip(&snapshot.owner.plot_sites) {
+            let [x, z] = site.xz_mm;
+            entry.place(PositionMm([x, 0, z]), site.flow, Some(snapshot.me));
+        }
         for &(slot, tea) in &plots.plots {
             if let Some(entry) = out.get_mut(usize::from(slot)) {
                 entry.planted = Some((plots.owner(slot), tea));
@@ -241,18 +260,8 @@ fn snapshot_slots(data: &PanelData, cache: &mut SiteCache) -> [SlotDisplay; MAX_
         let Some((pos, flow_acc)) = *site else {
             continue;
         };
-        let slot = idx as u8;
-        let (distance_m, in_reach) = actor.map_or((None, false), |at| {
-            let (metres, near) = range_hint(at, pos);
-            (Some(metres), near)
-        });
-        out[idx] = SlotDisplay {
-            slot,
-            site: Some((pos, flow_acc)),
-            distance_m,
-            in_reach,
-            planted: plots.get(slot).map(|(owner, tea)| (Some(owner), tea)),
-        };
+        out[idx].place(pos, flow_acc, actor);
+        out[idx].planted = plots.get(idx as u8).map(|(owner, tea)| (Some(owner), tea));
     }
     out
 }
@@ -293,7 +302,10 @@ fn sync_panel(
         selected_slot: state.selected_slot,
         cultivar: state.cultivar(),
         slots: snapshot_slots(&data, &mut cache),
-        online: data.online.is_some(),
+        sites_unknown: data
+            .online
+            .as_ref()
+            .is_some_and(|s| s.owner.plot_sites.is_empty()),
         leaves: held_leaves(&data),
     };
 
@@ -313,7 +325,7 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
     let selected_slot = root.selected_slot;
     let cultivar = root.cultivar;
     let slots = root.slots;
-    let online = root.online;
+    let sites_unknown = root.sites_unknown;
     let count = format!("{:02}", root.leaves);
     let item = speech.item(ItemKind::TeaLeaf);
     // The grade the selected crop would give if picked now.
@@ -391,8 +403,6 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                 };
                 let secondary_color = if selected { LIME } else { MUTED };
 
-                // Connected play has the sites in `OwnerState::plot_sites`, but
-                // this panel does not read them yet, so it shows no reach there.
                 let reach = if entry.in_reach {
                     speech.label("plots-reach-near")
                 } else if let Some(dist) = entry.distance_m {
@@ -446,7 +456,7 @@ fn spawn_panel(commands: &mut Commands, speech: &Speech, root: PlotsPanelRoot) {
                             flow = flow,
                             reach = reach
                         ),
-                        None if online => format!("#{slot_num}  --"),
+                        None if sites_unknown => format!("#{slot_num}  --"),
                         None => tr!(speech, "plots-site-none", slot = slot_num),
                     };
                     let color = if entry.site.is_some() {
@@ -788,6 +798,115 @@ mod tests {
     }
 
     #[test]
+    fn online_plots_show_sites_and_reach_and_follow_a_crossing() {
+        use super::super::tests::{assert_steady, chord, panel_app};
+        use crate::live::tests::network_snapshot;
+        use elnath_sim::PlotSiteView;
+
+        let mut app = panel_app();
+        let mut snapshot = network_snapshot();
+        snapshot.me = PositionMm([40_000, 9_000, 60_000]);
+        let site = |x, z, flow| PlotSiteView {
+            xz_mm: [x, z],
+            flow,
+        };
+        snapshot.owner.plot_sites = vec![
+            site(42_500, 60_000, 7),
+            site(42_501, 60_000, 8),
+            site(40_000, 75_000, 9),
+        ];
+        snapshot.owner.board.plots.plots = vec![(2, TeaPlot::new(Cultivar::Gokou, 0))];
+        snapshot.owner.board.plots.owners = vec![(2, 17)];
+        app.insert_resource(snapshot.clone());
+        register(&mut app);
+        chord(&mut app, &[KeyCode::KeyY]);
+        let rows = panel_texts(&mut app);
+        let has = |rows: &[String], start: &str, end: &str| {
+            assert!(
+                rows.iter()
+                    .any(|r| r.starts_with(start) && r.ends_with(end)),
+                "{start} {end}: {rows:?}"
+            );
+        };
+        has(&rows, "#1  (42m, 60m)  FLOW 7", "IN REACH  EMPTY");
+        has(&rows, "#2  (42m, 60m)  FLOW 8", "2m  EMPTY");
+        has(&rows, "#3  OWN #17  Gokou", "15m");
+        has(&rows, "H2O", "FLOW 9");
+        has(&rows, "#4", "NO SITE");
+        assert_steady(&mut app, sync_panel);
+
+        // Walking up to a claimed plot updates its reach.
+        snapshot.me = PositionMm([40_000, 0, 74_000]);
+        app.insert_resource(snapshot.clone());
+        app.update();
+        let rows = panel_texts(&mut app);
+        has(&rows, "#3  OWN #17", "IN REACH");
+        has(&rows, "#1", "14m  EMPTY");
+
+        // A crossing replaces region and sites at once, and keeps none behind.
+        snapshot.region.x += 1;
+        snapshot.me = PositionMm([1_000, 0, 74_000]);
+        snapshot.owner.plot_sites = vec![site(1_000, 74_000, 3)];
+        snapshot.owner.board.plots = default();
+        app.insert_resource(snapshot.clone());
+        app.update();
+        let rows = panel_texts(&mut app);
+        has(&rows, "#1  (1m, 74m)  FLOW 3", "IN REACH  EMPTY");
+        for slot in ["#2", "#3", "#4"] {
+            has(&rows, slot, "NO SITE");
+        }
+
+        // No sites at all: unknown, not ruled out.
+        snapshot.owner.plot_sites.clear();
+        app.insert_resource(snapshot.clone());
+        app.update();
+        let text = panel_texts(&mut app).join("\n");
+        assert!(
+            text.contains("#1  --") && !text.contains("NO SITE"),
+            "{text}"
+        );
+        assert!(!text.contains("IN REACH"), "{text}");
+
+        // The widest positions and more sites than slots are still safe.
+        snapshot.me = PositionMm([i32::MIN; 3]);
+        snapshot.owner.plot_sites = vec![site(i32::MAX, i32::MAX, u32::MAX); MAX_REGION_PLOTS + 1];
+        app.insert_resource(snapshot);
+        app.update();
+        has(&panel_texts(&mut app), "#4", "6074000m  EMPTY");
+    }
+
+    #[test]
+    fn online_plots_match_solo_for_the_same_world() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut atlas =
+            elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        atlas.enable_living();
+        let copy =
+            elnath_sim::Atlas::restore(elnath_worldgen::generate, &atlas.save().unwrap()).unwrap();
+        let slots = |world: &mut World| {
+            world
+                .run_system_once(|data: PanelData| snapshot_slots(&data, &mut SiteCache::default()))
+                .unwrap()
+        };
+        let mut solo = World::new();
+        solo.insert_resource(crate::live::RegionJournal::new(atlas));
+        let mut online = World::new();
+        online.insert_resource(crate::live::tests::seat(copy).2);
+        let (solo, online) = (slots(&mut solo), slots(&mut online));
+        assert!(solo.iter().any(|entry| entry.site.is_some()));
+        for (solo, online) in solo.into_iter().zip(online) {
+            // The wire leaves out the height, which nothing here shows.
+            let flat = |site: Option<(PositionMm, u32)>| {
+                site.map(|(PositionMm([x, _, z]), flow)| ([x, z], flow))
+            };
+            assert_eq!(flat(solo.site), flat(online.site));
+            assert_eq!(solo.distance_m, online.distance_m);
+            assert_eq!(solo.in_reach, online.in_reach);
+            assert!(solo.planted == online.planted);
+        }
+    }
+
+    #[test]
     fn plots_panel_toggles_renders_sites_and_localizes_cleanly() {
         for locale in ["en-US", "ja-JP"] {
             let mut app = client_in(locale);
@@ -972,7 +1091,7 @@ mod tests {
                 selected_slot: 0,
                 cultivar: Cultivar::Asatsuyu,
                 slots,
-                online: false,
+                sites_unknown: false,
                 leaves: 3,
             };
             let mut commands = app.world_mut().commands();

@@ -18,7 +18,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 
 - The default player avatar is Yura. Residents and other online players wear the layered traveler. The renderer combines both rigs, painted sheets, expression weights and spring response. Check visual seams and speech timing with a human player before judging fidelity.
 - While the editor is open, U selects the previous row. The cottage recipe test verifies that navigation preserves the tonic and closing the panel restores the use action.
-- Protocol 15 (`0x454C_4E41_5448_000F`) sends each player's public combat action (`ActorAction`), the region's harvest pressure (`WildsView::pressure`) and its plot sites (`OwnerState::plot_sites`). Protocol 14 and older builds are refused; reissue their tokens. Saves and recordings are unchanged. No client panel, pose or cue reads the new data yet. [Evidence](evidence/2027-01-02-net-protocol15-foundation.md).
+- Protocol 15 (`0x454C_4E41_5448_000F`) sends each player's public combat action (`ActorAction`), the region's harvest pressure (`WildsView::pressure`) and its plot sites (`OwnerState::plot_sites`). Protocol 14 and older builds are refused; reissue their tokens. Saves and recordings are unchanged. The connected wilds panel shows the flora forecast from the pressure, and the plots panel shows sites and reach ([evidence](evidence/2027-01-02-client-connected-flora-and-plot-reach.md)). The wilds panel marks a gather blocked while the player's own action is a dodge or flinch. No pose or sound reads the combat actions yet. [Evidence](evidence/2027-01-02-net-protocol15-foundation.md).
 - Protocol 14 (`0x454C_4E41_5448_000E`) counts strike, dodge and stamina windows in 60 Hz ticks, repacks the tick acknowledgement and adds coyote and hitstop counts. Protocol 13 and older builds are refused; reissue their tokens. Saves convert a dodge in progress, but may be refused in the middle of a strike. [BL-0539](evidence/2026-12-27-bl0539-combat-60hz.md).
 - Protocol 13 (`0x454C_4E41_5448_000D`) adds a world ID and generation to `ZoneStamp` and `OwnerState`, an optional world fence after the seat token and rules digest, and the `TeaLeaf` material. A server with `--save` keeps the world ID in `<save>.seats` and brackets each checkpoint with a pending and then committed revision in `<save>.mark`. Both zone loaders reject an ambiguous restart. Retry an interrupted `--import-solo` with its original atlas. For a server write, recover the matching pair or use `--restore-backup` with a valid backup. Protocol 12 and older builds are refused; reissue their tokens.
 - Protocol 12 (`0x454C_4E41_5448_000C`) adds `OwnerMastery` (10 Hz craft-counter throttle) and `RegionBoard` to `OwnerState`/`OwnerLedgerDelta`, `Who::Wildlife`, and opt-in `Atlas::enable_living()` activation in `open_atlas` (`load_atlas`/`load_zone`). Protocol 11 and older builds are refused; reissue their tokens.
@@ -101,7 +101,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Build one region board per active region and publication. 100 alternating seats need 120 builds per second instead of 6,000.
 - [x] Give the repair worker one budget of five attempts and one second of pauses. Keep a repair pending after a conflict on its last attempt. Reuse prepared statements per connection.
 - [x] Send plot coordinates and stream flow to connected clients ([evidence](evidence/2027-01-02-net-protocol15-foundation.md)).
-- [ ] Show distance and reach in the connected plots panel from `OwnerState::plot_sites`.
+- [x] Show distance and reach in the connected plots panel from `OwnerState::plot_sites` ([evidence](evidence/2027-01-02-client-connected-flora-and-plot-reach.md)).
 - [ ] Measure the first plot site read on a loaded server. It bakes the region's hydrology during publication, once per region. Consider baking it with the region prefetch.
 - [ ] Run the PostgreSQL tests against a live server. Request write-through renames on Windows.
 - [ ] Review the craft and plots panels on a GPU and with a human player.
@@ -115,7 +115,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Narrow the lamp core, dim the halo above it and grow a shaft below it in rain ([evidence](evidence/2026-12-28-lookdev-silver-palace-lamp-halo-shaft.md)).
 - [x] Mirror house walls in wet paving and filter masonry mips in linear light ([evidence](evidence/2026-12-28-lookdev-silver-palace-wet-cobble-reflections.md)).
 - [x] Run Hybrid hair highlights along the sheet's strands ([evidence](evidence/2026-12-28-lookdev-silver-palace-hybrid-hair-sheen.md)).
-- [ ] Show the ford forecast on the desktop and the flora forecast in connected play. Protocol 15 sends the harvest pressure the flora forecast needs.
+- [x] Show the flora forecast in connected play ([evidence](evidence/2027-01-02-client-connected-flora-and-plot-reach.md)).
+- [ ] Show the ford forecast on the desktop.
 - [x] Silver Palace lookdev audit Rank 4: show lit front windows in wet setts ([evidence](evidence/2026-12-30-lookdev-wet-window-reflections.md)).
 - [x] Mirror doors, roofs, porch lanterns, oriel windows and the balcony's cover over windows in wet paving ([evidence](evidence/2027-01-02-client-wet-paving-mirrors.md)).
 - [ ] Mirror the dark street lamp posts in wet paving. `Weathered` has no free slot for their positions, so the uniform has to grow.
@@ -486,7 +487,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
   - [x] Audio `A2b` [Wave O evidence](evidence/2027-01-01-client-live-wiring-audio-and-stall-buy.md): send the crafting and wildlife `Feedback` cues from the desktop, in solo and connected play.
   - [x] Wave I Slot 2: `CombatEnter` starts 45 ms late when a `Guard` cue shares its playback update (live in solo play since `A2`). [Evidence](evidence/2026-12-31-sound-stagger-combat-enter-on-guard.md).
   - [ ] Listen to the 45 ms gap between a blocked spirit strike and the combat entry in play. The overlap is covered by a CPU test, and needs a waking strike that misses. Decide whether the usual opening, a strike that lands, should be all that starts combat.
-  - [ ] Send what the online panels still lack: plot sites and reach, training-spirit HP and phase, clue IDs and prerequisites. This needs a protocol change.
+  - [x] Send plot sites to the online panels (Protocol 15).
+  - [ ] Send what the online panels still lack: training-spirit HP and phase, clue IDs and prerequisites. This needs a protocol change.
   - [ ] Release a refused or revoked UDP client id at once. Netcode reserves it until the token timeout (3 s), so a quicker retry with the same id is ignored. This needs a targeted disconnect in Lightyear.
 - [x] Rollup 148, world identity, tea leaves, avatar timing, navigation and inspection: Protocol 13 with a world fence, a generation mark and graded tea leaf harvests (`148-A`), breathing and blinks seeded from the actor (`148-B`), an opt-in wide-actor bake (`148-C`), live paging of a running client (`148-D`) and an opt-in generator that repairs unreachable reed, clay or ore (Polymath 2.1). CPU-only; no GPU capture or human playtest. See the [rollup evidence](evidence/2026-12-27-rollup-148-protocol13-tealeaf-timing-nav-argus-worldgen.md).
   - [ ] Switch new worlds to `generate_reachable` behind a generator version. 13 of 576 sampled regions have no ore the actor can reach, including the home region of seed 5625365687987180108. Existing saves and pins need the old digest.

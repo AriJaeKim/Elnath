@@ -14,7 +14,7 @@ use crate::{
 use bevy::prelude::*;
 use elnath_core::{Item, PositionMm, RegionId, Skill, TICKS_PER_SECOND};
 use elnath_net::{self as net, OwnerState, Who, ZoneView};
-use elnath_sim::{RegionIntent, WorldClock};
+use elnath_sim::{ActorAction, RegionIntent, WorldClock};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddrV4,
@@ -37,6 +37,8 @@ pub struct Snapshot {
     pub world_generation: u64,
     pub bridge: elnath_sim::BridgeState,
     pub me: PositionMm,
+    /// This player's own public action. Neutral until the server sends one.
+    pub action: ActorAction,
     pub owner: OwnerState,
     pub poses: BTreeMap<Who, PositionMm>,
 }
@@ -46,6 +48,7 @@ impl Snapshot {
         let view = ZoneView::read(client);
         let me = view.me()?;
         let owner = view.owner?;
+        let action = view.actions.get(&Who::Actor(owner.slot)).copied();
         let stamp = view.stamp?;
         if stamp.world_id != owner.world_id || stamp.world_generation < owner.world_generation {
             return None;
@@ -56,6 +59,7 @@ impl Snapshot {
             world_generation: stamp.world_generation,
             bridge: stamp.bridge,
             me,
+            action: action.unwrap_or_default(),
             owner,
             poses: view.poses,
         })
@@ -394,6 +398,7 @@ fn receive(
         && (next.tick > snapshot.tick
             || next.world_generation > snapshot.world_generation
             || next.owner != snapshot.owner
+            || next.action != snapshot.action
             || next.poses != snapshot.poses)
     {
         if snapshot.owner.world_id == next.owner.world_id && snapshot.owner.slot == next.owner.slot
@@ -741,6 +746,7 @@ mod tests {
             world_generation: 2,
             bridge,
             me: body.position,
+            action: ActorAction::default(),
             owner: OwnerState {
                 slot: 0,
                 body,
@@ -945,6 +951,25 @@ mod tests {
             pose.1 = [9, 9];
         }
         assert!(Snapshot::read(&mut net_client).is_none());
+    }
+
+    #[test]
+    fn snapshot_carries_this_players_own_dodge_until_it_ends() {
+        use elnath_sim::ActionKind;
+        let (mut client, mut server, snapshot) = seated();
+        assert_eq!(snapshot.action.kind, ActionKind::Neutral);
+        net::submit(&mut client, RegionIntent::Dodge([1_000, 0]), 1).unwrap();
+        let mut kinds = vec![snapshot.action.kind];
+        for _ in 0..120 {
+            client.update();
+            server.update();
+            let kind = Snapshot::read(&mut client).unwrap().action.kind;
+            if kinds.last() != Some(&kind) {
+                kinds.push(kind);
+            }
+        }
+        use ActionKind::{Dodge, Neutral};
+        assert_eq!(kinds, [Neutral, Dodge, Neutral]);
     }
 
     #[test]

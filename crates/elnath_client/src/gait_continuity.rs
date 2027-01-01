@@ -2017,6 +2017,7 @@ fn guarding_snapshot() -> crate::online::Snapshot {
         world_generation: 0,
         bridge: atlas.bridge(),
         me: body.position,
+        action: default(),
         owner,
         poses: [(remote, body.position)].into(),
     }
