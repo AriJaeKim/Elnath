@@ -18,6 +18,8 @@ use std::f32::consts::{PI, TAU};
 
 #[path = "ajian_gait.rs"]
 mod ajian_gait;
+#[path = "ajian_skills.rs"]
+mod ajian_skills;
 #[path = "ajian_turn.rs"]
 mod ajian_turn;
 #[path = "carried_props.rs"]
@@ -136,7 +138,6 @@ const PIVOT_MIN_SPEED_MPS: f32 = 0.4;
 const PIVOT_STOP_MPS: f32 = 0.05;
 const PIVOT_WINDOW_S: f32 = 0.10;
 const PIVOT_CROUCH_M: f32 = 0.045;
-const PIVOT_BANK_RAD: f32 = 0.16;
 
 // World-space stance-foot pinning constants.
 const PIN_SWING_EPS: f32 = 1e-4;
@@ -571,10 +572,17 @@ fn wrap_pi(angle: f32) -> f32 {
 }
 
 impl PivotTurn {
-    pub(crate) fn update(&mut self, speed_mps: f32, yaw_delta_rad: f32, dt_s: f32, cancel: bool) {
+    /// Returns the turn in radians on the tick that plants a reversal.
+    pub(crate) fn update(
+        &mut self,
+        speed_mps: f32,
+        yaw_delta_rad: f32,
+        dt_s: f32,
+        cancel: bool,
+    ) -> Option<f32> {
         if !(speed_mps.is_finite() && yaw_delta_rad.is_finite()) {
             self.reset();
-            return;
+            return None;
         }
         let dt = if dt_s.is_finite() && dt_s > 0. {
             dt_s
@@ -583,7 +591,7 @@ impl PivotTurn {
         };
         if cancel {
             self.reset();
-            return;
+            return None;
         }
         let before = self.yaw_offset_rad();
         let blending = self.yaw_blend.is_active() || self.steering_offset != 0.;
@@ -641,6 +649,7 @@ impl PivotTurn {
             self.samples = [PivotSample::default(); PIVOT_HISTORY_CAP];
             self.head = 0;
         }
+        reversal.then_some(accum_yaw)
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -654,14 +663,6 @@ impl PivotTurn {
     pub(crate) fn crouch_drop_m(&self) -> f32 {
         if self.is_active() {
             PIVOT_CROUCH_M * (PI * self.yaw_blend.progress()).sin().powi(2)
-        } else {
-            0.
-        }
-    }
-
-    pub(crate) fn bank_rad(&self) -> f32 {
-        if self.is_active() {
-            self.turn_sign * PIVOT_BANK_RAD * (PI * self.yaw_blend.progress()).sin().powi(2)
         } else {
             0.
         }
@@ -1114,6 +1115,7 @@ pub(crate) struct Gait {
     /// The player holds a cup. The arms are `tea`'s, the stance is a gesture.
     pub(crate) tea: bool,
     pivot: PivotTurn,
+    skills: ajian_skills::Skills,
     gestures: gesture_track::Gestures,
     hands: hand_pose::Layer,
 }
@@ -1174,6 +1176,13 @@ impl Gait {
         self.combat.weight()
     }
 
+    /// Grade underfoot, trunk pitch out of a reversal and depth of a landing.
+    #[cfg(test)]
+    pub(crate) fn skill_use(&self) -> [f32; 3] {
+        let skills = &self.skills;
+        [skills.grade(), skills.brace().pitch, self.crouch]
+    }
+
     pub(crate) fn combat_tick(&mut self, action: CombatActionState) {
         self.combat.advance(action);
     }
@@ -1232,6 +1241,12 @@ impl Gait {
         if self.flying && !airborne {
             self.impact = ((dv.y - velocity.y) / 4.5).clamp(0.35, 1.);
         }
+        // A fall ends in one tick, which is no climb.
+        let climb = if airborne || self.flying {
+            0.
+        } else {
+            velocity.y
+        };
         if airborne && !self.flying {
             self.coast_rate += self.stride_rate;
         }
@@ -1245,12 +1260,11 @@ impl Gait {
             self.bank_goal,
             BANK_RATE,
         );
-        self.pivot.update(
-            speed,
-            yaw,
-            STEP_S,
-            self.flying || self.dodging || self.dashing,
-        );
+        let upset = self.flying || self.dodging || self.dashing;
+        if let Some(turn) = self.pivot.update(speed, yaw, STEP_S, upset) {
+            self.skills.reverse(speed, turn);
+        }
+        self.skills.advance(speed, climb, upset);
         let landing = velocity.y < 0. && clearance_m < -velocity.y * REACH_S;
         let tucked = f32::from(airborne && !landing);
         settle(
@@ -2335,6 +2349,7 @@ fn pose(
             let gait = &mut response.gait;
             gait.pivot.reset();
             gait.steering.reset();
+            gait.skills.reset();
             (gait.bank, gait.bank_rate, gait.bank_goal) = (0., 0., 0.);
         }
         let scale = root.scale.y.max(0.01);
@@ -2396,17 +2411,22 @@ fn pose(
             let floor = floor + leg.lever * tilt;
             (floor, slope, roll)
         };
-        let clear = 0.09;
+        let stairs = gait
+            .skills
+            .stairs(phase, gait.speed, run, gait.stride_m() * 0.5, stride);
+        let clear = stairs.lift_m.map(|lift| 0.09 + lift);
         let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run)
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
         let bob = |phase: f32| walking * phase.sin().powi(2) * 0.025;
         let dash = gait.dash;
         let pivot_crouch = gait.pivot.crouch_drop_m();
-        let pivot_bank = gait.pivot.bank_rad();
+        let brace = gait.skills.brace();
+        let (landing_drop, landing_lean) = ajian_skills::landing(gait.crouch, phase, walking);
         let crouch = 0.003
-            + 0.135 * gait.crouch
+            + landing_drop
             + DASH_DROP_M * dash
             + pivot_crouch
+            + brace.drop_m
             + gesture.map_or(0., |g| g.drop_m());
         let swings = [0, 1].map(|i| gait.foot_path(i, phase, 1. - air).1);
         // Each foot's advance and fitted ground at this frame's phase, probed once.
@@ -2437,7 +2457,7 @@ fn pose(
             let (roll_off, pivot) = gait.roll_off(i, phase, amplitude);
             let (_, swing) = gait.foot_path(i, phase, amplitude);
             let full = rocker(roll_off, leg.lever, leg.ends);
-            let spare = swing * clear - full.y * (1. - pivot);
+            let spare = swing * clear[i] - full.y * (1. - pivot);
             let raised = soft_over(spare, SCUFF_M * swing) - spare;
             (roll_off, full * pivot + Vec3::Y * raised)
         };
@@ -2473,7 +2493,7 @@ fn pose(
                 let ankle = pitch(slope) * ankle;
                 // The rocker consumes clearance normal to the slope. Its
                 // vertical equivalent grows with the grade.
-                let rise = floor + swing * clear / slope.cos() + ankle.y;
+                let rise = floor + swing * clear[i] / slope.cos() + ankle.y;
                 let step = leg.step(advance + ankle.z, rise, slope, roll_off);
                 Reach::new(leg, step, hips, facing, sway)
             });
@@ -2542,7 +2562,7 @@ fn pose(
                 let (forward, bent, foot) = legs[i].aloft();
                 let advance = lerp(legs[i].advance(travel / scale), forward, air);
                 let (floor, slope, _) = footing(&legs[i], advance, swing);
-                let lift = swing * clear / slope.cos();
+                let lift = swing * clear[i] / slope.cos();
                 let (roll_off, ankle) = rolled(&legs[i], i, phase, 1. - air);
                 let ankle = pitch(slope) * ankle;
                 let rise = floor * weight + under + lift + ankle.y;
@@ -2589,7 +2609,9 @@ fn pose(
         chest.yaw += (leads.chest - leads.hip) * (1. - air);
         head.yaw += (leads.head - leads.chest) * (1. - air);
         let lean = gait.lean
-            + 0.18 * gait.crouch
+            + landing_lean
+            + stairs.pitch
+            + brace.pitch
             + 0.24 * gait.gather
             + 0.1 * gait.craft
             + 0.12 * gait.blow.weight
@@ -2834,7 +2856,7 @@ fn pose(
             .max(gait.blow.weight);
         let chest_share = if rig.chest.is_some() { 0.45 } else { 0. };
         let bend = |weight| {
-            turn(Vec3::Z, (gait.bank + pivot_bank + chest.roll) * weight)
+            turn(Vec3::Z, (gait.bank + brace.roll + chest.roll) * weight)
                 * pitch((lean + chest.pitch) * weight)
                 * turn(Vec3::Y, chest.yaw * weight)
         };
@@ -3342,7 +3364,8 @@ mod tests {
         const RISE_M: f32 = 0.160;
         const STEPS: usize = 6;
         const FRAMES: usize = 24;
-        for ascending in [true, false] {
+        // With the stair stride and without it: a planted sole never sees it.
+        for (ascending, climbs) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut app = App::new();
             app.insert_resource(Valley {
                 id: crate::REGION,
@@ -3386,7 +3409,15 @@ mod tests {
                     .resource::<crate::scenery::Paving>()
                     .height(pos.xz(), 0.);
                 world.get_mut::<Transform>(actor).unwrap().translation = pos;
-                world.get_mut::<Response>(root).unwrap().gait.phase = PI * t;
+                let gait = &mut world.get_mut::<Response>(root).unwrap().into_inner().gait;
+                gait.phase = PI * t;
+                if climbs {
+                    let grade = if ascending { RISE_M } else { -RISE_M } / tread;
+                    for _ in 0..4 {
+                        gait.skills.advance(WALK_MPS, grade * WALK_MPS, false);
+                    }
+                    assert!(tick < FRAMES || gait.skills.grade() / grade > 0.9);
+                }
                 app.update();
                 let world = app.world();
                 let rig = world.get::<Skeleton>(root).unwrap();
@@ -3411,11 +3442,11 @@ mod tests {
                 let error = heel.y.min(toe.y) - level(step + 1);
                 assert!(
                     error.abs() < 1e-4,
-                    "ascending {ascending} tick {tick}: {error} m"
+                    "ascending {ascending} climbs {climbs} tick {tick}: {error} m"
                 );
                 worst = worst.max(error.abs());
             }
-            println!("ascending {ascending} plants {plants:?} worst {worst}");
+            println!("ascending {ascending} climbs {climbs} plants {plants:?} worst {worst}");
             assert_eq!(plants, [STEPS / 2; 2]);
         }
     }
@@ -4069,12 +4100,10 @@ mod tests {
             elapsed += 0.005;
             assert!(pivot.yaw_offset_rad().is_finite());
             assert!(pivot.crouch_drop_m().is_finite() && pivot.crouch_drop_m() >= 0.);
-            assert!(pivot.bank_rad().is_finite());
             assert!(elapsed <= 0.120 + 1e-4, "pivot exceeded 120 ms: {elapsed}");
         }
         assert_eq!(pivot.yaw_offset_rad(), 0.);
         assert_eq!(pivot.crouch_drop_m(), 0.);
-        assert_eq!(pivot.bank_rad(), 0.);
 
         // Multi-tick reversal >= 135 deg within window also triggers.
         pivot.reset();
@@ -4129,7 +4158,6 @@ mod tests {
             pivot.update(RUN_MPS, 0., dt, false);
             assert!(pivot.yaw_offset_rad().is_finite());
             assert!(pivot.crouch_drop_m().is_finite());
-            assert!(pivot.bank_rad().is_finite());
         }
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             pivot.update(bad, PI, STEP_S, false);

@@ -4,6 +4,9 @@
 //! when neither frame is fast.
 use super::*;
 
+#[path = "ajian_skills_tests.rs"]
+mod skills;
+
 const LEGS: [&str; 3] = ["thigh", "shin", "foot"];
 const ARMS: [&str; 2] = ["arm", "elbow"];
 const AT: Vec3 = Vec3::new(4., 0., 4.);
