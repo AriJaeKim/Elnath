@@ -1918,7 +1918,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use elnath_sim::{
         Atlas, MM_PER_TICK, PRIMITIVE_GUARD_STANCE, PRIMITIVE_LIGHT_STRIKE, RegionIntent,
-        SkillPrimitiveId, fighter::SpiritPhase,
+        SkillPrimitiveId, combat::CombatActionState, fighter::SpiritPhase,
     };
 
     /// A living region with the actor standing at the training clearing.
@@ -2141,19 +2141,21 @@ mod tests {
             .voice
             .clone();
         step(&mut app, skill(PRIMITIVE_GUARD_STANCE, toward.map(|c| -c)));
+        let mut guarding = false;
         for _ in 0..30 {
             let fighter = live::sim(&app).fighter(0).unwrap();
             if fighter.hp < fighter.max_hp {
                 break;
             }
+            guarding = matches!(fighter.action, CombatActionState::Guard { .. });
             live::frame(&mut app, 17);
         }
+        assert!(guarding, "the guard was up until the hit");
+        // The hit lands in full and knocks the guard down into a flinch.
         let fighter = live::sim(&app).fighter(0).unwrap();
         assert!(fighter.hp < fighter.max_hp && fighter.hitstop_ticks > 0);
-        assert!(matches!(
-            fighter.action,
-            elnath_sim::combat::CombatActionState::Guard { .. }
-        ));
+        assert_eq!(fighter.action, CombatActionState::Neutral);
+        assert!(fighter.flinch_ticks > 0);
         for _ in 0..30 {
             live::frame(&mut app, 17);
             let world = app.world_mut();
