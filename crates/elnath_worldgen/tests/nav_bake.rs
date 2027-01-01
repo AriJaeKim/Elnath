@@ -1,5 +1,5 @@
 use elnath_core::{BuildingKind, PositionMm, Region, RegionId, WorldBundle, digest};
-use elnath_worldgen::{NAV_SCHEMA, NavBake, NavCell, generate};
+use elnath_worldgen::{NAV_SCHEMA, NavBake, NavCell, Portal, RegionGenerator, generate, seam};
 use std::process::Command;
 
 const ID: RegionId = RegionId {
@@ -383,6 +383,225 @@ fn steep_edges_are_blocked_without_using_inland_samples_on_the_seam() {
     assert_eq!(nav.blocked_slope_count, 4);
     region.heights_mm[1] = -1001;
     assert_eq!(bake(region).cells[2], NavCell::Slope);
+}
+
+const EAST: RegionId = RegionId { x: 1, ..ID };
+const NO_EDGE: Result<Vec<Portal>, &str> = Err("Regions do not share an edge");
+
+fn portal(run: std::ops::Range<usize>, a: u32, b: u32) -> Portal {
+    Portal { run, a, b }
+}
+
+fn swapped(portals: &[Portal]) -> Vec<Portal> {
+    let swap = |p: &Portal| portal(p.run.clone(), p.b, p.a);
+    portals.iter().map(swap).collect()
+}
+
+/// A flat region at `id` with one box: centre [x, z] and size [w, d].
+fn walled(id: RegionId, [x, z]: [i32; 2], [w, d]: [u32; 2]) -> NavBake {
+    let mut lot = generate(ID).unwrap().region.settlement.buildings.remove(0);
+    lot.base = PositionMm([x, 0, z]);
+    lot.size_mm = [w, 3000, d];
+    let mut region = flat_region();
+    region.id = id;
+    region.settlement.buildings.push(lot);
+    bake(region)
+}
+
+fn flat(id: RegionId) -> NavBake {
+    bake(Region {
+        id,
+        ..flat_region()
+    })
+}
+
+#[test]
+fn seams_mirror_and_match_a_sample_scan_on_all_four_edges() {
+    let generator = RegionGenerator::default();
+    let bake = |id| NavBake::bake(&generator.generate(id).unwrap()).unwrap();
+    let mut open = [0; 4];
+    let mut closed = 0;
+    for seed in [0, 1, 2, 7, 42] {
+        let home = bake(RegionId { seed, ..ID });
+        let side = home.side;
+        let last = side - 1;
+        for (edge, [dx, dz]) in [[0, -1], [0, 1], [1, 0], [-1, 0]].into_iter().enumerate() {
+            let other = bake(RegionId { seed, x: dx, z: dz });
+            let mut expected: Vec<Portal> = Vec::new();
+            for i in 0..side {
+                let [[ax, az], [bx, bz]] = [
+                    [[i, 0], [i, last]],
+                    [[i, last], [i, 0]],
+                    [[last, i], [0, i]],
+                    [[0, i], [last, i]],
+                ][edge];
+                let (at_a, at_b) = (az * side + ax, bz * side + bx);
+                if home.cells[at_a] != NavCell::Walkable || other.cells[at_b] != NavCell::Walkable {
+                    closed += 1;
+                    continue;
+                }
+                let (a, b) = (home.components[at_a], other.components[at_b]);
+                match expected.last_mut() {
+                    Some(p) if p.run.end == i && (p.a, p.b) == (a, b) => p.run.end += 1,
+                    _ => expected.push(portal(i..i + 1, a, b)),
+                }
+            }
+            let portals = seam(&home, &other).unwrap();
+            assert_eq!(portals, expected, "seed {seed} edge {edge}");
+            assert_eq!(seam(&other, &home).unwrap(), swapped(&portals));
+            open[edge] += portals.len();
+        }
+    }
+    assert!(open.iter().all(|&count| count > 0) && closed > 0);
+}
+
+#[test]
+fn seams_split_where_the_island_changes_on_either_side() {
+    let north_wall = walled(ID, [4000, 2000], [10_000, 100]);
+    let south_wall = walled(EAST, [4000, 6000], [10_000, 100]);
+    let ids = |nav: &NavBake, x: usize| {
+        (0..5)
+            .map(|z: usize| nav.components[z * 5 + x])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&north_wall, 4), [1, 0, 2, 2, 2]);
+    assert_eq!(ids(&south_wall, 0), [1, 1, 1, 0, 2]);
+
+    let one_side = seam(&flat(ID), &south_wall).unwrap();
+    assert_eq!(one_side, [portal(0..3, 1, 1), portal(4..5, 1, 2)]);
+    let both = seam(&north_wall, &south_wall).unwrap();
+    let expected = [portal(0..1, 1, 1), portal(2..3, 2, 1), portal(4..5, 2, 2)];
+    assert_eq!(both, expected);
+    assert_eq!(seam(&south_wall, &north_wall).unwrap(), swapped(&both));
+}
+
+#[test]
+fn seams_close_samples_blocked_on_one_side() {
+    // A post on the shared edge blocks one sample of the eastern bake only.
+    let post = walled(EAST, [0, 4000], [100, 100]);
+    assert_eq!(post.cells[10], NavCell::Building);
+    assert_eq!(post.blocked_building_count, 1);
+    let home = flat(ID);
+    assert_eq!(home.cells[14], NavCell::Walkable);
+    let split = [portal(0..2, 1, 1), portal(3..5, 1, 1)];
+    assert_eq!(seam(&home, &post).unwrap(), split);
+    assert_eq!(seam(&post, &home).unwrap(), split);
+    assert_eq!(seam(&home, &flat(EAST)).unwrap(), [portal(0..5, 1, 1)]);
+
+    let sealed = walled(EAST, [0, 4000], [100, 10_000]);
+    assert_eq!(seam(&home, &sealed), Ok(vec![]));
+}
+
+#[test]
+fn shared_corners_never_open_a_diagonal_portal() {
+    let home = flat(ID);
+    for (x, z) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+        let diagonal = flat(RegionId { x, z, ..ID });
+        assert_eq!(seam(&home, &diagonal), NO_EDGE);
+        assert_eq!(seam(&diagonal, &home), NO_EDGE);
+    }
+    // With the rest of the edge under water, the corner belongs to this seam
+    // alone. The region diagonally across it stays closed.
+    let shore = |id, x: usize| {
+        let mut region = flat_region();
+        region.id = id;
+        for z in 0..4 {
+            region.water_mm[z * 5 + x] = Some(1);
+        }
+        bake(region)
+    };
+    let (home, east) = (shore(ID, 4), shore(EAST, 0));
+    assert_eq!(seam(&home, &east).unwrap(), [portal(4..5, 1, 1)]);
+    assert_eq!(seam(&home, &flat(RegionId { z: 1, ..EAST })), NO_EDGE);
+}
+
+#[test]
+fn seams_reject_distant_regions_and_mismatched_bakes() {
+    let home = flat(ID);
+    for (x, z) in [(0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 2)] {
+        assert_eq!(seam(&home, &flat(RegionId { x, z, ..ID })), NO_EDGE);
+    }
+    let east = flat(EAST);
+    let reject = |change: &dyn Fn(&mut NavBake), reason| {
+        let mut bad = east.clone();
+        change(&mut bad);
+        assert_eq!(seam(&home, &bad), Err(reason));
+        assert_eq!(seam(&bad, &home), Err(reason));
+    };
+    reject(
+        &|nav| nav.region_id.seed += 1,
+        "Regions are from different worlds",
+    );
+    let policy = "Navigation grids or policies differ";
+    reject(&|nav| nav.spacing_mm += 1, policy);
+    reject(&|nav| nav.max_slope_mm_per_step += 1, policy);
+    reject(&|nav| nav.agent_clearance_mm += 1, policy);
+    reject(
+        &|nav| nav.schema = NavBake::TERRAIN_CLEARANCE_SCHEMA,
+        policy,
+    );
+    reject(
+        &|nav| {
+            nav.side = 3;
+            nav.cells.truncate(9);
+            nav.components.truncate(9);
+        },
+        policy,
+    );
+    let dimensions = "Invalid navigation header or dimensions";
+    reject(&|nav| nav.side = usize::MAX, dimensions);
+    reject(&|nav| nav.spacing_mm = 0, dimensions);
+    reject(&|nav| nav.cells.truncate(24), dimensions);
+    reject(&|nav| nav.components.truncate(24), dimensions);
+}
+
+#[test]
+fn seams_need_equal_water_except_under_terrain_margins() {
+    let mut region = flat_region();
+    region.id = EAST;
+    region.water_mm[10] = Some(1);
+    let pond = bake(region.clone());
+    let wet = Err("Shared edge water differs");
+    assert_eq!(seam(&flat(ID), &pond), wet);
+    assert_eq!(seam(&pond, &flat(ID)), wet);
+
+    // A wide margin around inland water reaches the edge on its own side only.
+    region.water_mm[10] = None;
+    region.water_mm[11] = Some(1);
+    let wide = |region| {
+        let bundle = WorldBundle::new(region).unwrap();
+        NavBake::bake_with_terrain_clearance(&bundle, 900).unwrap()
+    };
+    let (home, pond) = (wide(flat_region()), wide(region));
+    assert_eq!(pond.cells[10], NavCell::Water);
+    let open = [portal(0..1, 1, 1), portal(4..5, 1, 1)];
+    assert_eq!(seam(&home, &pond).unwrap(), open);
+    assert_eq!(seam(&pond, &home).unwrap(), open);
+}
+
+#[test]
+fn seams_at_the_coordinate_limits_neither_overflow_nor_wrap() {
+    const LIMITS: [[i32; 2]; 2] = [[i32::MIN, i32::MIN + 1], [i32::MAX - 1, i32::MAX]];
+    let whole = [portal(0..5, 1, 1)];
+    for fixed in [i32::MIN, 0, i32::MAX] {
+        let on_x = |x| flat(RegionId { x, z: fixed, ..ID });
+        let on_z = |z| flat(RegionId { x: fixed, z, ..ID });
+        for [low, high] in LIMITS {
+            for [a, b] in [[on_x(low), on_x(high)], [on_z(low), on_z(high)]] {
+                assert_eq!(seam(&a, &b).unwrap(), whole);
+                assert_eq!(seam(&b, &a).unwrap(), whole);
+            }
+        }
+        for far in [[i32::MIN, i32::MAX], [i32::MIN, 0], [-1, i32::MAX]] {
+            for [a, b] in [far.map(on_x), far.map(on_z)] {
+                assert_eq!(seam(&a, &b), NO_EDGE);
+                assert_eq!(seam(&b, &a), NO_EDGE);
+            }
+        }
+    }
+    let corner = |at| flat(RegionId { x: at, z: at, ..ID });
+    assert_eq!(seam(&corner(i32::MIN), &corner(i32::MAX)), NO_EDGE);
+    assert_eq!(seam(&corner(i32::MAX), &corner(i32::MIN)), NO_EDGE);
 }
 
 #[test]

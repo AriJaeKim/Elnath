@@ -354,12 +354,18 @@ cargo test --locked -p elnath_sim --test seed_sweep
 cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored --exact sixty_four_seeds_survive_two_days
 ```
 
-The first command checks terrain, dry spawn, navigation, a short simulation and checkpoint recovery for 64 home regions. It also checks material access in one flooded home and its eight neighbours. The second runs two simulated days on each home.
+The first command checks terrain, dry spawn, navigation, a short simulation and checkpoint recovery for 64 home regions, and that each spawn can walk into a neighbouring region. It also checks material access in one flooded home and its eight neighbours. The second runs two simulated days on each home.
 
 Run the wider material check separately. It currently fails in [13 of 576 regions](docs/evidence/2026-12-26-sim-149d-576-region-world-sweep.md) because the spawn's walkable component lacks an interior ore sample. The check excludes border samples and does not attempt gathering.
 
 ```sh
 cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored --exact sixty_four_seeds_cover_nine_regions_each
+```
+
+Check the ways out of all 576 regions:
+
+```sh
+cargo test --locked --release -p elnath_sim --test seed_sweep -- --ignored --exact sixty_four_seeds_open_a_seam_from_nine_regions_each
 ```
 
 ## Design
