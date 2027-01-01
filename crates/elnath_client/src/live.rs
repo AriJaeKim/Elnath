@@ -390,7 +390,7 @@ pub(crate) struct Controls {
     /// Set while the server's view is missing, older or of another region.
     view_lost: bool,
     use_item: bool,
-    /// Only solo `advance` reads it. Connected clients send no dodge.
+    /// Spent by `take_dodge`, in solo and in connected play.
     dodge: bool,
     pub selection: usize,
     work: Option<KeyCode>,
@@ -501,6 +501,18 @@ pub fn newest_dose(pack: &Inventory) -> Option<usize> {
 impl Controls {
     pub fn end_work(&mut self) {
         self.work = None;
+    }
+
+    /// Spend a pressed Shift: a dodge along the walk input, or ahead when
+    /// standing.
+    pub fn take_dodge(&mut self, facing: Vec3) -> Option<RegionIntent> {
+        std::mem::take(&mut self.dodge).then(|| {
+            let heading = match self.direction {
+                Vec2::ZERO => facing,
+                Vec2 { x, y } => Vec3::new(x, 0., y),
+            };
+            RegionIntent::Dodge(crate::practice::permille(heading))
+        })
     }
 
     fn drop_gift(&mut self) {
@@ -921,14 +933,10 @@ pub(crate) fn advance(
         .map_or(Vec3::Z, |(motion, transform, _)| {
             motion.facing.unwrap_or(transform.rotation) * Vec3::Z
         });
-    // Along the walk input, or ahead when standing. A refusal only says why:
-    // the tick goes on to the other input, so walking never stutters.
-    let dodge = std::mem::take(&mut controls.dodge)
-        .then(|| match controls.direction {
-            Vec2::ZERO => facing,
-            Vec2 { x, y } => Vec3::new(x, 0., y),
-        })
-        .map(|heading| RegionIntent::Dodge(crate::practice::permille(heading)))
+    // A refusal only says why: the tick goes on to the other input, so walking
+    // never stutters.
+    let dodge = controls
+        .take_dodge(facing)
         .filter(|&dodge| match journal.atlas.check(0, dodge) {
             Ok(()) => true,
             Err(reason) => {
@@ -1318,22 +1326,32 @@ pub(crate) mod tests {
     /// and the client's first snapshot. Every update is one tick: on the wall
     /// clock, how many updates the handshake takes depends on the host's speed.
     pub(crate) fn seat(atlas: Atlas) -> (App, App, crate::online::Snapshot) {
-        use crate::online::Snapshot;
         use elnath_net as net;
         let mut server = net::server(atlas, net::LOOPBACK_KEY, net::LOOPBACK_SEAT_KEY, None);
+        ready(&mut server);
+        let (client, snapshot) = join(&mut server, 0);
+        (client, server, snapshot)
+    }
+
+    fn ready(instance: &mut App) {
+        instance.insert_resource(TimeUpdateStrategy::ManualDuration(elnath_net::TICK));
+        instance.finish();
+        instance.cleanup();
+    }
+
+    /// Another client, in this seat of a server from `seat`.
+    pub(crate) fn join(server: &mut App, slot: u16) -> (App, crate::online::Snapshot) {
+        use crate::online::Snapshot;
+        use elnath_net as net;
         let mut client = net::client();
-        for instance in [&mut client, &mut server] {
-            instance.insert_resource(TimeUpdateStrategy::ManualDuration(net::TICK));
-            instance.finish();
-            instance.cleanup();
-        }
+        ready(&mut client);
         net::join_local(
             &mut client,
-            &mut server,
+            server,
             net::credentials(
                 "127.0.0.1:5000".parse().unwrap(),
                 net::LOOPBACK_KEY,
-                &net::loopback_token(Some(0), 1).unwrap(),
+                &net::loopback_token(Some(slot), u64::from(slot) + 1).unwrap(),
             )
             .unwrap(),
         )
@@ -1345,7 +1363,7 @@ pub(crate) mod tests {
                 Snapshot::read(&mut client)
             })
             .expect("local seat");
-        (client, server, snapshot)
+        (client, snapshot)
     }
 
     /// The desktop scene seated on an in-process server around this atlas.
@@ -1399,17 +1417,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn connected_shift_sends_nothing_and_shows_no_bar() {
+    fn connected_shift_dodges_once_a_press_and_poses_it_without_a_bar() {
+        use crate::secondary::{Response, replicated};
         let atlas = Atlas::new(REGION.seed, 1, elnath_worldgen::generate).unwrap();
         let (mut app, mut server) = connect(atlas, "en-US");
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, ..] = crate::locomotion::test_rig(world, player);
+        app.add_systems(Update, replicated.after(crate::online::present));
+        let release = |app: &mut App, key| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(key);
+        };
+        // The heading of every dodge the server started, and the frames the
+        // rig spent in a dodge and in its burst.
+        let mut run = |app: &mut App, frames| {
+            let (mut dodges, mut dodging, mut posed) = (vec![], false, [0; 2]);
+            for _ in 0..frames {
+                frame(app, 17);
+                server.update();
+                let zone = server.world().resource::<elnath_net::ZoneServer>();
+                let dodge = zone.sim(0).unwrap().dodge(0);
+                if let Some(dodge) = dodge.filter(|_| !dodging) {
+                    let [x, z] = dodge.direction().map(f32::from);
+                    dodges.push(Vec2::new(x, z).normalize());
+                }
+                dodging = dodge.is_some();
+                let gait = &app.world().get::<Response>(rig).unwrap().gait;
+                posed[0] += usize::from(gait.dodging);
+                posed[1] += usize::from(gait.dashing);
+            }
+            (dodges, posed)
+        };
+        let forward = |app: &App| {
+            let facing = app.world().get::<Transform>(player).unwrap().rotation;
+            (facing * Vec3::Z).xz().normalize()
+        };
+        assert!(run(&mut app, 10).0.is_empty());
+
+        // Standing: ahead. Twice the same way is two dodges, not a repeat.
+        let ahead = forward(&app);
         for key in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
-            let toasts = connected_hold(&mut app, &mut server, key, 40);
-            assert!(toasts.is_empty(), "{toasts:?}");
+            // Held down all along, which is still one press.
+            press(&mut app, key);
+            let (dodges, [dodging, dashing]) = run(&mut app, 70);
+            release(&mut app, key);
+            assert_eq!(dodges.len(), 1);
+            assert!(dodges[0].dot(ahead) > 0.99, "{dodges:?} {ahead}");
+            // Nor does the end of the slide turn the body.
+            assert!(forward(&app).dot(ahead) > 0.99, "{}", forward(&app));
+            let burst = usize::from(elnath_sim::DODGE_TICKS);
+            let whole = burst + usize::from(elnath_sim::DODGE_RECOVERY_TICKS);
+            // A 17 ms frame now and then takes in two ticks.
+            assert!((burst - 2..=burst + 2).contains(&dashing), "{dashing}");
+            assert!((whole - 3..=whole + 2).contains(&dodging), "{dodging}");
         }
-        let zone = server.world().resource::<elnath_net::ZoneServer>();
-        let seat = zone.sim(0).unwrap();
-        assert!(seat.dodge(0).is_none());
-        assert!(seat.stamina(0).unwrap().is_idle());
+
+        // Walking: along the walk, which goes on afterwards.
+        let me = |app: &App| {
+            let PositionMm([x, _, z]) = app.world().resource::<crate::online::Snapshot>().me;
+            Vec2::new(x as f32, z as f32)
+        };
+        press(&mut app, KeyCode::KeyD);
+        let from = me(&app);
+        assert!(run(&mut app, 20).0.is_empty());
+        // The path walked. The body may still be turning toward it.
+        let walk = (me(&app) - from).normalize();
+        press(&mut app, KeyCode::ShiftLeft);
+        let (dodges, _) = run(&mut app, 70);
+        release(&mut app, KeyCode::ShiftLeft);
+        assert_eq!(dodges.len(), 1);
+        assert!(dodges[0].dot(walk) > 0.99, "{dodges:?} {walk}");
+        let from = me(&app);
+        run(&mut app, 20);
+        assert_ne!(from, me(&app));
+        release(&mut app, KeyCode::KeyD);
         assert!(!lines(&mut app).contains("STAMINA"));
     }
 
@@ -1718,6 +1804,7 @@ pub(crate) mod tests {
             region,
             me,
             action: default(),
+            actions: default(),
             owner,
             tick: 50,
             world_generation: 0,

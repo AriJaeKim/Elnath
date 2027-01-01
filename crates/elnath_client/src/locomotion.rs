@@ -963,7 +963,7 @@ pub(crate) fn react(
 /// Guard weights at which the two ways round to a heading look different.
 const GUARD_SEAM_WEIGHTS: std::ops::Range<f32> = 0.001..0.999;
 
-/// Owner-only upper body layer. Skills and techniques share fighter phases.
+/// Upper body layer for every player in a fight. Skills and techniques share fighter phases.
 /// Keep the practice dummy's separate hitstop clock untouched.
 #[derive(Default, Debug)]
 struct CombatPose {

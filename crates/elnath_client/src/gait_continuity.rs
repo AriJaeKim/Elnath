@@ -2018,6 +2018,7 @@ fn guarding_snapshot() -> crate::online::Snapshot {
         bridge: atlas.bridge(),
         me: body.position,
         action: default(),
+        actions: default(),
         owner,
         poses: [(remote, body.position)].into(),
     }
@@ -2091,6 +2092,194 @@ fn replicated_guard_changes_phase_only_on_arrival_after_six_or_twelve_ticks() {
             assert_eq!(arrival.hands, rig.frame(0.).hands);
         }
     }
+}
+
+/// Our own rig and another player's, posed from one snapshot.
+fn replicated_pair() -> (Rig, Entity) {
+    let mut snapshot = guarding_snapshot();
+    snapshot.owner.mastery.fighter.action = CombatActionState::Neutral;
+    let mut rig = Rig::built(0., &YURA);
+    rig.hang_arms();
+    let world = rig.app.world_mut();
+    world.entity_mut(rig.actor).insert(Player);
+    let who = elnath_net::Who::Actor(1);
+    let other = world.spawn((Transform::from_translation(AT), who)).id();
+    let [other_root, ..] = test_rig(world, other);
+    rig.app
+        .insert_resource(snapshot)
+        .add_systems(Update, crate::secondary::replicated.before(pose));
+    rig.app.update();
+    (rig, other_root)
+}
+
+/// One packet, a tick on, that shows `kind` for both players.
+fn show(world: &mut World, kind: elnath_sim::ActionKind, seq: u8) {
+    use elnath_net::Who;
+    let mut packet = world.resource_mut::<crate::online::Snapshot>();
+    let action = elnath_sim::ActorAction {
+        kind,
+        seq,
+        ..default()
+    };
+    packet.tick += 1;
+    packet.action = action;
+    for slot in [0, 1] {
+        packet.actions.insert(Who::Actor(slot), action);
+    }
+}
+
+fn rotations(world: &World, root: Entity) -> [Quat; 7] {
+    let rig = world.get::<Skeleton>(root).unwrap();
+    let [left, right] = &rig.sides;
+    [
+        rig.hips,
+        rig.spine,
+        rig.head,
+        left.arm,
+        left.elbow,
+        right.arm,
+        right.elbow,
+    ]
+    .map(|joint| world.get::<Transform>(joint.entity).unwrap().rotation)
+}
+
+#[test]
+fn replicated_actions_pose_both_players_and_return_to_neutral() {
+    use elnath_sim::{ActionKind::*, StrikeWeight::*};
+    let (mut rig, other) = replicated_pair();
+    let roots = [rig.root, other];
+    // The same two players, who never fight.
+    let (mut calm, calm_other) = replicated_pair();
+    let calm_roots = [calm.root, calm_other];
+    let mut seq = 0;
+    let mut poses = vec![];
+    for kind in [
+        Startup(Light),
+        Active(Heavy),
+        Recovery,
+        Guard,
+        Dodge,
+        Flinch,
+        GuardBroken,
+        Staggered,
+    ] {
+        seq += 1;
+        let mut moved = [0.; 2];
+        let mut held = [Quat::IDENTITY; 7];
+        let apart = |rig: &Rig, calm: &Rig| {
+            [0, 1].map(|i| {
+                let posed = rotations(rig.app.world(), roots[i]);
+                let still = rotations(calm.app.world(), calm_roots[i]);
+                (posed.iter().zip(still))
+                    .map(|(a, b)| a.angle_between(b))
+                    .fold(0., f32::max)
+            })
+        };
+        for (shown, ticks) in [(kind, 12), (Neutral, 90)] {
+            for _ in 0..ticks {
+                show(rig.app.world_mut(), shown, seq);
+                rig.app.update();
+                show(calm.app.world_mut(), Neutral, 0);
+                calm.app.update();
+                let world = rig.app.world();
+                for root in roots {
+                    let pose = rotations(world, root);
+                    assert!(pose.iter().all(|q| q.is_finite() && q.is_normalized()));
+                }
+            }
+            if shown == kind {
+                moved = apart(&rig, &calm);
+                held = rotations(rig.app.world(), other);
+            }
+        }
+        let back = apart(&rig, &calm);
+        for (i, root) in roots.into_iter().enumerate() {
+            let gait = &rig.app.world().get::<Response>(root).unwrap().gait;
+            assert!(!gait.dodging && !gait.dashing);
+            // Our own strikes come from the private fighter view, which this
+            // snapshot leaves neutral. A dodge and a flinch have no such view.
+            let public = i == 1 || matches!(kind, Dodge | Flinch);
+            // Recovery held this long has nearly faded out.
+            if public && kind != Recovery {
+                assert!(moved[i] > 0.1, "{kind:?} {i}: {}", moved[i]);
+            }
+            assert!(back[i] < 0.01, "{kind:?} {i}: {}", back[i]);
+        }
+        poses.push(held);
+    }
+    // A flinch is the stagger's recoil.
+    for (flinch, stagger) in poses[5].iter().zip(&poses[7]) {
+        assert!(flinch.angle_between(*stagger) < 0.01);
+    }
+}
+
+#[test]
+fn a_replicated_dodge_bursts_once_for_each_new_dodge() {
+    use elnath_sim::{ActionKind::*, DODGE_RECOVERY_TICKS, DODGE_TICKS};
+    let (mut rig, other) = replicated_pair();
+    let state = |rig: &Rig| {
+        [rig.root, other].map(|root| {
+            let gait = &rig.app.world().get::<Response>(root).unwrap().gait;
+            (gait.dodging, gait.dashing)
+        })
+    };
+    // The second starts on the tick after the first ends.
+    for seq in [1, 2] {
+        for tick in 0..DODGE_TICKS + DODGE_RECOVERY_TICKS {
+            show(rig.app.world_mut(), Dodge, seq);
+            rig.app.update();
+            assert_eq!(state(&rig), [(true, tick < DODGE_TICKS); 2], "{seq} {tick}");
+        }
+    }
+    show(rig.app.world_mut(), Neutral, 3);
+    rig.app.update();
+    assert_eq!(state(&rig), [(false, false); 2]);
+
+    // First seen part way through: no packet says how far, so no burst.
+    for root in [rig.root, other] {
+        *rig.app.world_mut().get_mut::<Response>(root).unwrap() = default();
+    }
+    for _ in 0..2 {
+        show(rig.app.world_mut(), Dodge, 4);
+        rig.app.update();
+    }
+    assert_eq!(state(&rig), [(true, false); 2]);
+}
+
+#[test]
+fn posing_replicated_actions_never_allocates() {
+    use bevy::ecs::system::IntoSystem;
+    use elnath_sim::{ActionKind::*, StrikeWeight::*};
+    let (mut rig, _) = replicated_pair();
+    let world = rig.app.world_mut();
+    let mut restore = IntoSystem::into_system(restore_clip);
+    let mut drive = IntoSystem::into_system(crate::secondary::replicated);
+    let mut draw = IntoSystem::into_system(pose);
+    restore.initialize(world);
+    drive.initialize(world);
+    draw.initialize(world);
+    let kinds = [
+        Startup(Light),
+        Active(Light),
+        Recovery,
+        Guard,
+        Dodge,
+        Flinch,
+        Staggered,
+        Neutral,
+    ];
+    let mut run = |world: &mut World| {
+        for (seq, kind) in (0..).zip(kinds) {
+            for _ in 0..8 {
+                show(world, kind, seq);
+                restore.run((), world).unwrap();
+                drive.run((), world).unwrap();
+                draw.run((), world).unwrap();
+            }
+        }
+    };
+    run(world);
+    assert_eq!(crate::heap::allocs(|| run(world)), 0);
 }
 
 #[test]

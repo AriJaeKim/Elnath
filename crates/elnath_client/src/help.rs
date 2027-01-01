@@ -145,6 +145,7 @@ const GROUPS: [Group; 4] = [
         rows: &[
             (Cap::Control(PromptControl::Move), "help-walk"),
             (Cap::Control(PromptControl::Jump), "help-jump"),
+            (Cap::Control(PromptControl::Dodge), "help-dodge"),
             (Cap::Key("LEFT/RIGHT"), "help-orbit"),
             (Cap::Key("UP/DOWN"), "help-zoom"),
         ],
@@ -165,7 +166,6 @@ const GROUPS: [Group; 4] = [
         title: "help-practice",
         solo_only: true,
         rows: &[
-            (Cap::Control(PromptControl::Dodge), "help-dodge"),
             (
                 Cap::Pair(HotbarAction::LightStrike, HotbarAction::HeavyStrike),
                 "help-strikes",
