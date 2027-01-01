@@ -1179,6 +1179,7 @@ pub(crate) fn illuminate(
 
 // Use the eased shade and style that horizon uses for terrain and masonry.
 fn sync_room_air(
+    mut last_style: Local<Option<RenderStyleMode>>,
     shade: Res<Shade>,
     style: Option<Res<RenderStyleMode>>,
     palette: Res<Palette>,
@@ -1187,14 +1188,16 @@ fn sync_room_air(
     let (Some(handle), Some(mut rooms)) = (&palette.room, rooms) else {
         return;
     };
+    let style = style.as_deref().copied().unwrap_or_default();
     if !shade.is_changed()
-        && !style.as_ref().is_some_and(|s| s.is_changed())
+        && *last_style == Some(style)
         && !palette.is_changed()
         && !rooms.is_changed()
     {
         return;
     }
-    let air = Air::at(*shade, style.as_deref().copied().unwrap_or_default());
+    *last_style = Some(style);
+    let air = Air::at(*shade, style);
     if rooms.get(handle).is_some_and(|m| m.extension.air != air)
         && let Some(mut window) = rooms.get_mut(handle)
     {
@@ -3251,24 +3254,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn room_uses_world_mist_across_weather_and_style_changes() {
+    fn glass_app() -> App {
         let mut app = pool_app();
         app.init_resource::<Assets<RoomMaterial>>()
-            .add_systems(Update, sync_room_air);
+            .init_resource::<Assets<crate::paint::Paint>>()
+            .init_resource::<Assets<crate::impostor::Impostor>>()
+            .add_systems(Update, (sync_room_air, crate::horizon::match_sky));
+        app
+    }
+
+    fn glass_air(app: &App) -> Air {
+        let world = app.world();
+        let room = world
+            .resource::<Assets<RoomMaterial>>()
+            .get(world.resource::<Palette>().room.as_ref().unwrap())
+            .unwrap();
+        assert!(!room.base.fog_enabled);
+        room.extension.air
+    }
+
+    #[test]
+    fn removing_endfield_restores_hybrid_glass_in_steady_weather() {
+        let mut app = glass_app();
+        let shade = Shade::from(phase(TimeOfDay::Dusk, Weather::Rain));
+        app.insert_resource(shade)
+            .insert_resource(RenderStyleMode::Endfield)
+            .update();
+        app.update();
+        let endfield = glass_air(&app);
+        app.world_mut().remove_resource::<RenderStyleMode>();
+        app.update();
+        assert_ne!(glass_air(&app), endfield);
+        assert_eq!(glass_air(&app), Air::at(shade, RenderStyleMode::Hybrid));
+    }
+
+    #[test]
+    fn room_uses_world_mist_across_weather_and_style_changes() {
+        use crate::scenery::{FACADE_FADE_M, FACADE_LOD_M};
+        let mut app = glass_app();
+        let stone = app
+            .world_mut()
+            .resource_mut::<Assets<Masonry>>()
+            .add(Stuff::Cobble.material());
         for weather in SKIES {
             for style in STYLES {
                 let shade = Shade::from(phase(TimeOfDay::Dusk, weather));
                 app.insert_resource(shade).insert_resource(style).update();
-                let rooms = app.world().resource::<Assets<RoomMaterial>>();
-                let room = rooms
-                    .get(app.world().resource::<Palette>().room.as_ref().unwrap())
-                    .unwrap();
-                assert!(!room.base.fog_enabled);
-                let air = Air::at(shade, style);
-                assert_eq!(room.extension.air, air);
-                for metres in [0., 6., 28., 68., 84., 128., 260.] {
-                    assert_eq!(room.extension.air.veil_at(metres), air.veil_at(metres));
+                let world = app
+                    .world()
+                    .resource::<Assets<Masonry>>()
+                    .get(&stone)
+                    .unwrap()
+                    .extension
+                    .air;
+                let glass = glass_air(&app);
+                assert_eq!(world, Air::at(shade, style));
+                // Both meshes bind this exact material (see scenery's LOD test).
+                let band = (0..=16).map(|i| FACADE_LOD_M + FACADE_FADE_M * i as f32 / 16.);
+                for metres in [0., 6., 28., 68., 84., 128., 260.].into_iter().chain(band) {
+                    assert_eq!(glass.veil_at(metres), world.veil_at(metres));
                 }
             }
         }

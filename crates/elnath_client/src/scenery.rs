@@ -643,8 +643,12 @@ pub fn spawn(
                     Transform::from_translation(origin),
                     range.clone(),
                 ));
-                if let (Some(handle), Some(tag)) = (&room, &window) {
-                    entity.insert((MeshMaterial3d(handle.clone()), tag.clone(), NotShadowCaster));
+                // Both LODs use the same veil. Only near glass has an interior.
+                if let (Finish::Glass, Some(handle)) = (part.finish, &room) {
+                    entity.insert((MeshMaterial3d(handle.clone()), NotShadowCaster));
+                    if let Some(tag) = &window {
+                        entity.insert(tag.clone());
+                    }
                 } else {
                     finishes.wear(&mut entity, part.finish);
                 }
@@ -1139,7 +1143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_near_facade_glass_gets_one_room_material_and_a_tag() {
+    fn both_facade_lods_share_room_mist_but_only_near_glass_has_a_tag() {
         use room::RoomMaterial;
         let region = &elnath_worldgen::generate(crate::REGION).unwrap().region;
         let valley = Valley::new(region);
@@ -1188,10 +1192,14 @@ mod tests {
                 glass += 1;
                 assert!(entity.contains::<NotShadowCaster>());
                 let plain = entity.get::<MeshMaterial3d<Pane>>();
-                if room.is_some() && mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
-                    mapped += 1;
+                if room.is_some() {
                     assert_eq!(window.unwrap().0, shared);
                     assert!(plain.is_none());
+                    if !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
+                        assert!(!entity.contains::<MeshTag>());
+                        continue;
+                    }
+                    mapped += 1;
                     let at = entity.get::<Transform>().unwrap().translation;
                     let house = valley
                         .houses

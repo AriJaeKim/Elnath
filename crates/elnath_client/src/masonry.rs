@@ -118,7 +118,8 @@ fn mask_image(side: usize, cover: &[u16]) -> Image {
         TextureDimension::D2,
         cover.iter().flat_map(|cm| cm.to_le_bytes()).collect(),
         TextureFormat::R16Uint,
-        default(),
+        // Only rain_exposure samples the mask after extraction.
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     )
 }
 
@@ -1341,7 +1342,12 @@ pub(crate) mod tests {
         };
         let bytes = |app: &App, handle: &Handle<Image>| {
             let images = app.world().resource::<Assets<Image>>();
-            images.get(handle).unwrap().data.clone().unwrap()
+            let image = images.get(handle).unwrap();
+            assert_eq!(
+                image.asset_usage,
+                bevy::asset::RenderAssetUsages::RENDER_WORLD
+            );
+            image.data.clone().unwrap()
         };
         let expect = |seed| {
             let cover = atmosphere::bake_rain_mask(&valley(seed).houses);
