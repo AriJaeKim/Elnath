@@ -198,7 +198,7 @@ fn startup_keeps_one_closed_vertex_painted_mesh_per_grip() {
         assert_eq!(points.len(), triangles * 3);
         // Every fitting is a convex 12-triangle shell. A matching normal
         // alone would also accept a completely inside-out solid.
-        for solid in points.chunks_exact(36) {
+        for solid in points.as_chunks::<36>().0 {
             let centre = solid.iter().copied().map(Vec3::from).sum::<Vec3>() / 36.;
             for &[a, b, c] in solid.as_chunks::<3>().0 {
                 let [a, b, c] = [a, b, c].map(Vec3::from);
@@ -249,7 +249,7 @@ fn startup_keeps_one_closed_vertex_painted_mesh_per_grip() {
                     assert!((x.abs() - 0.2015).abs() < 1e-6 && (z.abs() - 0.0155).abs() < 1e-6);
                     assert!((y - 0.0005).abs() < 1e-6 || (y - 0.0315).abs() < 1e-6);
                 }
-                for (pair, sign) in points[180..].chunks_exact(72).zip([-1., 1.]) {
+                for (pair, sign) in points[180..].as_chunks::<72>().0.iter().zip([-1., 1.]) {
                     let (strap, pad) = pair.split_at(36);
                     let crown = strap.iter().map(|p| p[1]).fold(0_f32, f32::max);
                     let reed_top = points[..180].iter().map(|p| p[1]).fold(0_f32, f32::max);

@@ -371,6 +371,11 @@ const MARK_MARGIN_M: f32 = 0.012;
 const SCRAPER_X_M: f32 = 0.74;
 /// Clear blade between the scraper's feet, along the tread.
 const SCRAPER_SPAN_M: f32 = 0.11;
+/// Width, height and depth of the cottage return flap's plate and hinge bar.
+const RETURN_FLAP_M: [f32; 3] = [0.26, 0.084, 0.006];
+const RETURN_FLAP_HINGE_M: [f32; 3] = [0.232, 0.012, 0.006];
+/// Riser panels narrower than this carry no flap.
+const RETURN_FLAP_PANEL_MIN_M: f32 = 0.3;
 const BRIGHT_IRON: u32 = 0x9a9ca3;
 const RESIDUE: u32 = 0x4b4036;
 /// Pavement glass centre line from the door's, on the side away from the scraper.
@@ -1395,12 +1400,26 @@ fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32, forge: bool) {
                 [2. * (half - 0.04), 0.024, 0.03],
             );
         }
+        if !forge && side > 0. && 0.8 * half >= RETURN_FLAP_PANEL_MIN_M {
+            return_flap(kit, bay * Transform::from_xyz(0.5 * half, 0.5, 0.065));
+        }
     }
     if forge {
         // One mark, on the panel beside the door. Near only, like the ironwork.
         let bay = front * Transform::from_xyz(-window_x, 0.5, 0.);
         let radius = (0.4 * half - MARK_MARGIN_M).min(MARK_RADIUS_M);
         split_ring(kit, bay * Transform::from_xyz(0.5 * half, 0., 0.), radius);
+    }
+}
+
+/// A closed flap for folded cases, on the face of a riser panel. The plate sinks
+/// 1 mm into the panel, and its hinge bar 1 mm into the plate. Near only.
+fn return_flap(kit: &mut Kit, face: Transform) {
+    for (rgb, at, size) in [
+        (IRON, [0., 0., 0.002], RETURN_FLAP_M),
+        (BRIGHT_IRON, [0., 0.032, 0.007], RETURN_FLAP_HINGE_M),
+    ] {
+        kit.solid(("return flap", Finish::Iron, rgb), face, at, size);
     }
 }
 
@@ -3867,6 +3886,24 @@ pub(crate) mod tests {
         part.name == "shopfront trim" && (0.65..0.71).contains(&part.min_y_m)
     }
 
+    /// Bounds of an iron box, after checking that it is closed with its faces and
+    /// normals pointing outward.
+    fn closed_iron_box(part: &Part) -> [Vec3; 2] {
+        assert_eq!(part.finish, Finish::Iron);
+        assert!(volume(&part.mesh).unwrap() > 0.);
+        let [lo, hi] = bounds(part);
+        let centre = lo.midpoint(hi);
+        let faces = triangles(&part.mesh);
+        let normals = vectors(&part.mesh, Mesh::ATTRIBUTE_NORMAL);
+        assert_eq!([faces.len(), normals.len()], [12, 36]);
+        for ([a, b, c], ns) in faces.into_iter().zip(normals.as_chunks::<3>().0) {
+            let outward = (b - a).cross(c - a).normalize();
+            assert!(outward.dot(a - centre) > 0.);
+            assert!(ns.iter().all(|n| n.dot(outward) > 0.9999));
+        }
+        [lo, hi]
+    }
+
     #[test]
     fn cottage_retaining_lip_seats_in_the_left_riser_and_faces_outward() {
         for house in houses() {
@@ -3885,21 +3922,8 @@ pub(crate) mod tests {
             }
             let lip = lips.next().unwrap();
             assert!(lips.next().is_none());
-            assert_eq!(lip.finish, Finish::Iron);
-            assert_eq!(lip.mesh.count_vertices(), 36);
-            assert!(volume(&lip.mesh).unwrap() > 0.);
-            let [lo, hi] = bounds(lip);
+            let [lo, hi] = closed_iron_box(lip);
             let centre = lo.midpoint(hi);
-            let normals = vectors(&lip.mesh, Mesh::ATTRIBUTE_NORMAL);
-            assert_eq!(normals.len(), 36);
-            for ([a, b, c], ns) in triangles(&lip.mesh)
-                .into_iter()
-                .zip(normals.chunks_exact(3))
-            {
-                let outward = (b - a).cross(c - a).normalize();
-                assert!(outward.dot(a - centre) > 0.);
-                assert!(ns.iter().all(|n| n.dot(outward) > 0.9999));
-            }
 
             let riser = named(&kit.0, "shopfronts")
                 .find(|p| p.min_y_m < 0.3 && bounds(p)[1].x < 0.)
@@ -3922,6 +3946,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cottage_return_flap_seats_in_the_right_outer_panel_and_stays_clear() {
+        let mut fitted = 0;
+        for house in houses() {
+            let parts = pieces(house);
+            let flaps: Vec<_> = named(&parts, "return flap").collect();
+            if house.kind == BuildingKind::Forge {
+                assert!(flaps.is_empty());
+                continue;
+            }
+            fitted += 1;
+            let [plate, hinge] = flaps[..] else {
+                panic!("{} flap solids", flaps.len());
+            };
+
+            let near = |a: f32, b: f32| (a - b).abs() < TOLERANCE_M;
+            let boxes = [plate, hinge].map(closed_iron_box);
+            let [[lo, hi], [bar_lo, bar_hi]] = boxes;
+            assert!((hi - lo).abs_diff_eq(RETURN_FLAP_M.into(), TOLERANCE_M));
+            assert!((bar_hi - bar_lo).abs_diff_eq(RETURN_FLAP_HINGE_M.into(), TOLERANCE_M));
+            // The hinge bar lies inside the plate's outline, 1 mm into its face.
+            assert!(near(bar_lo.x - lo.x, 0.014) && near(hi.x - bar_hi.x, 0.014));
+            assert!(near(hi.y - bar_hi.y, 0.004));
+            assert!(near(hi.z - bar_lo.z, 0.001));
+
+            // The outermost panel of the right bay holds the plate alone.
+            let panel = named(&parts, "shopfronts")
+                .filter(|p| (0.34..0.36).contains(&p.min_y_m))
+                .max_by(|a, b| bounds(a)[1].x.total_cmp(&bounds(b)[1].x))
+                .unwrap();
+            let [base, top] = bounds(panel);
+            assert!(top.x - base.x >= RETURN_FLAP_PANEL_MIN_M);
+            assert!(lo.x - base.x > 0.019 && near(lo.x - base.x, top.x - hi.x));
+            assert!(near(lo.y - base.y, 0.108) && near(top.y - hi.y, 0.108));
+            assert!(near(top.z - lo.z, 0.001) && near(hi.z - top.z, 0.005));
+            assert!(near(bar_hi.z - top.z, 0.010));
+            let riser = named(&parts, "shopfronts")
+                .find(|p| p.min_y_m < 0.3 && bounds(p)[0].x > 0.)
+                .unwrap();
+            assert!(lo.z > bounds(riser)[1].z);
+            let lip = parts.iter().find(|p| retaining_lip(p)).unwrap();
+            assert!(bounds(lip)[1].x < 0. && lo.x > 0.);
+
+            // No triangle of any other part enters either solid's box.
+            for other in &parts {
+                if [plate, hinge, panel]
+                    .iter()
+                    .any(|p| std::ptr::eq(*p, other))
+                {
+                    continue;
+                }
+                for [a, b, c] in triangles(&other.mesh) {
+                    let reach = [a.min(b).min(c), a.max(b).max(c)];
+                    assert!(!boxes.iter().any(|&b| meet(b, reach)), "{}", other.name);
+                }
+            }
+        }
+        assert_eq!(fitted, 303);
+    }
+
+    #[test]
     fn facade_sign_repairs_leave_the_far_mesh_and_batches_alone() {
         let mut far = [0, 0];
         let mut totals = [[0usize; 6]; 2];
@@ -3929,12 +4013,17 @@ pub(crate) mod tests {
             let (parts, tread) = assemble(house);
             let facade = Facade::build(house);
             let forge = house.kind == BuildingKind::Forge;
-            let before = batch(parts.iter().filter(|p| !retaining_lip(p)));
+            let flap = |part: &Part| part.name == "return flap";
+            let before = batch(parts.iter().filter(|p| !flap(p)));
+            let bare = batch(parts.iter().filter(|p| !flap(p) && !retaining_lip(p)));
             let near = vertices(&facade.near);
-            assert_eq!(near, vertices(&before) + if forge { 0 } else { 36 });
+            let [flap_tris, lip_tris] = if forge { [0, 0] } else { [24, 12] };
+            assert_eq!(near, vertices(&before) + 3 * flap_tris);
+            assert_eq!(vertices(&before), vertices(&bare) + 3 * lip_tris);
             assert!(near <= 12_000 * 3);
             let finishes = |parts: &[Part]| parts.iter().map(|p| p.finish).collect::<Vec<_>>();
             assert_eq!(finishes(&before), finishes(&facade.near));
+            assert_eq!(finishes(&bare), finishes(&facade.near));
             let row = &mut totals[usize::from(forge)];
             for (sum, value) in row.iter_mut().zip([
                 1,
@@ -3946,9 +4035,9 @@ pub(crate) mod tests {
             ]) {
                 *sum += value;
             }
-            let plain = || parts.iter().filter(|part| part.name != "shopfront trim");
-            let expected =
-                batch(distant(&parts, tread.as_ref()).filter(|part| part.name != "shopfront trim"));
+            let trim = |part: &Part| part.name == "shopfront trim" || flap(part);
+            let plain = || parts.iter().filter(|part| !trim(part));
+            let expected = batch(distant(&parts, tread.as_ref()).filter(|part| !trim(part)));
             assert_eq!(facade.far.len(), expected.len());
             for (a, b) in facade.far.iter().zip(&expected) {
                 assert_eq!(a.finish, b.finish);
@@ -4454,6 +4543,7 @@ pub(crate) mod tests {
         for name in [
             "shutter pivots",
             "shutter tiebacks",
+            "return flap",
             "forge mark",
             "boot scraper",
             "scraper residue",

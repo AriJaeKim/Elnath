@@ -1030,8 +1030,9 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 - [ ] **Pass 180 #3:** Offline bridge-repair economics study (`OFFER_TICKS = 900` vs `2,430` elapsed / `1,215` 2-party break-even verified; offline sheet only, zero `elnath_sim` constant edits).
 - [x] **Pass 181 #1:** Folded pads beneath both reed ties. The bundle uses 108 triangles and one batch. [Pass 181 mesh checks](evidence/2027-01-01-carried-props-pass181-pads-and-cup.md)
 - [x] **Pass 181 #2:** Asymmetric cup-handle recess reduces the XY opening by 39.7991% with unchanged topology and grip. [Pass 181 mesh checks](evidence/2027-01-01-carried-props-pass181-pads-and-cup.md)
-- [ ] **Pass 181 #3:** Victorian shopfront retaining lip (`+12` tris, `0` extra batches).
-- [ ] **Pass 182 #1–#3:** Closed shopfront return flap (`+24` tris, `0` new batches); two-opening case sorting gauge (`0` runtime overhead); reclaimed case-lid tea mats (`+24` tris, `0` new batches).
+- [x] **Pass 181 #3:** Victorian shopfront retaining lip (`+12` tris, `0` extra batches). [Pass 181 shopfront checks](evidence/2027-01-01-facade-pass181-shopfront-lip.md)
+- [x] **Pass 182 #1:** Closed shopfront return flap on the right bay of each cottage (`+24` tris, `0` new batches). GPU capture and the reader trial remain open. [Pass 182 mesh checks](evidence/2027-01-01-facade-pass182-return-flap.md)
+- [ ] **Pass 182 #2–#3:** Two-opening case sorting gauge (`0` runtime overhead); reclaimed case-lid tea mats (`+24` tris, `0` new batches).
 
 ### Engine Efficiency & Frame-Time Queue (Zero-Behavior-Change Speedups)
 - [x] **Client PR 1** reuses the swept-CCD x sort across inner sheets, retains unchanged normals across response passes and reserves `Skin::update` scratch at binding. [Ordered pair, normal and warm allocation checks](evidence/2027-01-01-secondary-cloth-sap-skin-zero-alloc.md) extend the December 31 implementation.
