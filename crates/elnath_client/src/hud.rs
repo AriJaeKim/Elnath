@@ -396,7 +396,68 @@ pub(crate) fn panel(
     )
 }
 
+#[derive(Component)]
+pub(crate) struct Guidance;
+
+pub(crate) fn guidance(
+    owner: Res<crate::live::input_owner::InputOwner>,
+    scaffold: Res<crate::scaffold::OnboardingScaffold>,
+    studio: Res<crate::customizer::Studio>,
+    rig: Option<Res<crate::framing::PhotoCameraRig>>,
+    speech: Res<Speech>,
+    cards: Query<(), With<crate::help::Card>>,
+    mut last: Local<Option<(bool, Option<crate::scaffold::ScaffoldPrompt>)>>,
+    mut label: Single<(&mut Text, &mut Node), With<Guidance>>,
+) {
+    let photo = rig.is_some_and(|rig| rig.active);
+    let prompt = if !owner.gameplay() || photo || studio.open || !cards.is_empty() {
+        None
+    } else {
+        scaffold.active_prompt()
+    };
+    if *last == Some((photo, prompt)) && !speech.is_changed() {
+        return;
+    }
+    *last = Some((photo, prompt));
+    let (text, node) = &mut *label;
+    // The F1 card starts at the top. Keep the exit hint below it.
+    node.top = if photo { Val::Auto } else { px(20) };
+    node.bottom = if photo { px(20) } else { Val::Auto };
+    text.0 = if photo {
+        speech.label("photo-controls")
+    } else {
+        prompt.map_or_else(String::new, |p| p.format(&speech))
+    };
+    node.display = if text.0.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+}
+
 pub fn spawn(speech: Res<Speech>, mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.spawn((
+        Guidance,
+        crate::framing::PhotoOverlay,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(412),
+            top: px(20),
+            padding: UiRect::axes(px(10), px(4)),
+            display: Display::None,
+            ..default()
+        },
+        Text::default(),
+        TextFont::from_font_size(14.),
+        TextLayout::no_wrap(),
+        Fit {
+            size: 14.,
+            width: 454.,
+        },
+        TextColor(LIME),
+        BackgroundColor(INK),
+        Pickable::IGNORE,
+    ));
     commands
         .spawn(panel(308, 203, 20, px(22), Val::Auto, LIME))
         .with_children(|p| {

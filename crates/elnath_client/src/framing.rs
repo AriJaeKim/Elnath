@@ -2,8 +2,8 @@
 //! nothing here reaches `Chase`, the controls or the journal, and a capture
 //! turns it off.
 //!
-//! F10 enters and leaves photo mode. While active, the Focus panel yields its
-//! keys. `,` `.` orbit, Page Up and Down tilt, Home and End move in and out,
+//! F10 toggles Photo, Escape exits, F1 shows controls. A/D or comma/period
+//! orbit, W/S or Page Up/Down tilt, Home and End move in and out,
 //! `-` `=` change the lens, `[` `]` roll, Backspace starts over.
 use crate::customizer::Studio;
 use crate::dialogue::Speech;
@@ -1227,7 +1227,7 @@ pub(crate) fn register(app: &mut App) {
     );
 }
 
-fn pose(
+pub(crate) fn pose(
     (keys, time, studio): (Res<ButtonInput<KeyCode>>, Res<Time>, Res<Studio>),
     capture: Option<Res<Capture>>,
     player: Single<&Transform, With<crate::Player>>,
@@ -1242,6 +1242,10 @@ fn pose(
     }
     let facing = player.rotation * Vec3::Z;
     let entry_yaw = wrap(facing.x.atan2(facing.z) + PHOTO_ENTRY_YAW_RAD);
+    if keys.just_pressed(KeyCode::Escape) {
+        rig.active = false;
+        return;
+    }
     if keys.just_pressed(KeyCode::F10) {
         rig.active = !rig.active;
         if rig.active {
@@ -1259,8 +1263,12 @@ fn pose(
     }
     let dt = time.delta_secs().clamp(0., LONGEST_STEP_S);
     let held = |less, more| (f32::from(keys.pressed(more)) - f32::from(keys.pressed(less))) * dt;
-    let turn = held(KeyCode::Comma, KeyCode::Period) * PHOTO_TURN_RAD_PER_S;
-    let tilt = held(KeyCode::PageDown, KeyCode::PageUp) * PHOTO_TURN_RAD_PER_S;
+    let turn = (held(KeyCode::Comma, KeyCode::Period) + held(KeyCode::KeyA, KeyCode::KeyD))
+        .clamp(-dt, dt)
+        * PHOTO_TURN_RAD_PER_S;
+    let tilt = (held(KeyCode::PageDown, KeyCode::PageUp) + held(KeyCode::KeyS, KeyCode::KeyW))
+        .clamp(-dt, dt)
+        * PHOTO_TURN_RAD_PER_S;
     let reach = held(KeyCode::Home, KeyCode::End) * PHOTO_REACH_MPS;
     rig.nudge(turn, tilt, reach);
     let focal = rig.focal_mm + held(KeyCode::Minus, KeyCode::Equal) * PHOTO_FOCAL_MM_PER_S;
@@ -1272,18 +1280,37 @@ fn pose(
 
 /// A root UI node that photo mode took off the screen.
 #[derive(Component)]
-struct Unseen;
+pub(crate) struct Unseen;
 
-type ShownRoot = (With<Node>, Without<ChildOf>, Without<Unseen>);
+/// Only the camera controls and F1 card survive Photo mode.
+#[derive(Component)]
+pub(crate) struct PhotoOverlay;
 
-/// Points every UI root at no camera while photo mode is on. The panels keep
+type ShownRoot = (
+    With<Node>,
+    Without<ChildOf>,
+    Without<Unseen>,
+    Without<PhotoOverlay>,
+);
+
+/// Points gameplay UI roots at no camera while photo mode is on. The panels keep
 /// their own `Visibility`, so each comes back as its owner left it.
-fn clear_view(
+pub(crate) fn clear_view(
     mut commands: Commands,
     rig: Res<PhotoCameraRig>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut overlays: Query<&mut Visibility, With<PhotoOverlay>>,
     shown: Query<Entity, ShownRoot>,
     unseen: Query<Entity, With<Unseen>>,
 ) {
+    // The screenshot is taken from this frame's primary window.
+    for mut visibility in &mut overlays {
+        visibility.set_if_neq(if rig.active && keys.just_pressed(KeyCode::F12) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
     if rig.active {
         for root in &shown {
             commands
@@ -1489,6 +1516,9 @@ mod tests {
         let run = |photo: bool| {
             let mut app = photo_client();
             let initial = chase(&mut app);
+            // Walk for the same 60 frames in both clients. The stick still drives
+            // the actor while WASD belongs to the photo camera.
+            let pad = crate::live::tests::plug(&mut app, "Xbox");
             let mut digests = vec![];
             for i in 0..90 {
                 if photo && i == 10 {
@@ -1501,11 +1531,8 @@ mod tests {
                     keys.release(ArrowUp);
                 }
                 match i {
-                    5 => press(&mut app, KeyW),
-                    65 => app
-                        .world_mut()
-                        .resource_mut::<ButtonInput<KeyCode>>()
-                        .release(KeyW),
+                    5 => crate::live::tests::push(&mut app, pad, Vec2::Y),
+                    65 => crate::live::tests::push(&mut app, pad, Vec2::ZERO),
                     _ => {}
                 }
                 // On, adjusted while walking, off, on again.
@@ -1517,6 +1544,10 @@ mod tests {
                         .release(F10);
                 } else if photo && (20..50).contains(&i) {
                     let keys = [
+                        KeyA,
+                        KeyD,
+                        KeyW,
+                        KeyS,
                         Comma,
                         Period,
                         PageUp,
@@ -1563,7 +1594,7 @@ mod tests {
         assert!(roots > 0 && hidden == 0);
 
         tap(&mut app, F10);
-        assert_eq!(unseen(&mut app), [roots, roots]);
+        assert_eq!(unseen(&mut app), [roots, roots - 1]); // camera hint remains
         assert_ne!(camera(&mut app), before.0);
         let fov = thin_lens_vfov_rad(PHOTO_DEFAULT_FOCAL_MM).to_degrees();
         assert!((camera_fov_deg(&mut app) - fov).abs() < 1e-3);

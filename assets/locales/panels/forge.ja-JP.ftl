@@ -56,3 +56,10 @@ reason-forge-parts = Sono waza no buhin wa kumiawaserarenai
 reason-forge-level = Sono shokubai ni wa ginou no reberu ga tarinai
 reason-forge-empty = Obi no waku ni waza ga nai
 reason-forge-scroll = Waza no makimono ga mukou
+forge-compare-damage = Iryoku { $value }
+forge-compare-cost = Tairyoku { $value }
+forge-compare-question = Iryoku/Tairyoku = ?
+forge-compare-best = [Saikou]
+forge-compare-open = Enter: Hikaku 1|2
+forge-compare-ask = 1 | 2 ?  Enter: Modoru
+forge-compare-close = Enter: Tojiru

@@ -27,7 +27,7 @@ enum Owner {
 pub(crate) struct InputOwner {
     current: Owner,
     generation: u64,
-    leaving_civics: bool,
+    leaving_panel: bool,
 }
 
 impl InputOwner {
@@ -36,7 +36,11 @@ impl InputOwner {
     }
 
     pub(crate) fn gameplay(&self) -> bool {
-        self.current == Owner::Gameplay && !self.leaving_civics
+        self.current == Owner::Gameplay && !self.leaving_panel
+    }
+
+    pub(super) fn photo(&self) -> bool {
+        self.current == Owner::Photo
     }
 
     pub(super) fn gameplay_generation(&self) -> Option<u64> {
@@ -60,15 +64,16 @@ impl InputOwner {
         if captured {
             return Owner::Gameplay;
         }
-        if studio || keys.just_pressed(KeyK) {
+        if studio || (keys.just_pressed(KeyK) && !keys.just_pressed(Escape)) {
             return Owner::Studio;
         }
-        if photo || keys.just_pressed(F10) {
+        if photo || (keys.just_pressed(F10) && !keys.just_pressed(Escape)) {
             return Owner::Photo;
         }
-        if self.civics()
-            && (keys.just_pressed(Escape)
-                || pad.is_some_and(|p| p.lost || p.menu_pressed(MenuAction::Cancel)))
+        if (self.owns(PanelId::Plots) && keys.just_pressed(Escape))
+            || (self.civics()
+                && (keys.just_pressed(Escape)
+                    || pad.is_some_and(|p| p.lost || p.menu_pressed(MenuAction::Cancel))))
         {
             return Owner::Gameplay;
         }
@@ -125,7 +130,14 @@ pub(crate) fn resolve(
         capture.is_some(),
         pad.as_deref(),
     );
-    owner.leaving_civics = owner.civics() && next == Owner::Gameplay;
+    owner.leaving_panel = next == Owner::Gameplay
+        && match owner.current {
+            Owner::InteractivePanel(PanelId::Civics | PanelId::Plots) => true,
+            Owner::InteractivePanel(PanelId::Forge | PanelId::Focus) => {
+                keys.just_pressed(KeyCode::Escape)
+            }
+            _ => false,
+        };
     if next != owner.current {
         owner.current = next;
         owner.generation = owner.generation.wrapping_add(1);
@@ -164,7 +176,7 @@ mod tests {
     use elnath_sim::RegionIntent;
 
     #[test]
-    fn escape_preempts_panel_chords_only_from_civics() {
+    fn escape_preempts_panel_chords_from_civics_and_plots() {
         const G: Owner = Owner::Gameplay;
         const C: Owner = Owner::InteractivePanel(PanelId::Civics);
         const Y: Owner = Owner::InteractivePanel(PanelId::Plots);
@@ -174,11 +186,11 @@ mod tests {
         for mask in 0..16 {
             // Columns follow the starting owners G, C, Y, P, X.
             let (plain, escaped) = match mask {
-                0 => ([G, C, Y, P, X], [G, G, Y, G, G]),
-                1 => ([X, X, X, X, G], [X, G, X, X, G]),
-                2..=3 => ([P, P, P, G, P], [P, G, P, G, P]),
+                0 => ([G, C, Y, P, X], [G, G, G, G, G]),
+                1 => ([X, X, X, X, G], [X, G, G, X, G]),
+                2..=3 => ([P, P, P, G, P], [P, G, G, G, P]),
                 4..=7 => ([Y, Y, G, Y, Y], [Y, G, G, Y, Y]),
-                _ => ([C, G, C, C, C], [C, G, C, C, C]),
+                _ => ([C, G, C, C, C], [C, G, G, C, C]),
             };
             for with_escape in [false, true] {
                 let expected = if with_escape { escaped } else { plain };
@@ -247,6 +259,24 @@ mod tests {
             Some(CLASS_BLADESMITH)
         );
         assert_empty(app);
+    }
+
+    #[test]
+    fn escape_releases_plots_studio_and_photo_without_forwarding_the_closing_edge() {
+        for key in [KeyY, KeyK, F10] {
+            let mut app = photo_client();
+            chord(&mut app, &[key]);
+            assert!(!app.world().resource::<InputOwner>().gameplay());
+            chord(&mut app, &[Escape, KeyE, Digit1]);
+            assert!(!app.world().resource::<PlotsPanelState>().open);
+            assert!(!app.world().resource::<Studio>().open);
+            assert!(!app.world().resource::<PhotoCameraRig>().active);
+            assert!(!app.world().resource::<Controls>().interact);
+            assert_empty(&app);
+            chord(&mut app, &[KeyE]);
+            assert!(app.world().resource::<InputOwner>().gameplay());
+            assert!(app.world().resource::<Controls>().interact);
+        }
     }
 
     #[test]
@@ -412,7 +442,7 @@ mod tests {
             assert!(!app.world().resource::<PlotsPanelState>().open);
             assert!(!app.world().resource::<CivicsPanel>().open);
             chord(&mut app, &[Escape]);
-            assert!(!open(&app) && app.world().resource::<InputOwner>().gameplay());
+            assert!(!open(&app) && !app.world().resource::<InputOwner>().gameplay());
         }
         for mode in [KeyK, F10] {
             chord(&mut app, &[KeyX]);
@@ -527,6 +557,29 @@ mod tests {
     }
 
     #[test]
+    fn escape_from_forge_or_focus_reserves_the_craft_start_key() {
+        for key in [KeyX, KeyP] {
+            let mut app = client();
+            idle_forge(&mut app);
+            chord(&mut app, &[key]);
+            chord(&mut app, &[Escape, Digit1]);
+            let owner = app.world().resource::<InputOwner>();
+            assert_eq!(owner.current, Owner::Gameplay);
+            assert!(!owner.gameplay());
+            assert_empty(&app);
+
+            chord(&mut app, &[Digit1]);
+            assert!(matches!(
+                app.world().resource::<Controls>().queued,
+                Some(RegionIntent::CraftAction {
+                    step: elnath_core::CraftStep::Start,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
     fn craft_requires_an_uninterrupted_gameplay_press() {
         let mut app = client();
         let start = idle_forge(&mut app);
@@ -540,6 +593,7 @@ mod tests {
             }
             assert!(app.world().resource::<FocusPanel>().open);
             chord(&mut app, &[Escape]);
+            chord(&mut app, &[]);
             assert!(app.world().resource::<InputOwner>().gameplay());
             // Bevy delivers Click before Release on pointer up.
             app.world_mut().trigger(primary_click(start));

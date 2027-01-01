@@ -91,7 +91,15 @@ pub(crate) fn cli_error() -> String {
 pub fn register(app: &mut App, capture: bool) {
     if !capture {
         // K has settled before F1 is read. New rows are fitted before layout.
-        app.add_systems(Update, toggle.after(customizer::edit).before(hud::fit));
+        app.add_systems(
+            Update,
+            toggle
+                .after(customizer::edit)
+                .after(crate::framing::pose)
+                .before(crate::framing::clear_view)
+                .before(hud::guidance)
+                .before(hud::fit),
+        );
     }
 }
 
@@ -189,9 +197,9 @@ const MORE: [Group; 2] = [
         title: "help-photo",
         solo_only: false,
         rows: &[
-            (Cap::Key("F10"), "help-photo-mode"),
-            (Cap::Key(", ."), "help-photo-orbit"),
-            (Cap::Key("PGUP/PGDN"), "help-photo-tilt"),
+            (Cap::Key("F10 / ESC"), "help-photo-mode"),
+            (Cap::Key("A D / , ."), "help-photo-orbit"),
+            (Cap::Key("W/S PgUp/Dn"), "help-photo-tilt"),
             (Cap::Key("HOME/END"), "help-photo-reach"),
             (Cap::Key("- ="), "help-photo-lens"),
             (Cap::Key("[ ]"), "help-photo-roll"),
@@ -218,6 +226,7 @@ const MORE: [Group; 2] = [
 pub(crate) struct Card {
     /// The second page, with photo mode and sound.
     more: bool,
+    photo: bool,
     family: GlyphFamily,
     prompt: Option<ScaffoldPrompt>,
 }
@@ -227,6 +236,7 @@ struct Prompts<'w> {
     glyphs: Res<'w, ActiveGlyphFamily>,
     hotbar: Res<'w, HotbarResource>,
     scaffold: Res<'w, OnboardingScaffold>,
+    rig: Option<Res<'w, crate::framing::PhotoCameraRig>>,
 }
 
 fn toggle(
@@ -239,15 +249,21 @@ fn toggle(
     mut commands: Commands,
 ) {
     let pressed = keys.just_pressed(KeyCode::F1);
+    let photo = prompts.rig.is_some_and(|ref rig| rig.active);
     let mut current = Card {
-        more: false,
+        photo,
+        more: photo,
         family: prompts.glyphs.active(),
-        prompt: prompts.scaffold.active_prompt(),
+        prompt: if photo {
+            None
+        } else {
+            prompts.scaffold.active_prompt()
+        },
     };
     let open = if let Some(card) = card {
         let (id, shown) = *card;
-        current.more = shown.more || pressed;
-        let closing = (pressed && shown.more) || studio.open;
+        current.more |= shown.more || pressed;
+        let closing = (pressed && shown.more) || studio.open || (shown.photo && !photo);
         if !closing && *shown == current {
             return;
         }
@@ -275,6 +291,7 @@ pub(crate) fn spawn(commands: &mut Commands, speech: &Speech, connected: bool, m
     let glyphs = ActiveGlyphFamily::new();
     let card = Card {
         more,
+        photo: false,
         family: glyphs.active(),
         prompt: None,
     };
@@ -308,43 +325,45 @@ fn spawn_for(
             .map(|group| HEADING + ROW * group.rows.len() as i32)
             .sum::<i32>()
         + if card.prompt.is_some() { ROW } else { 0 };
-    commands
-        .spawn((
-            card,
-            hud::panel(WIDTH, height, 700 - height, Val::Auto, px(412), AQUA),
-            GlobalZIndex(40),
-        ))
-        .with_children(|p| {
-            let title = speech.label(if card.more {
-                "help-more"
-            } else if connected {
-                "help-connected"
-            } else {
-                "help-solo"
-            });
-            p.spawn(hud::row(title, 17., LIME, [16, 9], 330));
-            // The message names the key. A controller has its own button.
-            let key = glyphs.label_with_hotbar(PromptControl::Help, hotbar);
-            let close = if card.more { "help-close" } else { "help-next" };
-            let close = speech.label(close).replace("F1", key);
-            p.spawn(hud::row(close, 14., AQUA, [362, 11], 110));
-            let mut y = 34;
-            for group in groups() {
-                let title = speech.label(group.title);
-                p.spawn(hud::row(title, 14., LIME, [16, y + 5], 456));
-                y += HEADING;
-                for &(cap, action) in group.rows {
-                    let cap = cap.text(glyphs, hotbar);
-                    p.spawn(hud::row(cap, 14., AQUA, [16, y], 92));
-                    let action = speech.label(action);
-                    p.spawn(hud::row(action, 14., Color::WHITE, [116, y], 356));
-                    y += ROW;
-                }
-            }
-            if let Some(prompt) = card.prompt {
-                p.spawn(hud::row(prompt.format(speech), 14., LIME, [16, y + 3], 456));
-            }
+    let mut root = commands.spawn((
+        card,
+        hud::panel(WIDTH, height, 700 - height, Val::Auto, px(412), AQUA),
+        GlobalZIndex(40),
+    ));
+    if card.photo {
+        root.insert(crate::framing::PhotoOverlay);
+    }
+    root.with_children(|p| {
+        let title = speech.label(if card.more {
+            "help-more"
+        } else if connected {
+            "help-connected"
+        } else {
+            "help-solo"
         });
+        p.spawn(hud::row(title, 17., LIME, [16, 9], 330));
+        // The message names the key. A controller has its own button.
+        let key = glyphs.label_with_hotbar(PromptControl::Help, hotbar);
+        let close = if card.more { "help-close" } else { "help-next" };
+        let close = speech.label(close).replace("F1", key);
+        p.spawn(hud::row(close, 14., AQUA, [362, 11], 110));
+        let mut y = 34;
+        for group in groups() {
+            let title = speech.label(group.title);
+            p.spawn(hud::row(title, 14., LIME, [16, y + 5], 456));
+            y += HEADING;
+            for &(cap, action) in group.rows {
+                let cap = cap.text(glyphs, hotbar);
+                p.spawn(hud::row(cap, 14., AQUA, [16, y], 92));
+                let action = speech.label(action);
+                p.spawn(hud::row(action, 14., Color::WHITE, [116, y], 356));
+                y += ROW;
+            }
+        }
+        if let Some(prompt) = card.prompt {
+            p.spawn(hud::row(prompt.format(speech), 14., LIME, [16, y + 3], 456));
+        }
+    });
 }
 
 #[cfg(test)]

@@ -40,6 +40,107 @@ fn connected(locale: &str) -> App {
 }
 
 #[test]
+fn photo_controls_and_help_remain_visible_until_escape_and_hide_for_shutter() {
+    use crate::{
+        framing::{PhotoCameraRig, PhotoOverlay},
+        hud::Guidance,
+    };
+    use KeyCode::*;
+    for locale in ["en-US", "ja-JP"] {
+        let mut app = solo(locale);
+        crate::framing::register(&mut app);
+        tap(&mut app, F10);
+        let hint = app
+            .world_mut()
+            .query_filtered::<&Text, With<Guidance>>()
+            .single(app.world())
+            .unwrap();
+        for key in ["WASD", "F1", "Esc", "F10"] {
+            assert!(hint.0.contains(key), "{}", hint.0);
+        }
+        tap(&mut app, F1);
+        assert!(
+            card(&mut app)
+                .unwrap()
+                .contains(&Speech::new(locale).label("help-photo"))
+        );
+        let overlays = |app: &mut App, expected| {
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<(&Visibility, Option<&UiTargetCamera>, &Node), With<PhotoOverlay>>();
+            assert_eq!(query.iter(world).count(), 2);
+            for (vis, target, node) in query.iter(world) {
+                assert_eq!(*vis, expected);
+                assert!(target.is_none());
+                assert_ne!(node.display, Display::None);
+            }
+        };
+        overlays(&mut app, Visibility::Inherited);
+        tap(&mut app, F1);
+        assert!(card(&mut app).is_none());
+        tap(&mut app, F1);
+        tap(&mut app, F12);
+        overlays(&mut app, Visibility::Hidden);
+        let before = sim(&app).actor(0);
+        for key in [KeyW, KeyA, KeyS, KeyD] {
+            let prev = *app.world().resource::<PhotoCameraRig>();
+            tap(&mut app, key);
+            let next = app.world().resource::<PhotoCameraRig>();
+            match key {
+                KeyW => assert!(next.pitch > prev.pitch),
+                KeyS => assert!(next.pitch < prev.pitch),
+                KeyA => assert!(next.yaw < prev.yaw),
+                _ => assert!(next.yaw > prev.yaw),
+            }
+        }
+        assert_eq!(before, sim(&app).actor(0));
+        overlays(&mut app, Visibility::Inherited);
+        tap(&mut app, Escape);
+        assert!(card(&mut app).is_none());
+        assert!(!app.world().resource::<PhotoCameraRig>().active);
+        assert_replay(&app);
+    }
+}
+
+#[test]
+fn onboarding_is_visible_without_help_and_tracks_progress_and_dismissal() {
+    use crate::{hud::Guidance, scaffold::PlayerAction};
+    let mut app = solo("en-US");
+    let shown = |app: &mut App| {
+        let world = app.world_mut();
+        let (node, text) = world
+            .query_filtered::<(&Node, &Text), With<Guidance>>()
+            .single(world)
+            .unwrap();
+        (node.display != Display::None).then(|| text.0.clone())
+    };
+    assert!(card(&mut app).is_none());
+    assert!(shown(&mut app).unwrap().contains("[WASD]"));
+    app.world_mut()
+        .resource_mut::<OnboardingScaffold>()
+        .record_action(PlayerAction::Moved);
+    frame(&mut app, 17);
+    assert!(shown(&mut app).unwrap().contains("[E]"));
+    for key in [KeyCode::KeyB, KeyCode::KeyY, KeyCode::KeyX, KeyCode::KeyP] {
+        tap(&mut app, key);
+        assert_eq!(shown(&mut app), None);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(shown(&mut app), None);
+        frame(&mut app, 17);
+        assert!(shown(&mut app).unwrap().contains("[E]"));
+    }
+    tap(&mut app, KeyCode::KeyK);
+    assert_eq!(shown(&mut app), None);
+    tap(&mut app, KeyCode::Escape);
+    frame(&mut app, 17);
+    assert!(shown(&mut app).unwrap().contains("[E]"));
+    app.world_mut()
+        .resource_mut::<OnboardingScaffold>()
+        .dismiss();
+    frame(&mut app, 17);
+    assert_eq!(shown(&mut app), None);
+}
+
+#[test]
 fn f1_opens_and_closes_a_card_that_is_absent_until_then() {
     let mut app = solo("en-US");
     let entities = |app: &mut App| {
@@ -270,9 +371,9 @@ fn the_second_page_names_the_photo_and_sound_keys_in_both_locales() {
             assert_eq!(
                 shown,
                 [
-                    "F10",
-                    ", .",
-                    "PGUP/PGDN",
+                    "F10 / ESC",
+                    "A D / , .",
+                    "W/S PgUp/Dn",
                     "HOME/END",
                     "- =",
                     "[ ]",
