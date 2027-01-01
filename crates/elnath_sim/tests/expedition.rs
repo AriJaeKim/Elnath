@@ -230,6 +230,29 @@ fn replay_across_pickup_and_lost_delivery_reply() {
 }
 
 #[test]
+fn full_journal_keeps_the_committed_turn_and_digest() {
+    let save = path("full");
+    let mut journal = Journal::open(&save).unwrap();
+    journal.play(A, Join).unwrap().unwrap();
+    let digest = journal.digest().to_owned();
+    let tick = journal.game().valley().tick;
+    drop(journal);
+    let mut log = fs::read(&save).unwrap();
+    log.pop();
+    log.resize(512 * 1024 - 1, b' ');
+    log.push(b'\n');
+    fs::write(&save, &log).unwrap();
+    let mut journal = Journal::open(&save).unwrap();
+    assert!(journal.play(A, Ridge).is_err());
+    assert_eq!(journal.digest(), digest);
+    assert_eq!(journal.game().valley().tick, tick);
+    assert!(journal.play(A, Ridge).is_err());
+    drop(journal);
+    assert_eq!(fs::read(&save).unwrap(), log);
+    assert_eq!(Journal::open(&save).unwrap().digest(), digest);
+}
+
+#[test]
 fn replay_fails_closed_on_modified_or_torn_records() {
     let save = path("invalid");
     let mut j = Journal::open(&save).unwrap();
@@ -239,10 +262,16 @@ fn replay_fails_closed_on_modified_or_torn_records() {
     for broken in [
         log.replace("Join", "Ridge"),
         log.trim_end().to_string(),
+        format!("{log}{{bad json}}\n"),
+        format!("{log}{{\"command\":"),
+        " ".repeat(512 * 1024 + 1),
         String::new(),
     ] {
         fs::write(&save, &broken).unwrap();
-        assert!(Journal::open(&save).is_err());
+        assert_eq!(
+            Journal::open(&save).err().unwrap().kind(),
+            std::io::ErrorKind::InvalidData
+        );
         assert_eq!(fs::read_to_string(&save).unwrap(), broken);
     }
 }

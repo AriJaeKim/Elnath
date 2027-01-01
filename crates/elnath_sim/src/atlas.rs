@@ -1000,11 +1000,11 @@ impl Atlas {
         let Some(hash) = self.hash.get() else {
             let (hash, bytes) = seal(&save, capacity)?;
             self.hash.get_or_init(|| hash);
-            return Ok(bytes);
+            return crate::checked_save(bytes);
         };
         let mut bytes = Vec::with_capacity(capacity);
         serde_json::to_writer(&mut bytes, &(hash, save))?;
-        Ok(bytes)
+        crate::checked_save(bytes)
     }
 
     /// Rebuild a world from `source` and a save. Occupied regions are
@@ -1014,8 +1014,7 @@ impl Atlas {
         source: impl Fn(RegionId) -> Result<WorldBundle, E> + Send + Sync + 'static,
         bytes: &[u8],
     ) -> Result<Self, &'static str> {
-        let (hash, save): (String, Save) =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid atlas save")?;
+        let (hash, save): (String, Save) = crate::decode_save(bytes, "Invalid atlas save")?;
         if save.schema != ATLAS_SCHEMA {
             return Err("Unsupported atlas schema");
         }
@@ -1154,6 +1153,40 @@ mod tests {
     use elnath_worldgen::generate;
 
     mod dormant;
+
+    #[test]
+    fn save_limit_precedes_json_and_world_generation() {
+        let bytes = vec![0; crate::MAX_SAVE_BYTES + 1];
+        let bundle = hamlet(RegionId {
+            seed: 42,
+            x: 0,
+            z: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            Atlas::restore(hamlet, &bytes).err(),
+            Some(crate::OVERSIZED_SAVE)
+        );
+        assert_eq!(
+            Simulation::restore(&bundle, &bytes).err(),
+            Some(crate::OVERSIZED_SAVE)
+        );
+        for error in [
+            crate::market::OrderBook::restore(&bytes).err(),
+            crate::hitbox::PracticeDummy::restore(&bytes).err(),
+            crate::npc_memory::ResidentMemoryBank::restore(&bytes).err(),
+        ] {
+            assert_eq!(error, Some(crate::OVERSIZED_SAVE));
+        }
+        assert_eq!(
+            Atlas::restore(hamlet, &bytes[..crate::MAX_SAVE_BYTES]).err(),
+            Some("Invalid atlas save")
+        );
+        assert_eq!(
+            crate::checked_save(bytes).unwrap_err().io_error_kind(),
+            Some(std::io::ErrorKind::InvalidData)
+        );
+    }
 
     #[test]
     fn partial_prefetch_ranking_matches_a_full_sort() {

@@ -1533,13 +1533,13 @@ impl OrderBook {
             schema: ORDER_BOOK_SCHEMA,
             book: Cow::Borrowed(self),
         };
-        seal(&snapshot, 0).map(|(_, bytes)| bytes)
+        seal(&snapshot, 0).and_then(|(_, bytes)| crate::checked_save(bytes))
     }
 
     /// Restore and validate a standalone snapshot.
     pub fn restore(bytes: &[u8]) -> Result<Self, &'static str> {
         let (hash, snapshot): (String, OrderBookSnapshot<'static>) =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid order book snapshot")?;
+            crate::decode_save(bytes, "Invalid order book snapshot")?;
         if snapshot.schema != ORDER_BOOK_SCHEMA {
             return Err("Unsupported order book schema");
         }

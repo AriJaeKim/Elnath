@@ -210,12 +210,11 @@ impl Simulation {
 
     /// A local checkpoint. The original verified region supplies the static collision scene.
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
-        seal(&self.state, 0).map(|(_, bytes)| bytes)
+        seal(&self.state, 0).and_then(|(_, bytes)| crate::checked_save(bytes))
     }
 
     pub fn restore(bundle: &WorldBundle, bytes: &[u8]) -> Result<Self, &'static str> {
-        let (hash, state): (String, State) =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid checkpoint")?;
+        let (hash, state): (String, State) = crate::decode_save(bytes, "Invalid checkpoint")?;
         if state.schema != CHECKPOINT_SCHEMA {
             return Err("Unsupported checkpoint schema");
         }

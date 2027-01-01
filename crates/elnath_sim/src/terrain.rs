@@ -244,6 +244,14 @@ impl Terrain {
 
     pub fn new(region: &Region) -> Result<Self, &'static str> {
         let side = usize::from(region.side);
+        // Source dimensions and samples are integers. Bound them before
+        // subtracting, indexing or converting to finite Rapier coordinates.
+        if side < 2
+            || region.spacing_mm == 0
+            || side.checked_mul(side) != Some(region.heights_mm.len())
+        {
+            return Err("Unsupported terrain dimensions");
+        }
         let width = u64::from(region.side - 1) * u64::from(region.spacing_mm);
         if !(2_000..=1_000_000).contains(&width)
             || region
@@ -622,6 +630,26 @@ mod tests {
         let length = ((i64::from(x).pow(2) + i64::from(z).pow(2)) * 1_000_000).isqrt();
         let along = |v: i32| (i64::from(v) * i64::from(speed) * 1_000 / length.max(1)) as i16;
         [along(x), 0, along(z)]
+    }
+
+    #[test]
+    fn invalid_grids_are_rejected_before_rapier() {
+        for side in [0, 1, u16::MAX] {
+            let mut grid = region(0, &[]);
+            grid.side = side;
+            assert!(Terrain::new(&grid).is_err());
+        }
+        for spacing in [0, 1, u32::MAX] {
+            let mut grid = region(0, &[]);
+            grid.spacing_mm = spacing;
+            assert!(Terrain::new(&grid).is_err());
+        }
+        let mut grid = region(0, &[]);
+        grid.heights_mm.push(0);
+        assert!(Terrain::new(&grid).is_err());
+        grid.heights_mm.clear();
+        assert!(Terrain::new(&grid).is_err());
+        assert!(Terrain::new(&region(i32::MIN, &[])).is_err());
     }
 
     #[test]

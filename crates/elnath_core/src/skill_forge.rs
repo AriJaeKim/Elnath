@@ -60,7 +60,7 @@ pub const MIN_POST_STAGGER_IMMUNITY_TICKS: u8 = 6;
 pub const HEAVY_POST_STAGGER_IMMUNITY_TICKS: u8 = 8;
 pub const MAX_SKILL_COOLDOWN_TICKS: u16 = 180;
 
-/// Hard DPS cap in permille (`38.000` unconditional base damage per second).
+/// Hard DPS cap in permille (`38.000` including the successful trigger bonus per second).
 pub const MAX_DPS_PERMILLE: u64 = 38_000;
 /// Hard stamina-efficiency cap in permille (`25.000` base damage per 100 stamina).
 pub const MAX_DAMAGE_PER_100_STAMINA: u64 = 25_000;
@@ -1047,7 +1047,9 @@ impl CompiledSkill {
         let chain_ticks = self.min_chain_ticks() as u64;
         let frame_ticks = self.total_frame_ticks();
         let dps_ok = chain_ticks > 0
-            && (self.base_damage as u64) * (TICKS_PER_SECOND as u64) * PERMILLE
+            && (self.base_damage as u64 + self.conditional_bonus_damage as u64)
+                * (TICKS_PER_SECOND as u64)
+                * PERMILLE
                 <= MAX_DPS_PERMILLE * chain_ticks;
         let stam_eff_ok = self.stamina_cost > 0
             && (self.base_damage as u64) * STAMINA_EFFICIENCY_SCALE
@@ -1884,11 +1886,8 @@ const fn min_punish_for_damage(base_damage: u16) -> u8 {
 
 const fn max_damage_for_cycle(cycle_ticks: u16) -> u16 {
     let cap = (MAX_DPS_PERMILLE * (cycle_ticks as u64)) / ((TICKS_PER_SECOND as u64) * PERMILLE);
-    if cap > MAX_BASE_DAMAGE as u64 {
-        MAX_BASE_DAMAGE
-    } else {
-        cap as u16
-    }
+    // Even u16::MAX ticks at 38 damage/s and 60 Hz fit in u16.
+    cap as u16
 }
 
 const fn max_damage_for_stamina(stamina_cost: u16) -> u16 {
@@ -2014,6 +2013,8 @@ const fn compile_core_stats(
     };
     let min_chain_ticks = (startup_ticks as u16) + (active_ticks as u16) + (chain_recovery as u16);
     let chain_dps_cap = max_damage_for_cycle(min_chain_ticks);
+    // Catalyst damage is already in preliminary_damage. Preserve saved
+    // swing stats and pay trigger damage only from the remaining budget.
     let base_damage = min_u16(preliminary_damage, chain_dps_cap);
 
     // Note: base_damage <= preliminary_damage, so min_punish_for_damage(base_damage) <= prelim_punish,
@@ -2029,7 +2030,10 @@ const fn compile_core_stats(
 
     let (conditional_bonus_damage, conditional_poise_bonus) = if trigger.is_conditional() {
         let dmg_bonus = if base_damage > 0 {
-            min_u16(t.cond_bonus_damage, MAX_CONDITIONAL_BONUS_DAMAGE)
+            min_u16(
+                chain_dps_cap - base_damage,
+                min_u16(t.cond_bonus_damage, MAX_CONDITIONAL_BONUS_DAMAGE),
+            )
         } else {
             0
         };
@@ -2394,7 +2398,8 @@ mod tests {
                                     }
 
                                     // Zero-float exact cross-multiplied DPS cap on min chain, full frame, and cooldown.
-                                    let dmg = u64::from(c.base_damage);
+                                    let dmg = u64::from(c.base_damage)
+                                        + u64::from(c.conditional_bonus_damage);
                                     for cycle in [
                                         c.min_chain_ticks(),
                                         c.total_frame_ticks(),
@@ -2409,7 +2414,7 @@ mod tests {
 
                                     // Zero-float exact cross-multiplied stamina-efficiency cap.
                                     assert!(
-                                        dmg * STAMINA_EFFICIENCY_SCALE
+                                        u64::from(c.base_damage) * STAMINA_EFFICIENCY_SCALE
                                             <= MAX_DAMAGE_PER_100_STAMINA
                                                 * u64::from(c.stamina_cost),
                                         "stamina cap violated for {recipe:?}: {c:?}"
@@ -2447,7 +2452,13 @@ mod tests {
                                             "conditional trigger padded base_damage: {c:?} vs {imm:?}"
                                         );
                                         if c.base_damage > 0 {
-                                            assert!(c.conditional_bonus_damage > 0);
+                                            let room = max_damage_for_cycle(c.min_chain_ticks())
+                                                - c.base_damage;
+                                            assert_eq!(
+                                                c.conditional_bonus_damage,
+                                                room.min(trigger_mod(trigger).cond_bonus_damage)
+                                                    .min(MAX_CONDITIONAL_BONUS_DAMAGE)
+                                            );
                                         }
                                         assert!(c.conditional_poise_bonus > 0);
                                     } else {
@@ -2466,6 +2477,21 @@ mod tests {
         assert_eq!(recursive_rejected, 1_944);
         assert_eq!(compiled_count, 10_152);
         assert!(light_count > 0 && heavy_count > 0);
+    }
+
+    #[test]
+    fn triggered_damage_respects_exact_chain_budget() {
+        assert_eq!(max_damage_for_cycle(0), 0);
+        assert_eq!(max_damage_for_cycle(59), 37);
+        assert_eq!(max_damage_for_cycle(60), 38);
+        assert_eq!(max_damage_for_cycle(u16::MAX), 41505);
+        let mut skill = compile_signature_bladesmith_crescent(RulesRegistry::builtin()).unwrap();
+        let cap = max_damage_for_cycle(skill.min_chain_ticks());
+        skill.conditional_bonus_damage = cap - skill.base_damage + 1;
+        assert!(!skill.is_valid());
+        skill.base_damage = u16::MAX;
+        skill.conditional_bonus_damage = u16::MAX;
+        assert!(!skill.is_valid());
     }
 
     #[test]

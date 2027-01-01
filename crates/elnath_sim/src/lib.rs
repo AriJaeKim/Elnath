@@ -43,6 +43,37 @@ mod social;
 mod terrain;
 mod trail;
 mod xr_bridge;
+
+/// Shared ceiling for a world or standalone snapshot, including the JSON envelope.
+/// A growing atlas can contain many dormant regions. Never publish an unreadable save.
+pub const MAX_SAVE_BYTES: usize = 64 * 1024 * 1024;
+const OVERSIZED_SAVE: &str = "Save exceeds byte limit";
+
+/// Check both file metadata and the actual bounded read to catch concurrent growth.
+pub fn check_save_size(len_bytes: u64) -> std::io::Result<()> {
+    if len_bytes > MAX_SAVE_BYTES as u64 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            OVERSIZED_SAVE,
+        ));
+    }
+    Ok(())
+}
+
+fn checked_save(bytes: Vec<u8>) -> serde_json::Result<Vec<u8>> {
+    check_save_size(bytes.len() as u64).map_err(serde_json::Error::io)?;
+    Ok(bytes)
+}
+
+// Preserve the existing public restore signatures and per-format diagnostics.
+fn decode_save<'a, T: serde::Deserialize<'a>>(
+    bytes: &'a [u8],
+    malformed: &'static str,
+) -> Result<T, &'static str> {
+    check_save_size(bytes.len() as u64).map_err(|_| OVERSIZED_SAVE)?;
+    serde_json::from_slice(bytes).map_err(|_| malformed)
+}
+
 pub use atlas::{
     ATLAS_SCHEMA, Atlas, BORDER_REACH_MM, Crossing, DORMANT_LOADED_MAX, DigestStats,
     PREFETCH_CACHE_MAX, PrefetchPlan, RegionCoord, RegionStatus,
@@ -262,7 +293,7 @@ pub enum Repair {
     Open(Receipt),
 }
 
-#[derive(Default, Resource, Serialize)]
+#[derive(Clone, Default, Resource, Serialize)]
 pub struct Valley {
     pub tick: u64,
     pub repair: Repair,
