@@ -265,10 +265,10 @@ const LEAF: u32 = 0x4f6f4a;
 const SHUTTER: u32 = 0x2f5552;
 const SHUTTER_PANEL: u32 = 0x3d6864;
 const TILE: u32 = 0x34505c;
-const SLATE: u32 = 0x44474f;
+pub(crate) const SLATE: u32 = 0x44474f;
 const SLATES: [u32; 3] = [SLATE, 0x4d5058, 0x3b3e47];
-const FASCIA: u32 = 0x4f3f3c;
-const GABLE: u32 = 0xcdb894;
+pub(crate) const FASCIA: u32 = 0x4f3f3c;
+pub(crate) const GABLE: u32 = 0xcdb894;
 pub(crate) const IRON: u32 = 0x2f3036;
 const TERRACOTTA: u32 = 0x9a5f4a;
 pub(crate) const PLASTERS: [u32; 3] = [0xcfc0a3, 0xc4b8a6, 0xbfb69b];
@@ -300,14 +300,20 @@ pub(crate) const PORCH_HOOD_PEAK_Y_M: f32 = 2.46;
 /// Depth of the masonry wall skin and recessed window reveals.
 pub(crate) const WINDOW_RECESS_M: f32 = 0.40;
 /// The sash frame covers this much of each opening's edge.
-const PANE_GROW_M: f32 = -0.05;
+pub(crate) const PANE_GROW_M: f32 = -0.05;
 /// Depth of the recessed Victorian entry door reveal behind the front wall plane.
 pub(crate) const DOOR_RECESS_M: f32 = 0.24;
-const DOOR_OPENING_HALF_M: f32 = 0.54;
-const DOOR_OPENING_TOP_M: f32 = 2.04;
-const DOOR_ARCH_RISE_M: f32 = 0.22;
+pub(crate) const DOOR_OPENING_HALF_M: f32 = 0.54;
+pub(crate) const DOOR_OPENING_TOP_M: f32 = 2.04;
+pub(crate) const DOOR_ARCH_RISE_M: f32 = 0.22;
+/// The fanlight's glass stops this far inside the door arch.
+pub(crate) const FANLIGHT_GROW_M: f32 = -0.065;
+/// Centre of the porch lantern's glass: metres from the door's centre line, above
+/// the house's base and out from the front wall.
+pub(crate) const PORCH_LAMP_M: [f32; 3] = [0.84, 1.73, 0.54];
+pub(crate) const PORCH_LAMP_SIZE_M: [f32; 3] = [0.22, 0.31, 0.22];
 const WINDOW_SASH_Z_M: f32 = -0.14;
-const STEP_TOP_M: f32 = 0.26;
+pub(crate) const STEP_TOP_M: f32 = 0.26;
 /// Height the stone door threshold rises proud of `STEP_TOP_M` / `PLINTH_TOP_M`
 /// so the portal floor never z-fights with the wall fill, plinth top or top step.
 const DOOR_THRESHOLD_PROUD_M: f32 = 0.008;
@@ -320,9 +326,26 @@ pub(crate) const STRING_M: f32 = 2.4;
 const CORNICE_DROP_M: f32 = 0.355;
 const ARC_SEGMENTS: usize = 8;
 const ORIEL_M: f32 = 0.45;
-const DECK_TOP_M: f32 = 2.6;
-const BALCONY_M: f32 = 0.6;
-const RAIL_M: f32 = 0.95;
+/// Plan of the oriel's body: half-width at the wall, half-width at the front, depth.
+pub(crate) const ORIEL_BODY_M: [f32; 3] = [0.59, 0.36, ORIEL_M - 0.03];
+/// Underside of the oriel's full-width slab. Stepped corbels hang below it.
+pub(crate) const ORIEL_FOOT_M: f32 = 2.7;
+/// The oriel's body stops this far below the eave.
+pub(crate) const ORIEL_HEAD_GAP_M: f32 = 0.1;
+/// Half-width of the oriel's front light.
+pub(crate) const ORIEL_LIGHT_HALF_M: f32 = 0.28;
+/// A canted light runs between these `[x, z]` points, from the wall to the front post.
+pub(crate) const ORIEL_CANT_M: [[f32; 2]; 2] = [[-0.575, 0.02], [-0.345, 0.4]];
+/// Part of that run that holds glass.
+pub(crate) const ORIEL_CANT_GLASS: [f32; 2] = [0.06, 0.94];
+pub(crate) const DECK_TOP_M: f32 = 2.6;
+pub(crate) const DECK_THICKNESS_M: f32 = 0.1;
+pub(crate) const BALCONY_M: f32 = 0.6;
+/// Half-width of the balcony's rail. The deck reaches [`DECK_LIP_M`] past it.
+pub(crate) const BALCONY_HALF_M: f32 = 0.64;
+pub(crate) const DECK_LIP_M: f32 = 0.01;
+pub(crate) const RAIL_POST_M: f32 = 0.03;
+pub(crate) const RAIL_M: f32 = 0.95;
 const BALUSTER_PITCH_M: f32 = 0.11;
 /// Depth of a raised gable end behind the pediment plane, inside the attic solid.
 const GABLE_END_M: [f32; 2] = [0.14, 0.46];
@@ -768,7 +791,7 @@ fn glass(opening: Opening) -> Opening {
 }
 
 #[cfg(test)]
-fn pieces(building: &Building) -> Vec<Part> {
+pub(crate) fn pieces(building: &Building) -> Vec<Part> {
     assemble(building).0
 }
 
@@ -843,8 +866,9 @@ fn assemble(building: &Building) -> (Vec<Part>, Option<Part>) {
             [STRING_M - 0.06, STRING_M + 0.06],
         );
         let bay = front * Transform::from_xyz(oriel_side * window_x, 0., 0.);
-        oriel(&mut kit, bay, high(h, 0., 0.28), h, stone, seed);
-        bay_crown(&mut kit, bay, high(h, 0., 0.28).top + 0.13, stone, profile);
+        let light = high(h, 0., ORIEL_LIGHT_HALF_M);
+        oriel(&mut kit, bay, light, h, stone, seed);
+        bay_crown(&mut kit, bay, light.top + 0.13, stone, profile);
         balcony(&mut kit, front, french, stone, seed);
     } else {
         kit.band(("belts", Timber, WOOD), walls, 0.03, [2.39, 2.55]);
@@ -942,7 +966,7 @@ fn sides(w: f32) -> [Transform; 2] {
 }
 
 /// Height of the roof surface at `x` from the ridge line.
-fn roof_y(walls: Vec2, [h, peak]: [f32; 2], x: f32) -> f32 {
+pub(crate) fn roof_y(walls: Vec2, [h, peak]: [f32; 2], x: f32) -> f32 {
     let [(eave, _), (knee, knee_y), ..] = ROOF_PROFILE_UPPER;
     let x = (x / (walls.x + 2. * EAVE_M)).abs();
     let y = if x < knee {
@@ -1902,26 +1926,26 @@ fn flowers(kit: &mut Kit, wall: Transform, x: f32) {
 /// `bay` is centred on the wall face and `opening` is its front light.
 fn oriel(kit: &mut Kit, bay: Transform, opening: Opening, h: f32, stone: u32, seed: u64) {
     use Finish::*;
-    const BODY_M: f32 = ORIEL_M - 0.03;
+    const BODY_M: f32 = ORIEL_BODY_M[2];
     let plan = |back: f32, front: f32, depth: f32| {
         [(-back, 0.), (-front, depth), (front, depth), (back, 0.)].map(Vec2::from)
     };
     let slab = plan(0.62, 0.38, ORIEL_M);
-    let body = plan(0.59, 0.36, BODY_M);
+    let body = plan(ORIEL_BODY_M[0], ORIEL_BODY_M[1], BODY_M);
     let head = opening.top + 0.06;
     let mut tier = |finish, rgb, plan: &[Vec2], y| {
         kit.shape("oriel", finish, |brush| prism(brush, plan, y, bay, rgb));
     };
     tier(Stone, stone, &slab.map(|p| p * 0.4), [2.46, 2.58]);
-    tier(Stone, stone, &slab.map(|p| p * 0.7), [2.58, 2.7]);
-    tier(Stone, stone, &slab, [2.7, 2.8]);
+    tier(Stone, stone, &slab.map(|p| p * 0.7), [2.58, ORIEL_FOOT_M]);
+    tier(Stone, stone, &slab, [ORIEL_FOOT_M, 2.8]);
     // The sill course doubles as the room floor.
     if opening.sill - 0.06 > 2.8 + 0.01 {
         tier(Timber, WOOD, &body, [2.8, opening.sill - 0.06]);
     }
     tier(Stone, stone, &slab, [opening.sill - 0.06, opening.sill]);
     tier(Stone, stone, &slab, [head, head + 0.07]);
-    tier(Timber, WOOD, &body, [head + 0.07, h - 0.1]);
+    tier(Timber, WOOD, &body, [head + 0.07, h - ORIEL_HEAD_GAP_M]);
 
     let light = [opening.sill, head];
     let arc = opening.arc(0.);
@@ -1940,15 +1964,15 @@ fn oriel(kit: &mut Kit, bay: Transform, opening: Opening, h: f32, stone: u32, se
             ("oriel", Timber, WOOD),
             bay,
             [
-                side * (opening.half + 0.36) / 2.,
+                side * (opening.half + ORIEL_BODY_M[1]) / 2.,
                 (light[0] + light[1]) / 2.,
                 BODY_M - 0.03,
             ],
-            [0.36 - opening.half, light[1] - light[0], 0.06],
+            [ORIEL_BODY_M[1] - opening.half, light[1] - light[0], 0.06],
         );
         // Canted lights run from the wall to the front post. `along` is a
         // fraction of that run and `depth` is metres in from its face.
-        let (from, to) = (Vec2::new(-0.575, 0.02), Vec2::new(-0.345, 0.4));
+        let [from, to] = ORIEL_CANT_M.map(Vec2::from);
         let inward = -(to - from).normalize().perp();
         let mut cant = |name, finish, rgb, along: [f32; 2], depth: [f32; 2], y| {
             let corner = |t: f32, m: f32| {
@@ -1981,7 +2005,7 @@ fn oriel(kit: &mut Kit, bay: Transform, opening: Opening, h: f32, stone: u32, se
             "window panes",
             Glass,
             0xffffff,
-            [0.06, 0.94],
+            ORIEL_CANT_GLASS,
             [0.005, 0.02],
             light,
         );
@@ -1998,15 +2022,23 @@ fn oriel(kit: &mut Kit, bay: Transform, opening: Opening, h: f32, stone: u32, se
 }
 
 fn balcony(kit: &mut Kit, wall: Transform, door: Opening, stone: u32, seed: u64) {
-    const HALF_M: f32 = 0.64;
-    const POST_M: f32 = 0.03;
+    const HALF_M: f32 = BALCONY_HALF_M;
+    const POST_M: f32 = RAIL_POST_M;
     room(kit, wall, door, None, seed);
     surround(kit, wall, door, stone);
     kit.solid(
         ("balcony deck", Finish::Stone, stone),
         wall,
-        [0., DECK_TOP_M - 0.05, BALCONY_M / 2. - 0.01],
-        [2. * HALF_M + 0.02, 0.1, BALCONY_M + 0.02],
+        [
+            0.,
+            DECK_TOP_M - DECK_THICKNESS_M / 2.,
+            BALCONY_M / 2. - 0.01,
+        ],
+        [
+            2. * (HALF_M + DECK_LIP_M),
+            DECK_THICKNESS_M,
+            BALCONY_M + 0.02,
+        ],
     );
     let mut iron = |at: [f32; 3], size| {
         let at = [at[0], DECK_TOP_M + at[1], at[2]];
@@ -2562,7 +2594,7 @@ fn door(
         }
     }
     // Recessed arched fanlight glazing behind the transom bar.
-    let fanlight_arch = portal.arc(-0.065);
+    let fanlight_arch = portal.arc(FANLIGHT_GROW_M);
     let mut fanlight: Vec<Vec2> = fanlight_arch.into_iter().collect();
     fanlight.reverse();
     kit.shape("door fanlight", Glass, |brush| {
@@ -2605,13 +2637,19 @@ fn door(
         [2. * PORCH_HOOD_HALF_WIDTH_M + 0.02, 0.055, 0.05],
     );
     // Hanging lantern: rod, cap, light and base.
+    let [lamp_x, lamp_y, lamp_z] = PORCH_LAMP_M;
     for (finish, rgb, y, size) in [
         (Iron, IRON, 2.02, [0.045, 0.4, 0.045]),
         (Iron, IRON, 1.91, [0.28, 0.07, 0.28]),
-        (Glass, 0xffffff, 1.73, [0.22, 0.31, 0.22]),
+        (Glass, 0xffffff, lamp_y, PORCH_LAMP_SIZE_M),
         (Iron, IRON, 1.55, [0.26, 0.07, 0.26]),
     ] {
-        kit.solid(("porch lamp", finish, rgb), front, [0.84, y, 0.54], size);
+        kit.solid(
+            ("porch lamp", finish, rgb),
+            front,
+            [lamp_x, y, lamp_z],
+            size,
+        );
     }
     // Lots are graded to the base height, so the treads divide a fixed rise.
     let scraper_side = choose([1., -1., 1.], seed, 48);
@@ -2868,7 +2906,7 @@ pub(crate) mod tests {
         bundles().iter().map(|bundle| &bundle.region)
     }
 
-    fn houses() -> impl Iterator<Item = &'static Building> {
+    pub(crate) fn houses() -> impl Iterator<Item = &'static Building> {
         regions().flat_map(|r| &r.settlement.buildings)
     }
 
@@ -3179,7 +3217,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn bounds(part: &Part) -> [Vec3; 2] {
+    pub(crate) fn bounds(part: &Part) -> [Vec3; 2] {
         triangles(&part.mesh)
             .as_flattened()
             .iter()
