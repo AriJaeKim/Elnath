@@ -315,6 +315,7 @@ fn every_line_on_the_card_is_translated_and_fits_at_full_size() {
             "help-more",
             "help-next",
             "help-close",
+            MOTION_ON,
         ])
         .collect();
     let [english, romaji] = [
@@ -379,6 +380,7 @@ fn the_second_page_names_the_photo_and_sound_keys_in_both_locales() {
                     "[ ]",
                     "BACKSPACE",
                     "F12",
+                    "F11",
                     "M",
                     "F2 / F3",
                     "F4 / F5",
@@ -443,6 +445,115 @@ fn toggling_the_card_during_play_leaves_the_journal_and_save_unchanged() {
         }
     }
     assert!((60..180).contains(&opened), "{opened}");
+    assert!(sim(&app).tick() > 200);
+    assert_eq!(sim(&app).tick(), sim(&plain).tick());
+    assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());
+    let [ours, theirs] = [&app, &plain].map(|app| {
+        let journal = app.world().resource::<crate::RegionJournal>();
+        AsRef::<Atlas>::as_ref(journal).save().unwrap()
+    });
+    assert_eq!(ours, theirs);
+    assert_replay(&app);
+    assert_replay(&plain);
+}
+
+#[test]
+fn f11_shows_its_state_on_the_hud_the_photo_strip_and_the_open_card() {
+    use crate::{
+        framing::{MotionLabel, PhotoCameraRig, motion_message},
+        hud::Guidance,
+    };
+    use KeyCode::*;
+    fn one<T: Component>(app: &mut App) -> String {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Text, With<T>>()
+            .single(world)
+            .unwrap()
+            .0
+            .clone()
+    }
+    for locale in ["en-US", "ja-JP"] {
+        let speech = Speech::new(locale);
+        for mut app in [solo(locale), connected(locale)] {
+            crate::framing::register(&mut app);
+            frame(&mut app, 17);
+            let hud = |on| speech.label(motion_message(on));
+            let row = |on| speech.label(if on { MOTION_ON } else { MOTION_OFF });
+            assert_ne!(hud(true), hud(false));
+            assert!(hud(true).starts_with("F11 ") && hud(true).ends_with(" ON"));
+            assert!(hud(false).ends_with(" OFF"));
+            assert_eq!(one::<MotionLabel>(&mut app), hud(false));
+            // In play, with the card open on its second page.
+            tap(&mut app, F1);
+            tap(&mut app, F1);
+            for on in [true, false, true] {
+                tap(&mut app, F11);
+                assert_eq!(app.world().resource::<PhotoCameraRig>().reduce_motion, on);
+                assert_eq!(one::<MotionLabel>(&mut app), hud(on));
+                let rows = card(&mut app).unwrap();
+                let at = rows.iter().position(|row| row == "F11").unwrap();
+                assert_eq!(rows[at + 1], row(on), "{locale}");
+                assert!(!rows.contains(&row(!on)));
+            }
+            tap(&mut app, F1);
+            // Photo mode opens with the choice made in play, and can change it.
+            tap(&mut app, F10);
+            for on in [true, false, true] {
+                let strip = one::<Guidance>(&mut app);
+                assert!(strip.contains(&hud(on)), "{locale} {on}: {strip}");
+                assert!(!strip.contains(&hud(!on)), "{locale} {on}: {strip}");
+                tap(&mut app, F11);
+            }
+            // Backspace starts the camera over and leaves the choice alone.
+            tap(&mut app, F11);
+            tap(&mut app, Backspace);
+            tap(&mut app, Escape);
+            let rig = app.world().resource::<PhotoCameraRig>();
+            assert!(!rig.active && rig.reduce_motion);
+            assert_eq!(one::<MotionLabel>(&mut app), hud(true));
+            assert!(!one::<Guidance>(&mut app).contains("F11"));
+        }
+    }
+}
+
+#[test]
+fn toggling_reduced_motion_during_play_leaves_the_journal_and_save_unchanged() {
+    use crate::framing::PhotoCameraRig;
+    use KeyCode::*;
+    let [mut app, mut plain] = [solo("en-US"), solo("en-US")];
+    for app in [&mut app, &mut plain] {
+        crate::framing::register(app);
+        crate::shake::register(app);
+    }
+    let mut reduced = 0;
+    for (i, key) in [KeyF, KeyW, Space, KeyA, KeyF, KeyE, KeyS, KeyR]
+        .into_iter()
+        .enumerate()
+    {
+        for app in [&mut app, &mut plain] {
+            press(app, key);
+        }
+        for step in 0..30 {
+            if step == i * 3 {
+                press(&mut app, F11);
+            }
+            for app in [&mut app, &mut plain] {
+                frame(app, 17);
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(F11);
+            reduced += usize::from(app.world().resource::<PhotoCameraRig>().reduce_motion);
+        }
+        for app in [&mut app, &mut plain] {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(key);
+        }
+    }
+    assert!((60..180).contains(&reduced), "{reduced}");
+    assert!(!plain.world().resource::<PhotoCameraRig>().reduce_motion);
     assert!(sim(&app).tick() > 200);
     assert_eq!(sim(&app).tick(), sim(&plain).tick());
     assert_eq!(sim(&app).digest().unwrap(), sim(&plain).digest().unwrap());

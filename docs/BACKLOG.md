@@ -129,7 +129,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Pass 11 N32: give the badge an iron finish without a new entity. The two-entity banner was rejected because it displaced lamps and planters.
 - [ ] Measure highlight shimmer in motion, and SMAA Ultra and edge filter GPU cost in a release build.
 - [ ] Review the blue shade, haze, captions, leaf and badge with a human player.
-- [ ] Give players a way to turn on reduced motion. The caption reads `PhotoCameraRig::reduce_motion`, which only tests set.
+- [x] Give players a way to turn on reduced motion: F11 in play or photo mode sets `PhotoCameraRig::reduce_motion` ([evidence](evidence/2027-01-01-client-reduced-motion-toggle.md)).
 
 ### [Silver Palace Wave 4, 60 Hz combat and faster iteration rollup](evidence/2026-12-28-rollup-158-silver-palace-wave4-bl0539-dev-fast.md)
 
