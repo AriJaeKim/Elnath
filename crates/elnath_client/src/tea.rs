@@ -5,7 +5,7 @@ use crate::{
     Chase, RegionVisual, Valley,
     avatar::PlayerRig,
     expression::Performance,
-    facade::{Finish, IRON, Kit, Part, TRIM, batch, cuboid, extrude, lathe, turned},
+    facade::{Finish, IRON, Kit, Part, TRIM, WOOD, batch, cuboid, extrude, fan, lathe, turned},
     garden::Brush,
     ik::{TwoBone, solve_two_bone_ik},
     input::PadState,
@@ -83,6 +83,14 @@ const TEA: u32 = 0xb5652a;
 const CUP_RIM_M: f32 = 0.056;
 /// The cup's foot above the saucer's.
 const SEAT_M: f32 = 0.01;
+
+/// Two mats cut from one 304 x 150 mm case lid, less a 4 mm saw kerf.
+const MAT_SIDE_M: f32 = 0.15;
+const MAT_THICK_M: f32 = 0.004;
+/// The lid's end grain, paler than its stained face.
+const LID_END: u32 = 0xc2a67c;
+/// Where each setting stands on the cloth (x, z), and its yaw.
+const SETTINGS: [([f32; 2], f32); 2] = [([-0.14, 0.12], 0.4), ([0.17, 0.15], 2.6)];
 
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TeaBreak {
@@ -313,6 +321,29 @@ fn saucer(kit: &mut Kit) {
     });
 }
 
+/// A reclaimed case lid under one setting. `lay` paints the iron batch as
+/// timber, so the mat needs no batch of its own.
+fn mat(kit: &mut Kit) {
+    let half = MAT_SIDE_M / 2.;
+    let outline = [
+        Vec2::new(-half, 0.),
+        Vec2::new(half, 0.),
+        Vec2::new(half, MAT_THICK_M),
+        Vec2::new(-half, MAT_THICK_M),
+    ];
+    kit.shape("case-lid mat", Finish::Iron, |brush| {
+        // The worn end faces -X, which both settings turn to the table's rim.
+        extrude(
+            brush,
+            &outline,
+            &fan(4),
+            [-half, half],
+            Transform::IDENTITY,
+            |normal| if normal.x < -0.5 { LID_END } else { WOOD },
+        );
+    });
+}
+
 fn teapot(brush: &mut Brush) {
     let body = [
         (0., 0.),
@@ -406,11 +437,15 @@ fn table() -> Vec<Part> {
             .into_iter()
             .map(|p| moved(p, set([0.06, 0., -0.09], 0.5))),
     );
-    for (at, yaw) in [([-0.14, 0., 0.12], 0.4), ([0.17, 0., 0.15], 2.6)] {
-        for (model, lift) in [(saucer as fn(&mut Kit), 0.), (cup, SEAT_M)] {
+    for (at, yaw) in SETTINGS {
+        for (model, lift) in [
+            (mat as fn(&mut Kit), 0.),
+            (saucer, MAT_THICK_M),
+            (cup, MAT_THICK_M + SEAT_M),
+        ] {
             let mut ware = Kit::default();
             model(&mut ware);
-            let pose = set([at[0], lift, at[2]], yaw);
+            let pose = set([at[0], lift, at[1]], yaw);
             kit.0.extend(ware.0.into_iter().map(|p| moved(p, pose)));
         }
     }
@@ -1144,6 +1179,119 @@ mod tests {
         let points = vectors(&steam, Mesh::ATTRIBUTE_POSITION);
         for index in steam.indices().unwrap().iter() {
             assert!(points[index].length() <= 1.001);
+        }
+    }
+
+    #[test]
+    fn case_lid_mats_seat_both_settings_in_the_existing_batches() {
+        const MAT_VERTICES: usize = 12 * 3;
+        // Triangles before the mats. Iron holds the post and two sheets, and
+        // plaster the cloth, the teapot and two settings.
+        const IRON_BEFORE: usize = 108 + 2 * 112;
+        const PLASTER_BEFORE: usize = 112 + 528 + 2 * (160 + 356);
+        const WARES_VERTICES: usize = (160 + 356) * 3;
+        let parts = table();
+        assert_eq!(parts.len(), 2);
+        let find = |finish| parts.iter().find(|part| part.finish == finish).unwrap();
+        let (iron, plaster) = (find(Finish::Iron), find(Finish::Plaster));
+        let iron_points = vectors(&iron.mesh, Mesh::ATTRIBUTE_POSITION);
+        let plaster_points = vectors(&plaster.mesh, Mesh::ATTRIBUTE_POSITION);
+        assert_eq!(iron_points.len(), (IRON_BEFORE + 24) * 3);
+        assert_eq!(plaster_points.len(), PLASTER_BEFORE * 3);
+
+        // Only the tail of the iron batch is new. Everything else in it is
+        // below the cloth, which is what the mats rest on.
+        let (stand, mats) = iron_points.split_at(IRON_BEFORE * 3);
+        assert!(stand.iter().all(|p| p.y < TABLE_TOP_M));
+        let normals = vectors(&iron.mesh, Mesh::ATTRIBUTE_NORMAL);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            iron.mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("painted vertices")
+        };
+        let (_, wares) = plaster_points.split_at(plaster_points.len() - 2 * WARES_VERTICES);
+        let pot = &plaster_points[112 * 3..plaster_points.len() - 2 * WARES_VERTICES];
+        let held = |model: fn(&mut Kit)| {
+            let mut kit = Kit::default();
+            model(&mut kit);
+            vectors(&kit.0[0].mesh, Mesh::ATTRIBUTE_POSITION)
+        };
+        let (dish, bowl) = (held(saucer), held(cup));
+        assert_eq!(dish.len() + bowl.len(), WARES_VERTICES);
+
+        let cloth = TABLE_RADIUS_M - 0.035;
+        let mut boards = vec![];
+        for (slot, (at, yaw)) in SETTINGS.into_iter().enumerate() {
+            let centre = Vec3::new(at[0], TABLE_TOP_M, at[1]);
+            let turn = Quat::from_rotation_y(yaw);
+            let first = slot * MAT_VERTICES;
+            let board = &mats[first..first + MAT_VERTICES];
+            let local = |p: Vec3| turn.inverse() * (p - centre);
+            // 75 mm each way, flat on the cloth and wholly over it.
+            for &p in board {
+                let q = local(p);
+                assert!((q.x.abs() - MAT_SIDE_M / 2.).abs() < 1e-5, "{q}");
+                assert!((q.z.abs() - MAT_SIDE_M / 2.).abs() < 1e-5, "{q}");
+                assert!(q.y.abs() < 1e-5 || (q.y - MAT_THICK_M).abs() < 1e-5, "{q}");
+                assert!(p.xz().length() < 0.334 && 0.334 < cloth, "{p}");
+            }
+            // One closed shell, with one pale end turned to the rim.
+            let mut signed = 0.;
+            let mut pale = 0;
+            let skip = stand.len() + first;
+            for i in (0..MAT_VERTICES).step_by(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| local(board[i + k]));
+                let face = (b - a).cross(c - a);
+                signed += a.dot(face) / 6.;
+                let normal = normals[skip + i];
+                assert!((turn * face.normalize()).dot(normal) > 0.9999);
+                let end = colors[skip + i] != colors[skip + 6];
+                assert_eq!(end, face.normalize().x < -0.5);
+                if end {
+                    pale += 1;
+                    assert!(normal.xz().dot(centre.xz()) > 0.);
+                }
+            }
+            assert_eq!(pale, 2);
+            let solid = MAT_SIDE_M * MAT_SIDE_M * MAT_THICK_M;
+            assert!((signed - solid).abs() < solid * 1e-3, "{signed}");
+
+            // The saucer and cup are the held models, moved up by one mat.
+            let (plate, cup_at) =
+                wares[slot * WARES_VERTICES..(slot + 1) * WARES_VERTICES].split_at(dish.len());
+            for (shown, model, lift) in [(plate, &dish, 0.), (cup_at, &bowl, SEAT_M)] {
+                let seat = centre + Vec3::Y * (MAT_THICK_M + lift);
+                for (p, q) in shown.iter().zip(model) {
+                    assert!(p.distance(seat + turn * *q) < 1e-5, "{p}");
+                }
+            }
+            // No daylight under the foot, and at least 6.9 mm of board around
+            // the 68 mm saucer.
+            let foot = plate.iter().fold(f32::MAX, |low, p| low.min(p.y));
+            let board_top = board.iter().fold(f32::MIN, |high, p| high.max(p.y));
+            assert!((foot - board_top).abs() < 1e-5);
+            for &p in plate {
+                let q = local(p).xz().abs();
+                assert!(MAT_SIDE_M / 2. - q.max_element() > 0.0069, "{q}");
+            }
+            boards.push(board);
+        }
+
+        // A side of each board separates it from the pot and the other board,
+        // so their hulls cannot meet.
+        for (slot, (at, yaw)) in SETTINGS.into_iter().enumerate() {
+            let turn = Quat::from_rotation_y(yaw);
+            for other in [pot, boards[1 - slot]] {
+                let gap = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                    .map(|axis| {
+                        let axis = turn * axis;
+                        let side = axis.dot(Vec3::new(at[0], 0., at[1])) + MAT_SIDE_M / 2.;
+                        other.iter().fold(f32::MAX, |low, p| low.min(axis.dot(*p))) - side
+                    })
+                    .into_iter()
+                    .fold(f32::MIN, f32::max);
+                assert!(gap > 0.01, "{slot}: {gap} m");
+            }
         }
     }
 

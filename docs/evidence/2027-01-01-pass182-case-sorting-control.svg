@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="310" viewBox="330 0 410 310" font-family="sans-serif" text-anchor="middle">
+<path fill="#f3ead7" d="M330 0h410v310h-410z"/>
+<path fill="#4c3a32" d="M350 240V150h90V240z"/>
+<text x="395" y="264" font-size="16">SHORT</text>
+<path fill="#4c3a32" d="M480 240V100h90V240z"/>
+<text x="525" y="264" font-size="16">MEDIUM</text>
+<path fill="#4c3a32" d="M610 240V50h90V240z"/>
+<text x="655" y="264" font-size="16">TALL</text>
+<path stroke="#2f3036" stroke-width="2" d="M340 241H730"/>
+</svg>

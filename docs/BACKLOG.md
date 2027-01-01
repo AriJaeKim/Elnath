@@ -1032,7 +1032,8 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 - [x] **Pass 181 #2:** Asymmetric cup-handle recess reduces the XY opening by 39.7991% with unchanged topology and grip. [Pass 181 mesh checks](evidence/2027-01-01-carried-props-pass181-pads-and-cup.md)
 - [x] **Pass 181 #3:** Victorian shopfront retaining lip (`+12` tris, `0` extra batches). [Pass 181 shopfront checks](evidence/2027-01-01-facade-pass181-shopfront-lip.md)
 - [x] **Pass 182 #1:** Closed shopfront return flap on the right bay of each cottage (`+24` tris, `0` new batches). GPU capture and the reader trial remain open. [Pass 182 mesh checks](evidence/2027-01-01-facade-pass182-return-flap.md)
-- [ ] **Pass 182 #2–#3:** Two-opening case sorting gauge (`0` runtime overhead); reclaimed case-lid tea mats (`+24` tris, `0` new batches).
+- [x] **Pass 182 #2:** Two-opening case sorting gauge, an offline inspection card built only in tests (`0` shipped bytes, `0` runtime overhead). The reader trial remains open. [Pass 182 gauge and mat checks](evidence/2027-01-01-pass182-sorting-gauge-tea-mats.md)
+- [x] **Pass 182 #3:** Reclaimed case-lid mats under both settings on the plaza tea table (`+24` tris, `0` new batches). GPU capture and the reader trial remain open. [Pass 182 gauge and mat checks](evidence/2027-01-01-pass182-sorting-gauge-tea-mats.md)
 
 ### Engine Efficiency & Frame-Time Queue (Zero-Behavior-Change Speedups)
 - [x] **Client PR 1** reuses the swept-CCD x sort across inner sheets, retains unchanged normals across response passes and reserves `Skin::update` scratch at binding. [Ordered pair, normal and warm allocation checks](evidence/2027-01-01-secondary-cloth-sap-skin-zero-alloc.md) extend the December 31 implementation.
