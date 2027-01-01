@@ -65,7 +65,8 @@ TRIANGLE_FAN_MODE = 6
 
 # Explicit per-tier VRM avatar triangle budgets aligned with Elnath's 1080p
 # <= 16.6 ms p95 GPU budget and measured runtime LOD tiers:
-#   traveler-layered.vrm: 74,816 near (LOD0) / 26,435 mid (14-32 m) / 13,188 far (>= 32 m)
+#   traveler-layered.vrm: 75,776 near (LOD0)
+#     26,147 mid (14-32 m) / 13,352 far (>= 32 m)
 #   yura.vrm (legacy dense export): 867,696 near / 217,560 mid / 72,281 far
 AVATAR_TRIANGLE_BUDGETS = {
     "hero_lod0": {

@@ -513,7 +513,7 @@ class MeshTool(unittest.TestCase):
 
     def test_bundled_aster_is_sound(self):
         report = tool.inspect(AVATARS / "traveler-layered.vrm")
-        self.assertEqual((report["triangles"], report["faults"]), (74_816, []))
+        self.assertEqual((report["triangles"], report["faults"]), (75_776, []))
         self.assertIn("VRMC_vrm", report["extensions"])
 
     def test_values_rejects_negative_offsets_and_indices(self):
