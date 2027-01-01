@@ -111,6 +111,47 @@ pub struct BorderRuns {
     pub west: Vec<Range<usize>>,
 }
 
+/// A run of shared edge samples that joins one island of each region, as a
+/// half-open range in the numbering of [`BorderRuns`]. Made by [`seam`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Portal {
+    pub run: Range<usize>,
+    /// Island of the first bake's [`NavBake::components`].
+    pub a: u32,
+    /// Island of the second bake's.
+    pub b: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Edge {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl Edge {
+    /// Cell indices along this edge, in the order [`BorderRuns`] numbers them.
+    fn cells(self, side: usize) -> impl Iterator<Item = usize> {
+        let (first, step) = match self {
+            Self::North => (0, 1),
+            Self::South => (side * (side - 1), 1),
+            Self::East => (side - 1, side),
+            Self::West => (0, side),
+        };
+        (0..side).map(move |i| first + i * step)
+    }
+
+    fn runs(self, borders: BorderRuns) -> Vec<Range<usize>> {
+        match self {
+            Self::North => borders.north,
+            Self::South => borders.south,
+            Self::East => borders.east,
+            Self::West => borders.west,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReachabilityReport {
     pub origin: Point,
@@ -629,10 +670,10 @@ impl NavBake {
         {
             return BorderRuns::default();
         }
-        let runs = |first: usize, step: usize| {
+        let runs = |edge: Edge| {
             let mut runs: Vec<Range<usize>> = Vec::new();
-            for i in 0..side {
-                if self.components[first + i * step] != component {
+            for (i, cell) in edge.cells(side).enumerate() {
+                if self.components[cell] != component {
                     continue;
                 }
                 match runs.last_mut() {
@@ -643,10 +684,10 @@ impl NavBake {
             runs
         };
         BorderRuns {
-            north: runs(0, 1),
-            south: runs(side * (side - 1), 1),
-            east: runs(side - 1, side),
-            west: runs(0, side),
+            north: runs(Edge::North),
+            south: runs(Edge::South),
+            east: runs(Edge::East),
+            west: runs(Edge::West),
         }
     }
 
@@ -812,6 +853,100 @@ impl NavBake {
             flow += 1;
         }
     }
+}
+
+/// Where an actor can walk between two regions that share an edge. Portals are
+/// in ascending order and each is as long as its pair of islands allows. A
+/// sample blocked on either side is closed. `seam(b, a)` gives the same runs
+/// with the islands swapped.
+///
+/// It is an error if the bakes differ in seed, grid or walking policy, or if
+/// the regions are not north, south, east or west of each other. Regions that
+/// only share a corner have no seam. Standing bakes ([`NAV_SCHEMA`]) record
+/// water exactly, so they must also agree on which shared samples are wet.
+///
+/// A bake holds no heights, so a caller that needs equal ground on both sides
+/// must compare the regions. Verify imported grids first. This describes
+/// walking routes only and does not decide whether the simulation lets an
+/// actor cross.
+pub fn seam(a: &NavBake, b: &NavBake) -> Result<Vec<Portal>, &'static str> {
+    for nav in [a, b] {
+        if !valid_grid(nav.side, nav.spacing_mm)
+            || nav.cells.len() != nav.side * nav.side
+            || nav.components.len() != nav.cells.len()
+        {
+            return Err("Invalid navigation header or dimensions");
+        }
+    }
+    if a.region_id.seed != b.region_id.seed {
+        return Err("Regions are from different worlds");
+    }
+    let policy = |nav: &NavBake| {
+        (
+            nav.schema,
+            nav.side,
+            nav.spacing_mm,
+            nav.max_slope_mm_per_step,
+            nav.agent_clearance_mm,
+        )
+    };
+    if policy(a) != policy(b) {
+        return Err("Navigation grids or policies differ");
+    }
+    // Distant regions can be further apart than an i32 holds.
+    let offset = (
+        b.region_id.x.checked_sub(a.region_id.x),
+        b.region_id.z.checked_sub(a.region_id.z),
+    );
+    let (edge_a, edge_b) = match offset {
+        (Some(0), Some(-1)) => (Edge::North, Edge::South),
+        (Some(0), Some(1)) => (Edge::South, Edge::North),
+        (Some(1), Some(0)) => (Edge::East, Edge::West),
+        (Some(-1), Some(0)) => (Edge::West, Edge::East),
+        _ => return Err("Regions do not share an edge"),
+    };
+    let side = a.side;
+    // Terrain margins stop at the region boundary, so they may differ there.
+    if a.schema == NAV_SCHEMA
+        && edge_a
+            .cells(side)
+            .zip(edge_b.cells(side))
+            .any(|(i, j)| (a.cells[i] == NavCell::Water) != (b.cells[j] == NavCell::Water))
+    {
+        return Err("Shared edge water differs");
+    }
+
+    let islands = |nav: &NavBake, edge: Edge| {
+        let mut ids: Vec<u32> = edge.cells(side).map(|i| nav.components[i]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut runs: Vec<(Range<usize>, u32)> = Vec::new();
+        for id in ids {
+            let borders = nav.border_runs(id);
+            runs.extend(edge.runs(borders).into_iter().map(|run| (run, id)));
+        }
+        runs.sort_unstable_by_key(|(run, _)| run.start);
+        runs
+    };
+    let (runs_a, runs_b) = (islands(a, edge_a), islands(b, edge_b));
+    let mut portals = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while let (Some((run_a, id_a)), Some((run_b, id_b))) = (runs_a.get(i), runs_b.get(j)) {
+        let run = run_a.start.max(run_b.start)..run_a.end.min(run_b.end);
+        if !run.is_empty() {
+            portals.push(Portal {
+                run,
+                a: *id_a,
+                b: *id_b,
+            });
+        }
+        if run_a.end < run_b.end {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    Ok(portals)
 }
 
 // Require an interior sample (generated regions use 65 per side), fit Region's

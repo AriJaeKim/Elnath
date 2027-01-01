@@ -194,7 +194,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Report peak per-frame and per-second server traffic between log lines.
 - [x] Rank only the planned prefetch regions, with the same order as a full sort.
 - [x] Export contiguous reachable border runs from navigation bakes.
-- [ ] Use the border runs for cross-region stitching. No caller does yet.
+- [x] Stitch the border runs of two neighbouring bakes into portals with `seam`. `seed_sweep.rs` is its first caller and finds a way out of the spawn's island in all 64 home regions, and in all 576 regions of the opt-in sweep ([evidence](evidence/2027-01-02-worldgen-nav-seam-portals.md)).
+- [ ] Route residents across regions through `seam` portals. No production code calls `seam` yet.
 
 ### Wave N slot 7
 

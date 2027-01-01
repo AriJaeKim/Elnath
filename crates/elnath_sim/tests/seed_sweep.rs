@@ -1,7 +1,7 @@
 //! World generation, spawn and navigation across 64 seeds and their neighbours.
 //! Home regions also run a short simulation and check its checkpoint.
 use elnath_sim::*;
-use elnath_worldgen::{NavBake, NavCell, generate};
+use elnath_worldgen::{NavBake, NavCell, RegionGenerator, generate, seam};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::{AtomicUsize, Ordering},
@@ -270,6 +270,64 @@ fn check_neighbour(id: RegionId) {
         }
     }
     panic!("no reachable interior sample from spawn for {missing:?}");
+}
+
+/// The spawn's island can walk into at least one neighbour.
+/// Both regions agree on the ground and water of their shared edge, and its
+/// portals cover exactly the samples that are walkable in both.
+fn check_seams(id: RegionId) {
+    let (bundle, nav, sim) = checked_region(id);
+    let region = &bundle.region;
+    let component = nav.components[sample(region, sim.actor(0).unwrap())];
+    let side = nav.side;
+    let last = side - 1;
+    let generator = RegionGenerator::default();
+    let mut exits = 0;
+    for (edge, [dx, dz]) in [[0, -1], [0, 1], [1, 0], [-1, 0]].into_iter().enumerate() {
+        let near = RegionId {
+            x: id.x + dx,
+            z: id.z + dz,
+            ..id
+        };
+        let other = generator.generate(near).expect("neighbour generation");
+        let other_nav = NavBake::bake(&other).expect("neighbour navigation bake");
+        let portals = seam(&nav, &other_nav).expect("seam");
+        for i in 0..side {
+            let [[ax, az], [bx, bz]] = [
+                [[i, 0], [i, last]],
+                [[i, last], [i, 0]],
+                [[last, i], [0, i]],
+                [[0, i], [last, i]],
+            ][edge];
+            let (a, b) = (az * side + ax, bz * side + bx);
+            let ground = |region: &Region, at: usize| (region.heights_mm[at], region.water_mm[at]);
+            assert_eq!(
+                ground(region, a),
+                ground(&other.region, b),
+                "edge {edge} sample {i}"
+            );
+            let found = portals.iter().find(|portal| portal.run.contains(&i));
+            let open = nav.cells[a] == NavCell::Walkable && other_nav.cells[b] == NavCell::Walkable;
+            assert_eq!(
+                found.map(|portal| (portal.a, portal.b)),
+                open.then(|| (nav.components[a], other_nav.components[b])),
+                "edge {edge} sample {i}"
+            );
+        }
+        exits += portals.iter().filter(|p| p.a == component).count();
+    }
+    assert!(exits > 0, "no portal from the spawn's island");
+}
+
+#[test]
+fn sixty_four_home_spawns_can_walk_into_a_neighbour() {
+    assert_eq!(sweep(&seeds(), 0, check_seams), SWEEP);
+}
+
+#[test]
+#[ignore = "check the seams of 576 regions with four neighbours each; use --release"]
+fn sixty_four_seeds_open_a_seam_from_nine_regions_each() {
+    assert_eq!(sweep(&seeds(), 1, check_seams), 576);
 }
 
 #[test]
