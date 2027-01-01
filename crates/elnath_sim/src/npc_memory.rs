@@ -908,13 +908,13 @@ impl ResidentMemoryBank {
             schema: NPC_MEMORY_SCHEMA,
             residents: std::borrow::Cow::Borrowed(&self.residents),
         };
-        seal(&snapshot, 0).map(|(_, bytes)| bytes)
+        seal(&snapshot, 0).and_then(|(_, bytes)| crate::checked_save(bytes))
     }
 
     /// Restore and validate a standalone snapshot.
     pub fn restore(bytes: &[u8]) -> Result<Self, &'static str> {
         let (hash, snapshot): (String, BankSnapshot<'static>) =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid NPC memory snapshot")?;
+            crate::decode_save(bytes, "Invalid NPC memory snapshot")?;
         if snapshot.schema != NPC_MEMORY_SCHEMA {
             return Err("Unsupported NPC memory schema");
         }

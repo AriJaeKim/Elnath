@@ -77,7 +77,8 @@ impl Journal {
             failed: false,
         };
         for line in lines {
-            let row: Entry = serde_json::from_str(line)?;
+            let row: Entry =
+                serde_json::from_str(line).map_err(|_| invalid("Malformed journal entry"))?;
             if row.command.id != journal.next || journal.next > MAX_COMMANDS {
                 return Err(invalid("Out-of-order or oversized expedition"));
             }
@@ -110,6 +111,24 @@ impl Journal {
             id: self.next,
             action,
         };
+        let before = self.game.valley().clone();
+        let digest = self.digest.clone();
+        let len = self.file.metadata()?.len();
+        let reply = match self.append(command, len) {
+            Ok(reply) => reply,
+            Err(error) => {
+                *self.game.state() = before;
+                self.game.replies.remove(&(actor, command.id));
+                self.digest = digest;
+                self.next = command.id;
+                return Err(error);
+            }
+        };
+        self.failed = false;
+        Ok(reply)
+    }
+
+    fn append(&mut self, command: Command, len: u64) -> io::Result<Outcome> {
         let reply = self.evaluate(command)?;
         let row = Entry {
             command,
@@ -117,12 +136,49 @@ impl Journal {
         };
         let mut bytes = serde_json::to_vec(&row)?;
         bytes.push(b'\n');
-        if self.file.metadata()?.len() + bytes.len() as u64 > MAX_BYTES {
+        if bytes.len() as u64 > MAX_BYTES.saturating_sub(len) {
             return Err(invalid("Journal full"));
         }
-        self.file.write_all(&bytes)?;
-        self.file.sync_all()?;
-        self.failed = false;
+        self.commit_row(len, |file| file.write_all(&bytes))?;
         Ok(reply)
+    }
+
+    fn commit_row(
+        &mut self,
+        len: u64,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Err(error) = write(&mut self.file).and_then(|()| self.file.sync_all()) {
+            // Keep the writer poisoned even if truncation succeeds. A power
+            // loss during append still requires strict tail checks on open.
+            self.file.set_len(len)?;
+            self.file.sync_all()?;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_row_write_restores_the_synced_prefix() {
+        let dir = std::env::temp_dir().join(format!("elnath-row-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("journal");
+        let mut journal = Journal::open(&path).unwrap();
+        let prefix = format!("elnath/1 {}\n", journal.digest());
+        let result = journal.commit_row(prefix.len() as u64, |file| {
+            file.write_all(b"{")?;
+            Err(io::Error::other("injected interruption"))
+        });
+        assert!(result.is_err());
+        drop(journal);
+        assert_eq!(std::fs::read(&path).unwrap(), prefix.as_bytes());
+        drop(Journal::open(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

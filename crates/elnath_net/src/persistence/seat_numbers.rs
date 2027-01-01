@@ -276,7 +276,7 @@ struct Offline {
 
 impl Offline {
     fn open(save: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let bytes = fs::read(save)?;
+        let bytes = super::read_atlas_file(save)?;
         let atlas = elnath_sim::Atlas::restore(elnath_worldgen::generate, &bytes)?;
         Ok(Self {
             bytes,

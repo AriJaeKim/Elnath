@@ -1038,7 +1038,8 @@ Source reference: `elnath-holistic-polymath-pass1.md`.
 ### Simulation, Netcode, Combat, Economy & UX Hardening Queue (Verified P1/P2 Findings)
 - [x] **Combat invariants** (`combat.rs`, `melee.rs`, `craft.rs`, `dodge.rs`) — [Perfect Evade refund, save bounds and poise-break coverage](evidence/2026-12-31-sim-combat-evade-iframe-invariants.md).
 - [x] **Craft and plot invariants** (`check.rs`, `mastery.rs`, `plots.rs`) — [active craft harvest lock and Finish Work-step gate](evidence/2026-12-31-sim-craft-harvest-and-finish-gate.md). Active crafts block tea harvest until cancellation or completion; interactive Finish requires positive work progress or a recorded `Work` step.
-- [ ] **Skill forge invariants** (`skill_forge.rs`): bound conditional+catalyst DPS.
-- [ ] **Save/Parse & Journal hardening** (`persistence.rs`, `atlas.rs`, `journal.rs`, `session.rs`, `online.rs`, `server.rs`): bound save/restore byte sizes before serde decode, guard `Terrain::new`, journal crash atomicity, online crossing state machine.
+- [x] **Skill forge invariants** — Conditional and catalyst damage share the shortest-chain 38 DPS limit across all 12,096 recipes ([evidence](evidence/2027-01-01-sim-skill-forge-and-save-bounds.md)).
+- [x] **Save/Parse & Journal hardening** — Bound snapshot reads before JSON, validate terrain grids, roll back failed appends and verify torn-tail rejection and checkpoint replacement ([evidence](evidence/2027-01-01-sim-skill-forge-and-save-bounds.md)).
+- [ ] **Online crossing state machine** (`online.rs`, `server.rs`).
 - [ ] **Live-Wiring Quick Wins** (`sound.rs`, `live/panels/{wilds,stall}.rs`, `live.rs`): Region-melee hit cues/shake, Wildlife warning audio (`A2b`), Craft-step audio (`A2b`), Desktop stall purchase (`Buy` UI).
 - [ ] **UI/UX & L10n Polish** (`input_owner.rs`, `framing.rs`, `help.rs`, `forge.rs`, `plots.rs`, `craft.rs`, `hud.rs`, `.ftl`): `Escape` support for `Plots`/`Studio`/`Photo`, fix `Photo` mode blind trap (`F1` + `WASD`), `forge` compare `ja-JP` Fluent keys, keyboard-accessible `craft.rs` & persistent HUD `OnboardingScaffold`.

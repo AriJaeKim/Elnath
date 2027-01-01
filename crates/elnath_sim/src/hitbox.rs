@@ -433,11 +433,10 @@ impl PracticeDummy {
         digest(self)
     }
     pub fn save(&self) -> serde_json::Result<Vec<u8>> {
-        serde_json::to_vec(&(self.digest()?, self))
+        serde_json::to_vec(&(self.digest()?, self)).and_then(crate::checked_save)
     }
     pub fn restore(bytes: &[u8]) -> Result<Self, &'static str> {
-        let (hash, dummy): (String, Self) =
-            serde_json::from_slice(bytes).map_err(|_| "Invalid practice dummy")?;
+        let (hash, dummy): (String, Self) = crate::decode_save(bytes, "Invalid practice dummy")?;
         if dummy.digest().ok() != Some(hash) {
             return Err("Practice dummy digest mismatch");
         }

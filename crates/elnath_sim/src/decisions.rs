@@ -430,7 +430,7 @@ impl NpcReplay {
     /// between conflicting entries by file order.
     pub fn from_json(sim: &Simulation, bytes: &[u8]) -> Self {
         let mut replay = Self::default();
-        let Ok(log) = serde_json::from_slice::<Envelope>(bytes) else {
+        let Ok(log) = crate::decode_save::<Envelope>(bytes, "Invalid decision log") else {
             return replay;
         };
         if log.version != NPC_DECISION_LOG_VERSION {

@@ -18,7 +18,7 @@ use seat_numbers::{SeatFile, SeatNumbers};
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -37,11 +37,21 @@ pub fn load_atlas(
 
 /// None if there is no such file.
 fn read_save(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+    match read_atlas_file(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+fn read_atlas_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    elnath_sim::check_save_size(file.metadata()?.len())?;
+    let mut bytes = Vec::new();
+    file.take(elnath_sim::MAX_SAVE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    elnath_sim::check_save_size(bytes.len() as u64)?;
+    Ok(bytes)
 }
 
 /// Open a save or start a new world, with the living world on. Every loader
@@ -314,6 +324,20 @@ fn schedule<T: Resource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_atlas_is_never_treated_as_missing_or_replaced() {
+        let path = std::env::temp_dir().join(format!("elnath-oversize-{}", std::process::id()));
+        let len = elnath_sim::MAX_SAVE_BYTES as u64 + 1;
+        fs::File::create_new(&path).unwrap().set_len(len).unwrap();
+        let error = load_atlas(Some(&path), 42, 1).err().unwrap();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn partial_write_rolls_back_but_failed_directory_sync_has_committed() {
