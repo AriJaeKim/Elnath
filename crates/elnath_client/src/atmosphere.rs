@@ -30,7 +30,7 @@ pub fn register(app: &mut App) {
         .add_systems(Last, clear_pool.run_if(resource_removed::<Valley>))
         .add_systems(
             Update,
-            (attach_missing_cones, illuminate, glow)
+            (attach_missing_cones, illuminate, sync_room_air, glow)
                 .chain()
                 .after(read_sky)
                 .after(ease),
@@ -537,8 +537,8 @@ const STREAK_CLIP_GAP_M: f32 = 0.001;
 const STREAK_MIN_M: f32 = 0.02;
 /// Texel size and side of the rain exposure mask over one 128 m region.
 /// `RAIN_MASK_CELL_M` matches masonry.wesl.
-pub(crate) const RAIN_MASK_CELL_M: f32 = 0.25;
-pub(crate) const RAIN_MASK_SIDE: usize = 512;
+pub(crate) const RAIN_MASK_CELL_M: f32 = 0.0625;
+pub(crate) const RAIN_MASK_SIDE: usize = 2048;
 
 /// Precomputed axis-aligned roof and porch shelter volume for one building.
 #[derive(Clone, Copy, Debug)]
@@ -690,33 +690,40 @@ fn clip_streak<'a>(
 /// keeps it dry. A texel that any sheltered ground touches counts as covered.
 pub(crate) fn bake_rain_mask(buildings: &[Building]) -> Vec<u16> {
     let mut mask = vec![0_u16; RAIN_MASK_SIDE * RAIN_MASK_SIDE];
-    for roof in buildings.iter().map(RoofFootprint::from_building) {
-        let (low, high) = roof.shelter_bounds();
-        let [first, last] = [low, high].map(|xz| (xz / RAIN_MASK_CELL_M).floor().as_ivec2());
-        let first = first.max(IVec2::ZERO);
-        let last = last.min(IVec2::splat(RAIN_MASK_SIDE as i32 - 1));
+    // All four bilinear taps must be dry inside the footprint. Stamp texel
+    // centres within one cell of each edge. The last nonzero contribution
+    // then ends at most two cells (0.125 m) beyond that edge.
+    let mut stamp = |low: Vec2, high: Vec2, height_m: f32| {
+        let first = (low / RAIN_MASK_CELL_M - 1.5)
+            .ceil()
+            .as_ivec2()
+            .max(IVec2::ZERO);
+        let last = (high / RAIN_MASK_CELL_M + 0.5)
+            .floor()
+            .as_ivec2()
+            .min(IVec2::splat(RAIN_MASK_SIDE as i32 - 1));
+        let cm = (height_m * 100.).round().max(1.) as u16;
         for z in first.y..=last.y {
             for x in first.x..=last.x {
-                let corner = IVec2::new(x, z).as_vec2();
-                let covered = [(0., 0.), (1., 0.), (0., 1.), (1., 1.), (0.5, 0.5)]
-                    .into_iter()
-                    .map(|(dx, dz)| (corner + Vec2::new(dx, dz)) * RAIN_MASK_CELL_M)
-                    .filter(|xz| roof.occludes(Vec3::new(xz.x, roof.base_y, xz.y)))
-                    .map(|xz| {
-                        let eaves = (xz - roof.center_xz).abs().cmple(roof.half_xz).all();
-                        if eaves {
-                            roof.eave_y
-                        } else {
-                            roof.base_y + PORCH_HOOD_BASE_Y_M
-                        }
-                    })
-                    .reduce(f32::max);
-                if let Some(cover_y) = covered {
-                    let texel = &mut mask[z as usize * RAIN_MASK_SIDE + x as usize];
-                    *texel = (*texel).max((cover_y * 100.).round().max(1.) as u16);
-                }
+                let texel = &mut mask[z as usize * RAIN_MASK_SIDE + x as usize];
+                *texel = (*texel).max(cm);
             }
         }
+    };
+    for roof in buildings.iter().map(RoofFootprint::from_building) {
+        stamp(
+            roof.center_xz - roof.half_xz,
+            roof.center_xz + roof.half_xz,
+            roof.eave_y,
+        );
+        stamp(
+            Vec2::new(roof.center_xz.x - PORCH_HOOD_HALF_W_M, roof.front_wall_z),
+            Vec2::new(
+                roof.center_xz.x + PORCH_HOOD_HALF_W_M,
+                roof.front_wall_z + PORCH_HOOD_DEPTH_M,
+            ),
+            roof.base_y + PORCH_HOOD_BASE_Y_M,
+        );
     }
     mask
 }
@@ -1167,6 +1174,31 @@ pub(crate) fn illuminate(
         {
             window.base.emissive = paper.base.emissive;
         }
+    }
+}
+
+// Use the eased shade and style that horizon uses for terrain and masonry.
+fn sync_room_air(
+    shade: Res<Shade>,
+    style: Option<Res<RenderStyleMode>>,
+    palette: Res<Palette>,
+    rooms: Option<ResMut<Assets<RoomMaterial>>>,
+) {
+    let (Some(handle), Some(mut rooms)) = (&palette.room, rooms) else {
+        return;
+    };
+    if !shade.is_changed()
+        && !style.as_ref().is_some_and(|s| s.is_changed())
+        && !palette.is_changed()
+        && !rooms.is_changed()
+    {
+        return;
+    }
+    let air = Air::at(*shade, style.as_deref().copied().unwrap_or_default());
+    if rooms.get(handle).is_some_and(|m| m.extension.air != air)
+        && let Some(mut window) = rooms.get_mut(handle)
+    {
+        window.extension.air = air;
     }
 }
 
@@ -3190,6 +3222,69 @@ mod tests {
     }
 
     #[test]
+    fn filtered_rain_stops_at_eaves_within_125_mm() {
+        assert_eq!(RAIN_MASK_SIDE as f32 * RAIN_MASK_CELL_M, 128.);
+        for (house, roof) in both_roofs() {
+            let mask = bake_rain_mask(&[house]);
+            let exposure = |p: Vec2| {
+                let at = p / RAIN_MASK_CELL_M - 0.5;
+                let cell = at.floor().as_uvec2();
+                let f = at - at.floor();
+                let i = cell.y as usize * RAIN_MASK_SIDE + cell.x as usize;
+                let wet = |j: usize| if mask[j] == 0 { 1_f32 } else { 0. };
+                let row = |j| wet(j).lerp(wet(j + 1), f.x);
+                row(i).lerp(row(i + RAIN_MASK_SIDE), f.y)
+            };
+            for dir in [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y, Vec2::Y] {
+                let offset = if dir == Vec2::Y {
+                    Vec2::X * (roof.half_xz.x - 0.25)
+                } else {
+                    Vec2::ZERO
+                };
+                let edge = roof.center_xz + dir * roof.half_xz + offset;
+                for mm in 0..=125 {
+                    let delta = dir * (mm as f32 * 0.001);
+                    assert_eq!(exposure(edge - delta), 0.);
+                    assert_eq!(exposure(edge + dir * 0.125 + delta), 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn room_uses_world_mist_across_weather_and_style_changes() {
+        let mut app = pool_app();
+        app.init_resource::<Assets<RoomMaterial>>()
+            .add_systems(Update, sync_room_air);
+        for weather in SKIES {
+            for style in STYLES {
+                let shade = Shade::from(phase(TimeOfDay::Dusk, weather));
+                app.insert_resource(shade).insert_resource(style).update();
+                let rooms = app.world().resource::<Assets<RoomMaterial>>();
+                let room = rooms
+                    .get(app.world().resource::<Palette>().room.as_ref().unwrap())
+                    .unwrap();
+                assert!(!room.base.fog_enabled);
+                let air = Air::at(shade, style);
+                assert_eq!(room.extension.air, air);
+                for metres in [0., 6., 28., 68., 84., 128., 260.] {
+                    assert_eq!(room.extension.air.veil_at(metres), air.veil_at(metres));
+                }
+            }
+        }
+        let shader = include_str!("room.wesl");
+        assert!(shader.contains("layered_mist(distance_m, room.air.veil.x, room.air.veil.y)"));
+        assert!(shader.contains("slate(fog.base_color.rgb) * HAZE_LEVEL"));
+        for name in ["HAZE_LEVEL", "HAZE_CHROMA"] {
+            let line = include_str!("world.wgsl")
+                .lines()
+                .find(|l| l.starts_with(&format!("const {name} =")))
+                .unwrap();
+            assert!(shader.contains(line));
+        }
+    }
+
+    #[test]
     fn rain_mask_follows_the_roof_predicate() {
         let houses = both_roofs().map(|(house, _)| house);
         let mask = bake_rain_mask(&houses);
@@ -3214,9 +3309,8 @@ mod tests {
                 assert!(texel(xz) > 0, "rain reaches under cover at {xz}");
             } else if texel(xz) > 0 {
                 // Only the texels on a drip line are generous.
-                let near = (-1..=1).any(|x| {
-                    (-1..=1).any(|z| at(xz + IVec2::new(x, z).as_vec2() * RAIN_MASK_CELL_M))
-                });
+                let near =
+                    (-1..=1).any(|x| (-1..=1).any(|z| at(xz + IVec2::new(x, z).as_vec2() * 0.125)));
                 assert!(near, "dry patch in the open at {xz}");
             }
         }

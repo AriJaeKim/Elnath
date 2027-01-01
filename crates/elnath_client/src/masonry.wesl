@@ -53,7 +53,7 @@ struct Weathered {
 // Per texel of the region, 0 under open sky, else the height in centimetres
 // below which a roof keeps it dry.
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var rain_mask: texture_2d<u32>;
-const RAIN_MASK_CELL_M = 0.25;
+const RAIN_MASK_CELL_M = 0.0625;
 // Roofs and hoods at their own cover height stay in the rain.
 const RAIN_MASK_UNDER_M = 0.15;
 

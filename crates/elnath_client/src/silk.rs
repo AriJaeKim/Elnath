@@ -27,19 +27,18 @@ use crate::{avatar::ShippedId, secondary::soft_tissue};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("c163f53e-e73f-4e2a-b689-dc4d15419253");
 
+const SHADER_SOURCE: &str = concat!(
+    include_str!("silk.wesl"),
+    "\n",
+    include_str!("mist.wgsl"),
+    "\n",
+    include_str!("lantern.wgsl")
+);
+
 pub fn register(app: &mut App) {
     if let Err(err) = app.world_mut().resource_mut::<Assets<Shader>>().insert(
         SHADER.id(),
-        Shader::from_wesl(
-            concat!(
-                include_str!("silk.wesl"),
-                "\n",
-                include_str!("mist.wgsl"),
-                "\n",
-                include_str!("lantern.wgsl")
-            ),
-            "elnath_silk.wesl",
-        ),
+        Shader::from_wesl(SHADER_SOURCE, "elnath_silk.wesl"),
     ) {
         error!("failed to insert silk shader: {err}");
     }
@@ -183,6 +182,10 @@ fn restyle(
 /// Rain on hair, leather and metal. Parts dressed this frame are caught too, and
 /// nothing is uploaded again while the weather holds.
 fn soak(shade: Res<crate::scenery::Shade>, mut materials: ResMut<Assets<Silk>>) {
+    // A newly dressed avatar also needs the current rain on a settled frame.
+    if !shade.is_changed() && !materials.is_changed() {
+        return;
+    }
     let stale: Vec<_> = materials
         .iter()
         .filter(|(_, m)| matches!(m.kind, HAIR | LEATHER | METAL | JEWEL) && m.wet != shade.wet)
@@ -1807,6 +1810,68 @@ mod tests {
             assert!(warm.x > 1.2 * warm.z && warm.x > warm.y && warm.y > warm.z);
             assert!(warm.dot(luma) < 1.3 * wrap, "{style}");
         }
+    }
+
+    #[test]
+    fn silk_wesl_parses_with_shared_shader_modules() {
+        // Bevy returns an empty import list if the WESL translation unit fails to parse.
+        let shader = Shader::from_wesl(SHADER_SOURCE, "elnath_silk.wesl");
+        assert!(!shader.imports.is_empty());
+    }
+
+    #[test]
+    fn sheen_fades_continuously_at_both_poles() {
+        let shader = include_str!("silk.wesl");
+        assert!(shader.contains("let coherence = smoothstep(0.0, 0.08, projected);"));
+        assert!(shader.contains("return coherence * band * schlick"));
+        for pole in [Vec3::Y, Vec3::NEG_Y] {
+            for tilt in [0., -0.12, 0.12] {
+                for axis in [Vec3::X, Vec3::Z] {
+                    for step in -100..=100 {
+                        let n = (pole + axis * (step as f32 * 1e-6)).normalize();
+                        let tangent = Vec3::Y - n * n.y;
+                        let projected = tangent.length();
+                        let strand = tangent / projected.max(1e-5) + n * tilt;
+                        let th = strand.dot(Vec3::ONE.normalize()) / strand.length().max(1e-5);
+                        let t = (projected / 0.08).clamp(0., 1.);
+                        let band = t * t * (3. - 2. * t) * (1. - th * th).max(0.).sqrt();
+                        assert!(th.is_finite() && (0.0..=5e-6).contains(&band));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lamps_reject_dark_and_out_of_range_before_normalization() {
+        let silk = include_str!("silk.wesl");
+        let gleam = include_str!("gleam.wgsl");
+        // World links lantern with gleam, while the avatar links it with silk.
+        for source in [silk, gleam] {
+            assert!(source.contains("return d2 * lamp_color_inv_sq.w < 1.0 && any(lamp_color_inv_sq.rgb != vec3<f32>(0.0));"));
+        }
+        for source in [
+            include_str!("lantern.wgsl"),
+            silk.split_once("fn lamp_specular(").unwrap().1,
+        ] {
+            let before_light = source.split_once("inverseSqrt").unwrap().0;
+            let guard = before_light
+                .split_once("if !lamp_in_range(d2, lamp.color_inverse_square_range)")
+                .unwrap()
+                .1;
+            assert!(
+                guard
+                    .split_once("let falloff")
+                    .unwrap()
+                    .0
+                    .contains("continue;")
+            );
+        }
+        let active = |d2: f32, rgb: Vec3| d2 * 0.25 < 1. && rgb != Vec3::ZERO;
+        assert!(active(4_f32.next_down(), Vec3::X));
+        assert!(!active(4., Vec3::X));
+        assert!(!active(5., Vec3::Y));
+        assert!(!active(0., Vec3::ZERO));
     }
 
     #[test]
@@ -4439,6 +4504,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn soak_skips_unchanged_assets_but_catches_new_hair_in_steady_rain() {
+        use elnath_sim::{Weather, WorldClock};
+        let mut app = App::new();
+        app.init_resource::<Assets<Silk>>()
+            .insert_resource(crate::scenery::Shade::from(WorldClock {
+                weather: Weather::Rain,
+                ..WorldClock::at(42, 0)
+            }))
+            .add_systems(PostUpdate, soak);
+        app.update();
+        let hair = app.world_mut().resource_mut::<Assets<Silk>>().add(Silk {
+            kind: HAIR,
+            ..default()
+        });
+        app.update();
+        app.update();
+        let mut assets = app.world_mut().resource_mut::<Assets<Silk>>();
+        assert_eq!(assets.get(&hair).unwrap().wet, 0.7);
+        // An untracked sentinel detects even a redundant scan on the idle frame.
+        assets.bypass_change_detection().get_mut(&hair).unwrap().wet = 0.;
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Silk>>()
+                .get(&hair)
+                .unwrap()
+                .wet,
+            0.
+        );
     }
 
     #[test]

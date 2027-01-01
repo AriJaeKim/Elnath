@@ -7,17 +7,24 @@ import bevy_pbr::render::{
 @if(VERTEX_UVS_B && VERTEX_OUTPUT_INSTANCE_INDEX && !MESHLET_MESH_MATERIAL_PASS)
 import bevy_pbr::render::mesh_functions::{get_tag, get_world_from_local};
 
+struct Air {
+    light: vec4<f32>,
+    veil: vec4<f32>,
+}
+
 struct Room {
     near_m: f32,
     fade_end_m: f32,
     fresnel_f0: f32,
     feather: f32,
+    air: Air,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> room: Room;
 
 // Match the world and water sky at the current hour. The lamp stays warm.
 const NOON_FOG = vec3<f32>(0.54, 0.79, 1.0);
 const HAZE_CHROMA = 0.5;
+const HAZE_LEVEL = 0.8;
 
 fn slate(color: vec3<f32>) -> vec3<f32> {
     let grey = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -290,7 +297,10 @@ fn through_glass(paper: vec3<f32>, base: vec3<f32>, p: vec3<f32>, ray: vec3<f32>
     let travel = select(p - lo, hi - p, d > vec3<f32>(0.0));
     let times = select(travel / max(speed, vec3<f32>(1e-6)), vec3<f32>(10000.0),
                        speed < vec3<f32>(1e-6));
-    let exit_t = min(times.x, min(times.y, times.z));
+    let exit_t = max(0.0, min(times.x, min(times.y, times.z)));
+    if exit_t <= 0.0 {
+        return paper;
+    }
     let hit = p + exit_t * d;
     let q = clamp((hit - lo) / (hi - lo), vec3<f32>(0.0), vec3<f32>(1.0));
     let n = clamp(abs(dot(normal, d)), 0.0, 1.0);
@@ -329,5 +339,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             discard;
         }
     }
+    let distance_m = distance(view.world_position, in.world_position.xyz);
+    let veil = layered_mist(distance_m, room.air.veil.x, room.air.veil.y);
+    lit = vec4<f32>(mix(lit.rgb, slate(fog.base_color.rgb) * HAZE_LEVEL, veil), lit.a);
     return main_pass_post_lighting_processing(surface, lit);
 }
