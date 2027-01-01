@@ -105,9 +105,10 @@ pub(super) fn encounter(
 }
 
 /// Follows the simulation, so a blocked spirit strike is heard once. A guard
-/// break or stagger replaces the guard action and stays quiet. So does a hit
-/// from outside the guard, which alone raises the combo count. A save resumed
-/// during hitstop stays quiet too. Also latches [`Contact`] for [`encounter`].
+/// break, a stagger or the flinch from a hit outside the guard replaces the
+/// guard action and stays quiet. Only an unblocked hit raises the combo count.
+/// A save resumed during hitstop stays quiet too. Also latches [`Contact`] for
+/// [`encounter`].
 pub(crate) fn blocks(
     journal: Res<RegionJournal>,
     mut latch: ResMut<Contact>,

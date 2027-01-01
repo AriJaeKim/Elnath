@@ -716,6 +716,16 @@ mod tests {
     use elnath_net::{Pose, WorldInstanceId, ZoneStamp};
     use elnath_sim::Simulation;
 
+    /// A seated client, its server and its snapshot. The client has taken in
+    /// the server's last update, so nothing else arrives until the server runs.
+    fn seated() -> (App, App, Snapshot) {
+        let atlas = elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap();
+        let (mut client, server, _) = crate::live::tests::seat(atlas);
+        client.update();
+        let snapshot = Snapshot::read(&mut client).expect("seated client");
+        (client, server, snapshot)
+    }
+
     fn test_snapshot(region: RegionId, tick: u64, seq: u32, remaining: u16) -> Snapshot {
         let bundle = elnath_worldgen::generate(region).unwrap();
         let sim = Simulation::new(&bundle, 1).unwrap();
@@ -892,29 +902,7 @@ mod tests {
 
     #[test]
     fn snapshot_read_rejects_mismatched_stamp_and_owner_world_id() {
-        let mut server = net::server(
-            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
-            net::LOOPBACK_KEY,
-            net::LOOPBACK_SEAT_KEY,
-            None,
-        );
-        server.finish();
-        server.cleanup();
-        let mut net_client = net::client();
-        net_client.finish();
-        net_client.cleanup();
-        let token = net::loopback_token(Some(0), 11).unwrap();
-        let auth =
-            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
-        net::join_local(&mut net_client, &mut server, auth).unwrap();
-        for _ in 0..40 {
-            server.update();
-            net_client.update();
-            if Snapshot::read(&mut net_client).is_some() {
-                break;
-            }
-        }
-        assert!(Snapshot::read(&mut net_client).is_some());
+        let (mut net_client, _server, _) = seated();
 
         // Corrupt the replicated ZoneStamp's world_id and confirm Snapshot::read rejects it.
         let mut query = net_client.world_mut().query::<&mut ZoneStamp>();
@@ -1078,28 +1066,7 @@ mod tests {
             x: 1,
             z: 0,
         };
-        let mut server = net::server(
-            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
-            net::LOOPBACK_KEY,
-            net::LOOPBACK_SEAT_KEY,
-            None,
-        );
-        server.finish();
-        server.cleanup();
-        let mut net_client = net::client();
-        net_client.finish();
-        net_client.cleanup();
-        let token = net::loopback_token(Some(0), 21).unwrap();
-        let auth =
-            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
-        net::join_local(&mut net_client, &mut server, auth).unwrap();
-        let initial = (0..40)
-            .find_map(|_| {
-                server.update();
-                net_client.update();
-                Snapshot::read(&mut net_client)
-            })
-            .expect("seated client");
+        let (net_client, _server, initial) = seated();
         let cross_tick = initial.tick;
 
         let bundle = elnath_worldgen::generate(origin).unwrap();
@@ -1168,28 +1135,7 @@ mod tests {
             x: 0,
             z: 0,
         };
-        let mut server = net::server(
-            elnath_sim::Atlas::new(8, 1, elnath_worldgen::generate).unwrap(),
-            net::LOOPBACK_KEY,
-            net::LOOPBACK_SEAT_KEY,
-            None,
-        );
-        server.finish();
-        server.cleanup();
-        let mut net_client = net::client();
-        net_client.finish();
-        net_client.cleanup();
-        let token = net::loopback_token(Some(0), 22).unwrap();
-        let auth =
-            net::credentials("127.0.0.1:5000".parse().unwrap(), net::LOOPBACK_KEY, &token).unwrap();
-        net::join_local(&mut net_client, &mut server, auth).unwrap();
-        let initial = (0..40)
-            .find_map(|_| {
-                server.update();
-                net_client.update();
-                Snapshot::read(&mut net_client)
-            })
-            .expect("seated client");
+        let (net_client, _server, initial) = seated();
         let base_gen = initial.world_generation;
 
         let bundle = elnath_worldgen::generate(origin).unwrap();

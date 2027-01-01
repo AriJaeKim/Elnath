@@ -1314,9 +1314,11 @@ pub(crate) mod tests {
         panic!("A resident stayed within reach: {}", lines(app));
     }
 
-    /// The desktop scene seated on an in-process server around this atlas.
-    pub(crate) fn connect(atlas: Atlas, locale: &str) -> (App, App) {
-        use crate::online::{Snapshot, attach};
+    /// A client seated on an in-process server around this atlas, that server
+    /// and the client's first snapshot. Every update is one tick: on the wall
+    /// clock, how many updates the handshake takes depends on the host's speed.
+    pub(crate) fn seat(atlas: Atlas) -> (App, App, crate::online::Snapshot) {
+        use crate::online::Snapshot;
         use elnath_net as net;
         let mut server = net::server(atlas, net::LOOPBACK_KEY, net::LOOPBACK_SEAT_KEY, None);
         let mut client = net::client();
@@ -1343,9 +1345,15 @@ pub(crate) mod tests {
                 Snapshot::read(&mut client)
             })
             .expect("local seat");
+        (client, server, snapshot)
+    }
+
+    /// The desktop scene seated on an in-process server around this atlas.
+    pub(crate) fn connect(atlas: Atlas, locale: &str) -> (App, App) {
+        let (client, server, snapshot) = seat(atlas);
         let mut app = scene();
         app.insert_resource(Speech::new(locale));
-        attach(&mut app, client, snapshot);
+        crate::online::attach(&mut app, client, snapshot);
         app.add_plugins(RegionPlugin);
         frame(&mut app, 0);
         (app, server)
