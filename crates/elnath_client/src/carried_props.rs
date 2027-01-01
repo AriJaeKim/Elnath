@@ -147,6 +147,22 @@ fn bundle(brush: &mut Brush) {
                 .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
             |n| if n.y > 0.99 { TRIM } else { 0x386456 },
         );
+
+        // Fold the edges down over the top reeds. The lighter crown peeks
+        // out on either side of the keeper, below its brass face.
+        extrude(
+            brush,
+            &[
+                Vec2::new(-0.019, 0.0635),
+                Vec2::new(0.019, 0.0635),
+                Vec2::new(0.014, 0.067),
+                Vec2::new(-0.014, 0.067),
+            ],
+            &QUAD,
+            [-0.032, 0.032],
+            Transform::from_xyz(x, 0., 0.),
+            |n| if n.y > 0.99 { 0xf2d6a1 } else { 0xab7047 },
+        );
     }
 }
 
