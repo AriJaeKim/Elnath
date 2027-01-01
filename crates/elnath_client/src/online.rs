@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub me: PositionMm,
     /// This player's own public action. Neutral until the server sends one.
     pub action: ActorAction,
+    /// Public actions of every player in the region, this one included.
+    pub actions: BTreeMap<Who, ActorAction>,
     pub owner: OwnerState,
     pub poses: BTreeMap<Who, PositionMm>,
 }
@@ -60,6 +62,7 @@ impl Snapshot {
             bridge: stamp.bridge,
             me,
             action: action.unwrap_or_default(),
+            actions: view.actions,
             owner,
             poses: view.poses,
         })
@@ -398,7 +401,7 @@ fn receive(
         && (next.tick > snapshot.tick
             || next.world_generation > snapshot.world_generation
             || next.owner != snapshot.owner
-            || next.action != snapshot.action
+            || next.actions != snapshot.actions
             || next.poses != snapshot.poses)
     {
         if snapshot.owner.world_id == next.owner.world_id && snapshot.owner.slot == next.owner.slot
@@ -505,6 +508,7 @@ fn send(
     mut controls: ResMut<Controls>,
     mut presentation: ResMut<Presentation>,
     valley: Res<Valley>,
+    player: Option<Single<&Transform, With<Player>>>,
     mut conversation: Conversation,
 ) {
     if snapshot.region != valley.id {
@@ -534,11 +538,16 @@ fn send(
     {
         return;
     }
-    let intent = controls.intent(input, &valley).unwrap_or_else(|reason| {
-        conversation.rejection(snapshot.tick, reason);
-        controls.end_work();
-        IDLE
-    });
+    // A dodge goes first, as in solo play. Only the server can refuse it.
+    let facing = player.map_or(Vec3::Z, |transform| transform.rotation * Vec3::Z);
+    let intent = match controls.take_dodge(facing) {
+        Some(dodge) => dodge,
+        None => controls.intent(input, &valley).unwrap_or_else(|reason| {
+            conversation.rejection(snapshot.tick, reason);
+            controls.end_work();
+            IDLE
+        }),
+    };
     // Movement expires after a short silence. One-shot actions must reach
     // the server's fixed tick before another submission replaces them.
     let ticks = match intent {
@@ -558,6 +567,8 @@ fn send(
                 return;
             }
             RegionIntent::Move([_, 0, _]) if snapshot.tick >= link.sent_tick.saturating_add(2) => {}
+            // The last one has been answered, so this is a new press.
+            RegionIntent::Dodge(_) => {}
             _ => return,
         }
     }
@@ -623,10 +634,15 @@ impl Dressing<'_> {
     }
 }
 
-fn place(transform: &mut Transform, position: PositionMm) {
+/// Slower travel does not turn the player. A fading correction, as after every
+/// dodge, ends in 1 mm steps whose heading is only rounding.
+const TURN_MIN_MPS: f32 = 0.5;
+
+/// Move there, facing the way travelled if it is further than `turn_min_m`.
+fn place(transform: &mut Transform, position: PositionMm, turn_min_m: f32) {
     let feet = Motion::feet(position);
     let travel = feet - transform.translation;
-    if travel.xz() != Vec2::ZERO {
+    if travel.xz().length() > turn_min_m {
         transform.rotation = Quat::from_rotation_y(travel.x.atan2(travel.z));
     }
     transform.translation = feet;
@@ -649,7 +665,7 @@ pub(crate) fn present(
     if std::mem::take(&mut presentation.pending_snap) {
         player.translation = Motion::feet(at);
     } else {
-        place(&mut player, at);
+        place(&mut player, at, TURN_MIN_MPS * time.delta_secs());
     }
     presentation.remote.frame(
         time.delta(),
@@ -677,6 +693,7 @@ pub(crate) fn sync_avatars(
             place(
                 &mut transform,
                 presentation.remote.sample(*who).unwrap_or(position),
+                0.,
             );
         } else {
             commands.entity(entity).despawn();
@@ -747,6 +764,7 @@ mod tests {
             bridge,
             me: body.position,
             action: ActorAction::default(),
+            actions: default(),
             owner: OwnerState {
                 slot: 0,
                 body,
@@ -970,6 +988,78 @@ mod tests {
         }
         use ActionKind::{Dodge, Neutral};
         assert_eq!(kinds, [Neutral, Dodge, Neutral]);
+    }
+
+    #[test]
+    fn every_players_action_reaches_both_snapshots() {
+        use elnath_sim::ActionKind::{Dodge, Neutral};
+        let atlas = elnath_sim::Atlas::new(8, 2, elnath_worldgen::generate).unwrap();
+        let (mut first, mut server, _) = crate::live::tests::seat(atlas);
+        let (mut second, _) = crate::live::tests::join(&mut server, 1);
+        net::submit(&mut second, RegionIntent::Dodge([1_000, 0]), 1).unwrap();
+        let mut seen = vec![];
+        for _ in 0..120 {
+            first.update();
+            second.update();
+            server.update();
+            let [first, second] =
+                [&mut first, &mut second].map(|client| Snapshot::read(client).unwrap());
+            assert_eq!(first.action, first.actions[&Who::Actor(0)]);
+            assert_eq!(second.action, second.actions[&Who::Actor(1)]);
+            let now = (first.action.kind, first.actions[&Who::Actor(1)].kind);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        assert_eq!(
+            seen,
+            [(Neutral, Neutral), (Neutral, Dodge), (Neutral, Neutral)]
+        );
+    }
+
+    #[test]
+    fn receive_takes_in_an_action_that_changes_alone() {
+        use elnath_sim::{ActionKind, StrikeWeight};
+        let atlas = elnath_sim::Atlas::new(8, 2, elnath_worldgen::generate).unwrap();
+        let (mut client, mut server, _) = crate::live::tests::seat(atlas);
+        let _second = crate::live::tests::join(&mut server, 1);
+        client.update();
+        let initial = Snapshot::read(&mut client).unwrap();
+        let bundle = elnath_worldgen::generate(initial.region).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Valley::new(&bundle.region))
+            .init_resource::<crate::hud::Feedback>()
+            .insert_resource(crate::dialogue::Speech::new("en-US"))
+            .init_resource::<OnboardingScaffold>()
+            .init_resource::<Controls>()
+            .add_message::<AppExit>()
+            .add_message::<crate::expression::Reply>()
+            .add_message::<crate::sound::Cue>()
+            .add_message::<crate::sound::Feedback>()
+            .add_systems(Update, receive);
+        attach(&mut app, client, initial);
+        app.update();
+        let before = app.world().resource::<Snapshot>().clone();
+        // The server stands still, so only what is set here can change.
+        for (who, kind) in [
+            (Who::Actor(1), ActionKind::Startup(StrikeWeight::Heavy)),
+            (Who::Actor(0), ActionKind::Guard),
+            (Who::Actor(1), ActionKind::Neutral),
+        ] {
+            let mut link = app.world_mut().non_send_mut::<Connection>();
+            let world = link.client.world_mut();
+            let mut actions = world.query::<(&Who, &mut ActorAction)>();
+            for (_, mut action) in actions.iter_mut(world).filter(|(id, _)| **id == who) {
+                action.kind = kind;
+                action.seq += 1;
+            }
+            app.update();
+            let now = app.world().resource::<Snapshot>();
+            assert_eq!(now.actions[&who].kind, kind);
+            assert_eq!(now.action, now.actions[&Who::Actor(0)]);
+            assert_eq!((now.tick, &now.poses), (before.tick, &before.poses));
+            assert!(now.owner == before.owner);
+        }
     }
 
     #[test]

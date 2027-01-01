@@ -2882,7 +2882,7 @@ pub(crate) mod tests {
             let rows: Vec<_> = texts.iter().filter(|text| text.0 == card).collect();
             let expected = match (more, connected) {
                 (true, _) => 34,
-                (false, true) => 39,
+                (false, true) => 41,
                 (false, false) => 48,
             };
             assert_eq!(rows.len(), expected);

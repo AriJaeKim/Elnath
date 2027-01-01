@@ -33,13 +33,13 @@
     "author": "Ariel"
   },
   "assets/locales/en-US.ftl": {
-    "sha256": "9a14b6c86290f69d60edb1d8b1a49ffe309a2383e8d2a5c45903b87405f39399",
+    "sha256": "8046342b60d183a5d669f8b5ac3e2d1ebac796e6467161ad20f2964fee490073",
     "license": "MIT",
     "origin": "Original Elnath en-US dialogue, HUD and customizer strings",
     "author": "Ariel"
   },
   "assets/locales/ja-JP.ftl": {
-    "sha256": "4438ac740f43e89b1ec84fea34bd31dd53e3015abb6e641f5049c5da0c27dee5",
+    "sha256": "22ae0f1fa74b8bbfc639b1b4b2eeb53a912c1369c6f1c267e03fea71e5ba2d38",
     "license": "MIT",
     "origin": "Original Elnath ja-JP dialogue, HUD and customizer strings",
     "author": "Ariel"

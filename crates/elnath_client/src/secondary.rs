@@ -18,6 +18,7 @@ use bevy::{app::AnimationSystems, ecs::reflect::ReflectComponent, math::Affine3A
 use bevy_vrm1::prelude::{
     ChestBoneEntity, RestTransform, SpringJointProps, SpringRoot, VrmSystemSets,
 };
+use elnath_sim::{ActionKind, ActorAction, DODGE_TICKS, combat::CombatActionState};
 
 pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
 const MAX_OFFSET_M: f32 = 0.035;
@@ -75,10 +76,53 @@ pub fn register(app: &mut App) {
         .add_systems(PostUpdate, restore.after(VrmSystemSets::SpringBone));
 }
 
+/// What one packet shows of an actor's fight.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    posture: CombatActionState,
+    /// The public `seq` of the dodge under way.
+    dodge: Option<u8>,
+}
+
+impl Shown {
+    /// `own` is the private fighter action, which alone knows where a guard
+    /// faces. Other players have only the public one, and guard ahead.
+    fn of(public: ActorAction, own: Option<CombatActionState>) -> Self {
+        use ActionKind::*;
+        let posture = own.unwrap_or(match public.kind {
+            Neutral | Dodge | Flinch => CombatActionState::Neutral,
+            Startup(_) => CombatActionState::Startup,
+            Active(_) => CombatActionState::Active,
+            Recovery => CombatActionState::Recovery { punishable: true },
+            Guard => CombatActionState::Guard {
+                facing: [0; 2],
+                guard_ticks: 0,
+            },
+            GuardBroken => CombatActionState::GuardBroken { remaining_ticks: 0 },
+            Staggered => CombatActionState::Staggered { remaining_ticks: 0 },
+        });
+        Self {
+            posture: flinching(posture, public.kind == Flinch),
+            dodge: (public.kind == Dodge).then_some(public.seq),
+        }
+    }
+}
+
+/// A flinch recoils as a stagger does. It is not a fighter action of its own.
+fn flinching(action: CombatActionState, flinch: bool) -> CombatActionState {
+    if flinch {
+        CombatActionState::Staggered { remaining_ticks: 0 }
+    } else {
+        action
+    }
+}
+
 #[derive(Component, Default)]
 pub(crate) struct Response {
     pub(crate) gait: crate::locomotion::Gait,
-    last_packet: Option<(u64, Vec3, elnath_sim::combat::CombatActionState)>,
+    last_packet: Option<(u64, Vec3, Shown)>,
+    /// Ticks left of a replicated dodge's burst. Packets carry no countdown.
+    burst_ticks: u16,
     forward: Option<Vec3>,
     velocity: Vec3,
     offset: Vec3,
@@ -174,9 +218,10 @@ pub(crate) fn solo(
                 .filter(|_| player)
                 .map_or_else(default, |bout| bout.blow());
             if player {
-                response
-                    .gait
-                    .combat_tick(journal.sim().fighter(0).map_or_else(default, |f| f.action));
+                response.gait.combat_tick(
+                    (journal.sim().fighter(0))
+                        .map_or_else(default, |f| flinching(f.action, f.flinch_ticks > 0)),
+                );
             }
             let ground_y = ground_height(&valley, paving.as_deref(), pose.current.xz());
             response.sample(
@@ -211,13 +256,13 @@ pub(crate) fn replicated(
             .copied()
             .unwrap_or(snapshot.me);
         let position = live::Motion::feet(at);
-        let action = if who.is_none() {
-            snapshot.owner.mastery.fighter.action
-        } else {
-            default()
+        let shown = match who {
+            None => Shown::of(snapshot.action, Some(snapshot.owner.mastery.fighter.action)),
+            // Residents and wildlife have no public action.
+            Some(who) => Shown::of(snapshot.actions.get(who).copied().unwrap_or_default(), None),
         };
-        let packet = (snapshot.tick, position, action);
-        let Some((tick, old, previous_action)) = response.last_packet else {
+        let packet = (snapshot.tick, position, shown);
+        let Some((tick, old, previous)) = response.last_packet else {
             response.last_packet = Some(packet);
             continue;
         };
@@ -241,12 +286,18 @@ pub(crate) fn replicated(
                 .map(|(task, _)| task);
             for i in 1..=ticks {
                 // Hold the last known phase through missing ticks. The new
-                // fighter view only describes the owner on the arrival tick.
-                if who.is_none() {
-                    response
-                        .gait
-                        .combat_tick(if i == ticks { action } else { previous_action });
-                }
+                // view only describes the actor on the arrival tick.
+                let now = if i == ticks { shown } else { previous };
+                response.burst_ticks = match now.dodge {
+                    None => 0,
+                    // One already under way at first sight keeps its recovery
+                    // stance: how far along it is, no packet says.
+                    seq if seq == previous.dodge => response.burst_ticks.saturating_sub(1),
+                    Some(_) => DODGE_TICKS.into(),
+                };
+                response.gait.dodging = now.dodge.is_some();
+                response.gait.dashing = response.burst_ticks > 0;
+                response.gait.combat_tick(now.posture);
                 let at = old.lerp(position, i as f32 / ticks as f32);
                 let ground_y = ground_height(&valley, paving.as_deref(), at.xz());
                 response.sample(velocity, pose.rotation * Vec3::Z, at.y - ground_y, work);
