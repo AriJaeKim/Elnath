@@ -40,7 +40,8 @@ struct Weathered {
     // Building opaque wall footprints (min_x, min_z, max_x, max_z) in world metres.
     blocker_xz: array<vec4<f32>, 16>,
     // Building opaque wall spans (min_y, max_y) in world metres, then the height where
-    // brick gives way to plaster. All-plaster houses put it below their walls.
+    // brick gives way to plaster. All-plaster houses put it below their walls. Last
+    // comes the height of the roof ridge. A ridge at or below max_y means no roof.
     blocker_y: array<vec4<f32>, 16>,
     // Rain falling now, from 0 to 1.
     rain: f32,
@@ -250,55 +251,292 @@ const FACADE_FOOT_SHADE = 0.55;
 // Linear average of the facade kit's plaster and brick tints.
 const FACADE_PLASTER = vec3<f32>(0.566, 0.491, 0.358);
 const FACADE_BRICK = vec3<f32>(0.275, 0.093, 0.063);
+// Linear tints of the facade kit's other materials.
+const FACADE_SLATE = vec3<f32>(0.058, 0.063, 0.078);
+const FACADE_SOFFIT = vec3<f32>(0.078, 0.050, 0.045);
+const FACADE_GABLE = vec3<f32>(0.611, 0.479, 0.296);
+const FACADE_DOOR = vec3<f32>(0.173, 0.068, 0.047);
+const FACADE_WOOD = vec3<f32>(0.072, 0.042, 0.032);
+const FACADE_STONE = vec3<f32>(0.393, 0.368, 0.344);
+const FACADE_IRON = vec3<f32>(0.028, 0.030, 0.037);
 // Brightest channel of the window glow that the setts can mirror.
 const PANE_GLOW_CAP = 2.0;
 
-// Share of a square footprint, 2 * half_m wide, that a house's front glass fills.
+// House parts, in metres from the house's base, door axis and front wall.
+// masonry.rs checks every number against the facade kit.
+// The blockers' walls start this far below the base.
+const FACADE_FOOTING_M = 0.5;
+// The roof reaches this far past the walls on all four sides.
+const FACADE_EAVE_M = 0.625;
+// The roof is two triangular prisms: half-width per roof span, apex per rise.
+const FACADE_ROOF_LOWER = vec2<f32>(0.5, 0.631579);
+const FACADE_ROOF_UPPER = vec2<f32>(0.407895, 1.0);
+// Rectangles are (min_x, min_y, max_x, max_y).
+const FACADE_DOOR_RECT = vec4<f32>(-0.54, 0.26, 0.54, 2.04);
+const FACADE_FANLIGHT_RECT = vec4<f32>(-0.475, 1.82, 0.475, 1.975);
+// The porch lantern's glass, and how far it hangs in front of the wall.
+const FACADE_LAMP_RECT = vec4<f32>(0.73, 1.575, 0.95, 1.885);
+const FACADE_LAMP_M = 0.54;
+// The bay's half-width at the wall, loss of half-width per metre out, and depth.
+const FACADE_ORIEL = vec3<f32>(0.59, 0.547619, 0.42);
+// Underside of the bay, then the gap from its top to the eave.
+const FACADE_ORIEL_SPAN = vec2<f32>(2.7, 0.1);
+// Half-widths of the bay's glass: outer and inner edge of a canted light, then
+// the front light.
+const FACADE_ORIEL_GLASS = vec3<f32>(0.5612, 0.3588, 0.23);
+// Underside of the balcony's deck, then its footprint (min_x, min_z, max_x, max_z).
+const FACADE_DECK_M = 2.5;
+const FACADE_DECK_RECT = vec4<f32>(-0.65, 0.0, 0.65, 0.6);
+// The balcony's front rail, its distance from the wall and its share of solid iron.
+const FACADE_RAIL_RECT = vec4<f32>(-0.64, 2.6, 0.64, 3.55);
+const FACADE_RAIL_M = 0.585;
+const FACADE_RAIL_COVER = 0.28;
+
+const PART_SIDE = 0u;
+const PART_FRONT = 1u;
+const PART_SOFFIT = 2u;
+const PART_GABLE = 3u;
+const PART_SLATE = 4u;
+const PART_ORIEL = 5u;
+
+// Half-width (m) of the setts' blur after a ray has travelled this far.
+fn facade_blur(rough: f32, travel: f32) -> f32 {
+    return FACADE_EDGE_M + FACADE_SPREAD * rough * rough * travel;
+}
+
+// Share of a square footprint, 2 * half_m wide, that a rectangle fills.
+fn box_cover(at: vec2<f32>, half_m: f32, rect: vec4<f32>) -> f32 {
+    let span = max(min(at + half_m, rect.zw) - max(at - half_m, rect.xy), vec2<f32>(0.0));
+    let share = span / (2.0 * half_m);
+    return share.x * share.y;
+}
+
+// Share of that footprint that a house's front glass fills.
 fn pane_cover(at: vec2<f32>, half_m: f32, b: u32) -> f32 {
     var cover = 0.0;
     for (var i = 0u; i < 4u; i++) {
-        let pane = masonry.pane_rects[b][i];
-        let span = max(min(at + half_m, pane.zw) - max(at - half_m, pane.xy), vec2<f32>(0.0));
-        let share = span / (2.0 * half_m);
-        cover += share.x * share.y;
+        cover += box_cover(at, half_m, masonry.pane_rects[b][i]);
     }
     return min(cover, 1.0);
 }
 
-struct PaneHit {
+struct HouseHit {
     b: u32,
-    // Coverage of the wall that carries the glass, zero off its front face.
+    // The nearest part of the house, and the distance to it.
+    part: u32,
+    enter: f32,
+    // Coverage of the whole house.
     cover: f32,
 }
 
-// Glass seen at a mirrored wall hit, filtered wider with roughness and travel.
-fn pane_hit(origin: vec3<f32>, ray: vec3<f32>, rough: f32, hit: PaneHit, enter: f32) -> f32 {
-    if hit.cover <= 0.0 {
-        return 0.0;
+// Coverage of a part that a ray enters at `enter` and passes `inset` metres
+// inside its silhouette.
+fn part_cover(inset: f32, rough: f32, enter: f32) -> f32 {
+    return smoothstep(0.0, facade_blur(rough, enter), inset)
+         * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));
+}
+
+// Adds a part to its house. The house covers what any of its parts cover, so
+// there is no seam where two of them meet.
+fn with_part(hit: HouseHit, part: u32, enter: f32, cover: f32) -> HouseHit {
+    var next = hit;
+    next.cover = max(hit.cover, cover);
+    if cover > 0.0 && enter < hit.enter {
+        next.part = part;
+        next.enter = enter;
     }
-    let at = origin.xy + ray.xy * enter;
-    let half_m = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-    return hit.cover * pane_cover(at, half_m, hit.b);
+    return next;
+}
+
+// Adds one triangular prism along Z to its house. `at` is the ray's origin from
+// the middle of the prism's base, and `size` is its half-width, apex and half-length.
+fn with_roof_prism(house: HouseHit, at: vec3<f32>, ray: vec3<f32>, rough: f32, size: vec3<f32>) -> HouseHit {
+    let u = vec2<f32>(at.x, ray.x) / size.x;
+    let v = vec2<f32>(at.y, ray.y) / size.y;
+    let east = slab_interval(v.x + u.x, v.y + u.y, -1.0, 1.0);
+    let west = slab_interval(v.x - u.x, v.y - u.y, -1.0, 1.0);
+    let rise = slab_interval(v.x, v.y, 0.0, 1.0);
+    let ends = slab_interval(at.z, ray.z, -size.z, size.z);
+    let enter = max(max(east.x, west.x), max(rise.x, ends.x));
+    let leave = min(min(east.y, west.y), min(rise.y, ends.y));
+    if enter <= 0.0 || leave <= enter {
+        return house;
+    }
+    let inner = at + ray * (0.5 * (enter + leave));
+    let slope = (1.0 - inner.y / size.y - abs(inner.x) / size.x) / length(1.0 / size.xy);
+    let inset = min(slope, size.z - abs(inner.z));
+    var part = PART_SLATE;
+    if enter <= ends.x {
+        part = PART_GABLE;
+    } else if enter <= rise.x {
+        part = PART_SOFFIT;
+    }
+    return with_part(house, part, enter, part_cover(inset, rough, enter));
+}
+
+fn with_roof(house: HouseHit, origin: vec3<f32>, ray: vec3<f32>, rough: f32, b_xz: vec4<f32>, b_y: vec4<f32>) -> HouseHit {
+    let centre = 0.5 * (b_xz.xy + b_xz.zw);
+    let reach = 0.5 * (b_xz.zw - b_xz.xy) + FACADE_EAVE_M;
+    let at = vec3<f32>(origin.x - centre.x, origin.y - b_y.y, origin.z - centre.y);
+    var hit = house;
+    // The eaves are thin wedges, so a climbing ray measures its inset on the
+    // soffit, out to the edge of the roof.
+    let soffit_m = -at.y / max(ray.y, 1e-6);
+    let under = reach - abs(at.xz + ray.xz * soffit_m);
+    let inset = min(under.x, under.y) * ray.y;
+    if soffit_m > 0.0 && inset > 0.0 {
+        hit = with_part(hit, PART_SOFFIT, soffit_m, part_cover(inset, rough, soffit_m));
+    }
+    let size = vec2<f32>(2.0 * reach.x, b_y.w - b_y.y);
+    hit = with_roof_prism(hit, at, ray, rough, vec3<f32>(size * FACADE_ROOF_LOWER, reach.y));
+    return with_roof_prism(hit, at, ray, rough, vec3<f32>(size * FACADE_ROOF_UPPER, reach.y));
+}
+
+// X of the bay's centre. It sits across the door from the plain upper window.
+fn oriel_x(b: u32) -> f32 {
+    let b_xz = masonry.blocker_xz[b];
+    let plain = masonry.pane_rects[b][2];
+    return b_xz.x + b_xz.z - 0.5 * (plain.x + plain.z);
+}
+
+// The canted bay, which narrows away from the front wall.
+fn with_oriel(house: HouseHit, origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> HouseHit {
+    let b_y = masonry.blocker_y[house.b];
+    let at = origin - vec3<f32>(oriel_x(house.b), b_y.x + FACADE_FOOTING_M, masonry.blocker_xz[house.b].w);
+    let cant = FACADE_ORIEL.y * vec2<f32>(at.z, ray.z);
+    let east = slab_interval(cant.x + at.x, cant.y + ray.x, -FACADE_ORIEL.x, FACADE_ORIEL.x);
+    let west = slab_interval(cant.x - at.x, cant.y - ray.x, -FACADE_ORIEL.x, FACADE_ORIEL.x);
+    let deep = slab_interval(at.z, ray.z, 0.0, FACADE_ORIEL.z);
+    let top = b_y.y - b_y.x - FACADE_FOOTING_M - FACADE_ORIEL_SPAN.y;
+    let tall = slab_interval(at.y, ray.y, FACADE_ORIEL_SPAN.x, top);
+    let enter = max(max(east.x, west.x), max(deep.x, tall.x));
+    let leave = min(min(east.y, west.y), min(deep.y, tall.y));
+    if enter <= 0.0 || leave <= enter {
+        return house;
+    }
+    // The wall is behind it and the soffit above, so neither is a silhouette.
+    let inner = at + ray * (0.5 * (enter + leave));
+    let side = (FACADE_ORIEL.x - FACADE_ORIEL.y * inner.z - abs(inner.x))
+             / length(vec2<f32>(1.0, FACADE_ORIEL.y));
+    let inset = min(side, FACADE_ORIEL.z - inner.z);
+    return with_part(house, PART_ORIEL, enter, part_cover(inset, rough, enter));
+}
+
+// The nearest part of one house that a ray meets, and the house's coverage.
+fn house_hit(b: u32, origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> HouseHit {
+    let b_xz = masonry.blocker_xz[b];
+    let b_y = masonry.blocker_y[b];
+    let roofed = b_y.w > b_y.y;
+    var hit = HouseHit(b, PART_SIDE, FACADE_FADE_M.y, 0.0);
+    let ix = slab_interval(origin.x, ray.x, b_xz.x, b_xz.z);
+    let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
+    let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
+    let enter = max(ix.x, max(iy.x, iz.x));
+    let leave = min(ix.y, min(iy.y, iz.y));
+    if enter > 0.0 && leave > enter {
+        // How deep the middle of the chord sits inside the walls. It shrinks to
+        // zero at every silhouette, also for rays parallel to a wall, but not at
+        // a corner between two visible walls. The buried footing is no
+        // silhouette, and neither is an eave under a roof.
+        let inner = origin + ray * (0.5 * (enter + leave));
+        let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);
+        let inset = min(min(side.x, side.y), select(b_y.y - inner.y, side.x, roofed));
+        // The door and the glass are only in the +Z face.
+        let front = ray.z < 0.0 && enter <= iz.x;
+        hit = with_part(hit, select(PART_SIDE, PART_FRONT, front), enter, part_cover(inset, rough, enter));
+    }
+    if roofed {
+        hit = with_roof(hit, origin, ray, rough, b_xz, b_y);
+    }
+    let plain = masonry.pane_rects[b][2];
+    if plain.z > plain.x {
+        hit = with_oriel(hit, origin, ray, rough);
+    }
+    return hit;
+}
+
+struct HouseLook {
+    // Premultiplied colour and coverage.
+    body: vec4<f32>,
+    // Share of the footprint that is lit glass.
+    lit: f32,
+}
+
+// Colour and lit glass of one mirrored house.
+fn house_look(hit: HouseHit, origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> HouseLook {
+    if hit.cover <= 0.0 {
+        return HouseLook(vec4<f32>(0.0), 0.0);
+    }
+    let b_xz = masonry.blocker_xz[hit.b];
+    let b_y = masonry.blocker_y[hit.b];
+    // The ray in the frame of the door: across, above the base, out from the wall.
+    let door = vec3<f32>(0.5 * (b_xz.x + b_xz.z), b_y.x + FACADE_FOOTING_M, b_xz.w);
+    let local = origin - door;
+    let at = local + ray * hit.enter;
+    let blur = facade_blur(rough, hit.enter);
+    var tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * hit.enter < b_y.z);
+    var lit = 0.0;
+    if hit.part == PART_FRONT {
+        tint = mix(tint, FACADE_DOOR, box_cover(at.xy, blur, FACADE_DOOR_RECT));
+        lit = pane_cover(origin.xy + ray.xy * hit.enter, blur, hit.b)
+            + box_cover(at.xy, blur, FACADE_FANLIGHT_RECT);
+    } else if hit.part == PART_SOFFIT {
+        // An underside sees the street only, like the foot of a wall.
+        tint = FACADE_SOFFIT * FACADE_FOOT_SHADE;
+    } else if hit.part == PART_GABLE {
+        tint = FACADE_GABLE;
+    } else if hit.part == PART_SLATE {
+        tint = FACADE_SLATE;
+    } else if hit.part == PART_ORIEL {
+        tint = FACADE_WOOD;
+        // The bay's glass is level with the plain window.
+        let plain = masonry.pane_rects[hit.b][2];
+        let bay = vec2<f32>(origin.x + ray.x * hit.enter - oriel_x(hit.b), origin.y + ray.y * hit.enter);
+        let glass = FACADE_ORIEL_GLASS;
+        lit = box_cover(bay, blur, vec4<f32>(-glass.x, plain.y, glass.x, plain.w))
+            - box_cover(bay, blur, vec4<f32>(-glass.y, plain.y, glass.y, plain.w))
+            + box_cover(bay, blur, vec4<f32>(-glass.z, plain.y, glass.z, plain.w));
+    }
+    lit = clamp(lit, 0.0, 1.0);
+    tint *= mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * hit.enter));
+    if ray.z < 0.0 {
+        let outward = min(ray.z, -1e-6);
+        let french = masonry.pane_rects[hit.b][3];
+        if french.z > french.x {
+            // The balcony's rail, then its deck, stand in front of the house.
+            let rail_m = (FACADE_RAIL_M - local.z) / outward;
+            let deck_m = (FACADE_DECK_M - local.y) / max(ray.y, 1e-6);
+            let rail = FACADE_RAIL_COVER * step(0.0, rail_m)
+                * box_cover(local.xy + ray.xy * rail_m, facade_blur(rough, max(rail_m, 0.0)), FACADE_RAIL_RECT);
+            let deck = step(0.0, deck_m)
+                * box_cover(local.xz + ray.xz * deck_m, facade_blur(rough, max(deck_m, 0.0)), FACADE_DECK_RECT);
+            tint = mix(mix(tint, FACADE_IRON, rail), FACADE_STONE * FACADE_FOOT_SHADE, deck);
+            lit *= (1.0 - rail) * (1.0 - deck);
+        }
+        let lamp_m = (FACADE_LAMP_M - local.z) / outward;
+        let lamp = step(0.0, lamp_m)
+            * box_cover(local.xy + ray.xy * lamp_m, facade_blur(rough, max(lamp_m, 0.0)), FACADE_LAMP_RECT);
+        lit = mix(lit, 1.0, lamp);
+    }
+    return HouseLook(vec4<f32>(tint, 1.0) * hit.cover, lit * hit.cover);
 }
 
 struct Mirrored {
-    // Premultiplied wall colour and coverage.
+    // Premultiplied house colour and coverage.
     walls: vec4<f32>,
-    // Radiance of the lit windows in those walls.
+    // Radiance of the lit glass in those houses.
     glow: vec3<f32>,
 }
 
-// The houses that a unit ray from the paving meets, as premultiplied wall
-// colour and coverage. It keeps the two nearest walls, so the soft outline of
-// one house opens onto the next house and not onto the sky.
+// The houses that a unit ray from the paving meets, as premultiplied colour and
+// coverage. It keeps the two nearest houses, so the soft outline of one house
+// opens onto the next house and not onto the sky. Only those two are coloured.
 fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> Mirrored {
     let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);
-    var near = vec4<f32>(0.0);
-    var far = vec4<f32>(0.0);
-    var near_m = FACADE_FADE_M.y;
-    var far_m = FACADE_FADE_M.y;
-    var near_hit = PaneHit(0u, 0.0);
-    var far_hit = PaneHit(0u, 0.0);
+    // A roof corner hangs sqrt(2) eaves past its walls.
+    let reach = FACADE_FADE_M.y + 1.5 * FACADE_EAVE_M;
+    var near = HouseHit(0u, PART_SIDE, FACADE_FADE_M.y, 0.0);
+    var far = near;
     for (var b = 0u; b < count; b++) {
         let b_xz = masonry.blocker_xz[b];
         let gap = max(max(b_xz.xy - origin.xz, origin.xz - b_xz.zw), vec2<f32>(0.0));
@@ -307,54 +545,29 @@ fn facade_mirror(origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> Mirrored {
         if gap2 <= 0.0 {
             return Mirrored(vec4<f32>(0.0), vec3<f32>(0.0));
         }
-        if gap2 >= FACADE_FADE_M.y * FACADE_FADE_M.y {
+        if gap2 >= reach * reach {
             continue;
         }
-        let b_y = masonry.blocker_y[b];
-        let ix = slab_interval(origin.x, ray.x, b_xz.x, b_xz.z);
-        let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
-        let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
-        let enter = max(ix.x, max(iy.x, iz.x));
-        let leave = min(ix.y, min(iy.y, iz.y));
-        if enter <= 0.0 || leave <= enter || enter >= far_m {
+        let hit = house_hit(b, origin, ray, rough);
+        if hit.cover <= 0.0 || hit.enter >= far.enter {
             continue;
         }
-        // How deep the middle of the chord sits inside the walls and eave. It
-        // shrinks to zero at every silhouette, also for rays parallel to a wall,
-        // but not at a corner between two visible walls. The buried footing is
-        // no silhouette.
-        let inner = origin + ray * (0.5 * (enter + leave));
-        let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);
-        let inset = min(min(side.x, side.y), b_y.y - inner.y);
-        let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-        let cover = smoothstep(0.0, feather, inset) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));
-        let foot = mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter));
-        let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);
-        let wall = vec4<f32>(tint * foot, 1.0) * cover;
-        // Glass is only in the +Z face.
-        let front = ray.z < 0.0 && enter <= iz.x;
-        let hit = PaneHit(b, select(0.0, cover, front));
-        if enter < near_m {
+        if hit.enter < near.enter {
             far = near;
-            far_m = near_m;
-            far_hit = near_hit;
-            near = wall;
-            near_m = enter;
-            near_hit = hit;
+            near = hit;
         } else {
-            far = wall;
-            far_m = enter;
-            far_hit = hit;
+            far = hit;
         }
     }
-    let walls = near + far * (1.0 - near.a);
+    let front = house_look(near, origin, ray, rough);
+    let back = house_look(far, origin, ray, rough);
+    let walls = front.body + back.body * (1.0 - front.body.a);
     let emission = masonry.pane_glow.rgb;
     let peak = max(emission.r, max(emission.g, emission.b));
     if peak <= 0.0 {
         return Mirrored(walls, vec3<f32>(0.0));
     }
-    let lit = pane_hit(origin, ray, rough, near_hit, near_m)
-        + pane_hit(origin, ray, rough, far_hit, far_m) * (1.0 - near.a);
+    let lit = front.lit + back.lit * (1.0 - front.body.a);
     return Mirrored(walls, emission * (min(PANE_GLOW_CAP / peak, 1.0) * lit));
 }
 

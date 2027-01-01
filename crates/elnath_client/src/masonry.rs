@@ -86,7 +86,8 @@ pub(crate) struct Weathered {
     pub(crate) blocker_xz: [Vec4; MAX_WALL_BLOCKERS],
     /// Building opaque wall spans `(min_y, max_y)` in world metres, then the height
     /// where brick gives way to plaster in the wall's reflection. All-plaster houses
-    /// put it below their walls.
+    /// put it below their walls. Last comes the height of the roof ridge, for the
+    /// roof's reflection. A ridge at or below `max_y` means no roof.
     #[uniform(100)]
     pub(crate) blocker_y: [Vec4; MAX_WALL_BLOCKERS],
     /// Rain falling now, from 0 to 1. A wet film can outlast it; splash rings
@@ -426,7 +427,7 @@ pub(crate) fn pack_wall_blockers(buildings: &[Building], focus_xz: Option<Vec2>)
         } else {
             floor - 1.
         };
-        let y = Vec4::new(floor, base.y + eave_h, brick_top, 0.);
+        let y = Vec4::new(floor, base.y + eave_h, brick_top, base.y + peak);
         Some((xz, y, base.xz()))
     };
 
@@ -686,119 +687,412 @@ pub(crate) fn lamp_wall_visibility(
     vis
 }
 
+/// CPU mirror of the house reflections in `masonry.wesl`. House sizes come from
+/// the facade kit, so the tests can hold the shader's numbers to them.
 #[cfg(test)]
-const FACADE_FADE_M: [f32; 2] = [9., 18.];
-#[cfg(test)]
-const FACADE_ROUGH_FADE: [f32; 2] = [0.16, 0.38];
-#[cfg(test)]
-const FACADE_EDGE_M: f32 = 0.1;
-#[cfg(test)]
-const FACADE_SPREAD: f32 = 0.9;
-#[cfg(test)]
-const FACADE_FOOT_M: f32 = 2.5;
-#[cfg(test)]
-const FACADE_FOOT_SHADE: f32 = 0.55;
-#[cfg(test)]
-const FACADE_PLASTER: Vec3 = Vec3::new(0.566, 0.491, 0.358);
-#[cfg(test)]
-const FACADE_BRICK: Vec3 = Vec3::new(0.275, 0.093, 0.063);
-/// Brightest channel of the window glow that the setts can mirror.
-#[cfg(test)]
-const PANE_GLOW_CAP: f32 = 2.;
+mod house_mirror {
+    use super::{
+        MAX_WALL_BLOCKERS, PANES_PER_WALL, WALL_FOOTING_M, WallBlockers, slab_interval,
+        smoothstep_f32,
+    };
+    use crate::facade;
+    use bevy::prelude::*;
 
-/// CPU mirror of `pane_cover` in `masonry.wesl`.
-#[cfg(test)]
-fn pane_cover(at: Vec2, half_m: f32, panes: &[Vec4; PANES_PER_WALL]) -> f32 {
-    let mut cover = 0.;
-    for pane in panes {
-        let span = ((at + half_m).min(pane.zw()) - (at - half_m).max(pane.xy())).max(Vec2::ZERO);
-        let share = span / (2. * half_m);
-        cover += share.x * share.y;
+    pub(super) const FACADE_FADE_M: [f32; 2] = [9., 18.];
+    pub(super) const FACADE_ROUGH_FADE: [f32; 2] = [0.16, 0.38];
+    pub(super) const FACADE_EDGE_M: f32 = 0.1;
+    pub(super) const FACADE_SPREAD: f32 = 0.9;
+    pub(super) const FACADE_FOOT_M: f32 = 2.5;
+    pub(super) const FACADE_FOOT_SHADE: f32 = 0.55;
+    pub(super) const FACADE_PLASTER: Vec3 = Vec3::new(0.566, 0.491, 0.358);
+    pub(super) const FACADE_BRICK: Vec3 = Vec3::new(0.275, 0.093, 0.063);
+    pub(super) const FACADE_SLATE: Vec3 = Vec3::new(0.058, 0.063, 0.078);
+    pub(super) const FACADE_SOFFIT: Vec3 = Vec3::new(0.078, 0.05, 0.045);
+    pub(super) const FACADE_GABLE: Vec3 = Vec3::new(0.611, 0.479, 0.296);
+    pub(super) const FACADE_DOOR: Vec3 = Vec3::new(0.173, 0.068, 0.047);
+    pub(super) const FACADE_WOOD: Vec3 = Vec3::new(0.072, 0.042, 0.032);
+    pub(super) const FACADE_STONE: Vec3 = Vec3::new(0.393, 0.368, 0.344);
+    pub(super) const FACADE_IRON: Vec3 = Vec3::new(0.028, 0.03, 0.037);
+    /// Brightest channel of the window glow that the setts can mirror.
+    pub(super) const PANE_GLOW_CAP: f32 = 2.;
+
+    /// Half-width per roof span and apex per rise of the prism under the lower slopes.
+    pub(super) const FACADE_ROOF_LOWER: Vec2 = {
+        let [(eave, _), (knee, knee_y), ..] = facade::ROOF_PROFILE_UPPER;
+        Vec2::new(eave, knee_y * eave / (eave - knee))
+    };
+    /// The same for the prism under the upper slopes, which reaches the ridge.
+    pub(super) const FACADE_ROOF_UPPER: Vec2 = {
+        let [_, (knee, knee_y), (_, ridge), ..] = facade::ROOF_PROFILE_UPPER;
+        Vec2::new(knee / (1. - knee_y), ridge)
+    };
+    pub(super) const FACADE_DOOR_RECT: Vec4 = Vec4::new(
+        -facade::DOOR_OPENING_HALF_M,
+        facade::STEP_TOP_M,
+        facade::DOOR_OPENING_HALF_M,
+        facade::DOOR_OPENING_TOP_M,
+    );
+    pub(super) const FACADE_FANLIGHT_RECT: Vec4 = Vec4::new(
+        -facade::DOOR_OPENING_HALF_M - facade::FANLIGHT_GROW_M,
+        facade::DOOR_OPENING_TOP_M - facade::DOOR_ARCH_RISE_M,
+        facade::DOOR_OPENING_HALF_M + facade::FANLIGHT_GROW_M,
+        facade::DOOR_OPENING_TOP_M + facade::FANLIGHT_GROW_M,
+    );
+    pub(super) const FACADE_LAMP_RECT: Vec4 = {
+        let ([x, y, _], [w, h, _]) = (facade::PORCH_LAMP_M, facade::PORCH_LAMP_SIZE_M);
+        Vec4::new(x - w / 2., y - h / 2., x + w / 2., y + h / 2.)
+    };
+    pub(super) const FACADE_LAMP_M: f32 = facade::PORCH_LAMP_M[2];
+    /// Half-width at the wall, loss of half-width per metre out, and depth.
+    pub(super) const FACADE_ORIEL: Vec3 = {
+        let [back, front, depth] = facade::ORIEL_BODY_M;
+        Vec3::new(back, (back - front) / depth, depth)
+    };
+    pub(super) const FACADE_ORIEL_SPAN: Vec2 =
+        Vec2::new(facade::ORIEL_FOOT_M, facade::ORIEL_HEAD_GAP_M);
+    /// Half-widths of the glass: both edges of a canted light, then the front light.
+    pub(super) const FACADE_ORIEL_GLASS: Vec3 = {
+        let ([[outer, _], [inner, _]], [from, to]) =
+            (facade::ORIEL_CANT_M, facade::ORIEL_CANT_GLASS);
+        Vec3::new(
+            -outer - (inner - outer) * from,
+            -outer - (inner - outer) * to,
+            facade::ORIEL_LIGHT_HALF_M + facade::PANE_GROW_M,
+        )
+    };
+    pub(super) const FACADE_DECK_M: f32 = facade::DECK_TOP_M - facade::DECK_THICKNESS_M;
+    pub(super) const FACADE_DECK_RECT: Vec4 = {
+        let half = facade::BALCONY_HALF_M + facade::DECK_LIP_M;
+        Vec4::new(-half, 0., half, facade::BALCONY_M)
+    };
+    pub(super) const FACADE_RAIL_RECT: Vec4 = Vec4::new(
+        -facade::BALCONY_HALF_M,
+        facade::DECK_TOP_M,
+        facade::BALCONY_HALF_M,
+        facade::DECK_TOP_M + facade::RAIL_M,
+    );
+    pub(super) const FACADE_RAIL_M: f32 = facade::BALCONY_M - facade::RAIL_POST_M / 2.;
+    pub(super) const FACADE_RAIL_COVER: f32 = 0.28;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum HousePart {
+        Side,
+        Front,
+        Soffit,
+        Gable,
+        Slate,
+        Oriel,
     }
-    cover.min(1.)
-}
 
-/// CPU mirror of `facade_mirror` in `masonry.wesl`: the walls, then the glow of
-/// their windows.
-#[cfg(test)]
-fn facade_mirror(
-    origin: Vec3,
-    ray: Vec3,
-    rough: f32,
-    blockers: &WallBlockers,
-    emission: Vec3,
-) -> (Vec4, Vec3) {
-    let count = (blockers.count as usize).min(MAX_WALL_BLOCKERS);
-    let (mut near, mut far) = (Vec4::ZERO, Vec4::ZERO);
-    let (mut near_m, mut far_m) = (FACADE_FADE_M[1], FACADE_FADE_M[1]);
-    // Blocker index and coverage behind each of the two walls.
-    let (mut near_hit, mut far_hit) = ((0, 0.), (0, 0.));
-    for (b, (b_xz, b_y)) in blockers.xz.iter().zip(&blockers.y).take(count).enumerate() {
-        let gap = (b_xz.xy() - origin.xz())
-            .max(origin.xz() - b_xz.zw())
-            .max(Vec2::ZERO);
-        let gap2 = gap.length_squared();
-        if gap2 <= 0. {
-            return (Vec4::ZERO, Vec3::ZERO);
+    /// The nearest part of house `b`, the distance to it and the whole house's coverage.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) struct HouseHit {
+        pub b: usize,
+        pub part: HousePart,
+        pub enter: f32,
+        pub cover: f32,
+    }
+
+    impl HouseHit {
+        fn open(b: usize) -> Self {
+            Self {
+                b,
+                part: HousePart::Side,
+                enter: FACADE_FADE_M[1],
+                cover: 0.,
+            }
         }
-        if gap2 >= FACADE_FADE_M[1] * FACADE_FADE_M[1] {
-            continue;
+
+        fn with_part(self, part: HousePart, enter: f32, cover: f32) -> Self {
+            let mut next = self;
+            next.cover = self.cover.max(cover);
+            if cover > 0. && enter < self.enter {
+                next.part = part;
+                next.enter = enter;
+            }
+            next
         }
+    }
+
+    pub(super) fn facade_blur(rough: f32, travel: f32) -> f32 {
+        FACADE_EDGE_M + FACADE_SPREAD * rough * rough * travel
+    }
+
+    fn box_cover(at: Vec2, half_m: f32, rect: Vec4) -> f32 {
+        let span = ((at + half_m).min(rect.zw()) - (at - half_m).max(rect.xy())).max(Vec2::ZERO);
+        let share = span / (2. * half_m);
+        share.x * share.y
+    }
+
+    fn pane_cover(at: Vec2, half_m: f32, panes: &[Vec4; PANES_PER_WALL]) -> f32 {
+        let mut cover = 0.;
+        for &pane in panes {
+            cover += box_cover(at, half_m, pane);
+        }
+        cover.min(1.)
+    }
+
+    fn part_cover(inset: f32, rough: f32, enter: f32) -> f32 {
+        smoothstep_f32(0., facade_blur(rough, enter), inset)
+            * (1. - smoothstep_f32(FACADE_FADE_M[0], FACADE_FADE_M[1], enter))
+    }
+
+    fn with_roof_prism(house: HouseHit, at: Vec3, ray: Vec3, rough: f32, size: Vec3) -> HouseHit {
+        let u = Vec2::new(at.x, ray.x) / size.x;
+        let v = Vec2::new(at.y, ray.y) / size.y;
+        let east = slab_interval(v.x + u.x, v.y + u.y, -1., 1.);
+        let west = slab_interval(v.x - u.x, v.y - u.y, -1., 1.);
+        let rise = slab_interval(v.x, v.y, 0., 1.);
+        let ends = slab_interval(at.z, ray.z, -size.z, size.z);
+        let enter = east[0].max(west[0]).max(rise[0].max(ends[0]));
+        let leave = east[1].min(west[1]).min(rise[1].min(ends[1]));
+        if enter <= 0. || leave <= enter {
+            return house;
+        }
+        let inner = at + ray * (0.5 * (enter + leave));
+        let slope = (1. - inner.y / size.y - inner.x.abs() / size.x) / (1. / size.xy()).length();
+        let inset = slope.min(size.z - inner.z.abs());
+        let part = if enter <= ends[0] {
+            HousePart::Gable
+        } else if enter <= rise[0] {
+            HousePart::Soffit
+        } else {
+            HousePart::Slate
+        };
+        house.with_part(part, enter, part_cover(inset, rough, enter))
+    }
+
+    fn with_roof(
+        house: HouseHit,
+        origin: Vec3,
+        ray: Vec3,
+        rough: f32,
+        b_xz: Vec4,
+        b_y: Vec4,
+    ) -> HouseHit {
+        let centre = 0.5 * (b_xz.xy() + b_xz.zw());
+        let reach = 0.5 * (b_xz.zw() - b_xz.xy()) + facade::EAVE_M;
+        let at = origin - Vec3::new(centre.x, b_y.y, centre.y);
+        let mut hit = house;
+        let soffit_m = -at.y / ray.y.max(1e-6);
+        let under = reach - (at.xz() + ray.xz() * soffit_m).abs();
+        let inset = under.min_element() * ray.y;
+        if soffit_m > 0. && inset > 0. {
+            let cover = part_cover(inset, rough, soffit_m);
+            hit = hit.with_part(HousePart::Soffit, soffit_m, cover);
+        }
+        let size = Vec2::new(2. * reach.x, b_y.w - b_y.y);
+        for prism in [FACADE_ROOF_LOWER, FACADE_ROOF_UPPER] {
+            hit = with_roof_prism(hit, at, ray, rough, (size * prism).extend(reach.y));
+        }
+        hit
+    }
+
+    pub(super) fn oriel_x(b: usize, blockers: &WallBlockers) -> f32 {
+        let (b_xz, plain) = (blockers.xz[b], blockers.panes[b][2]);
+        b_xz.x + b_xz.z - 0.5 * (plain.x + plain.z)
+    }
+
+    fn with_oriel(
+        house: HouseHit,
+        origin: Vec3,
+        ray: Vec3,
+        rough: f32,
+        blockers: &WallBlockers,
+    ) -> HouseHit {
+        let b_y = blockers.y[house.b];
+        let at = origin
+            - Vec3::new(
+                oriel_x(house.b, blockers),
+                b_y.x + WALL_FOOTING_M,
+                blockers.xz[house.b].w,
+            );
+        let cant = FACADE_ORIEL.y * Vec2::new(at.z, ray.z);
+        let half = FACADE_ORIEL.x;
+        let east = slab_interval(cant.x + at.x, cant.y + ray.x, -half, half);
+        let west = slab_interval(cant.x - at.x, cant.y - ray.x, -half, half);
+        let deep = slab_interval(at.z, ray.z, 0., FACADE_ORIEL.z);
+        let top = b_y.y - b_y.x - WALL_FOOTING_M - FACADE_ORIEL_SPAN.y;
+        let tall = slab_interval(at.y, ray.y, FACADE_ORIEL_SPAN.x, top);
+        let enter = east[0].max(west[0]).max(deep[0].max(tall[0]));
+        let leave = east[1].min(west[1]).min(deep[1].min(tall[1]));
+        if enter <= 0. || leave <= enter {
+            return house;
+        }
+        let inner = at + ray * (0.5 * (enter + leave));
+        let side = (FACADE_ORIEL.x - FACADE_ORIEL.y * inner.z - inner.x.abs())
+            / Vec2::new(1., FACADE_ORIEL.y).length();
+        let inset = side.min(FACADE_ORIEL.z - inner.z);
+        house.with_part(HousePart::Oriel, enter, part_cover(inset, rough, enter))
+    }
+
+    pub(super) fn house_hit(
+        b: usize,
+        origin: Vec3,
+        ray: Vec3,
+        rough: f32,
+        blockers: &WallBlockers,
+    ) -> HouseHit {
+        let (b_xz, b_y) = (blockers.xz[b], blockers.y[b]);
+        let roofed = b_y.w > b_y.y;
+        let mut hit = HouseHit::open(b);
         let ix = slab_interval(origin.x, ray.x, b_xz.x, b_xz.z);
         let iy = slab_interval(origin.y, ray.y, b_y.x, b_y.y);
         let iz = slab_interval(origin.z, ray.z, b_xz.y, b_xz.w);
         let enter = ix[0].max(iy[0].max(iz[0]));
         let leave = ix[1].min(iy[1].min(iz[1]));
-        if enter <= 0. || leave <= enter || enter >= far_m {
-            continue;
+        if enter > 0. && leave > enter {
+            let inner = origin + ray * (0.5 * (enter + leave));
+            let side = (inner.xz() - b_xz.xy()).min(b_xz.zw() - inner.xz());
+            let eave = if roofed { side.x } else { b_y.y - inner.y };
+            let part = if ray.z < 0. && enter <= iz[0] {
+                HousePart::Front
+            } else {
+                HousePart::Side
+            };
+            let cover = part_cover(side.min_element().min(eave), rough, enter);
+            hit = hit.with_part(part, enter, cover);
         }
-        let inner = origin + ray * (0.5 * (enter + leave));
-        let side = (inner.xz() - b_xz.xy()).min(b_xz.zw() - inner.xz());
-        let inset = side.min_element().min(b_y.y - inner.y);
-        let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-        let cover = smoothstep_f32(0., feather, inset)
-            * (1. - smoothstep_f32(FACADE_FADE_M[0], FACADE_FADE_M[1], enter));
-        let foot = FACADE_FOOT_SHADE.lerp(1., smoothstep_f32(0., FACADE_FOOT_M, ray.y * enter));
-        let tint = if origin.y + ray.y * enter < b_y.z {
-            FACADE_BRICK
-        } else {
-            FACADE_PLASTER
-        };
-        let wall = (tint * foot).extend(1.) * cover;
-        // Glass is only in the +Z face.
-        let front = ray.z < 0. && enter <= iz[0];
-        let hit = (b, if front { cover } else { 0. });
-        if enter < near_m {
-            (far, far_m, far_hit) = (near, near_m, near_hit);
-            (near, near_m, near_hit) = (wall, enter, hit);
-        } else {
-            (far, far_m, far_hit) = (wall, enter, hit);
+        if roofed {
+            hit = with_roof(hit, origin, ray, rough, b_xz, b_y);
         }
+        let plain = blockers.panes[b][2];
+        if plain.z > plain.x {
+            hit = with_oriel(hit, origin, ray, rough, blockers);
+        }
+        hit
     }
-    let walls = near + far * (1. - near.w);
-    if emission.max_element() <= 0. {
-        return (walls, Vec3::ZERO);
-    }
-    let emission = emission * (PANE_GLOW_CAP / emission.max_element()).min(1.);
-    let glow = |(b, cover): (usize, f32), enter: f32| {
-        if cover <= 0. {
-            return 0.;
-        }
-        let at = origin.xy() + ray.xy() * enter;
-        let half_m = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;
-        cover * pane_cover(at, half_m, &blockers.panes[b])
-    };
-    let lit = glow(near_hit, near_m) + glow(far_hit, far_m) * (1. - near.w);
-    (walls, emission * lit)
-}
 
-/// CPU mirror of `polish`, the share of `facade_mirror` that wet setts show.
-#[cfg(test)]
-fn facade_polish(near_cobble: f32, puddle: f32, rough: f32, rise: f32) -> f32 {
-    near_cobble
-        * puddle
-        * smoothstep_f32(0., 0.05, rise)
-        * (1. - smoothstep_f32(FACADE_ROUGH_FADE[0], FACADE_ROUGH_FADE[1], rough))
+    /// Premultiplied colour and coverage of one house, then its share of lit glass.
+    pub(super) fn house_look(
+        hit: HouseHit,
+        origin: Vec3,
+        ray: Vec3,
+        rough: f32,
+        blockers: &WallBlockers,
+    ) -> (Vec4, f32) {
+        if hit.cover <= 0. {
+            return (Vec4::ZERO, 0.);
+        }
+        let (b_xz, b_y, panes) = (
+            blockers.xz[hit.b],
+            blockers.y[hit.b],
+            &blockers.panes[hit.b],
+        );
+        let door = Vec3::new(0.5 * (b_xz.x + b_xz.z), b_y.x + WALL_FOOTING_M, b_xz.w);
+        let local = origin - door;
+        let at = local + ray * hit.enter;
+        let seen = origin.xy() + ray.xy() * hit.enter;
+        let blur = facade_blur(rough, hit.enter);
+        let mut lit = 0.;
+        let mut tint = match hit.part {
+            HousePart::Side | HousePart::Front => {
+                let wall = if seen.y < b_y.z {
+                    FACADE_BRICK
+                } else {
+                    FACADE_PLASTER
+                };
+                if hit.part == HousePart::Front {
+                    lit = pane_cover(seen, blur, panes)
+                        + box_cover(at.xy(), blur, FACADE_FANLIGHT_RECT);
+                    wall.lerp(FACADE_DOOR, box_cover(at.xy(), blur, FACADE_DOOR_RECT))
+                } else {
+                    wall
+                }
+            }
+            HousePart::Soffit => FACADE_SOFFIT * FACADE_FOOT_SHADE,
+            HousePart::Gable => FACADE_GABLE,
+            HousePart::Slate => FACADE_SLATE,
+            HousePart::Oriel => {
+                let bay = seen - Vec2::X * oriel_x(hit.b, blockers);
+                let glass = |half: f32| {
+                    box_cover(bay, blur, Vec4::new(-half, panes[2].y, half, panes[2].w))
+                };
+                lit = glass(FACADE_ORIEL_GLASS.x) - glass(FACADE_ORIEL_GLASS.y)
+                    + glass(FACADE_ORIEL_GLASS.z);
+                FACADE_WOOD
+            }
+        };
+        lit = lit.clamp(0., 1.);
+        tint *= FACADE_FOOT_SHADE.lerp(1., smoothstep_f32(0., FACADE_FOOT_M, ray.y * hit.enter));
+        if ray.z < 0. {
+            // Cover of a rectangle that the ray crosses after `travel` metres.
+            let crossed = |travel: f32, at: Vec2, rect: Vec4| {
+                if travel < 0. {
+                    return 0.;
+                }
+                box_cover(at, facade_blur(rough, travel), rect)
+            };
+            let outward = ray.z.min(-1e-6);
+            if panes[3].z > panes[3].x {
+                let rail_m = (FACADE_RAIL_M - local.z) / outward;
+                let deck_m = (FACADE_DECK_M - local.y) / ray.y.max(1e-6);
+                let rail_at = local.xy() + ray.xy() * rail_m;
+                let deck_at = local.xz() + ray.xz() * deck_m;
+                let rail = FACADE_RAIL_COVER * crossed(rail_m, rail_at, FACADE_RAIL_RECT);
+                let deck = crossed(deck_m, deck_at, FACADE_DECK_RECT);
+                tint = tint
+                    .lerp(FACADE_IRON, rail)
+                    .lerp(FACADE_STONE * FACADE_FOOT_SHADE, deck);
+                lit *= (1. - rail) * (1. - deck);
+            }
+            let lamp_m = (FACADE_LAMP_M - local.z) / outward;
+            let lamp_at = local.xy() + ray.xy() * lamp_m;
+            lit = lit.lerp(1., crossed(lamp_m, lamp_at, FACADE_LAMP_RECT));
+        }
+        (tint.extend(1.) * hit.cover, lit * hit.cover)
+    }
+
+    /// The houses, then the glow of their lit glass.
+    pub(super) fn facade_mirror(
+        origin: Vec3,
+        ray: Vec3,
+        rough: f32,
+        blockers: &WallBlockers,
+        emission: Vec3,
+    ) -> (Vec4, Vec3) {
+        let count = (blockers.count as usize).min(MAX_WALL_BLOCKERS);
+        let reach = FACADE_FADE_M[1] + 1.5 * facade::EAVE_M;
+        let (mut near, mut far) = (HouseHit::open(0), HouseHit::open(0));
+        for b in 0..count {
+            let b_xz = blockers.xz[b];
+            let gap = (b_xz.xy() - origin.xz())
+                .max(origin.xz() - b_xz.zw())
+                .max(Vec2::ZERO);
+            let gap2 = gap.length_squared();
+            if gap2 <= 0. {
+                return (Vec4::ZERO, Vec3::ZERO);
+            }
+            if gap2 >= reach * reach {
+                continue;
+            }
+            let hit = house_hit(b, origin, ray, rough, blockers);
+            if hit.cover <= 0. || hit.enter >= far.enter {
+                continue;
+            }
+            if hit.enter < near.enter {
+                (near, far) = (hit, near);
+            } else {
+                far = hit;
+            }
+        }
+        let [(front, front_lit), (back, back_lit)] =
+            [near, far].map(|hit| house_look(hit, origin, ray, rough, blockers));
+        let walls = front + back * (1. - front.w);
+        if emission.max_element() <= 0. {
+            return (walls, Vec3::ZERO);
+        }
+        let emission = emission * (PANE_GLOW_CAP / emission.max_element()).min(1.);
+        (walls, emission * (front_lit + back_lit * (1. - front.w)))
+    }
+
+    /// CPU mirror of `polish`, the share of `facade_mirror` that wet setts show.
+    pub(super) fn facade_polish(near_cobble: f32, puddle: f32, rough: f32, rise: f32) -> f32 {
+        near_cobble
+            * puddle
+            * smoothstep_f32(0., 0.05, rise)
+            * (1. - smoothstep_f32(FACADE_ROUGH_FADE[0], FACADE_ROUGH_FADE[1], rough))
+    }
 }
 
 /// Inspects spawned cobble `RegionVisual` meshes to extract the active plaza's
@@ -1083,7 +1377,7 @@ pub(crate) fn clad(mesh: &mut Mesh, grained: bool) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use super::{house_mirror::*, *};
     use crate::facade::{Finish, Kit, cuboid};
     use bevy::{
         ecs::system::RunSystemOnce,
@@ -3333,6 +3627,416 @@ pub(crate) mod tests {
         assert!(forges > 0 && forges < houses.len());
     }
 
+    /// Up to six houses each of the low cottages, the tall ones and the forges.
+    fn sampled_houses() -> [Vec<&'static Building>; 3] {
+        let classes = [(false, false), (false, true), (true, true)].map(|class| {
+            facade::tests::houses()
+                .filter(|h| (h.kind == BuildingKind::Forge, facade::two_storeys(h)) == class)
+                .take(6)
+                .collect::<Vec<_>>()
+        });
+        assert!(classes.iter().all(|class| class.len() == 6));
+        classes
+    }
+
+    /// One packed house, and the point on the ground below its front door.
+    fn packed_alone(house: &Building) -> (WallBlockers, Vec3) {
+        let walls = pack_wall_blockers(std::slice::from_ref(house), None);
+        assert_eq!(walls.count, 1);
+        let base = Vec3::from_array(house.base.metres());
+        (walls, base + Vec3::Z * house.size_mm[2] as f32 / 2000.)
+    }
+
+    /// The numbers in `const NAME = ...;` of `masonry.wesl`.
+    fn shader_numbers(name: &str) -> Vec<f32> {
+        let shader = include_str!("masonry.wesl");
+        let start = format!("\nconst {name} = ");
+        assert_eq!(shader.matches(&start).count(), 1, "{name}");
+        let (_, value) = shader.split_once(&start).unwrap();
+        let (value, _) = value.split_once(';').unwrap();
+        let value = match value.split_once('(') {
+            Some((_, list)) => list.strip_suffix(')').unwrap(),
+            None => value,
+        };
+        value.split(", ").map(|n| n.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn mirrored_parts_match_the_facade_mesh() {
+        // The verge slates stop 2 mm short of the eave.
+        const TOLERANCE_M: f32 = 0.0025;
+        let off = std::cell::RefCell::new(Vec::new());
+        let close = |label: &str, found: f32, mesh: f32, tolerance: f32| {
+            if (found - mesh).abs() > tolerance {
+                off.borrow_mut().push(format!("{label}: {found} {mesh}"));
+            }
+        };
+        for (class, houses) in sampled_houses().into_iter().enumerate() {
+            for house in houses {
+                let (walls, door) = packed_alone(house);
+                let base = door.with_z(house.base.metres()[2]);
+                let (xz, y) = (walls.xz[0], walls.y[0]);
+                let half = Vec2::new(xz.z - xz.x, xz.w - xz.y) / 2.;
+                let parts = facade::pieces(house);
+                let bounds = |name: &str| {
+                    parts
+                        .iter()
+                        .filter(|part| part.name == name)
+                        .map(facade::tests::bounds)
+                        .reduce(|[a, b], [lo, hi]| [a.min(lo), b.max(hi)])
+                };
+                let [eave, ridge] = [y.y, y.w].map(|v| v - base.y);
+                close("eave", eave, facade::wall_height(house), TOLERANCE_M);
+
+                let shell = bounds("roof").unwrap();
+                // The slates overhang the shell's fascia.
+                let slates = bounds("slate courses").unwrap();
+                let [lo, hi] = [shell[0].min(slates[0]), shell[1].max(slates[1])];
+                for (label, found, mesh) in [
+                    ("roof west", -half.x - facade::EAVE_M, lo.x),
+                    ("roof east", half.x + facade::EAVE_M, hi.x),
+                    ("roof back", -half.y - facade::EAVE_M, lo.z),
+                    ("roof front", half.y + facade::EAVE_M, hi.z),
+                    ("ridge", ridge, shell[1].y),
+                ] {
+                    close(label, found, mesh, TOLERANCE_M);
+                }
+
+                let rect = |label: &str, rect: Vec4, [lo, hi]: [Vec3; 2], tolerance: f32| {
+                    let mesh = Vec4::new(lo.x, lo.y, hi.x, hi.y);
+                    let sides = rect.to_array().into_iter().zip(mesh.to_array());
+                    for (side, (found, mesh)) in
+                        ["min x", "min y", "max x", "max y"].into_iter().zip(sides)
+                    {
+                        close(&format!("{label} {side}"), found, mesh, tolerance);
+                    }
+                };
+                rect(
+                    "fanlight",
+                    FACADE_FANLIGHT_RECT,
+                    bounds("door fanlight").unwrap(),
+                    TOLERANCE_M,
+                );
+                rect("door", FACADE_DOOR_RECT, bounds("door").unwrap(), 0.1);
+                // Only the lantern's glass is mirrored, not its rod, cap and base.
+                let lamp = parts
+                    .iter()
+                    .find(|part| part.name == "porch lamp" && part.finish == Finish::Glass)
+                    .map(facade::tests::bounds)
+                    .unwrap();
+                rect("lamp", FACADE_LAMP_RECT, lamp, TOLERANCE_M);
+                close(
+                    "lamp out",
+                    FACADE_LAMP_M,
+                    (lamp[0].z + lamp[1].z) / 2. - half.y,
+                    TOLERANCE_M,
+                );
+
+                let two = facade::two_storeys(house);
+                assert_eq!(two, class > 0);
+                for (slot, name) in [(2, "oriel"), (3, "balcony deck"), (3, "balcony rail")] {
+                    assert_eq!(walls.panes[0][slot] != Vec4::ZERO, two, "{name}");
+                    assert_eq!(bounds(name).is_some(), two, "{name}");
+                }
+                if !two {
+                    continue;
+                }
+
+                // The canted body, without the corbels and the proud stone courses.
+                let [lo, hi] = bounds("oriel").unwrap();
+                let middle = (lo.x + hi.x) / 2.;
+                close("oriel x", oriel_x(0, &walls) - base.x, middle, TOLERANCE_M);
+                close("oriel half", FACADE_ORIEL.x, (hi.x - lo.x) / 2., 0.031);
+                close("oriel out", FACADE_ORIEL.z, hi.z - half.y, 0.031);
+                close("oriel top", eave - FACADE_ORIEL_SPAN.y, hi.y, TOLERANCE_M);
+                assert!(FACADE_ORIEL_SPAN.x > lo.y && FACADE_ORIEL_SPAN.x < lo.y + 0.25);
+                // Its glass is level with the plain window.
+                let plain = walls.panes[0][2] - Vec4::new(base.x, base.y, base.x, base.y);
+                let bay = parts
+                    .iter()
+                    .filter(|part| part.name == "window panes")
+                    .map(facade::tests::bounds)
+                    .filter(|[lo, hi]| {
+                        hi.z > half.y + 0.2 && (lo.x + hi.x).signum() == middle.signum()
+                    })
+                    .reduce(|[a, b], [lo, hi]| [a.min(lo), b.max(hi)])
+                    .unwrap();
+                close(
+                    "oriel glass",
+                    FACADE_ORIEL_GLASS.x,
+                    (bay[1].x - bay[0].x) / 2.,
+                    0.02,
+                );
+                close("oriel sill", plain.y, bay[0].y, 0.12);
+                close("oriel head", plain.w, bay[1].y, 0.12);
+
+                let [lo, hi] = bounds("balcony deck").unwrap();
+                for (label, found, mesh) in [
+                    ("deck west", FACADE_DECK_RECT.x, lo.x),
+                    ("deck east", FACADE_DECK_RECT.z, hi.x),
+                    ("deck out", FACADE_DECK_RECT.w, hi.z - half.y),
+                    ("deck underside", FACADE_DECK_M, lo.y),
+                ] {
+                    close(label, found, mesh, TOLERANCE_M);
+                }
+                let rail = bounds("balcony rail").unwrap();
+                rect("rail", FACADE_RAIL_RECT, rail, TOLERANCE_M);
+                close("rail out", FACADE_RAIL_M, rail[1].z - half.y, 0.016);
+            }
+        }
+        let off = off.into_inner();
+        assert!(off.is_empty(), "{off:#?}");
+    }
+
+    #[test]
+    fn mirrored_rail_covers_as_much_as_its_iron() {
+        let house = sampled_houses()[1][0];
+        let front = house.size_mm[2] as f32 / 2000.;
+        let faces: Vec<[Vec2; 3]> = facade::pieces(house)
+            .iter()
+            .filter(|part| part.name == "balcony rail")
+            .flat_map(|part| floats::<3>(&part.mesh, Mesh::ATTRIBUTE_POSITION))
+            .map(Vec3::from_array)
+            .collect::<Vec<_>>()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            // The front rail only. Both returns stand nearer to the wall.
+            .filter(|face| face.iter().all(|p| p.z > front + 0.55))
+            .map(|face| face.map(|p| p.xy()))
+            .collect();
+        let solid = |p: Vec2| {
+            faces.iter().any(|[a, b, c]| {
+                let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (*b - *a).perp_dot(p - *a));
+                let area = (*b - *a).perp_dot(*c - *a);
+                area.abs() > 1e-9 && sides.iter().all(|s| s * area >= 0.)
+            })
+        };
+        const STEPS: [u32; 2] = [400, 200];
+        let rect = FACADE_RAIL_RECT;
+        let mut hits = 0;
+        for ix in 0..STEPS[0] {
+            for iy in 0..STEPS[1] {
+                let at = (Vec2::new(ix as f32, iy as f32) + 0.5)
+                    / Vec2::new(STEPS[0] as f32, STEPS[1] as f32);
+                hits += u32::from(solid(rect.xy() + (rect.zw() - rect.xy()) * at));
+            }
+        }
+        let share = hits as f32 / (STEPS[0] * STEPS[1]) as f32;
+        assert!((share - FACADE_RAIL_COVER).abs() < 0.02, "{share}");
+    }
+
+    #[test]
+    fn mirrored_roof_follows_roof_y_and_leaves_no_gap_at_the_eave() {
+        for house in sampled_houses()
+            .into_iter()
+            .flat_map(|class| class.into_iter().take(2))
+        {
+            let (walls, door) = packed_alone(house);
+            let (xz, y) = (walls.xz[0], walls.y[0]);
+            let size = Vec2::new(xz.z - xz.x, xz.w - xz.y);
+            let [eave, ridge] = [y.y, y.w].map(|v| v - door.y);
+            let span = size.x + 2. * facade::EAVE_M;
+            let shown = |from: Vec3, ray: Vec3| house_hit(0, from, ray.normalize(), 0., &walls);
+            for i in 0..=200 {
+                let x = (i as f32 / 200. - 0.5) * span;
+                let want = facade::roof_y(size, [eave, ridge], x);
+                let prism = |p: Vec2| eave + (ridge - eave) * p.y * (1. - x.abs() / (p.x * span));
+                let union = prism(FACADE_ROOF_LOWER).max(prism(FACADE_ROOF_UPPER));
+                assert!((union - want).abs() < 1e-3, "{x}: {union} {want}");
+
+                // A level ray into the gable meets the same outline.
+                let from = door + Vec3::new(x, want, 4.);
+                let above = shown(from + Vec3::Y * 0.01, Vec3::NEG_Z);
+                assert_eq!(above.cover, 0., "{x}");
+                if want - eave > 0.3 {
+                    let below = shown(from - Vec3::Y * 0.25, Vec3::NEG_Z);
+                    assert!(below.cover > 0.99, "{x}: {below:?}");
+                    assert_eq!(below.part, HousePart::Gable);
+                }
+            }
+
+            // Climb from the wall past the eave to the sky, from the side, the
+            // gable end and a corner.
+            let centre = door - Vec3::Z * size.y / 2.;
+            for (from, aim) in [
+                (Vec3::new(-size.x / 2. - 5., 0., 0.), Vec3::X),
+                (Vec3::new(0.3, 0., size.y / 2. + 5.), Vec3::NEG_Z),
+                (
+                    Vec3::new(-size.x / 2. - 3., 0., size.y / 2. + 3.),
+                    Vec3::new(1., 0., -1.).normalize(),
+                ),
+            ] {
+                let mut parts = Vec::new();
+                let mut last = 1_f32;
+                for i in 0..=8000 {
+                    let hit = shown(centre + from, aim + Vec3::Y * (0.2 + i as f32 * 5e-4));
+                    assert!(hit.cover <= last + 1e-4, "gap at step {i}: {last} {hit:?}");
+                    last = hit.cover;
+                    if hit.cover > 0.5 && !parts.contains(&hit.part) {
+                        parts.push(hit.part);
+                    }
+                }
+                assert_eq!(last, 0.);
+                assert!(parts.contains(&HousePart::Soffit), "{aim}: {parts:?}");
+                assert!(parts.len() >= 2, "{aim}: {parts:?}");
+            }
+
+            // Across a wide street the slates show above the eave.
+            let from = centre - Vec3::X * (size.x / 2. + 7.);
+            let knee = Vec3::new(-size.x / 4., eave + 0.3 * (ridge - eave), 0.);
+            let hit = shown(
+                from + Vec3::Y * eave * 0.9,
+                centre + knee - from - Vec3::Y * eave * 0.9,
+            );
+            assert_eq!(hit.part, HousePart::Slate, "{hit:?}");
+            assert!(hit.cover > 0.9, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn mirrored_oriel_takes_the_side_across_from_the_plain_window() {
+        let mut sides = [0; 2];
+        for (class, houses) in sampled_houses().into_iter().enumerate() {
+            for house in houses {
+                let (mut walls, door) = packed_alone(house);
+                let window_x = walls.panes[0][1].xy().midpoint(walls.panes[0][1].zw()).x - door.x;
+                let level = facade::ORIEL_FOOT_M + 0.6;
+                // A level ray into the upper wall on either side of the door.
+                let parts = [-1., 1.].map(|side| {
+                    let from = door + Vec3::new(side * window_x, level, 3.);
+                    house_hit(0, from, Vec3::NEG_Z, 0., &walls).part
+                });
+                if class == 0 {
+                    assert!(!parts.contains(&HousePart::Oriel), "{parts:?}");
+                    continue;
+                }
+                let plain_x = walls.panes[0][2].xy().midpoint(walls.panes[0][2].zw()).x;
+                let east = plain_x < door.x;
+                sides[usize::from(east)] += 1;
+                assert_eq!(parts[usize::from(east)], HousePart::Oriel);
+                assert_eq!(parts[usize::from(!east)], HousePart::Front);
+
+                // A ray along the wall meets the bay and misses the flat front.
+                let side = if east { 1. } else { -1. };
+                let along = door + Vec3::new(side * (window_x + 4.), level, 0.2);
+                let hit = house_hit(0, along, Vec3::X * -side, 0., &walls);
+                assert_eq!(hit.part, HousePart::Oriel);
+                assert!(hit.cover > 0.9, "{hit:?}");
+                walls.panes[0][2] = Vec4::ZERO;
+                assert_eq!(house_hit(0, along, Vec3::X * -side, 0., &walls).cover, 0.);
+            }
+        }
+        assert!(sides.iter().all(|&n| n > 0), "{sides:?}");
+    }
+
+    #[test]
+    fn mirrored_balcony_hides_low_door_glass_and_its_rail_dims_the_rest() {
+        const FROM_WALL_M: f32 = 3.;
+        for house in sampled_houses().into_iter().skip(1).flatten() {
+            let (walls, door) = packed_alone(house);
+            let mut bare = walls;
+            // Move the glass to another slot, which keeps it lit without a balcony.
+            bare.panes[0].swap(0, 3);
+            bare.panes[0][3] = Vec4::ZERO;
+            let glass = walls.panes[0][3] - Vec4::new(door.x, door.y, door.x, door.y);
+            let look = |walls: &WallBlockers, height: f32| {
+                let ray = Vec3::new(0., height, -FROM_WALL_M).normalize();
+                let from = door + Vec3::Z * FROM_WALL_M;
+                let (body, glow) = facade_mirror(from, ray, 0., walls, Vec3::ONE);
+                (body, glow.x)
+            };
+            // The ray to this height passes the middle of the deck.
+            let low = facade::DECK_TOP_M + 0.25;
+            assert!(glass.y < low - 0.1 && glass.w > 3.7, "{glass}");
+            assert!(look(&bare, low).1 > 0.99);
+            let (stone, glow) = look(&walls, low);
+            assert!(glow < 1e-3, "{glow}");
+            assert!((stone.x / stone.z - FACADE_STONE.x / FACADE_STONE.z).abs() < 1e-3);
+            // This one clears the deck and passes between the top and bottom rails.
+            let middle = 3.6;
+            let (_, open) = look(&bare, middle);
+            let (_, railed) = look(&walls, middle);
+            assert!(open > 0.99, "{open}");
+            assert!(
+                (railed / open - (1. - FACADE_RAIL_COVER)).abs() < 1e-3,
+                "{railed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nearer_house_hides_the_parts_of_the_one_behind() {
+        const ROUGH: f32 = 0.055;
+        let house = sampled_houses()[1][0];
+        let (one, door) = packed_alone(house);
+        let depth = house.size_mm[2] as f32 / 1000.;
+        // The same house twice along Z, so the nearer one hides the other.
+        let pair = |swap: bool| {
+            let mut pair = one;
+            pair.count = 2;
+            let (near, far) = if swap { (1, 0) } else { (0, 1) };
+            let back = Vec4::new(0., depth + 2., 0., depth + 2.);
+            (pair.xz[near], pair.xz[far]) = (one.xz[0], one.xz[0] - back);
+            (pair.y[near], pair.y[far]) = (one.y[0], one.y[0]);
+            (pair.panes[near], pair.panes[far]) = (one.panes[0], one.panes[0]);
+            pair
+        };
+        let [pair, swapped] = [false, true].map(pair);
+        let mut far = one;
+        far.xz[0] = pair.xz[1];
+        let (mut hidden, mut open) = (0, 0);
+        for from in [Vec3::Z * 3., Vec3::new(1.5, 0., 4.), Vec3::new(-5., 0., 2.)] {
+            for turn in -60..=60 {
+                for climb in 0..=40 {
+                    let (x, z) = (turn as f32 * 0.02).sin_cos();
+                    let ray = Vec3::new(x, climb as f32 * 0.05, -z).normalize();
+                    let see = |walls| facade_mirror(door + from, ray, ROUGH, walls, Vec3::ONE);
+                    let (both, glow) = see(&pair);
+                    let (other, other_glow) = see(&swapped);
+                    assert!((both - other).abs().max_element() < 1e-5, "{ray}");
+                    assert!((glow - other_glow).abs().max_element() < 1e-5, "{ray}");
+                    let (alone, alone_glow) = see(&one);
+                    if alone.w > 0.9999 {
+                        hidden += 1;
+                        assert!((both - alone).abs().max_element() < 2e-4, "{ray}");
+                        assert!((glow - alone_glow).abs().max_element() < 2e-4, "{ray}");
+                    } else if alone.w == 0. {
+                        let (behind, behind_glow) = see(&far);
+                        open += usize::from(behind.w > 0.);
+                        assert!((both - behind).abs().max_element() < 1e-5, "{ray}");
+                        assert!((glow - behind_glow).abs().max_element() < 1e-5, "{ray}");
+                    }
+                }
+            }
+        }
+        assert!(hidden > 1000 && open > 50, "{hidden} {open}");
+    }
+
+    #[test]
+    fn mirrored_door_and_lantern_light_the_front_at_night_only() {
+        let house = sampled_houses()[0][0];
+        let (walls, door) = packed_alone(house);
+        let from = door + Vec3::Z * 3.;
+        let look = |at: Vec3, emission: Vec3| {
+            facade_mirror(from, (door + at - from).normalize(), 0., &walls, emission)
+        };
+        let (leaf, dark) = look(Vec3::new(0., 1., 0.), Vec3::ONE);
+        assert!((leaf.x / leaf.z - FACADE_DOOR.x / FACADE_DOOR.z).abs() < 1e-3);
+        assert_eq!(dark, Vec3::ZERO);
+        let fanlight = FACADE_FANLIGHT_RECT
+            .xy()
+            .midpoint(FACADE_FANLIGHT_RECT.zw());
+        let lantern = FACADE_LAMP_RECT.xy().midpoint(FACADE_LAMP_RECT.zw());
+        for (at, bright) in [
+            (fanlight.extend(0.), 0.6),
+            (lantern.extend(FACADE_LAMP_M), 0.9),
+        ] {
+            assert!(look(at, Vec3::ONE).1.x > bright, "{at}");
+            assert_eq!(look(at, Vec3::ZERO).1, Vec3::ZERO);
+        }
+    }
+
     #[test]
     fn mirrored_wall_tints_average_the_facade_kit() {
         let linear = |rgb: u32| {
@@ -3341,10 +4045,21 @@ pub(crate) mod tests {
         };
         let plaster =
             facade::PLASTERS.into_iter().map(linear).sum::<Vec3>() / facade::PLASTERS.len() as f32;
-        // Both constants are rounded to three decimals.
+        let stone =
+            facade::STONES.into_iter().map(linear).sum::<Vec3>() / facade::STONES.len() as f32;
+        // Doors are painted in the brick or the timber tint.
+        let door = linear(facade::BRICK).midpoint(linear(facade::WOOD));
+        // All of them are rounded to three decimals.
         for (tint, kit) in [
             (FACADE_PLASTER, plaster),
             (FACADE_BRICK, linear(facade::BRICK)),
+            (FACADE_SLATE, linear(facade::SLATE)),
+            (FACADE_SOFFIT, linear(facade::FASCIA)),
+            (FACADE_GABLE, linear(facade::GABLE)),
+            (FACADE_DOOR, door),
+            (FACADE_WOOD, linear(facade::WOOD)),
+            (FACADE_STONE, stone),
+            (FACADE_IRON, linear(facade::IRON)),
         ] {
             assert!((tint - kit).abs().max_element() <= 0.000_51, "{tint} {kit}");
         }
@@ -3485,6 +4200,27 @@ pub(crate) mod tests {
             full.xz[b] = Vec4::new(x, 5., x + 1., 6.);
             full.y[b] = Vec4::new(-0.5, 3., 0., 0.);
         }
+        // Real roofs, bays and balconies take the last slots, south of the street.
+        for (slot, house) in sampled_houses()
+            .into_iter()
+            .flatten()
+            .step_by(4)
+            .enumerate()
+        {
+            let b = MAX_WALL_BLOCKERS - 1 - slot;
+            let (one, door) = packed_alone(house);
+            let shift = Vec2::new(slot as f32 * 7. - 14., -9.) - door.xz();
+            full.xz[b] = one.xz[0] + Vec4::new(shift.x, shift.y, shift.x, shift.y);
+            full.y[b] = one.y[0] - Vec4::splat(door.y);
+            let shift = Vec4::new(shift.x, -door.y, shift.x, -door.y);
+            full.panes[b] = one.panes[0].map(|pane| {
+                if pane == Vec4::ZERO {
+                    pane
+                } else {
+                    pane + shift
+                }
+            });
+        }
         let allocated = crate::heap::allocs(|| {
             for step in 0..720 {
                 let (z, x) = (step as f32 * 0.5).to_radians().sin_cos();
@@ -3608,52 +4344,187 @@ pub(crate) mod tests {
     #[test]
     fn mirrored_house_shader_matches_rust() {
         let shader = include_str!("masonry.wesl");
-        let vec3 = |c: Vec3| format!("vec3<f32>({}, {}, {})", c.x, c.y, c.z);
-        let [fade, rough] =
-            [FACADE_FADE_M, FACADE_ROUGH_FADE].map(|[a, b]| format!("vec2<f32>({a:?}, {b:?})"));
-        for term in [
-            format!("const FACADE_FADE_M = {fade};"),
-            format!("const FACADE_ROUGH_FADE = {rough};"),
-            format!("const FACADE_EDGE_M = {FACADE_EDGE_M:.2};"),
-            format!("const FACADE_SPREAD = {FACADE_SPREAD:?};"),
-            format!("const FACADE_FOOT_M = {FACADE_FOOT_M:?};"),
-            format!("const FACADE_FOOT_SHADE = {FACADE_FOOT_SHADE:?};"),
-            format!("const FACADE_PLASTER = {};", vec3(FACADE_PLASTER)),
-            format!("const FACADE_BRICK = {};", vec3(FACADE_BRICK)),
+        // The shader rounds a few of the kit's ratios.
+        for (name, rust) in [
+            ("FACADE_FADE_M", &FACADE_FADE_M[..]),
+            ("FACADE_ROUGH_FADE", &FACADE_ROUGH_FADE),
+            ("FACADE_EDGE_M", &[FACADE_EDGE_M]),
+            ("FACADE_SPREAD", &[FACADE_SPREAD]),
+            ("FACADE_FOOT_M", &[FACADE_FOOT_M]),
+            ("FACADE_FOOT_SHADE", &[FACADE_FOOT_SHADE]),
+            ("FACADE_PLASTER", &FACADE_PLASTER.to_array()),
+            ("FACADE_BRICK", &FACADE_BRICK.to_array()),
+            ("FACADE_SLATE", &FACADE_SLATE.to_array()),
+            ("FACADE_SOFFIT", &FACADE_SOFFIT.to_array()),
+            ("FACADE_GABLE", &FACADE_GABLE.to_array()),
+            ("FACADE_DOOR", &FACADE_DOOR.to_array()),
+            ("FACADE_WOOD", &FACADE_WOOD.to_array()),
+            ("FACADE_STONE", &FACADE_STONE.to_array()),
+            ("FACADE_IRON", &FACADE_IRON.to_array()),
+            ("PANE_GLOW_CAP", &[PANE_GLOW_CAP]),
+            ("FACADE_FOOTING_M", &[WALL_FOOTING_M]),
+            ("FACADE_EAVE_M", &[facade::EAVE_M]),
+            ("FACADE_ROOF_LOWER", &FACADE_ROOF_LOWER.to_array()),
+            ("FACADE_ROOF_UPPER", &FACADE_ROOF_UPPER.to_array()),
+            ("FACADE_DOOR_RECT", &FACADE_DOOR_RECT.to_array()),
+            ("FACADE_FANLIGHT_RECT", &FACADE_FANLIGHT_RECT.to_array()),
+            ("FACADE_LAMP_RECT", &FACADE_LAMP_RECT.to_array()),
+            ("FACADE_LAMP_M", &[FACADE_LAMP_M]),
+            ("FACADE_ORIEL", &FACADE_ORIEL.to_array()),
+            ("FACADE_ORIEL_SPAN", &FACADE_ORIEL_SPAN.to_array()),
+            ("FACADE_ORIEL_GLASS", &FACADE_ORIEL_GLASS.to_array()),
+            ("FACADE_DECK_M", &[FACADE_DECK_M]),
+            ("FACADE_DECK_RECT", &FACADE_DECK_RECT.to_array()),
+            ("FACADE_RAIL_RECT", &FACADE_RAIL_RECT.to_array()),
+            ("FACADE_RAIL_M", &[FACADE_RAIL_M]),
+            ("FACADE_RAIL_COVER", &[FACADE_RAIL_COVER]),
         ] {
-            assert_eq!(shader.matches(&term).count(), 1, "{term}");
+            let found = shader_numbers(name);
+            assert_eq!(found.len(), rust.len(), "{name}");
+            for (a, b) in found.iter().zip(rust) {
+                assert!((a - b).abs() < 2e-6, "{name}: {found:?} {rust:?}");
+            }
         }
-        let (_, search) = shader.split_once("fn facade_mirror(").unwrap();
-        let (search, rest) = search.split_once("\n}\n").unwrap();
-        for term in [
-            "let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);",
-            "max(max(b_xz.xy - origin.xz, origin.xz - b_xz.zw), vec2<f32>(0.0))",
-            "if gap2 <= 0.0 {",
-            "if gap2 >= FACADE_FADE_M.y * FACADE_FADE_M.y {",
-            "slab_interval(origin.x, ray.x, b_xz.x, b_xz.z)",
-            "slab_interval(origin.y, ray.y, b_y.x, b_y.y)",
-            "slab_interval(origin.z, ray.z, b_xz.y, b_xz.w)",
-            "let enter = max(ix.x, max(iy.x, iz.x));",
-            "let leave = min(ix.y, min(iy.y, iz.y));",
-            "if enter <= 0.0 || leave <= enter || enter >= far_m {",
-            "let inner = origin + ray * (0.5 * (enter + leave));",
-            "let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);",
-            "let inset = min(min(side.x, side.y), b_y.y - inner.y);",
-            "let feather = FACADE_EDGE_M + FACADE_SPREAD * rough * rough * enter;",
-            "smoothstep(0.0, feather, inset) * (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter))",
-            "mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * enter))",
-            "let tint = select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * enter < b_y.z);",
-            "let wall = vec4<f32>(tint * foot, 1.0) * cover;",
-            "let front = ray.z < 0.0 && enter <= iz.x;",
-            "let walls = near + far * (1.0 - near.a);",
-            "let lit = pane_hit(origin, ray, rough, near_hit, near_m)",
-            "+ pane_hit(origin, ray, rough, far_hit, far_m) * (1.0 - near.a);",
+        // Each function of the mirror keeps the terms that its CPU copy has.
+        let body = |name: &str| {
+            let (_, body) = shader.split_once(&format!("\nfn {name}(")).unwrap();
+            body.split_once("\n}\n").unwrap().0
+        };
+        for (name, terms) in [
+            (
+                "facade_blur",
+                &["return FACADE_EDGE_M + FACADE_SPREAD * rough * rough * travel;"][..],
+            ),
+            (
+                "box_cover",
+                &[
+                    "let span = max(min(at + half_m, rect.zw) - max(at - half_m, rect.xy), vec2<f32>(0.0));",
+                    "let share = span / (2.0 * half_m);",
+                    "return share.x * share.y;",
+                ],
+            ),
+            (
+                "pane_cover",
+                &[
+                    "cover += box_cover(at, half_m, masonry.pane_rects[b][i]);",
+                    "return min(cover, 1.0);",
+                ],
+            ),
+            (
+                "part_cover",
+                &[
+                    "return smoothstep(0.0, facade_blur(rough, enter), inset)",
+                    "* (1.0 - smoothstep(FACADE_FADE_M.x, FACADE_FADE_M.y, enter));",
+                ],
+            ),
+            (
+                "with_part",
+                &[
+                    "next.cover = max(hit.cover, cover);",
+                    "if cover > 0.0 && enter < hit.enter {",
+                ],
+            ),
+            (
+                "with_roof_prism",
+                &[
+                    "slab_interval(v.x + u.x, v.y + u.y, -1.0, 1.0)",
+                    "slab_interval(v.x - u.x, v.y - u.y, -1.0, 1.0)",
+                    "slab_interval(v.x, v.y, 0.0, 1.0)",
+                    "slab_interval(at.z, ray.z, -size.z, size.z)",
+                    "let slope = (1.0 - inner.y / size.y - abs(inner.x) / size.x) / length(1.0 / size.xy);",
+                    "let inset = min(slope, size.z - abs(inner.z));",
+                    "if enter <= ends.x {",
+                    "} else if enter <= rise.x {",
+                ],
+            ),
+            (
+                "with_roof",
+                &[
+                    "let reach = 0.5 * (b_xz.zw - b_xz.xy) + FACADE_EAVE_M;",
+                    "let soffit_m = -at.y / max(ray.y, 1e-6);",
+                    "let under = reach - abs(at.xz + ray.xz * soffit_m);",
+                    "let inset = min(under.x, under.y) * ray.y;",
+                    "let size = vec2<f32>(2.0 * reach.x, b_y.w - b_y.y);",
+                    "vec3<f32>(size * FACADE_ROOF_LOWER, reach.y)",
+                    "vec3<f32>(size * FACADE_ROOF_UPPER, reach.y)",
+                ],
+            ),
+            (
+                "oriel_x",
+                &["return b_xz.x + b_xz.z - 0.5 * (plain.x + plain.z);"],
+            ),
+            (
+                "with_oriel",
+                &[
+                    "let cant = FACADE_ORIEL.y * vec2<f32>(at.z, ray.z);",
+                    "slab_interval(cant.x + at.x, cant.y + ray.x, -FACADE_ORIEL.x, FACADE_ORIEL.x)",
+                    "slab_interval(cant.x - at.x, cant.y - ray.x, -FACADE_ORIEL.x, FACADE_ORIEL.x)",
+                    "slab_interval(at.z, ray.z, 0.0, FACADE_ORIEL.z)",
+                    "let top = b_y.y - b_y.x - FACADE_FOOTING_M - FACADE_ORIEL_SPAN.y;",
+                    "slab_interval(at.y, ray.y, FACADE_ORIEL_SPAN.x, top)",
+                    "let inset = min(side, FACADE_ORIEL.z - inner.z);",
+                ],
+            ),
+            (
+                "house_hit",
+                &[
+                    "let roofed = b_y.w > b_y.y;",
+                    "slab_interval(origin.x, ray.x, b_xz.x, b_xz.z)",
+                    "slab_interval(origin.y, ray.y, b_y.x, b_y.y)",
+                    "slab_interval(origin.z, ray.z, b_xz.y, b_xz.w)",
+                    "let enter = max(ix.x, max(iy.x, iz.x));",
+                    "let leave = min(ix.y, min(iy.y, iz.y));",
+                    "if enter > 0.0 && leave > enter {",
+                    "let inner = origin + ray * (0.5 * (enter + leave));",
+                    "let side = min(inner.xz - b_xz.xy, b_xz.zw - inner.xz);",
+                    "let inset = min(min(side.x, side.y), select(b_y.y - inner.y, side.x, roofed));",
+                    "let front = ray.z < 0.0 && enter <= iz.x;",
+                    "if plain.z > plain.x {",
+                ],
+            ),
+            (
+                "house_look",
+                &[
+                    "select(FACADE_PLASTER, FACADE_BRICK, origin.y + ray.y * hit.enter < b_y.z)",
+                    "tint = mix(tint, FACADE_DOOR, box_cover(at.xy, blur, FACADE_DOOR_RECT));",
+                    "+ box_cover(at.xy, blur, FACADE_FANLIGHT_RECT);",
+                    "tint = FACADE_SOFFIT * FACADE_FOOT_SHADE;",
+                    "tint *= mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * hit.enter));",
+                    "let rail_m = (FACADE_RAIL_M - local.z) / outward;",
+                    "let deck_m = (FACADE_DECK_M - local.y) / max(ray.y, 1e-6);",
+                    "tint = mix(mix(tint, FACADE_IRON, rail), FACADE_STONE * FACADE_FOOT_SHADE, deck);",
+                    "lit *= (1.0 - rail) * (1.0 - deck);",
+                    "let lamp_m = (FACADE_LAMP_M - local.z) / outward;",
+                    "lit = mix(lit, 1.0, lamp);",
+                    "return HouseLook(vec4<f32>(tint, 1.0) * hit.cover, lit * hit.cover);",
+                ],
+            ),
+            (
+                "facade_mirror",
+                &[
+                    "let count = min(masonry.blocker_meta.x, MAX_WALL_BLOCKERS);",
+                    "let reach = FACADE_FADE_M.y + 1.5 * FACADE_EAVE_M;",
+                    "max(max(b_xz.xy - origin.xz, origin.xz - b_xz.zw), vec2<f32>(0.0))",
+                    "if gap2 <= 0.0 {",
+                    "if gap2 >= reach * reach {",
+                    "if hit.cover <= 0.0 || hit.enter >= far.enter {",
+                    "if hit.enter < near.enter {",
+                    "let walls = front.body + back.body * (1.0 - front.body.a);",
+                    "let lit = front.lit + back.lit * (1.0 - front.body.a);",
+                    "return Mirrored(walls, emission * (min(PANE_GLOW_CAP / peak, 1.0) * lit));",
+                ],
+            ),
         ] {
-            assert_eq!(search.matches(term).count(), 1, "{term}");
+            for term in terms {
+                assert_eq!(body(name).matches(term).count(), 1, "{name}: {term}");
+            }
         }
+        let (_, search) = shader.split_once("\nfn facade_blur(").unwrap();
+        let (search, rest) = search.split_once("\nfn facade_mirror(").unwrap();
+        let (mirror, rest) = rest.split_once("\n}\n").unwrap();
         // The search reads the packed walls only: no lights, textures or derivatives.
         for term in ["clustered", "lights", "textureSample", "dpdx", "dpdy"] {
-            assert!(!search.contains(term), "{term}");
+            assert!(!search.contains(term) && !mirror.contains(term), "{term}");
         }
         for term in [
             "let polish = near_cobble * puddle * smoothstep(0.0, 0.05, ray.y)",
@@ -3665,15 +4536,8 @@ pub(crate) mod tests {
         ] {
             assert_eq!(rest.matches(term).count(), 1, "{term}");
         }
-        for term in [
-            format!("const PANE_GLOW_CAP = {PANE_GLOW_CAP:?};"),
-            "let span = max(min(at + half_m, pane.zw) - max(at - half_m, pane.xy), vec2<f32>(0.0));"
-                .to_owned(),
-            "lit += panes * env_brdf * mix(orm_occlusion, 1.0, 0.75 * puddle);"
-                .to_owned(),
-        ] {
-            assert_eq!(shader.matches(&term).count(), 1, "{term}");
-        }
+        let lit = "lit += panes * env_brdf * mix(orm_occlusion, 1.0, 0.75 * puddle);";
+        assert_eq!(rest.matches(lit).count(), 1);
         // Houses take the sheet's occlusion, never the screen-space one.
         let (_, mirrored) = rest.split_once("if houses.a > 0.0 {").unwrap();
         let mirrored = mirrored.split_once('}').unwrap().0;
