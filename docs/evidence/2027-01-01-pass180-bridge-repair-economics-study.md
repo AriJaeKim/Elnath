@@ -8,8 +8,8 @@
 ## Executive Summary
 
 - On `origin/main` (`e0b3c757`), the flooded-road bridge-repair fixture runs at **30 Hz** (`EXPEDITION_TICKS_PER_SECOND = 30`, `EXPEDITION_MM_PER_TICK = 150`).
-- Solo Ridge completion takes **`10,800` ticks (`360.0 s`)**; the canonical Ford + `Wait(270)` handoff path (`seal_handoff_and_ford_credit_both_characters`) completes at **`8,370` ticks (`279.0 s`)**.
-- The verified elapsed advantage of the Ford route over the Ridge under the full closed-window wait (`period_ticks - last_start = 450 - 180 = 270` ticks) is **`2,430` ticks (`81.0 s`)** solo, yielding a 2-party coordination break-even of **`1,215` ticks (`40.5 s`)** per player.
+- Solo Ridge completion takes **`10,800` ticks (`360.0 s`)**; the canonical Ford + `Wait(270)` handoff path (`seal_handoff_and_ford_credit_both_characters`, waiting `270` ticks from arrival phase `360` to the last safe start at phase `180`, whereas minimum ebb wait from phase `360` is `90` ticks and closed bank phases `181..=449` span `269` phases) completes at **`8,370` ticks (`279.0 s`)**.
+- The verified elapsed advantage of the Ford route over the Ridge under that `Wait(270)` benchmark (`10,800 - 8,370`) is **`2,430` ticks (`81.0 s`)** solo, yielding a worst-case 2-party coordination break-even of **`1,215` ticks (`40.5 s`)** per player.
 - **`OFFER_TICKS = 900` (`30.0 s`)** sits safely below both thresholds for the current 2-seat fixture (`37.04%` of solo elapsed savings; `74.07%` of 2-party break-even, leaving `+315` ticks / `+10.5 s` per player of headroom, or `+630` player-ticks net surplus).
 - Scaling the same `OFFER_TICKS = 900` window to **3 or 4 players** crosses break-even under `2,430`-tick savings (`810.0` ticks at `N = 3`, `-90` ticks deficit; `607.5` ticks at `N = 4`, `-292.5` ticks deficit). No runtime constants are changed today; recommendations are recorded for future M2/M3 multi-seat tuning.
 
@@ -23,9 +23,9 @@ Every constant below was read directly from `origin/main` (`e0b3c757936a196b7e47
 
 | Constant / Field | Value | Units | Exact Source |
 |---|---:|---|---|
-| `TICKS_PER_SECOND` | `60` | Hz (region sim) | `crates/elnath_core/src/lib.rs:27` |
-| `EXPEDITION_TICKS_PER_SECOND` | `30` | Hz (flooded road) | `crates/elnath_core/src/lib.rs:32` |
-| `EXPEDITION_MM_PER_TICK` | `150` | mm/tick (`4.5 m/s`) | `crates/elnath_core/src/lib.rs:34` |
+| `TICKS_PER_SECOND` | `60` | Hz (region sim) | `crates/elnath_core/src/lib.rs:28` |
+| `EXPEDITION_TICKS_PER_SECOND` | `30` | Hz (flooded road) | `crates/elnath_core/src/lib.rs:33` |
+| `EXPEDITION_MM_PER_TICK` | `150` | mm/tick (`4.5 m/s`) | `crates/elnath_core/src/lib.rs:35` |
 | `OFFER_TICKS` | `900` | expedition ticks (`30.0 s`) | `crates/elnath_sim/src/lib.rs:145` |
 | `FORD_ADVICE_PHASE` | `150` | expedition ticks (`5.0 s`) | `crates/elnath_sim/src/lib.rs:151` |
 | `VALLEY_SEED` | `42` | world clock seed | `crates/elnath_sim/src/lib.rs:147` |
@@ -38,29 +38,29 @@ Every constant below was read directly from `origin/main` (`e0b3c757936a196b7e47
 | `ridge_mm` | `810,000` | `5,400` | `180.0` | `content/valley.json:7` |
 | `ford_mm` | `405,000` | `2,700` | `90.0` | `content/valley.json:8` |
 | `water_mm` | `27,000` | `180` | `6.0` | `content/valley.json:9` |
-| `approach_mm()` | `189,000` | `1,260` | `42.0` | `crates/elnath_core/src/lib.rs:141-143` (`(ford_mm - water_mm) / 2`) |
-| `exit_mm` | `189,000` | `1,260` | `42.0` | `crates/elnath_sim/src/lib.rs:230,588` (`ford_mm - water_mm - approach_mm`) |
+| `approach_mm()` | `189,000` | `1,260` | `42.0` | `crates/elnath_core/src/lib.rs:153-155` (`(ford_mm - water_mm) / 2`) |
+| `exit_mm` | `189,000` | `1,260` | `42.0` | `crates/elnath_sim/src/lib.rs:244,588` (`ford_mm - water_mm - approach_mm`) |
 | `bridge_mm` | `45,000` | `300` | `10.0` | `content/valley.json:10` |
 | `period_ticks` | `450` | `450` | `15.0` | `content/valley.json:11` |
 | `warning_tick` | `270` | `270` | `9.0` | `content/valley.json:12` |
 | `surge_tick` | `360` | `360` | `12.0` | `content/valley.json:13` |
-| `last_start` | `180` | `180` | `6.0` | `crates/elnath_sim/src/lib.rs:236` (`surge_tick - water`) |
-| Closed tide window | `270` | `270` | `9.0` | `period_ticks - last_start` (`450 - 180`) |
+| `last_start` | `180` | `180` | `6.0` | `crates/elnath_sim/src/lib.rs:250` (`surge_tick - water`) |
+| Closed bank phases (`181..=449`) | `269` phases | `269` max forced wait | `8.97` | `period_ticks - (last_start + 1)` (`450 - 181`; `Wait(270)` spans arrival `360` → `180`) |
 
 ### Party Scaling, Journal Limits & Reward/Sink Rules
 
 | Rule / Constant | Value | Exact Source |
 |---|---|---|
-| Active expedition seats | `2` (`Actor::A`, `Actor::B`; seats `>= 2` observe) | `crates/elnath_core/src/lib.rs:146-153`, `crates/elnath_sim/src/lib.rs:299` |
+| Active expedition seats | `2` (`Actor::A`, `Actor::B`; seats `>= 2` observe) | `crates/elnath_core/src/lib.rs:159-172`, `crates/elnath_sim/src/lib.rs:300` |
 | `MAX_COMMANDS` | `2,048` turns total | `crates/elnath_sim/src/journal.rs:9` |
 | `COMMANDS_PER_SEAT` | `1,024` turns per seat (`MAX_COMMANDS / 2`) | `crates/elnath_sim/src/expedition.rs:64` |
 | `HOME_AND_DELIVERY` | `2` reserved turns once carrying | `crates/elnath_sim/src/expedition.rs:65` |
-| Starter cache & seal craft | `1` starter cache per player (`claimed`), `0` ticks elapsed for `Cache`/`Craft`/`Offer`/`Take` | `crates/elnath_sim/src/lib.rs:537-564` |
+| Starter cache & seal craft | `1` starter cache per player (`claimed`), `0` ticks elapsed for `Cache`/`Craft`/`Offer`/`Take` | `crates/elnath_sim/src/lib.rs:535-564` |
 | Seal consumption (sink) | Consumed on successful `Wade` (`player.stamp = player.seal.take()`); **preserved** on `SweptBack`; remaining seals/ingredients cleared on `Deliver` | `crates/elnath_sim/src/lib.rs:589-594,659-663` |
-| Bridge repair reward | `2` fittings (`BridgeState::fittings`), opens `300`-tick `Cross` (`bridge_mm`) and personal `Inspection` (`600` ticks round-trip) | `crates/elnath_sim/src/expedition.rs:21-23`, `crates/elnath_sim/src/lib.rs:666-679` |
-| Potter standing & store reward | `potter_routine.meet(..., helped=true)` for `carrier`, and separately for distinct `maker != carrier`: `+1` favour, `+1` potter workshop supply (cap `MAX_RESIDENT_SUPPLIES = 64`), resets `Goal::Gather` need, records `Event::HelpedByPlayer` | `crates/elnath_sim/src/lib.rs:650-658`, `crates/elnath_sim/src/routine.rs:38,451-465` |
-| Region broadsheet salience | `BroadsheetTemplate::BridgeRepaired => 900` (second only to `GogaiBulletin => 950`) | `crates/elnath_sim/src/chronicle.rs:124-126` |
-| Region economy reference rates | `BARTER_TICKS = 60` (`@ 60 Hz`), `BARTER_COST = 2` raw, `BUY_COST = 3` raw, `STALL_TAX_RAW = 1`, `SELLER_NET_RAW = 2`, `DAILY_SPOILAGE_BPS = 1,250` (`12.5%/day`) | `crates/elnath_sim/src/craft.rs:76-82`, `crates/elnath_sim/src/routine.rs:41-46` |
+| Bridge repair reward | `2` fittings (`BridgeState::fittings`), opens `300`-tick `Cross` (`bridge_mm`) and personal `Inspection` (`600` ticks round-trip) | `crates/elnath_sim/src/expedition.rs:22-24`, `crates/elnath_sim/src/lib.rs:666-679` |
+| Potter standing & store reward | `potter_routine.meet(..., helped=true)` for `carrier`, and separately for distinct `maker != carrier`: `+1` favour, `+1` potter workshop supply (cap `MAX_RESIDENT_SUPPLIES = 64`), resets `Goal::Gather` need, records `Event::HelpedByPlayer` | `crates/elnath_sim/src/lib.rs:649-658`, `crates/elnath_sim/src/routine.rs:39,452-465` |
+| Region broadsheet salience | `BroadsheetTemplate::BridgeRepaired => 900` (second only to `GogaiBulletin => 950`) | `crates/elnath_sim/src/chronicle.rs:125-126` |
+| Region economy reference rates | `BARTER_TICKS = 60` (`@ 60 Hz`), `BARTER_COST = 2` raw, `BUY_COST = 3` raw, `STALL_TAX_RAW = 1`, `SELLER_NET_RAW = 2`, `DAILY_SPOILAGE_BPS = 1,250` (`12.5%/day`) | `crates/elnath_sim/src/craft.rs:80-85`, `crates/elnath_sim/src/routine.rs:42-47` |
 
 ---
 
@@ -70,20 +70,20 @@ Return from `Depot` to `Town` (`Home`) always uses `ridge_mm = 810,000 mm` (`5,4
 
 | Route / Case | Outbound (ticks) | Bank Wait (ticks) | Return (ticks) | Total Elapsed (ticks / s) | Savings vs. Ridge (ticks / s) | Source Test Reference |
 |---|---:|---:|---:|---:|---:|---|
-| Solo Ridge (`Ridge` + `Home`) | `5,400` | `0` | `5,400` | `10,800` (`360.00 s`) | `0` (`0.00 s`) | `ridge_repair_then_personal_inspection` (`tests/expedition.rs:41`) |
+| Solo Ridge (`Ridge` + `Home`) | `5,400` | `0` | `5,400` | `10,800` (`360.00 s`) | `0` (`0.00 s`) | `ridge_repair_then_personal_inspection` (`tests/expedition.rs:43`) |
 | Ford, zero bank wait (`bank_phase in [0, 180]`) | `2,700` | `0` | `5,400` | `8,100` (`270.00 s`) | `+2,700` (`+90.00 s`) | `ford_forecast_matches_all_departures` (`181/450` phases) |
-| Ford, tick-0 start + minimal ebb wait (`Wait(90)`) | `2,700` | `90` | `5,400` | `8,190` (`273.00 s`) | `+2,610` (`+87.00 s`) | `simultaneous_claims_have_one_winner_and_only_their_trip_counts` (`tests/expedition.rs:102`) |
+| Ford, tick-0 start + minimal ebb wait (`Wait(90)` to phase `0`) | `2,700` | `90` | `5,400` | `8,190` (`273.00 s`) | `+2,610` (`+87.00 s`) | `Wait(90)` exercised in `simultaneous_claims_have_one_winner_and_only_their_trip_counts` (`tests/expedition.rs:106`); `8,190` derived (`2,700 + 90 + 5,400`) |
 | Ford, mean over all `450` uniform departure phases | `2,700` | `80.70` (`807/10`) | `5,400` | `8,180.70` (`272.69 s`) | `+2,619.30` (`+87.31 s`) | Exact sweep over `0..450` |
-| Ford, worst forced bank wait (`bank_phase = 181`, `Wait(269)`) | `2,700` | `269` | `5,400` | `8,369` (`278.97 s`) | `+2,431` (`+81.03 s`) | `ford_forecast` (`last_start + 1 = 181`) |
-| **Ford, canonical closed-window wait (`Wait(270)`)** | **`2,700`** | **`270`** | **`5,400`** | **`8,370` (`279.00 s`)** | **`+2,430` (`+81.00 s`)** | `seal_handoff_and_ford_credit_both_characters` (`tests/expedition.rs:73-79`) |
+| Ford, worst forced bank wait (`bank_phase = 181`, `Wait(269)`) | `2,700` | `269` | `5,400` | `8,369` (`278.97 s`) | `+2,431` (`+81.03 s`) | `ford_forecast` (`last_start + 1 = 181`, `269` closed phases `181..=449`) |
+| **Ford, canonical `Wait(270)` (arrival phase `360` → last safe start `180`)** | **`2,700`** | **`270`** | **`5,400`** | **`8,370` (`279.00 s`)** | **`+2,430` (`+81.00 s`)** | `seal_handoff_and_ford_credit_both_characters` (`tests/expedition.rs:73-79`) |
 
 ### Party-Size Sensitivity Table (`N = 1..=4` Players vs. `OFFER_TICKS = 900`)
 
-Define the **per-player coordination break-even** as `S / N`, where `S` is the elapsed ticks saved by the Ford route over the Ridge and `N` is the number of players held in town/coordinating across the offer window (`N * OFFER_TICKS` combined player-ticks). Under `origin/main`, `N = 1..2` are live active seats (`Actor::A`, `Actor::B`); `N = 3..4` model future M2/M3 multi-seat party scaling (or 2 active seats plus 1–2 waiting observers).
+Define the **per-player coordination break-even** as `S / N`, where `S` is the elapsed ticks saved by the Ford route over the Ridge and `N` is the number of players coordinating across the offer window. **`N × OFFER_TICKS` is a worst-case upper bound** assuming all `N` players sit idle until the full `900`-tick expiry window elapses; in normal play, the offer releases early via `Take` (`crates/elnath_sim/src/lib.rs:556-564`), `Cancel` (`lib.rs:565-566`), partner departure (`lib.rs:574`), or crate `Pickup` (`lib.rs:604`). Under `origin/main`, `N = 1..2` are live active seats (`Actor::A`, `Actor::B`); `N = 3..4` model future M2/M3 multi-seat party scaling (or 2 active seats plus 1–2 waiting observers).
 
-#### A. Canonical Closed-Window Savings (`S = 2,430` ticks / `81.00 s`)
+#### A. Canonical `Wait(270)` Benchmark Savings (`S = 2,430` ticks / `81.00 s`)
 
-| Party Size `N` | Break-Even `2,430 / N` (ticks / s) | `OFFER_TICKS` Share of Break-Even | Headroom (`BE - 900`) | Combined `N × OFFER_TICKS` | Net Party Surplus (`2,430 - N×900`) | Status |
+| Party Size `N` | Break-Even `2,430 / N` (ticks / s) | `OFFER_TICKS` Share of Break-Even | Headroom (`BE - 900`) | Worst-Case `N × OFFER_TICKS` | Net Party Surplus (`2,430 - N×900`) | Status |
 |---:|---:|---:|---:|---:|---:|---|
 | `1` (solo) | `2,430.00` (`81.00 s`) | `37.04%` | `+1,530.00` (`+51.00 s`) | `900` | `+1,530` (`+51.00 s`) | **Surplus** |
 | `2` (current cap) | **`1,215.00` (`40.50 s`)** | **`74.07%`** | **`+315.00` (`+10.50 s`)** | **`1,800`** | **`+630` (`+21.00 s`)** | **Surplus** |
@@ -92,7 +92,7 @@ Define the **per-player coordination break-even** as `S / N`, where `S` is the e
 
 #### B. Zero-Wait Best-Case Savings (`S = 2,700` ticks / `90.00 s`)
 
-| Party Size `N` | Break-Even `2,700 / N` (ticks / s) | `OFFER_TICKS` Share of Break-Even | Headroom (`BE - 900`) | Combined `N × OFFER_TICKS` | Net Party Surplus (`2,700 - N×900`) | Status |
+| Party Size `N` | Break-Even `2,700 / N` (ticks / s) | `OFFER_TICKS` Share of Break-Even | Headroom (`BE - 900`) | Worst-Case `N × OFFER_TICKS` | Net Party Surplus (`2,700 - N×900`) | Status |
 |---:|---:|---:|---:|---:|---:|---|
 | `1` (solo) | `2,700.00` (`90.00 s`) | `33.33%` | `+1,800.00` (`+60.00 s`) | `900` | `+1,800` (`+60.00 s`) | **Surplus** |
 | `2` (current cap) | `1,350.00` (`45.00 s`) | `66.67%` | `+450.00` (`+15.00 s`) | `1,800` | `+900` (`+30.00 s`) | **Surplus** |
@@ -104,9 +104,9 @@ Define the **per-player coordination break-even** as `S / N`, where `S` is the e
 ## 3. Failure, Expiry & Tide Windows
 
 1. **Offer expiry (`OFFER_TICKS = 900`, `30.0 s`):**
-   - `Offer` sets `offer_until = Some(v.tick + 900)` (`crates/elnath_sim/src/lib.rs:553-554`). While `offer_until.is_some()`, the offering player cannot depart (`can_depart`, `lib.rs:341-343`).
-   - `step` clears `offer_until` when `end <= now` (`lib.rs:407-411`, verified by `offer_expires_on_tick_900` at `tests/expedition.rs:124-136`).
-   - Departure by the other player (`Ridge`/`Ford`, `lib.rs:574`) or crate `Pickup` (`lib.rs:604`) also clears `offer_until` immediately, preventing stale locks.
+   - `Offer` sets `offer_until = Some(v.tick + 900)` (`crates/elnath_sim/src/lib.rs:553-554`). While `offer_until.is_some()`, only the offering player is locked from departing (`can_depart`, `lib.rs:341-343`); the other player can still accept (`Take`, `lib.rs:556-564`), cancel (`Cancel`, `lib.rs:565-566`), or depart (`Ridge`/`Ford`, `lib.rs:574`), each of which clears `offer_until` immediately.
+   - `step` clears `offer_until` when `end <= now` (`lib.rs:407-411`, verified by `offer_expires_on_tick_900` at `tests/expedition.rs:123-135`).
+   - Crate `Pickup` (`lib.rs:604`) also clears `offer_until` for both players, preventing stale locks.
    - `OFFER_TICKS = 900` equals exactly **2 full tide periods** (`2 × 450 = 900` ticks), so an expired offer never forces a player to miss more than two tide cycles.
 
 2. **Tide departure windows (`450` town phases):**
@@ -116,7 +116,7 @@ Define the **per-player coordination break-even** as `S / N`, where `S` is the e
    - **Refused immediately (`bank_phase in [360, 449]`):** `90 / 450` (`20.00%`). Optimal bank wait is `450 - bank_phase` (`1..90` ticks).
 
 3. **Swept-back penalty & recovery (`bank_phase = 181`, worst-case late entry):**
-   - `step` sweeps when `t.water && phase >= surge_tick` and still increments `v.tick` by `1` (`lib.rs:390-397`). Starting `Wade` at `bank_phase = 181` burns `(360 - 181) + 1 = 180` ticks (`6.0 s`), ending at `phase = 361` with the seal **preserved** at `Place::Bank`.
+   - `step` sweeps when `t.water && phase >= surge_tick` and still increments `v.tick` by `1` (`lib.rs:391-399`). Starting `Wade` at `bank_phase = 181` burns `(360 - 181) + 1 = 180` ticks (`6.0 s`), ending at `phase = 361` with the seal **preserved** at `Place::Bank`.
    - **Retry Ford after ebb:** wait `450 - 361 = 89` ticks (`2.97 s`) to `phase = 0`, then `Wade` (`1,440`) + `Home` (`5,400`) → total **`8,369` ticks** (still `+2,431` ticks ahead of Ridge, and preserves maker credit).
    - **Bail out to Ridge (`Home` from `Bank` + `Ridge` + `Home`):** `1,260 + 180 + 1,260 + 5,400 + 5,400` → total **`13,500` ticks** (`-2,700` ticks / `-90.0 s` worse than Ridge from the start, plus zero maker credit, matching `entry_at_181_fails_then_ridge_earns_no_maker_credit`).
 
@@ -124,8 +124,8 @@ Define the **per-player coordination break-even** as `S / N`, where `S` is the e
 
 ## 4. Recommendations for Future M2/M3 Tuning (No Code Changes Today)
 
-1. **Keep `OFFER_TICKS = 900` unchanged for the 2-seat fixture:** It sits at `74.07%` of the `1,215`-tick 2-party break-even (`+315` ticks/player margin), spans exactly two tide periods, and preserves all existing replay digests (`offer_expires_on_tick_900`).
-2. **Gate any `N >= 3` party expansion on shortening the offer lock or removing the town departure lock:** At `N = 3`, a `900`-tick offer already exceeds the `810`-tick canonical break-even; at `N = 4`, it exceeds even the `675`-tick zero-wait break-even. For M2/M3 multi-seat expeditions, either cap `OFFER_TICKS` at `<= 600` (`20.0 s`, one-third above one tide period) or allow non-offering party members to depart/stage without waiting on the offer timer.
+1. **Keep `OFFER_TICKS = 900` unchanged for the 2-seat fixture:** It sits at `74.07%` of the `1,215`-tick worst-case 2-party break-even (`+315` ticks/player margin), spans exactly two tide periods, and preserves all existing replay digests (`offer_expires_on_tick_900`).
+2. **Gate any `N >= 3` party expansion on shortening `OFFER_TICKS` and scoping offer cancellation:** Under `origin/main`, `can_depart` (`lib.rs:341-343`) locks only the offering player, and a departure by the other player cancels the offer (`lib.rs:574`). At `N = 3`, a worst-case `900`-tick hold already exceeds the `810`-tick canonical break-even; at `N = 4`, it exceeds even the `675`-tick zero-wait break-even. For M2/M3 multi-seat expeditions, cap `OFFER_TICKS` at `<= 600` (`20.0 s`) and scope offer cancellation to the intended recipient (or allow an offerer to self-cancel on departure) rather than letting any third party's departure abort an active handoff.
 3. **Surface the retry-vs-bail comparison on `SweptBack`:** Retrying the Ford after a worst-case `bank_phase = 181` sweep finishes in `8,369` ticks (`+2,431` vs Ridge), whereas bailing back to town for the Ridge costs `13,500` ticks (`-2,700` vs Ridge). Once the desktop HUD exposes `FordForecast` (currently terminal-only), showing the `<= 89`-tick ebb wait after a sweep prevents players from taking the `5,131`-tick bailout trap.
 4. **Separate expedition-reward scaling before M3 multi-seed:** Currently a 2-player distinct-maker repair grants `2` total potter favours/supplies (`1` carrier + `1` maker) vs `1` solo. Keep that 2-contributor cap when adding observer seats so multi-player parties cannot multiply potter store injections.
 
@@ -136,7 +136,7 @@ Define the **per-player coordination break-even** as `S / N`, where `S` is the e
 Command executed:
 
 ```powershell
-python -I -X utf8 - <<'PY'
+@'
 import json
 from fractions import Fraction
 
@@ -230,7 +230,7 @@ assert Fraction(savings_canonical, 2) == 1215
 assert finishes == 181 and swept == 179 and refused == 90
 assert swept_181_retry_total == 8369 and swept_181_bail_total == 13500
 print("ALL_ASSERTIONS_PASSED")
-PY
+'@ | python -I -X utf8 -
 ```
 
 Exact recorded stdout (exit code `0`):
