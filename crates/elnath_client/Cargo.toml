@@ -12,7 +12,7 @@ shader-watch = ["bevy/file_watcher"]
 dev-fast = ["bevy/dynamic_linking", "bevy/file_watcher"]
 
 [dependencies]
-ajian-motion = { git = "https://github.com/AriJaeKim/ajian-motion-rs", rev = "c451782e7cbbae79dc8dd93636d5b6541056b168" }
+ajian-motion = { git = "https://github.com/AriJaeKim/ajian-motion-rs-realtime-engine", rev = "2b9f3fbc18bceb2c054f7eac7e6b2829702360e8" }
 elnath_net = { path = "../elnath_net" }
 elnath_core.workspace = true
 serde.workspace = true

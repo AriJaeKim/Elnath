@@ -336,9 +336,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-AriJaeKim/ajian-motion-rs (ajian-motion 0.1.0)
-https://github.com/AriJaeKim/ajian-motion-rs/tree/c451782e7cbbae79dc8dd93636d5b6541056b168
+AriJaeKim/ajian-motion-rs-realtime-engine (ajian-motion 0.1.0)
+https://github.com/AriJaeKim/ajian-motion-rs-realtime-engine/tree/2b9f3fbc18bceb2c054f7eac7e6b2829702360e8
 Fitted stride tables and conversational hand sampling in elnath_client.
+Its analytical skills, used by crates/elnath_client/src/ajian_skills.rs, are
+ported from Ajian Motion 6.5.0 at
+https://github.com/Ajian-Motion/ajian-motion/tree/bbd381aa89e019cecd084bd8466a87fe00a6977e
+(MIT, Ajian Motion contributors, notice above).
 
 MIT License
 

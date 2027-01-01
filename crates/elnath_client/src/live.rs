@@ -2380,6 +2380,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn climbs_reversals_and_landings_leave_digest_and_saves_unchanged() {
+        use crate::secondary::{self, Response};
+        let mut plain = client();
+        let mut dressed = client();
+        secondary::register(&mut dressed);
+        let world = dressed.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, ..] = crate::locomotion::test_rig(world, player);
+        let mut most = [0_f32; 3];
+        // The first leg is long enough to reach a slope.
+        for (keys, ticks) in [
+            (&[KeyCode::KeyW][..], 225),
+            (&[KeyCode::KeyS], 75),
+            (&[KeyCode::KeyS, KeyCode::Space], 75),
+            (&[KeyCode::KeyW], 75),
+            (&[KeyCode::KeyA], 75),
+            (&[KeyCode::KeyD], 75),
+            (&[], 75),
+        ] {
+            for app in [&mut plain, &mut dressed] {
+                release_all(app);
+                keys.iter().for_each(|&key| press(app, key));
+            }
+            for _ in 0..ticks {
+                frame(&mut plain, 17);
+                frame(&mut dressed, 17);
+                let uses = dressed
+                    .world()
+                    .get::<Response>(rig)
+                    .unwrap()
+                    .gait
+                    .skill_use();
+                for (most, now) in most.iter_mut().zip(uses) {
+                    *most = most.max(now.abs());
+                }
+            }
+            let state = |app: &App| {
+                let journal = app.world().resource::<crate::RegionJournal>();
+                (
+                    journal.sim().digest().unwrap(),
+                    journal.sim().save().unwrap(),
+                    journal.as_ref().save().unwrap(),
+                )
+            };
+            assert!(state(&plain) == state(&dressed), "{keys:?}");
+        }
+        // The skills did run, so equal bytes mean something.
+        println!("grade, reversal pitch, landing: {most:?}");
+        assert!(most[0] > 0.2 && most[1] > 0.05 && most[2] > 0.1, "{most:?}");
+        assert_replay(&dressed);
+    }
+
+    #[test]
     fn hem_contact_leaves_jump_and_walk_digest_unchanged() {
         use crate::secondary::{Mode, spring};
         let mut plain = client();
