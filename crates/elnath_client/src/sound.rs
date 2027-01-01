@@ -129,9 +129,33 @@ impl EncounterAudio {
     }
 }
 
+/// Presentation messages from a resolved region tick or owner acknowledgement.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct RegionAudio<'w> {
+    pub cues: MessageWriter<'w, Cue>,
+    feedback: MessageWriter<'w, Feedback>,
+}
+
+impl RegionAudio<'_> {
+    pub fn craft(&mut self, intent: elnath_sim::RegionIntent, accepted: bool) {
+        if let elnath_sim::RegionIntent::CraftAction { step, .. } = intent
+            && let Some(cue) = Feedback::craft(step, accepted)
+        {
+            self.feedback.write(cue);
+        }
+    }
+
+    /// Region melee awards Combat XP on damaging contacts, including the
+    /// killing blow. A snapshot can combine several awards into one impact.
+    pub fn impact(&mut self, before: u32, after: u32) {
+        if after > before {
+            self.cues.write(LightStrike);
+        }
+    }
+}
+
 impl Feedback {
     /// Call once per resolved local action. A voluntary cancel is quiet.
-    #[cfg_attr(not(test), expect(dead_code, reason = "desktop craft receipts in A2"))]
     pub(crate) fn craft(step: CraftStep, accepted: bool) -> Option<Self> {
         if !accepted {
             return Some(CraftFailure);
@@ -146,10 +170,6 @@ impl Feedback {
 
     /// Compare the same animal's acoustic cues. Joining or restoring a
     /// snapshot establishes a baseline without replaying the whole pack.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "desktop wildlife snapshots in A2")
-    )]
     pub(crate) fn wildlife(previous: Option<AcousticCue>, now: AcousticCue) -> Option<Self> {
         if previous? == now {
             return None;
@@ -1939,6 +1959,31 @@ mod tests {
             .step(&[skill(PRIMITIVE_LIGHT_STRIKE, [1_000, 0])])
             .unwrap();
         atlas
+    }
+
+    #[test]
+    fn damaging_region_strike_emits_once_and_replays() {
+        let mut app = live::client_from(awake_atlas());
+        record(&mut app);
+        for _ in 0..60 {
+            let strike = skill(PRIMITIVE_LIGHT_STRIKE, [1_000, 0]);
+            if live::sim(&app).check(0, strike).is_ok() {
+                app.world_mut().resource_mut::<QueuedIntent>().0 = Some(strike);
+            }
+            live::frame(&mut app, 17);
+            if live::sim(&app)
+                .disciplines(0)
+                .unwrap()
+                .xp(elnath_core::DISCIPLINE_COMBAT)
+                > 0
+            {
+                break;
+            }
+        }
+        live::frame(&mut app, 50);
+        let heard = app.world().resource::<Heard>();
+        assert_eq!(heard.cues.iter().filter(|c| **c == LightStrike).count(), 1);
+        live::assert_replay_from(&app, awake_atlas());
     }
 
     /// [`clearing_atlas`] with the spirit awake and nobody yet touched. It
