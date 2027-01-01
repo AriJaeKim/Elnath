@@ -6,11 +6,13 @@ use crate::{
     dialogue::{Speech, tr},
     hud,
     live::{Motion, RegionJournal},
+    online::Snapshot,
 };
 use bevy::{ecs::change_detection::Tick, prelude::*};
-use elnath_core::RegionId;
+use elnath_core::{ItemKind, RegionId};
 use elnath_sim::{
     DAY_TICKS, RegionIntent, Simulation, Task,
+    combat::CombatActionState,
     ecology::{
         AbundanceTier, BiomeEcologyParams, BiomeKind, CAPACITY_BP, HarvestPressure, RegionEcology,
     },
@@ -32,10 +34,15 @@ const SCARCE: Color = Color::srgb_u8(255, 142, 110);
 const TRACK: Color = Color::srgb_u8(44, 48, 64);
 /// Resting alpha matching `stamina.rs` WCAG 2.1 AA bounds.
 const RESTING_ALPHA: f32 = 0.72;
+/// Flora one gather on reed ground takes, in basis points. Mirrors the simulation's
+/// `GATHER_FLORA_PRESSURE_BP`. Display only; the server applies the real cost.
+const GATHER_FLORA_HINT_BP: u16 = 250;
 /// Longer than any row, so warmed buffers never grow.
 const ROW_BYTES: usize = 96;
 /// Fluent keys of the forecast row, without and with the loss cue.
 const FORECAST_LABELS: [&str; 2] = ["wilds-forecast", "wilds-forecast-loss"];
+/// Shown for a count the client does not have.
+const UNKNOWN: &str = "--";
 const PLACEHOLDER_A: &str = "\u{001f}";
 const PLACEHOLDER_B: &str = "\u{001e}";
 const PLACEHOLDER_C: &str = "\u{001d}";
@@ -243,17 +250,37 @@ enum NextGather {
 }
 
 impl NextGather {
-    fn of(sim: &Simulation) -> Self {
+    fn solo(sim: &Simulation) -> Self {
         let full = sim.task_ticks(0, Task::Gather).unwrap_or(u16::MAX);
-        let left = match sim.task(0) {
+        Self::of(full, sim.task(0), sim.tick(), || {
+            sim.check(0, RegionIntent::Gather).is_err()
+        })
+    }
+
+    /// The refusals a client can see. Flinching and dodging are not in the
+    /// snapshot, so the server may still refuse a gather shown as ready.
+    fn connected(snapshot: &Snapshot) -> Self {
+        let owner = &snapshot.owner;
+        Self::of(owner.work_ticks[0], owner.task, snapshot.tick, || {
+            owner.inventory.is_full()
+                || owner.mastery.mastery.is_active()
+                || matches!(
+                    owner.mastery.fighter.action,
+                    CombatActionState::Staggered { .. } | CombatActionState::GuardBroken { .. }
+                )
+        })
+    }
+
+    fn of(full: u16, task: Option<(Task, u16)>, tick: u64, refused: impl FnOnce() -> bool) -> Self {
+        let left = match task {
             // Even finished work completes on a tick of its own.
             Some((Task::Gather, done)) => full.saturating_sub(done).max(1),
             _ => full,
         };
         // Work on the midnight tick itself still counts for tonight.
-        if u64::from(left) > DAY_TICKS - sim.tick() % DAY_TICKS {
+        if u64::from(left) > DAY_TICKS - tick % DAY_TICKS {
             Self::Late
-        } else if sim.check(0, RegionIntent::Gather).is_err() {
+        } else if refused() {
             Self::Blocked
         } else {
             Self::Ready
@@ -266,12 +293,91 @@ fn loses_healthy_flora(next: NextGather, stop: AbundanceTier, one_more: Abundanc
     next == NextGather::Ready && stop >= AbundanceTier::Healthy && one_more < AbundanceTier::Healthy
 }
 
+/// What the panel reads from either kind of session.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct WildsKey {
+struct Reading {
     inputs: ForecastKey,
     next: NextGather,
-    total: u8,
+    /// `None` in connected play, which lists only the animals that are not calm.
+    total: Option<u8>,
     active: u8,
+}
+
+impl Reading {
+    /// `None` without living rules.
+    fn solo(journal: &RegionJournal) -> Option<Self> {
+        let sim = journal.sim();
+        if sim.living_rev() == 0 {
+            return None;
+        }
+        let pack = sim.wilds_pack();
+        let active = (0..pack.len())
+            .filter_map(|i| pack.member(i))
+            .filter(|member| member.delta.state != WildlifeState::Calm)
+            .count();
+        Some(Self {
+            inputs: ForecastKey {
+                region: journal.region(),
+                biome: sim.wilds_biome(),
+                rev: sim.living_rev(),
+                day: sim.clock().day,
+                stock: sim.wilds_ecology(),
+                pressure: sim.living().wilds.pressure_today,
+                gathers_flora: sim.wilds_gather_affects_flora(),
+            },
+            next: NextGather::solo(sim),
+            total: Some(pack.len() as u8),
+            active: active as u8,
+        })
+    }
+
+    /// `None` without living rules.
+    fn connected(snapshot: &Snapshot) -> Option<Self> {
+        let Snapshot { region, owner, .. } = snapshot;
+        let board = &owner.board;
+        if board.living_rev == 0 {
+            return None;
+        }
+        let active = board
+            .wilds
+            .wildlife
+            .iter()
+            .filter(|animal| animal.state != WildlifeState::Calm)
+            .count();
+        Some(Self {
+            inputs: ForecastKey {
+                region: *region,
+                biome: elnath_worldgen::classify_biome(region.seed, region.x, region.z),
+                rev: board.living_rev,
+                day: snapshot.clock().day,
+                stock: board.wilds.ecology,
+                pressure: board.wilds.pressure,
+                gathers_flora: owner.material == ItemKind::Reed,
+            },
+            next: NextGather::connected(snapshot),
+            total: None,
+            active: active.min(usize::from(u8::MAX)) as u8,
+        })
+    }
+}
+
+/// `Simulation::wilds_tonight` for a client, which has `now` and the replicated
+/// inputs but no simulation.
+fn connected_tonight(inputs: &ForecastKey, now: RegionEcology) -> [RegionEcology; 2] {
+    let mut one_more = inputs.pressure;
+    if inputs.gathers_flora {
+        one_more.add_flora_bp(GATHER_FLORA_HINT_BP);
+    }
+    [inputs.pressure, one_more].map(|pressure| {
+        let mut ecology = now;
+        ecology.advance_days(1, inputs.biome, pressure);
+        ecology
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WildsKey {
+    reading: Reading,
     flora_bp: u16,
     flora: AbundanceTier,
     prey: AbundanceTier,
@@ -345,13 +451,17 @@ impl RefreshCache {
         self.forecast = None;
     }
 
-    fn tonight(&mut self, inputs: ForecastKey, sim: &Simulation) -> Option<[RegionEcology; 2]> {
+    fn tonight(
+        &mut self,
+        inputs: ForecastKey,
+        work_out: impl FnOnce() -> Option<[RegionEcology; 2]>,
+    ) -> Option<[RegionEcology; 2]> {
         if let Some((cached, tonight)) = self.forecast
             && cached == inputs
         {
             return Some(tonight);
         }
-        let tonight = sim.wilds_tonight()?;
+        let tonight = work_out()?;
         self.forecast = Some((inputs, tonight));
         Some(tonight)
     }
@@ -407,7 +517,7 @@ fn reserve_at_least(buf: &mut String, min_cap: usize) {
 
 #[allow(clippy::too_many_arguments)]
 fn refresh(
-    journal: Option<Res<RegionJournal>>,
+    data: super::PanelData,
     studio: Option<Res<crate::customizer::Studio>>,
     speech: Res<Speech>,
     mut cache: Local<RefreshCache>,
@@ -418,52 +528,33 @@ fn refresh(
     mut lines: Query<(&Line, &mut Text, &mut TextColor)>,
 ) {
     let hidden = studio.as_deref().is_some_and(|s| s.open);
-    let Some(journal) = journal else {
+    let reading = match (&data.online, &data.journal) {
+        (Some(snapshot), _) => Reading::connected(snapshot),
+        (None, Some(journal)) => Reading::solo(journal),
+        (None, None) => None,
+    };
+    let Some(reading) = reading else {
         cache.forget();
         panel.set_if_neq(Visibility::Hidden);
         return;
     };
-    let sim = journal.sim();
-    if sim.living_rev() == 0 {
-        cache.forget();
-        panel.set_if_neq(Visibility::Hidden);
-        return;
-    }
     panel.set_if_neq(if hidden {
         Visibility::Hidden
     } else {
         Visibility::Inherited
     });
 
-    let biome = sim.wilds_biome();
-    let ecology = sim
-        .wilds_ecology()
-        .unwrap_or_else(|| cache.undisturbed(biome));
-    let pack = sim.wilds_pack();
-    let total = pack.len() as u8;
-    let mut active = 0u8;
-    for i in 0..pack.len() {
-        if let Some(member) = pack.member(i)
-            && member.delta.state != WildlifeState::Calm
-        {
-            active = active.saturating_add(1);
-        }
-    }
-    let bio = ecology.bioindicators(biome);
-    let inputs = ForecastKey {
-        region: journal.region(),
-        biome,
-        rev: sim.living_rev(),
-        day: sim.clock().day,
-        stock: sim.wilds_ecology(),
-        pressure: sim.living().wilds.pressure_today,
-        gathers_flora: sim.wilds_gather_affects_flora(),
-    };
-    let key = WildsKey {
+    let Reading {
         inputs,
-        next: NextGather::of(sim),
+        next,
         total,
         active,
+    } = reading;
+    let biome = inputs.biome;
+    let ecology = inputs.stock.unwrap_or_else(|| cache.undisturbed(biome));
+    let bio = ecology.bioindicators(biome);
+    let key = WildsKey {
+        reading,
         flora_bp: ecology.flora_bp,
         flora: bio.flora,
         prey: bio.prey,
@@ -475,7 +566,7 @@ fn refresh(
     if node.width != width {
         node.width = width;
     }
-    color.set_if_neq(BackgroundColor(bar_tone(key.flora, key.active)));
+    color.set_if_neq(BackgroundColor(bar_tone(key.flora, active)));
     for (mark, mut node) in &mut marks {
         let left = tier_start(biome, mark.0);
         if node.left != left {
@@ -492,11 +583,15 @@ fn refresh(
     if !locale_changed && !has_added && cache.last_key == Some(key) {
         return;
     }
-    let Some(tonight) = cache.tonight(inputs, sim) else {
+    let tonight = cache.tonight(inputs, || match (&data.online, &data.journal) {
+        (Some(_), _) => Some(connected_tonight(&inputs, ecology)),
+        (None, journal) => journal.as_ref()?.sim().wilds_tonight(),
+    });
+    let Some(tonight) = tonight else {
         return;
     };
     let [stop, one_more] = tonight.map(|ecology| ecology.bioindicators(biome).flora);
-    let loss = loses_healthy_flora(key.next, stop, one_more);
+    let loss = loses_healthy_flora(next, stop, one_more);
 
     let mut row = std::mem::take(&mut cache.scratch);
     reserve_at_least(&mut row, ROW_BYTES);
@@ -506,13 +601,18 @@ fn refresh(
             Line::Header => {
                 let _ = write!(row, "{} / {} / ", cache.title, cache.biome_label(biome));
                 if let Some((p0, p1, p2)) = &cache.count_parts {
-                    let _ = write!(row, "{p0}{}{p1}{}{p2}", key.total, key.active);
+                    row.push_str(p0);
+                    let _ = match total {
+                        Some(total) => write!(row, "{total}"),
+                        None => row.write_str(UNKNOWN),
+                    };
+                    let _ = write!(row, "{p1}{active}{p2}");
                 } else {
                     row.push_str(&tr!(
                         speech,
                         "wilds-count",
-                        count = key.total,
-                        active = key.active
+                        count = total.map_or_else(|| UNKNOWN.into(), |n| n.to_string()),
+                        active = active
                     ));
                 }
             }
@@ -534,7 +634,7 @@ fn refresh(
             }
             Line::Forecast => {
                 let stop_s = cache.tier_label(stop);
-                let more_s = match key.next {
+                let more_s = match next {
                     NextGather::Ready => cache.tier_label(one_more),
                     NextGather::Late => &cache.late,
                     NextGather::Blocked => &cache.blocked,
@@ -855,7 +955,12 @@ mod tests {
     fn wildlife_craft_and_combat_fit_together_on_a_crowded_hud() {
         use super::super::{combat, craft};
 
-        for tag in ["en-US", "ja-JP"] {
+        for (tag, connected) in [
+            ("en-US", false),
+            ("ja-JP", false),
+            ("en-US", true),
+            ("ja-JP", true),
+        ] {
             let mut app = hud::tests::layout(Speech::new(tag));
             hud::tests::crowd(&mut app);
             let world = app.world_mut();
@@ -864,6 +969,11 @@ mod tests {
             let combat = combat::tests::spawn_at_clearing(world);
             let craft = craft::tests::spawn_at_forge(world);
             world.run_system_once(spawn).unwrap();
+            if connected {
+                let mut snapshot = crate::live::tests::network_snapshot();
+                snapshot.owner.board.living_rev = 1;
+                world.insert_resource(snapshot);
+            }
             world.run_system_once(refresh).unwrap();
             let wilds = world
                 .query_filtered::<Entity, With<Panel>>()
@@ -1128,12 +1238,17 @@ mod tests {
         Atlas::restore(elnath_worldgen::generate, &sealed).unwrap()
     }
 
-    /// A living atlas after one completed gather.
-    fn gathered_atlas() -> Atlas {
-        let mut atlas = (0..32)
+    /// A living atlas that spawns on reeds, with nothing gathered yet.
+    fn reed_atlas() -> Atlas {
+        (0..32)
             .map(living_atlas_from)
             .find(|atlas| atlas.region([0, 0]).unwrap().wilds_gather_affects_flora())
-            .expect("reed spawn");
+            .expect("reed spawn")
+    }
+
+    /// A living atlas after one completed gather.
+    fn gathered_atlas() -> Atlas {
+        let mut atlas = reed_atlas();
         let ticks = atlas.region([0, 0]).unwrap();
         let ticks = ticks.task_ticks(0, Task::Gather).unwrap();
         for _ in 0..ticks {
@@ -1182,8 +1297,13 @@ mod tests {
 
     /// The panel alone, counting heap calls inside `refresh` and the texts it writes.
     fn panel_world(atlas: Atlas, tag: &str) -> (World, Schedule) {
+        session_world(RegionJournal::new(atlas), tag)
+    }
+
+    /// `panel_world` for a solo `RegionJournal` or a connected `Snapshot`.
+    fn session_world(session: impl Resource, tag: &str) -> (World, Schedule) {
         let mut world = World::new();
-        world.insert_resource(RegionJournal::new(atlas));
+        world.insert_resource(session);
         world.insert_resource(Speech::new(tag));
         world.init_resource::<Meter>();
         world.init_resource::<TextWrites>();
@@ -1288,7 +1408,7 @@ mod tests {
         for _ in 0..10 {
             working.step(&[RegionIntent::Gather]).unwrap();
         }
-        let next = |atlas: &Atlas| NextGather::of(atlas.region([0, 0]).unwrap());
+        let next = |atlas: &Atlas| NextGather::solo(atlas.region([0, 0]).unwrap());
         assert_eq!(next(&working), NextGather::Ready);
         // Letting go drops the progress, and a fresh start no longer fits.
         working.step(&[RegionIntent::Move([0; 3])]).unwrap();
@@ -1338,7 +1458,11 @@ mod tests {
             forecast: Some((key, stale)),
             ..default()
         };
-        assert_eq!(cache.tonight(key, sim), Some(stale), "reused");
+        assert_eq!(
+            cache.tonight(key, || sim.wilds_tonight()),
+            Some(stale),
+            "reused"
+        );
 
         let mut region = key;
         region.region.x += 1;
@@ -1386,13 +1510,222 @@ mod tests {
             pressure(|p| p.predator_bp += 1),
         ] {
             cache.forecast = Some((key, stale));
-            assert_eq!(cache.tonight(changed, sim), Some(real));
+            assert_eq!(cache.tonight(changed, || sim.wilds_tonight()), Some(real));
             assert!(cache.forecast == Some((changed, real)));
         }
     }
 
+    /// What a client seated on a server running `atlas` receives.
+    fn seated(atlas: &Atlas) -> Snapshot {
+        let copy = Atlas::restore(elnath_worldgen::generate, &atlas.save().unwrap()).unwrap();
+        crate::live::tests::seat(copy).2
+    }
+
+    fn rows(world: &mut World) -> [String; 3] {
+        let mut out: [String; 3] = default();
+        for (line, text) in world.query::<(&Line, &Text)>().iter(world) {
+            out[match line {
+                Line::Header => 0,
+                Line::Ecology => 1,
+                Line::Forecast => 2,
+            }]
+            .clone_from(&text.0);
+        }
+        out
+    }
+
+    fn fill_width(world: &mut World) -> f32 {
+        let node = world
+            .query_filtered::<&Node, With<Fill>>()
+            .single(world)
+            .unwrap();
+        let Val::Percent(width) = node.width else {
+            panic!("{:?}", node.width);
+        };
+        width
+    }
+
     #[test]
-    fn online_play_hides_the_panel_and_leaves_no_stale_cue() {
+    fn connected_forecast_matches_solo_from_no_pressure_to_heavy() {
+        let base = gathered_atlas();
+        let safe = last_safe_gathers(base.region([0, 0]).unwrap().wilds_biome());
+        // The server sends the pressure its own region holds.
+        let received = seated(&with_gathers(&base, safe));
+        assert_eq!(received.owner.board.wilds.pressure.flora_bp, safe * 250);
+        assert_eq!(received.owner.material, ItemKind::Reed);
+
+        for tag in ["en-US", "ja-JP"] {
+            let (mut online, mut update) = session_world(received.clone(), tag);
+            for gathers in [0, safe, safe + 1, 39] {
+                // A save leaves out a pressure of zero, so it cannot be edited in.
+                let solo = match gathers {
+                    0 => reed_atlas(),
+                    _ => with_gathers(&base, gathers),
+                };
+                online.resource_mut::<Snapshot>().owner.board.wilds.pressure = HarvestPressure {
+                    flora_bp: gathers * 250,
+                    ..default()
+                };
+                update.run(&mut online);
+                let (mut solo, _) = panel_world(solo, tag);
+                let shown = forecast(&mut online);
+                assert_eq!(shown, forecast(&mut solo), "{tag} {gathers}");
+                assert_eq!(shown.1 == SCARCE, gathers == safe, "{tag} {gathers}");
+                let [header, ecology, _] = rows(&mut online);
+                assert_eq!(ecology, rows(&mut solo)[1]);
+                assert!(header.contains("/ -- "), "{header}");
+                assert_eq!(fill_width(&mut online), fill_width(&mut solo));
+            }
+        }
+    }
+
+    #[test]
+    fn the_connected_desktop_shows_the_forecast_and_the_plot_sites() {
+        use crate::live::tests::{connect, frame, lines, press};
+        let base = gathered_atlas();
+        let safe = last_safe_gathers(base.region([0, 0]).unwrap().wilds_biome());
+        let (mut app, _server) = connect(with_gathers(&base, safe), "en-US");
+        press(&mut app, KeyCode::KeyY);
+        frame(&mut app, 17);
+        frame(&mut app, 17);
+        let text = lines(&mut app);
+        assert!(
+            text.contains("! FLORA TONIGHT / STOP HEALTHY / +1 SPARSE"),
+            "{text}"
+        );
+        assert!(text.contains("#1  (") && text.contains("FLOW "), "{text}");
+    }
+
+    #[test]
+    fn connected_tonight_equals_the_simulation_in_every_biome() {
+        for base in biome_atlases() {
+            for atlas in [with_flora(&base, 6_400), base] {
+                let journal = RegionJournal::new(atlas);
+                let sim = journal.sim();
+                let inputs = Reading::solo(&journal).unwrap().inputs;
+                let now = sim.wilds_effective_ecology().unwrap();
+                assert_eq!(
+                    Some(connected_tonight(&inputs, now)),
+                    sim.wilds_tonight(),
+                    "{:?}",
+                    inputs.biome
+                );
+            }
+        }
+        // On reed ground the cost of one more gather matches too.
+        let journal = RegionJournal::new(gathered_atlas());
+        let inputs = Reading::solo(&journal).unwrap().inputs;
+        assert!(inputs.gathers_flora);
+        let now = journal.sim().wilds_effective_ecology().unwrap();
+        let [stop, one_more] = connected_tonight(&inputs, now);
+        assert_ne!(stop, one_more);
+        assert_eq!(Some([stop, one_more]), journal.sim().wilds_tonight());
+    }
+
+    #[test]
+    fn connected_forecast_says_when_a_gather_is_late_or_visibly_refused() {
+        use elnath_core::{Item, craft_session::SessionStatus};
+        let base = gathered_atlas();
+        let safe = last_safe_gathers(base.region([0, 0]).unwrap().wilds_biome());
+        let ready = seated(&with_gathers(&base, safe));
+        let next = NextGather::connected;
+        assert_eq!(next(&ready), NextGather::Ready);
+
+        let full = ready.owner.work_ticks[0];
+        let mut edge = ready.clone();
+        edge.tick = DAY_TICKS - u64::from(full);
+        assert_eq!(next(&edge), NextGather::Ready);
+        edge.tick += 1;
+        assert_eq!(next(&edge), NextGather::Late);
+        let (mut world, _) = session_world(edge.clone(), "en-US");
+        assert!(forecast(&mut world).0.ends_with("+1 TOO LATE"));
+        // Only the remaining work has to fit.
+        edge.owner.task = Some((Task::Gather, 1));
+        assert_eq!(next(&edge), NextGather::Ready);
+
+        let refused = |edit: &dyn Fn(&mut elnath_net::OwnerState)| {
+            let mut snapshot = ready.clone();
+            edit(&mut snapshot.owner);
+            assert_eq!(next(&snapshot), NextGather::Blocked);
+            let (mut world, _) = session_world(snapshot, "en-US");
+            let (row, tone) = forecast(&mut world);
+            assert!(row.ends_with("+1 BLOCKED"), "{row}");
+            assert_eq!(tone, Color::WHITE);
+        };
+        refused(&|owner| {
+            while !owner.inventory.is_full() {
+                let item = Item::raw_with_purity(ItemKind::Reed, 50);
+                owner.inventory.add(item).unwrap();
+            }
+        });
+        refused(&|owner| {
+            let mastery = &mut owner.mastery.mastery;
+            mastery.status = Some(SessionStatus::Active);
+            mastery.active_recipe = Some(elnath_core::RECIPE_POT);
+        });
+        refused(&|owner| {
+            owner.mastery.fighter.action = CombatActionState::Staggered { remaining_ticks: 5 };
+        });
+    }
+
+    #[test]
+    fn connected_refresh_allocates_nothing_and_stays_finite() {
+        for tag in ["en-US", "ja-JP"] {
+            let mut snapshot = crate::live::tests::network_snapshot();
+            snapshot.owner.material = ItemKind::Reed;
+            let (mut world, mut update) = session_world(snapshot, tag);
+            let shown = |world: &mut World| {
+                *world
+                    .query_filtered::<&Visibility, With<Panel>>()
+                    .single(world)
+                    .unwrap()
+            };
+            // No living rules means nothing to forecast.
+            assert_eq!(shown(&mut world), Visibility::Hidden);
+            world.resource_mut::<Snapshot>().owner.board.living_rev = 1;
+            update.run(&mut world);
+            assert_eq!(shown(&mut world), Visibility::Inherited);
+
+            world.resource_mut::<Meter>().allocs = 0;
+            world.resource_mut::<TextWrites>().0 = 0;
+            for _ in 0..60 {
+                world.resource_mut::<Snapshot>().tick += 1;
+                update.run(&mut world);
+            }
+            assert_eq!(world.resource::<Meter>().allocs, 0, "{tag}");
+            assert_eq!(world.resource::<TextWrites>().0, 0, "{tag}");
+
+            for (x, stock_bp, pressure_bp) in [
+                (0, 0, 0),
+                (0, CAPACITY_BP, CAPACITY_BP),
+                (1, 0, CAPACITY_BP),
+                (2, CAPACITY_BP, 0),
+            ] {
+                let mut snapshot = world.resource_mut::<Snapshot>();
+                snapshot.region.x = x;
+                let wilds = &mut snapshot.owner.board.wilds;
+                wilds.ecology = Some(RegionEcology {
+                    flora_bp: stock_bp,
+                    prey_bp: stock_bp,
+                    predator_bp: stock_bp,
+                    soil_bp: stock_bp,
+                    last_updated_day: 0,
+                });
+                wilds.pressure = HarvestPressure {
+                    flora_bp: pressure_bp,
+                    prey_bp: pressure_bp,
+                    predator_bp: pressure_bp,
+                };
+                update.run(&mut world);
+                let width = fill_width(&mut world);
+                assert!((0. ..=100.).contains(&width), "{width}");
+                assert_eq!(world.resource::<Meter>().allocs, 0, "{tag} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_session_hides_the_panel_and_leaves_no_stale_cue() {
         let base = gathered_atlas();
         let safe = last_safe_gathers(base.region([0, 0]).unwrap().wilds_biome());
         let (mut world, mut update) = panel_world(with_gathers(&base, safe), "en-US");
@@ -1405,7 +1738,7 @@ mod tests {
         };
         assert_eq!(shown(&mut world), Visibility::Inherited);
 
-        // An online session has no `RegionJournal`.
+        // Neither a `RegionJournal` nor a `Snapshot`.
         world.remove_resource::<RegionJournal>();
         world.resource_mut::<TextWrites>().0 = 0;
         world.resource_mut::<Meter>().allocs = 0;
@@ -1727,7 +2060,7 @@ mod tests {
         assert!(panel_shown(&mut app));
         assert_scale(&mut app, BiomeKind::HighlandPine, 6_400);
 
-        // Online play has no `RegionJournal`.
+        // No session at all.
         app.world_mut().remove_resource::<RegionJournal>();
         hud::tests::placed(&mut app);
         assert!(!panel_shown(&mut app));
