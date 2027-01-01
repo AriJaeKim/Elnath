@@ -15,6 +15,7 @@ use crate::{
     music_bus::{
         MAX_STEMS, MusicBusControls, MusicBusError, MusicBusSource, StemBuffer, sanitize_gain,
     },
+    online::Snapshot,
     scenery::{Paving, Shade},
     secondary::Response,
     voice::Voice,
@@ -1447,6 +1448,7 @@ pub fn controls(app: &mut App) {
         .init_resource::<Mix>()
         .add_message::<Cue>()
         .add_message::<Feedback>()
+        .add_message::<encounter::Blow>()
         .add_systems(PreUpdate, toggle.after(bevy::input::InputSystems))
         .init_resource::<encounter::Contact>()
         .add_systems(
@@ -1456,7 +1458,14 @@ pub fn controls(app: &mut App) {
                     .and_then(not(resource_exists::<crate::motion_qa::Run>)),
             ),
         )
-        .add_systems(PostUpdate, (movement, combat_edges));
+        .add_systems(
+            PostUpdate,
+            (
+                movement,
+                combat_edges,
+                encounter::blows.run_if(resource_exists::<Snapshot>),
+            ),
+        );
 }
 
 pub fn register(app: &mut App, capture: bool) {
@@ -1508,6 +1517,7 @@ fn mixer<S: AudioSinkPlayback + Component<Mutability = Mutable>>(app: &mut App) 
             .chain()
             .after(movement)
             .after(combat_edges)
+            .after(encounter::blows)
             .before(TransformSystems::Propagate),
     );
 }
@@ -1779,6 +1789,22 @@ fn blend<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     }
 }
 
+/// The looping beds and the one-shots, as one parameter to stay inside Bevy's limit of 16.
+type Players<'w, 's, S> = (
+    Query<'w, 's, (), (With<Bed>, With<S>)>,
+    Query<'w, 's, TrackedVoice<'static, S>, With<PlaybackSettings>>,
+);
+
+/// The fights of connected play. Without a `Snapshot` no blow is ever written.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Blows<'w, 's> {
+    read: MessageReader<'w, 's, encounter::Blow>,
+    /// A second cursor, as for `Cue`.
+    upcoming: MessageReader<'w, 's, encounter::Blow>,
+    snapshot: Option<Res<'w, Snapshot>>,
+    clips: ResMut<'w, Assets<Voice>>,
+}
+
 type TrackedVoice<'a, S> = (Option<&'a mut S>, Has<Bed>, Has<Music>);
 
 #[allow(clippy::too_many_arguments)]
@@ -1789,6 +1815,7 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     // admitted without changing the admission order.
     mut upcoming: MessageReader<Cue>,
     mut feedback: MessageReader<Feedback>,
+    mut blows: Blows,
     bank: Res<Bank>,
     mix: Res<Mix>,
     sky: Res<Sky>,
@@ -1796,8 +1823,7 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     valley: Option<Res<Valley>>,
     paving: Option<Res<Paving>>,
     player: Query<&Transform, With<Player>>,
-    beds: Query<(), (With<Bed>, With<S>)>,
-    mut playing: Query<TrackedVoice<S>, With<PlaybackSettings>>,
+    (beds, mut playing): Players<S>,
     time: Res<Time>,
     mut voices: ResMut<Voices>,
     mut step_count: Local<u32>,
@@ -1831,9 +1857,14 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
     let guarding = upcoming
         .read()
         .fold(false, |seen, &cue| seen | (cue == Guard));
+    let guarding = blows
+        .upcoming
+        .read()
+        .fold(guarding, |seen, blow| seen | blow.own_guard());
     if !audible {
         cues.clear();
         feedback.clear();
+        blows.read.clear();
         return;
     }
     let now = (time.elapsed_secs_f64() * f64::from(SFX_RATE_HZ)) as u64;
@@ -1878,6 +1909,11 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
         },
     );
     for cue in cues.read() {
+        // `blows` already plays the strike that earned this cue, which still
+        // drives the camera shake and sparks.
+        if blows.snapshot.is_some() && priority(*cue) == VoicePriority::Combat {
+            continue;
+        }
         let (clip, settings) = if *cue == Step {
             let (speed, gain) = step_variation(*step_count);
             *step_count = step_count.wrapping_add(1);
@@ -1900,6 +1936,36 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
             *cue as u32,
             clip,
             settings,
+        );
+    }
+    for blow in blows.read.read() {
+        let (cue, speed, gain) = blow.kind.clip();
+        let clip = &bank.cues[cue as usize];
+        if mix.gain(clip.bus) == 0.0 {
+            continue;
+        }
+        // In the middle, mono sounds the same and needs no clip of its own.
+        let placed = (blow.ears != [1.; 2])
+            .then(|| blows.clips.get(&clip.voice).map(|v| v.placed(blow.ears)))
+            .flatten()
+            .map(|voice| Clip {
+                voice: blows.clips.add(voice),
+                ..*clip
+            });
+        voices.play_effect(
+            &mut commands,
+            // Other players' fights never silence the player's own.
+            if blow.own {
+                VoicePriority::Combat
+            } else {
+                VoicePriority::Ambience
+            },
+            now,
+            (ALL.len() + FEEDBACK.len()) as u32 + cue as u32,
+            placed.as_ref().unwrap_or(clip),
+            PlaybackSettings::DESPAWN
+                .with_speed(speed)
+                .with_volume(Volume::Linear(gain * blow.gain)),
         );
     }
     voices.limit(&mix, |entity, settings| match playing.get_mut(entity) {
@@ -2959,6 +3025,7 @@ mod tests {
             .insert_resource(Sky(elnath_sim::WorldClock::at(42, 0)))
             .add_message::<Cue>()
             .add_message::<Feedback>()
+            .add_message::<encounter::Blow>()
             .add_systems(Startup, prepare)
             .add_systems(
                 PostUpdate,
@@ -3633,6 +3700,98 @@ mod tests {
             .into_iter()
             .map(|(gain, clip)| (gain, voices.get(&clip).unwrap().clone().collect()))
             .collect()
+    }
+
+    #[test]
+    fn a_connected_strike_plays_one_sound_and_keeps_its_cue_for_the_camera() {
+        use elnath_net::Who;
+        use elnath_sim::{ActionKind, StrikeWeight};
+        // The player holds slot 1, and slot 0 stands a metre to the east.
+        let strike = |app: &mut App, slot| {
+            let mut snapshot = app.world_mut().resource_mut::<Snapshot>();
+            let action = snapshot.actions.entry(Who::Actor(slot)).or_default();
+            action.kind = ActionKind::Active(StrikeWeight::Light);
+            action.seq += 1;
+        };
+        let mut app = fake_mixer();
+        let mut snapshot = live::network_snapshot();
+        for slot in [0, 1] {
+            snapshot.actions.insert(Who::Actor(slot), default());
+        }
+        app.insert_resource(snapshot);
+        record(&mut app);
+        live::frame(&mut app, 16);
+        // The server's experience award and the action arrive together.
+        strike(&mut app, 1);
+        app.world_mut().write_message(LightStrike);
+        for _ in 0..3 {
+            live::frame(&mut app, 16);
+        }
+        assert_eq!(sounding(&mut app), [synth(LightStrike)]);
+        assert_eq!(app.world().resource::<Heard>().cues, [LightStrike]);
+
+        // The award alone, a frame later, adds nothing.
+        app.world_mut().write_message(LightStrike);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert_eq!(effects(&mut app).len(), 1);
+
+        // Another player to one side is quieter, and in stereo. No cue is
+        // written, so nothing shakes or sparks around this player.
+        let side = Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y);
+        let chase = crate::Chase {
+            yaw: 0.,
+            distance: 4.,
+        };
+        app.world_mut().spawn((chase, side));
+        let mut snapshot = app.world_mut().resource_mut::<Snapshot>();
+        let [x, y, z] = snapshot.me.0;
+        let east = elnath_core::PositionMm([x + 8_000, y, z]);
+        snapshot.poses.insert(Who::Actor(0), east);
+        strike(&mut app, 0);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        let mono = synth(LightStrike);
+        let (gain, pcm) = effects(&mut app)
+            .into_iter()
+            .find(|(_, pcm)| pcm.len() == 2 * mono.len())
+            .unwrap();
+        assert!((0.05..0.9).contains(&gain), "{gain}");
+        for (frame, sample) in pcm.as_chunks::<2>().0.iter().zip(mono) {
+            assert_eq!(frame[1], sample);
+            assert!(frame[0].abs() <= 0.5 * sample.abs());
+        }
+        assert!(mixed_peak(&effects(&mut app)) <= EFFECTS_BUDGET + 1e-6);
+        assert_eq!(app.world().resource::<Heard>().cues.len(), 2);
+
+        // Muted, a blow is dropped and not kept for later.
+        tap_mute(&mut app);
+        strike(&mut app, 1);
+        live::frame(&mut app, 16);
+        tap_mute(&mut app);
+        live::frame(&mut app, 16);
+        live::frame(&mut app, 16);
+        assert!(effects(&mut app).is_empty());
+    }
+
+    #[test]
+    fn solo_play_hears_its_cues_and_writes_no_blows() {
+        let mut app = live::client_from(missed_atlas());
+        install_fake_mixer(&mut app);
+        app.world_mut().run_system_once(prepare).unwrap();
+        record(&mut app);
+        live::frame(&mut app, 17);
+        step(&mut app, RegionIntent::Dodge([1_000, 0]));
+        for _ in 0..4 {
+            live::frame(&mut app, 17);
+        }
+        let heard = &app.world().resource::<Heard>().cues;
+        assert_eq!(heard.iter().filter(|cue| **cue == Dodge).count(), 1);
+        let whoosh = synth(Dodge);
+        let played = sounding(&mut app);
+        assert_eq!(played.iter().filter(|pcm| **pcm == whoosh).count(), 1);
+        let blows = app.world().resource::<Messages<encounter::Blow>>();
+        assert!(blows.is_empty());
     }
 
     /// Peak of the summed PCM when every clip starts on the same sample.
