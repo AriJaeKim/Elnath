@@ -56,7 +56,15 @@ impl Plugin for RegionPlugin {
             )
             .add_systems(
                 Update,
-                ((hud::refresh, hud::fit).chain(), scenery::lighting),
+                (
+                    (
+                        hud::refresh,
+                        hud::guidance.after(crate::framing::pose),
+                        hud::fit,
+                    )
+                        .chain(),
+                    scenery::lighting,
+                ),
             );
         wet_surfaces(app);
         if app.world().contains_resource::<crate::online::Snapshot>() {
@@ -426,7 +434,11 @@ pub(crate) fn sample(
         camera.yaw += orbit;
         camera.distance = (camera.distance + zoom * 6.).clamp(3., 13.);
     }
-    let mut movement = Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero();
+    let mut movement = if desk.owner.photo() {
+        Vec2::ZERO
+    } else {
+        Vec2::new(axis(KeyA, KeyD), axis(KeyW, KeyS)).normalize_or_zero()
+    };
     let stick = desk.pad.stick();
     if movement == Vec2::ZERO && stick != Vec2::ZERO {
         movement = Vec2::new(stick.x, -stick.y);
@@ -3345,7 +3357,7 @@ pub(crate) mod tests {
         let (en, before) = play("en-US");
         let (ja, after) = play("ja-JP");
         assert_eq!(en[0], "CHARACTER  //  CUSTOMIZER");
-        assert_eq!(en[1], "K CLOSE    U/I SELECT    J/L EDIT");
+        assert_eq!(en[1], "K/ESC CLOSE   U/I SELECT   J/L EDIT");
         assert_eq!(en[2], ">   Preset        /   START");
         assert_eq!(ja[2], ">   Kata          /    MOTO");
         assert_eq!(en.len(), 16);
@@ -4349,7 +4361,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn plug(app: &mut App, name: &'static str) -> Entity {
+    pub(crate) fn plug(app: &mut App, name: &'static str) -> Entity {
         app.world_mut()
             .spawn((Gamepad::default(), Name::new(name)))
             .id()
@@ -4359,7 +4371,7 @@ pub(crate) mod tests {
         app.world_mut().get_mut(id).unwrap()
     }
 
-    fn push(app: &mut App, id: Entity, stick: Vec2) {
+    pub(crate) fn push(app: &mut App, id: Entity, stick: Vec2) {
         let mut pad = pad(app, id);
         pad.analog_mut().set(GamepadAxis::LeftStickX, stick.x);
         pad.analog_mut().set(GamepadAxis::LeftStickY, stick.y);
@@ -4458,7 +4470,19 @@ pub(crate) mod tests {
             for &(key, touch, quarters) in steps {
                 hold(keyboard, key, quarters);
                 pad_hold(gamepad, id, touch, quarters);
-                assert_eq!(lines(keyboard), lines(gamepad), "{touch:?}");
+                // The HUD now names the active device. Verify its exact prompt
+                // before comparing the rest of the text without that glyph.
+                let comparable = |app: &mut App| {
+                    let text = lines(app);
+                    let Some(prompt) = scaffold(app).active_prompt() else {
+                        return text;
+                    };
+                    let speech = app.world().resource::<Speech>();
+                    let hint = prompt.format(speech);
+                    assert!(text.contains(&hint), "{touch:?}: {hint}");
+                    text.replacen(&hint, &speech.label(prompt.locale_key), 1)
+                };
+                assert_eq!(comparable(keyboard), comparable(gamepad), "{touch:?}");
             }
         };
         // The cottage route on seed 42, then back to the plaza with one craft.

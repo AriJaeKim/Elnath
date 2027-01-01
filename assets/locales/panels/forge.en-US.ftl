@@ -55,3 +55,10 @@ reason-forge-parts = Those technique parts cannot be combined
 reason-forge-level = Discipline level too low for that catalyst
 reason-forge-empty = Technique belt slot is empty
 reason-forge-scroll = Technique scroll is not valid
+forge-compare-damage = DMG { $value }
+forge-compare-cost = STA { $value }
+forge-compare-question = DMG/STA = ?
+forge-compare-best = [MAX]
+forge-compare-open = Enter: DMG/STA 1|2
+forge-compare-ask = 1 | 2 ?  Enter: X
+forge-compare-close = Enter: X

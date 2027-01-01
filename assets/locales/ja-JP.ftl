@@ -203,7 +203,7 @@ bridge-seeking = Hashi heisa 0/2
 
 # Character customizer
 studio-title = KYARAKUTAA  //  HENSHUU
-studio-keys = K TOJIRU   U/I ERABU   J/L KAERU
+studio-keys = K/ESC TOJIRU   U/I ERABU   J/L KAERU
 studio-view-full = ZENSHIN
 studio-view-bust = BASUTO
 studio-view-face = KAO
@@ -274,6 +274,7 @@ help-sound = Oto ari / nashi
 help-locale = Gengo. Geemu no kidou ji ni erabu
 help-next = F1 TSUGI
 help-more = SOUSA  //  SHASHIN TO OTO
+photo-controls = WASD Kamera   F1 Setsumei   Esc / F10 Tojiru
 help-photo = SHASHIN MOODO
 help-photo-mode = Shashin moodo o hajimeru / owaru
 help-photo-orbit = Shashin kamera o mawasu

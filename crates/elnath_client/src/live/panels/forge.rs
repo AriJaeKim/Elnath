@@ -462,9 +462,17 @@ fn case_text(
         3 => speech.label(trigger_key(case.trigger)),
         4 => speech.label(catalyst_key(case.catalyst)),
         5 => speech.label(follow_key(case.follow_up)),
-        6 => format!("DMG {}", case.base_damage),
-        7 => format!("STA {}", case.stamina_cost),
-        _ if compare == Compare::Asking => "DMG/STA = ?".into(),
+        6 => tr!(
+            speech,
+            "forge-compare-damage",
+            value = case.base_damage.to_string()
+        ),
+        7 => tr!(
+            speech,
+            "forge-compare-cost",
+            value = case.stamina_cost.to_string()
+        ),
+        _ if compare == Compare::Asking => speech.label("forge-compare-question"),
         _ => {
             let ratio = case.base_efficiency();
             format!(
@@ -473,9 +481,9 @@ fn case_text(
                 ratio.stamina,
                 f64::from(ratio.damage) / f64::from(ratio.stamina),
                 if pair.more_efficient() == column {
-                    "  [MAX]"
+                    format!("  {}", speech.label("forge-compare-best"))
                 } else {
-                    ""
+                    String::new()
                 }
             )
         }
@@ -529,9 +537,9 @@ fn refresh(
             }
             Line::Case(..) => String::new(),
             Line::Compare => match snapshot.compare {
-                Compare::Off => "Enter: DMG/STA 1|2".into(),
-                Compare::Asking => "1 | 2 ?  Enter: X".into(),
-                Compare::Revealed(_) => "Enter: X".into(),
+                Compare::Off => speech.label("forge-compare-open"),
+                Compare::Asking => speech.label("forge-compare-ask"),
+                Compare::Revealed(_) => speech.label("forge-compare-close"),
             },
             Line::Title => speech.label("forge-panel-title"),
             Line::Close => speech.label("forge-panel-close"),
@@ -692,6 +700,32 @@ mod tests {
         app.insert_resource(RegionJournal::new(atlas));
         frame(&mut app, 0);
         app
+    }
+
+    #[test]
+    fn japanese_forge_compare_localizes_each_state() {
+        let mut app = client_with("ja-JP", forge_atlas());
+        tap(&mut app, KeyCode::KeyX);
+        assert!(lines(&mut app).contains("Enter: Hikaku"));
+        tap(&mut app, KeyCode::Enter);
+        let ask = lines(&mut app);
+        for label in [
+            "Iryoku ",
+            "Tairyoku ",
+            "Iryoku/Tairyoku = ?",
+            "Enter: Modoru",
+        ] {
+            assert!(ask.contains(label), "{ask}");
+        }
+        tap(&mut app, KeyCode::Digit1);
+        let reveal = lines(&mut app);
+        assert!(
+            reveal.contains("[Saikou]") && reveal.contains("Enter: Tojiru"),
+            "{reveal}"
+        );
+        for label in ["DMG", "STA ", "[MAX]", "forge-compare-"] {
+            assert!(!ask.contains(label) && !reveal.contains(label));
+        }
     }
 
     #[test]

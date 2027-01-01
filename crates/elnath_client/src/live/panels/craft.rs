@@ -232,6 +232,12 @@ pub(super) fn register(app: &mut App) {
         .add_observer(on_step_release)
         .add_observer(on_step_cancel)
         .add_systems(Startup, spawn)
+        .add_systems(
+            PreUpdate,
+            keyboard
+                .after(crate::live::input_owner::resolve)
+                .before(crate::live::sample),
+        )
         .add_systems(Update, (track_presses, handle_buttons, refresh).chain());
 }
 
@@ -283,7 +289,7 @@ fn spawn(mut commands: Commands) {
             let steps = ACTIVE_STEPS
                 .into_iter()
                 .zip([(10, 59), (73, 59), (136, 90), (230, 58), (292, 59)])
-                .map(|(step, (left, width))| (StepButton::Step(step), left, 91, width, 28));
+                .map(|(step, (left, width))| (StepButton::Step(step), left, 89, width, 36));
             let controls = [
                 (StepButton::Step(CraftStep::Start), 10, 88, 140, 30),
                 (StepButton::Cycle, 10, 65, TRACK_PX, 22),
@@ -313,7 +319,7 @@ fn spawn(mut commands: Commands) {
                     Text::new(""),
                     TextFont::from_font_size(13.),
                     TextColor(Color::WHITE),
-                    TextLayout::no_wrap(),
+                    TextLayout::no_wrap().with_justify(Justify::Center),
                 ));
             }
         });
@@ -515,17 +521,67 @@ fn on_step_click(
     )
     .filter(|(recipe, _)| *recipe == press.recipe)
     {
-        match *button {
-            StepButton::Cycle => selection.cycle(view),
-            StepButton::Step(step) => {
-                queued.0 = Some(RegionIntent::CraftAction {
-                    recipe,
-                    step,
-                    option: selection.option(step),
-                    catalyst: view.catalyst,
-                });
-            }
+        activate_button(*button, recipe, view, &mut selection, queued);
+    }
+}
+
+fn activate_button(
+    button: StepButton,
+    recipe: RecipeId,
+    view: MasteryView,
+    selection: &mut Selection,
+    queued: &mut QueuedIntent,
+) {
+    match button {
+        StepButton::Cycle => selection.cycle(view),
+        StepButton::Step(step) => {
+            queued.0 = Some(RegionIntent::CraftAction {
+                recipe,
+                step,
+                option: selection.option(step),
+                catalyst: view.catalyst,
+            });
         }
+    }
+}
+
+fn keyboard(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    owner: Res<InputOwner>,
+    data: PanelData,
+    valley: Option<Res<Valley>>,
+    controls: Option<Res<Controls>>,
+    mut selection: ResMut<Selection>,
+    mut queued: ResMut<QueuedIntent>,
+) {
+    use KeyCode::*;
+    let Some(keys) = keys else { return };
+    if !owner.gameplay()
+        || queued.0.is_some()
+        || controls.as_ref().is_some_and(|c| c.queued.is_some())
+    {
+        return;
+    }
+    let button = if keys.just_pressed(Digit1) {
+        StepButton::Step(CraftStep::Start)
+    } else if keys.just_pressed(Digit7) {
+        StepButton::Cycle
+    } else if let Some(i) = [Digit2, Digit3, Digit4, Digit5, Digit6]
+        .iter()
+        .position(|key| keys.just_pressed(*key))
+    {
+        StepButton::Step(ACTIVE_STEPS[i])
+    } else {
+        return;
+    };
+    if let Some((recipe, view)) = step_target(
+        button,
+        &selection,
+        &data,
+        valley.as_deref(),
+        controls.as_deref(),
+    ) {
+        activate_button(button, recipe, view, &mut selection, &mut queued);
     }
 }
 
@@ -622,9 +678,9 @@ impl RefreshCache {
             purity = PLACEHOLDER_C
         );
         self.preview_parts = three_fields(&prev);
-        self.default_choice = speech.label("craft-choice-default");
+        self.default_choice = format!("7 {}", speech.label("craft-choice-default"));
         for (label, &(_, _, _, key)) in self.choices.iter_mut().zip(CHOICES) {
-            *label = speech.label(key);
+            *label = format!("7 {}", speech.label(key));
         }
 
         self.recipes = [
@@ -644,6 +700,12 @@ impl RefreshCache {
             speech.label("craft-btn-finish"),
             speech.label("craft-btn-cancel"),
         ];
+        for (i, label) in self.buttons.iter_mut().enumerate() {
+            // Stack the shortcut above each active step so the Japanese
+            // labels still fit at the HUD's minimum type size.
+            let separator = if i == 0 { " " } else { "\n" };
+            *label = format!("{}{separator}{label}", i + 1);
+        }
         self.speech_tick = Some(tick);
     }
 
@@ -1039,6 +1101,59 @@ pub(in crate::live) mod tests {
         press(app, entity);
         click(app, entity);
         app.world_mut().resource_mut::<QueuedIntent>().0.take()
+    }
+
+    #[test]
+    fn keyboard_craft_uses_the_same_choices_and_actions_as_clicks() {
+        use KeyCode::*;
+        let mut app = super::super::tests::panel_app();
+        let (idle, valley) = forge_journal(false);
+        app.add_plugins(ButtonPlugin)
+            .insert_resource(idle)
+            .insert_resource(valley);
+        register(&mut app);
+        app.update();
+        let key = |app: &mut App, code| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(code);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.world_mut().resource_mut::<QueuedIntent>().0.take()
+        };
+        assert_eq!(key(&mut app, Digit2), None);
+        let start = key(&mut app, Digit1);
+        assert!(matches!(
+            start,
+            Some(RegionIntent::CraftAction {
+                step: CraftStep::Start,
+                ..
+            })
+        ));
+        assert_eq!(
+            start,
+            activate(&mut app, StepButton::Step(CraftStep::Start))
+        );
+        let (active, _) = forge_journal(true);
+        app.insert_resource(active);
+        app.update();
+        assert_eq!(key(&mut app, Digit1), None);
+        assert_eq!(key(&mut app, Digit7), None);
+        assert!(app.world().resource::<Selection>().choice.is_some());
+        for (code, step) in [Digit2, Digit3, Digit4, Digit5, Digit6]
+            .into_iter()
+            .zip(ACTIVE_STEPS)
+        {
+            let intent = key(&mut app, code);
+            assert!(
+                matches!(intent, Some(RegionIntent::CraftAction { step: actual, .. }) if actual == step)
+            );
+            assert_eq!(intent, activate(&mut app, StepButton::Step(step)));
+        }
+        key(&mut app, KeyX);
+        assert_eq!(key(&mut app, Digit2), None);
     }
 
     #[test]

@@ -494,7 +494,9 @@ pub fn edit(
     mut swatches: Query<(&Swatch, &mut BackgroundColor), Without<Row>>,
 ) {
     use KeyCode::*;
-    if keys.just_pressed(KeyK) {
+    if (studio.open && keys.just_pressed(Escape))
+        || (keys.just_pressed(KeyK) && !keys.just_pressed(Escape))
+    {
         studio.open = !studio.open;
         **panel = if studio.open {
             Visibility::Inherited

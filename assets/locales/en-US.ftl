@@ -203,7 +203,7 @@ bridge-seeking = Bridge closed 0/2
 
 # Character customizer
 studio-title = CHARACTER  //  CUSTOMIZER
-studio-keys = K CLOSE    U/I SELECT    J/L EDIT
+studio-keys = K/ESC CLOSE   U/I SELECT   J/L EDIT
 studio-view-full = FULL
 studio-view-bust = BUST
 studio-view-face = FACE
@@ -274,6 +274,7 @@ help-sound = Sound on or off
 help-locale = Language. Set when starting the game
 help-next = F1 MORE
 help-more = CONTROLS  //  PHOTO AND SOUND
+photo-controls = WASD Camera   F1 Help   Esc / F10 Exit
 help-photo = PHOTO MODE
 help-photo-mode = Enter or leave photo mode
 help-photo-orbit = Orbit the photo camera
