@@ -5,17 +5,23 @@
 use crate::action_fsm::{ACTIVE_TICKS, STARTUP_TICKS};
 use crate::combat::{
     ActiveAttackContacts, CombatActionState, GUARD_BROKEN_DURATION_TICKS, MAX_ACTIVE_CONTACTS,
-    POST_STAGGER_IMMUNITY_TICKS, STAGGER_DURATION_TICKS, StrikeSpec,
+    POST_STAGGER_IMMUNITY_TICKS, PUNISH_COUNTER_HITSTUN_BONUS_TICKS, STAGGER_DURATION_TICKS,
+    StrikeSpec,
 };
+use crate::craft::MAX_TECHNIQUE_BELT_SLOTS;
 use crate::dodge::{DODGE_TICKS, MAX_DELAY_AFTER_DODGE};
-use crate::hitbox::{HEAVY_HITSTOP_TICKS, STRIKE_RECOVERY_TICKS, StrikeWeight, Target};
-use crate::terrain::Body;
-use elnath_core::skill_forge::MAX_HITSTOP_TICKS;
-use elnath_core::skill_forge::{
-    Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, SkillRecipe, SkillWeight, Trigger,
-    compile_skill,
+use crate::hitbox::{
+    HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, STRIKE_RECOVERY_TICKS, StrikeWeight, Target,
 };
-use elnath_core::{MAX_PRIMITIVE_COOLDOWN_TICKS, RulesRegistry, STAMINA_REGEN_DELAY_TICKS};
+use crate::terrain::Body;
+use elnath_core::skill_forge::{
+    Catalyst, CompiledSkill, Delivery, FollowUp, Footwork, MAX_HITSTOP_TICKS, MAX_STAGGER_TICKS,
+    SkillRecipe, SkillWeight, Trigger, compile_skill,
+};
+use elnath_core::{
+    MAX_PRIMITIVE_COOLDOWN_TICKS, PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE,
+    PRIMITIVE_LIGHT_STRIKE, RulesRegistry, STAMINA_REGEN_DELAY_TICKS, SkillPrimitiveId,
+};
 use serde::{Deserialize, Serialize};
 
 /// Baseline maximum health points for an actor.
@@ -43,6 +49,17 @@ pub const LONGEST_HITSTOP_TICKS: u8 = if HEAVY_HITSTOP_TICKS > MAX_HITSTOP_TICKS
 } else {
     MAX_HITSTOP_TICKS
 };
+
+/// Longest flinch any hit can leave: the longest base hitstun plus punish-counter bonus.
+pub const LONGEST_FLINCH_TICKS: u8 = (if HEAVY_FLINCH_TICKS > MAX_STAGGER_TICKS {
+    HEAVY_FLINCH_TICKS
+} else {
+    MAX_STAGGER_TICKS
+}) + PUNISH_COUNTER_HITSTUN_BONUS_TICKS;
+
+/// How many 60 Hz ticks an early melee press (strike, technique, guard, or dodge)
+/// may wait in [`Fighter::buffered_action`] before expiring (~100 ms at 60 Hz).
+pub const MELEE_INPUT_BUFFER_TICKS: u8 = 6;
 
 /// Training Spirit maximum HP (`MECHANICS_LOCK.md` §4).
 pub const SPIRIT_MAX_HP: u32 = 60;
@@ -77,6 +94,59 @@ pub struct PendingStrike {
 impl PendingStrike {
     pub fn valid(&self) -> bool {
         self.attack_id > 0 && (self.target.is_some() || self.aim != [0, 0])
+    }
+}
+
+/// Which melee action was pressed early and is waiting to fire once the
+/// fighter's current lock ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum BufferedMeleeKind {
+    Skill {
+        skill: SkillPrimitiveId,
+        target: Option<Target>,
+        aim: [i16; 2],
+    },
+    Technique {
+        belt: u8,
+        target: Option<Target>,
+        aim: [i16; 2],
+    },
+    Dodge {
+        direction: [i16; 2],
+    },
+}
+
+impl BufferedMeleeKind {
+    pub fn valid(&self) -> bool {
+        match *self {
+            Self::Skill { skill, target, aim } => {
+                matches!(
+                    skill,
+                    PRIMITIVE_LIGHT_STRIKE | PRIMITIVE_HEAVY_STRIKE | PRIMITIVE_GUARD_STANCE
+                ) && (target.is_some() || aim != [0, 0])
+            }
+            Self::Technique { belt, target, aim } => {
+                usize::from(belt) < MAX_TECHNIQUE_BELT_SLOTS && (target.is_some() || aim != [0, 0])
+            }
+            Self::Dodge { direction } => direction != [0, 0],
+        }
+    }
+}
+
+/// An early melee press waiting up to [`MELEE_INPUT_BUFFER_TICKS`] ticks for
+/// the fighter to become free to execute it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BufferedMeleeAction {
+    pub kind: BufferedMeleeKind,
+    /// Remaining 60 Hz ticks before this buffered press expires (`1..=MELEE_INPUT_BUFFER_TICKS`).
+    pub remaining_ticks: u8,
+}
+
+impl BufferedMeleeAction {
+    pub fn valid(&self) -> bool {
+        (1..=MELEE_INPUT_BUFFER_TICKS).contains(&self.remaining_ticks) && self.kind.valid()
     }
 }
 
@@ -299,10 +369,18 @@ pub struct Fighter {
     /// The same for the Training Spirit. Zero without one.
     #[serde(default)]
     pub spirit_hitstop_ticks: u8,
+    /// Ticks this fighter flinches from an unblocked non-staggering hit,
+    /// counted down once `hitstop_ticks` reaches 0.
+    #[serde(default)]
+    pub flinch_ticks: u8,
+    /// Early melee press buffered while recovering, waiting to fire when free.
+    #[serde(default)]
+    pub buffered_action: Option<BufferedMeleeAction>,
 }
 
-/// JSON omits an absent `technique` and zero hitstop, so other fights save as
-/// they did before those fields. Positional codecs always carry every field.
+/// JSON omits an absent `technique`, zero hitstop/flinch and absent buffer, so
+/// other fights save as they did before those fields. Positional codecs always
+/// carry every field.
 impl Serialize for Fighter {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -310,11 +388,15 @@ impl Serialize for Fighter {
         let include_technique = positional || self.technique.is_some();
         let include_hitstop = positional || self.hitstop_ticks > 0;
         let include_spirit_hitstop = positional || self.spirit_hitstop_ticks > 0;
+        let include_flinch = positional || self.flinch_ticks > 0;
+        let include_buffered = positional || self.buffered_action.is_some();
         let mut out = s.serialize_struct(
             "Fighter",
             17 + usize::from(include_technique)
                 + usize::from(include_hitstop)
-                + usize::from(include_spirit_hitstop),
+                + usize::from(include_spirit_hitstop)
+                + usize::from(include_flinch)
+                + usize::from(include_buffered),
         )?;
         out.serialize_field("hp", &self.hp)?;
         out.serialize_field("max_hp", &self.max_hp)?;
@@ -345,6 +427,12 @@ impl Serialize for Fighter {
         if include_spirit_hitstop {
             out.serialize_field("spirit_hitstop_ticks", &self.spirit_hitstop_ticks)?;
         }
+        if include_flinch {
+            out.serialize_field("flinch_ticks", &self.flinch_ticks)?;
+        }
+        if include_buffered {
+            out.serialize_field("buffered_action", &self.buffered_action)?;
+        }
         out.end()
     }
 }
@@ -372,6 +460,8 @@ impl Default for Fighter {
             technique: None,
             hitstop_ticks: 0,
             spirit_hitstop_ticks: 0,
+            flinch_ticks: 0,
+            buffered_action: None,
         }
     }
 }
@@ -431,8 +521,118 @@ impl Fighter {
         match self.action {
             CombatActionState::Staggered { .. } => Err("Staggered"),
             CombatActionState::GuardBroken { .. } => Err("Guard broken"),
+            _ if self.flinch_ticks > 0 => Err("Flinching"),
             _ => Ok(()),
         }
+    }
+
+    /// Ticks remaining before a strike, technique, or guard can start.
+    /// Returns `Ok(0)` when ready immediately, `Ok(1..=MELEE_INPUT_BUFFER_TICKS)`
+    /// when `can_buffer` is true and the press fits inside the buffer window,
+    /// or `Err(reason)` when blocked or too early.
+    pub(crate) fn ticks_until_skill_ready(
+        &self,
+        dodge: Option<crate::Dodge>,
+        guard: bool,
+        can_buffer: bool,
+    ) -> Result<u8, &'static str> {
+        match self.action {
+            CombatActionState::Staggered { .. } => return Err("Staggered"),
+            CombatActionState::GuardBroken { .. } => return Err("Guard broken"),
+            CombatActionState::Startup | CombatActionState::Active => {
+                return Err("Already mid-strike");
+            }
+            CombatActionState::Guard { .. } if guard => return Err("Already guarding"),
+            _ => {}
+        }
+        self.check_hitstop()?;
+        let dodge_wait = dodge.map_or(0, |d| d.remaining_ticks());
+        let flinch_wait = self.flinch_ticks;
+        let cooldown_wait = self.cooldown_ticks;
+        let recovery_wait = match self.action {
+            CombatActionState::Recovery { .. }
+                if self.technique.is_none() && self.phase_ticks > 1 =>
+            {
+                self.phase_ticks - 1
+            }
+            _ => 0,
+        };
+        let limit = if can_buffer {
+            MELEE_INPUT_BUFFER_TICKS
+        } else {
+            0
+        };
+        if dodge_wait > limit {
+            return Err("Still dodging");
+        }
+        if flinch_wait > limit {
+            return Err("Flinching");
+        }
+        if cooldown_wait > u16::from(limit) {
+            return Err("Skill on cooldown");
+        }
+        if recovery_wait > limit {
+            return Err("Still recovering from a strike");
+        }
+        Ok(dodge_wait
+            .max(flinch_wait)
+            .max(cooldown_wait as u8)
+            .max(recovery_wait))
+    }
+
+    /// Ticks remaining before a dodge can start.
+    /// Returns `Ok(0)` when ready immediately, `Ok(1..=MELEE_INPUT_BUFFER_TICKS)`
+    /// when `can_buffer` is true and the press fits inside the buffer window,
+    /// or `Err(reason)` when blocked or too early.
+    pub(crate) fn ticks_until_evade_ready(
+        &self,
+        dodge: Option<crate::Dodge>,
+        can_buffer: bool,
+    ) -> Result<u8, &'static str> {
+        match self.action {
+            CombatActionState::Staggered { .. } => return Err("Staggered"),
+            CombatActionState::GuardBroken { .. } => return Err("Guard broken"),
+            CombatActionState::Startup | CombatActionState::Active => {
+                return Err("Already mid-strike");
+            }
+            CombatActionState::Guard { .. } => return Err("Already guarding"),
+            _ => {}
+        }
+        self.check_hitstop()?;
+        let dodge_wait = dodge.map_or(0, |d| d.remaining_ticks());
+        let flinch_wait = self.flinch_ticks;
+        let recovery_wait = match self.action {
+            CombatActionState::Recovery { .. } => {
+                let cancel_window = self.technique.map_or(DODGE_CANCEL_RECOVERY_TICKS, |t| {
+                    t.recovery_ticks.saturating_sub(t.dodge_lock_ticks)
+                });
+                self.phase_ticks.saturating_sub(cancel_window)
+            }
+            _ => 0,
+        };
+        let limit = if can_buffer {
+            MELEE_INPUT_BUFFER_TICKS
+        } else {
+            0
+        };
+        if dodge_wait > limit {
+            return Err("Still dodging");
+        }
+        if flinch_wait > limit {
+            return Err("Flinching");
+        }
+        if recovery_wait > limit {
+            return Err("Still recovering from a strike");
+        }
+        Ok(dodge_wait.max(flinch_wait).max(recovery_wait))
+    }
+
+    /// Buffer an early melee press for up to [`MELEE_INPUT_BUFFER_TICKS`] ticks.
+    pub(crate) fn buffer_action(&mut self, kind: BufferedMeleeKind) {
+        self.buffered_action = Some(BufferedMeleeAction {
+            kind,
+            remaining_ticks: MELEE_INPUT_BUFFER_TICKS,
+        });
     }
 
     /// A frozen actor starts nothing. Walking is not an action and goes on.
@@ -457,37 +657,6 @@ impl Fighter {
             *count = count.saturating_sub(1);
             held
         })
-    }
-
-    /// Whether a new strike or guard may cut the current action short. An
-    /// ordinary strike recovers in full. Techniques bring their own cooldown.
-    pub(crate) fn check_recovered(&self) -> Result<(), &'static str> {
-        match self.action {
-            CombatActionState::Recovery { .. }
-                if self.technique.is_none() && self.phase_ticks > 1 =>
-            {
-                Err("Still recovering from a strike")
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Whether a dodge may start: from ready, or late in a strike's recovery.
-    pub(crate) fn check_evade(&self) -> Result<(), &'static str> {
-        self.check_control()?;
-        match self.action {
-            CombatActionState::Startup | CombatActionState::Active => Err("Already mid-strike"),
-            CombatActionState::Recovery { .. }
-                if self.phase_ticks
-                    > self.technique.map_or(DODGE_CANCEL_RECOVERY_TICKS, |t| {
-                        t.recovery_ticks.saturating_sub(t.dodge_lock_ticks)
-                    }) =>
-            {
-                Err("Still recovering from a strike")
-            }
-            CombatActionState::Guard { .. } => Err("Already guarding"),
-            _ => self.check_hitstop(),
-        }
     }
 
     /// End an encounter on victory, defeat, leash break or exit: full HP and
@@ -524,6 +693,11 @@ impl Fighter {
             || self.hitstop_ticks > LONGEST_HITSTOP_TICKS
             || self.spirit_hitstop_ticks > LONGEST_HITSTOP_TICKS
             || (self.spirit_hitstop_ticks > 0 && self.training_spirit.is_none())
+            || self.flinch_ticks > LONGEST_FLINCH_TICKS
+            || (self.flinch_ticks > 0 && self.action != CombatActionState::Neutral)
+            || self
+                .buffered_action
+                .is_some_and(|buffered| !buffered.valid())
         {
             return false;
         }

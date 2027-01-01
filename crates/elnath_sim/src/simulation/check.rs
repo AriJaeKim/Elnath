@@ -86,7 +86,19 @@ impl Simulation {
         else {
             return Err("Unknown actor");
         };
-        if crafter.dodge().is_some() && !matches!(intent, Move(_)) {
+        let bufferable_while_dodging = self.living_rev() >= 1
+            && matches!(
+                intent,
+                Dodge(_)
+                    | UseTechnique { .. }
+                    | UseSkill {
+                        skill: elnath_core::PRIMITIVE_LIGHT_STRIKE
+                            | elnath_core::PRIMITIVE_HEAVY_STRIKE
+                            | elnath_core::PRIMITIVE_GUARD_STANCE,
+                        ..
+                    }
+            );
+        if crafter.dodge().is_some() && !matches!(intent, Move(_)) && !bufferable_while_dodging {
             return Err("Still dodging");
         }
         if crafter.has_active_craft_session()
@@ -148,7 +160,9 @@ impl Simulation {
             }
             Dodge(_) if !actor.grounded() => return Err("Dodge needs footing"),
             Dodge(direction) => {
-                crafter.fighter().check_evade()?;
+                crafter
+                    .fighter()
+                    .ticks_until_evade_ready(crafter.dodge(), self.living_rev() >= 1)?;
                 crafter.check_dodge(direction)?;
             }
             UseSkill { skill, target, aim } => melee::check(self, slot, skill, target, aim)?,

@@ -444,6 +444,7 @@ fn a_technique_needs_its_compiled_stamina() {
         // A blow from the spirit holds even an idle fighter.
         let ready = fighter.cooldown_ticks == 0
             && fighter.hitstop_ticks == 0
+            && fighter.flinch_ticks == 0
             && matches!(
                 fighter.action,
                 CombatActionState::Neutral | CombatActionState::Recovery { .. }
@@ -783,21 +784,44 @@ fn one_technique_hits_a_target_once_and_pushes_it_back() {
 
 #[test]
 fn a_technique_locks_dodges_for_its_compiled_window() {
+    use elnath_sim::fighter::MELEE_INPUT_BUFFER_TICKS;
     let bundle = forge_bundle(16);
     for slots in [THRUST, SMASH] {
         let skill = compiled(slots);
         // The contact holds the swing inside its active window.
         let active = phase_ends(&skill)[1] + u64::from(skill.hitstop_ticks);
+        let unlock = active + u64::from(skill.dodge_cancel_lock_ticks);
+        let buffer_start = unlock.saturating_sub(u64::from(MELEE_INPUT_BUFFER_TICKS));
         let mut sim = armed(&bundle, slots);
         sim.step(&[technique(0)]).unwrap();
         let dodge = RegionIntent::Dodge([0, 1_000]);
-        for offset in 1..=active + u64::from(skill.dodge_cancel_lock_ticks) {
-            let expected = if offset <= active {
-                Err("Already mid-strike")
+        for offset in 1..=unlock {
+            if offset <= active {
+                assert_eq!(
+                    sim.check(0, dodge),
+                    Err("Already mid-strike"),
+                    "{slots:?} T+{offset}"
+                );
+            } else if offset <= buffer_start {
+                assert_eq!(
+                    sim.check(0, dodge),
+                    Err("Still recovering from a strike"),
+                    "{slots:?} T+{offset}"
+                );
             } else {
-                Err("Still recovering from a strike")
-            };
-            assert_eq!(sim.check(0, dodge), expected, "{slots:?} T+{offset}");
+                // Inside the early-press buffer window: accepted, but dodge must
+                // wait until the compiled lock finishes.
+                assert_eq!(sim.check(0, dodge), Ok(()), "{slots:?} T+{offset}");
+                let mut queued = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+                queued.step(&[dodge]).unwrap();
+                assert!(queued.dodge(0).is_none(), "{slots:?} T+{offset}");
+                for _ in offset..unlock {
+                    queued.step(&[IDLE]).unwrap();
+                    assert!(queued.dodge(0).is_none(), "{slots:?} T+{offset}");
+                }
+                queued.step(&[IDLE]).unwrap();
+                assert!(queued.dodge(0).is_some(), "{slots:?} T+{offset}");
+            }
             sim.step(&[IDLE]).unwrap();
         }
         assert_eq!(sim.check(0, dodge), Ok(()), "{slots:?}");

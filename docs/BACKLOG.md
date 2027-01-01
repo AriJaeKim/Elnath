@@ -142,7 +142,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Compare Rank 7 and Rank 9 images and frame cost with the previous build.
 - [ ] Review skin, eyes, rain, strike and dodge timing, and camera shake with a human player.
 - [ ] Change the `.rs` shader loader so `file_watcher` can reload shaders. `include_str!` embeds them today.
-- [ ] Buffer early presses in region melee, and apply flinch to fighters there.
+- [x] Buffer early presses in region melee, and apply flinch to fighters there ([evidence](evidence/2027-01-01-sim-region-melee-buffer-flinch.md)).
 - [ ] Decide whether hitstop, flinch, stagger, technique timings and the 22-tick guard need rescaling to 60 Hz.
 
 ### [Engine Stream 20: basin rain distance, settled volume writes and panel text churn](evidence/2026-12-30-audio-volume-hud-churn-perf.md)

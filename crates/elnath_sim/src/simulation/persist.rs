@@ -290,6 +290,17 @@ impl Simulation {
                     .into_iter()
                     .all(|body| self.terrain.valid(body))
             })
+            && crafter.fighter().buffered_action.is_none_or(|buffered| {
+                let target = match buffered.kind {
+                    crate::fighter::BufferedMeleeKind::Skill { target, .. }
+                    | crate::fighter::BufferedMeleeKind::Technique { target, .. } => target,
+                    crate::fighter::BufferedMeleeKind::Dodge { .. } => None,
+                };
+                target.is_none_or(|t| match t {
+                    Target::Actor(other) => other < state.actors.len(),
+                    Target::Resident(res) => res < state.residents.len(),
+                })
+            })
     }
 
     /// Replace a fresh simulation's state with a saved one that fits it. Stores
