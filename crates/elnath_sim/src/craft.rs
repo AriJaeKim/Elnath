@@ -315,6 +315,7 @@ impl Crafter {
     }
     /// Leave any Training Spirit encounter under way, as on leaving a region.
     pub(crate) fn exit_encounter(&mut self) {
+        self.fighter.buffered_action = None;
         if self.fighter.training_spirit.is_some() {
             self.fighter.reset_encounter();
             self.settle_combat();

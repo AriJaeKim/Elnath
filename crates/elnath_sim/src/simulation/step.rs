@@ -512,8 +512,114 @@ impl Simulation {
             living,
             ..
         } = &mut self.state;
+        let actor_count = actors.len();
+        let can_buffer = living.rev >= 1;
         for (i, crafter) in crafters.iter_mut().enumerate() {
-            let input = inputs.get(i).copied();
+            let raw_input = inputs.get(i).copied();
+            let input = match raw_input {
+                Some(Dodge(direction)) => {
+                    if crafter
+                        .fighter()
+                        .ticks_until_evade_ready(crafter.dodge(), can_buffer)
+                        .is_ok_and(|wait| wait > 0)
+                    {
+                        crafter
+                            .fighter_mut()
+                            .buffer_action(crate::fighter::BufferedMeleeKind::Dodge { direction });
+                        None
+                    } else {
+                        crafter.fighter_mut().buffered_action = None;
+                        raw_input
+                    }
+                }
+                Some(UseSkill { skill, target, aim })
+                    if matches!(
+                        skill,
+                        elnath_core::PRIMITIVE_LIGHT_STRIKE
+                            | elnath_core::PRIMITIVE_HEAVY_STRIKE
+                            | elnath_core::PRIMITIVE_GUARD_STANCE
+                    ) =>
+                {
+                    if crafter
+                        .fighter()
+                        .ticks_until_skill_ready(
+                            crafter.dodge(),
+                            skill == elnath_core::PRIMITIVE_GUARD_STANCE,
+                            can_buffer,
+                        )
+                        .is_ok_and(|wait| wait > 0)
+                    {
+                        crafter.fighter_mut().buffer_action(
+                            crate::fighter::BufferedMeleeKind::Skill { skill, target, aim },
+                        );
+                        None
+                    } else {
+                        crafter.fighter_mut().buffered_action = None;
+                        raw_input
+                    }
+                }
+                Some(UseTechnique { belt, target, aim }) => {
+                    if crafter
+                        .fighter()
+                        .ticks_until_skill_ready(crafter.dodge(), false, can_buffer)
+                        .is_ok_and(|wait| wait > 0)
+                    {
+                        crafter.fighter_mut().buffer_action(
+                            crate::fighter::BufferedMeleeKind::Technique { belt, target, aim },
+                        );
+                        None
+                    } else {
+                        crafter.fighter_mut().buffered_action = None;
+                        raw_input
+                    }
+                }
+                None | Some(Move(_)) => {
+                    if can_buffer && let Some(buf) = crafter.fighter().buffered_action {
+                        let in_sanctuary = self.sanctuary.contains(xz(actors[i].position));
+                        if melee::can_fire_buffered(
+                            crafter,
+                            &actors[i],
+                            i,
+                            actor_count,
+                            residents.len(),
+                            in_sanctuary,
+                            buf.kind,
+                        ) {
+                            crafter.fighter_mut().buffered_action = None;
+                            match buf.kind {
+                                crate::fighter::BufferedMeleeKind::Dodge { direction } => {
+                                    Some(Dodge(direction))
+                                }
+                                crate::fighter::BufferedMeleeKind::Skill { skill, target, aim } => {
+                                    Some(UseSkill { skill, target, aim })
+                                }
+                                crate::fighter::BufferedMeleeKind::Technique {
+                                    belt,
+                                    target,
+                                    aim,
+                                } => Some(UseTechnique { belt, target, aim }),
+                            }
+                        } else {
+                            if buf.remaining_ticks > 1 {
+                                crafter.fighter_mut().buffered_action =
+                                    Some(crate::fighter::BufferedMeleeAction {
+                                        kind: buf.kind,
+                                        remaining_ticks: buf.remaining_ticks - 1,
+                                    });
+                            } else {
+                                crafter.fighter_mut().buffered_action = None;
+                            }
+                            raw_input
+                        }
+                    } else {
+                        raw_input
+                    }
+                }
+                other => {
+                    crafter.fighter_mut().buffered_action = None;
+                    other
+                }
+            };
             let locked = match input {
                 Some(UseSkill {
                     target: Some(Target::Actor(other)),

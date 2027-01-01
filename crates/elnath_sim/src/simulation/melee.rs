@@ -7,10 +7,10 @@ use crate::combat::{
     HEAVY_GUARD_STAMINA_COST, STAGGER_DURATION_TICKS, StrikeSpec, position_mm_to_i64,
 };
 use crate::fighter::{
-    BASE_POISE_THRESHOLD, Fighter, GUARD_STANCE_DURATION_TICKS, MAX_FIGHTER_HP, PendingStrike,
-    SPIRIT_APPROACH_SPEED_MM, SPIRIT_DAMAGE, SPIRIT_ENGAGE_RANGE_MM, SPIRIT_LEASH_MM,
-    SPIRIT_POISE_DAMAGE, SPIRIT_RECOVERY_TICKS, SPIRIT_TELEGRAPH_TICKS, SpiritPhase,
-    TechniqueSwing, TrainingSpirit,
+    BASE_POISE_THRESHOLD, BufferedMeleeKind, Fighter, GUARD_STANCE_DURATION_TICKS,
+    LONGEST_FLINCH_TICKS, MAX_FIGHTER_HP, PendingStrike, SPIRIT_APPROACH_SPEED_MM, SPIRIT_DAMAGE,
+    SPIRIT_ENGAGE_RANGE_MM, SPIRIT_LEASH_MM, SPIRIT_POISE_DAMAGE, SPIRIT_RECOVERY_TICKS,
+    SPIRIT_TELEGRAPH_TICKS, SpiritPhase, TechniqueSwing, TrainingSpirit,
 };
 use crate::hitbox::{
     HEAVY_FLINCH_TICKS, HEAVY_HITSTOP_TICKS, STRIKE_COS_PERMILLE, STRIKE_REACH_MM, StrikeWeight,
@@ -216,27 +216,71 @@ fn check_ready(
     aim: [i16; 2],
 ) -> Result<(), &'static str> {
     let crafter = &sim.state.crafters[actor];
-    let fighter = crafter.fighter();
-    fighter.check_control()?;
-    if matches!(
-        fighter.action,
-        CombatActionState::Startup | CombatActionState::Active
-    ) {
-        return Err("Already mid-strike");
-    }
-    // Raising a raised guard again would renew its Just Guard window.
-    if guard && matches!(fighter.action, CombatActionState::Guard { .. }) {
-        return Err("Already guarding");
-    }
-    fighter.check_hitstop()?;
-    if fighter.cooldown_ticks > 0 {
-        return Err("Skill on cooldown");
-    }
-    fighter.check_recovered()?;
+    crafter
+        .fighter()
+        .ticks_until_skill_ready(crafter.dodge(), guard, sim.living_rev() >= 1)?;
     if target == Some(Target::Actor(actor)) && aim == [0; 2] {
         return Err("Skill aim needs a direction");
     }
     crafter.can_spend_stamina(stamina_cost)
+}
+
+/// Whether a buffered melee action can fire immediately on this tick.
+pub(super) fn can_fire_buffered(
+    crafter: &Crafter,
+    actor: &Body,
+    actor_slot: usize,
+    actor_count: usize,
+    resident_count: usize,
+    in_sanctuary: bool,
+    kind: BufferedMeleeKind,
+) -> bool {
+    let valid_target = |target: Option<Target>| {
+        target.is_none_or(|t| match t {
+            Target::Actor(other) => other < actor_count,
+            Target::Resident(res) => res < resident_count,
+        })
+    };
+    match kind {
+        BufferedMeleeKind::Dodge { direction } => {
+            actor.grounded()
+                && crafter
+                    .fighter()
+                    .ticks_until_evade_ready(crafter.dodge(), false)
+                    == Ok(0)
+                && crafter.check_dodge(direction).is_ok()
+        }
+        BufferedMeleeKind::Skill { skill, target, aim } => {
+            let reg = RulesRegistry::builtin();
+            let Some(prim) = reg.primitive(skill) else {
+                return false;
+            };
+            (!prim.requires_out_of_sanctuary || !in_sanctuary)
+                && primitive_unlocked(crafter, skill, reg)
+                && valid_target(target)
+                && !(target == Some(Target::Actor(actor_slot)) && aim == [0; 2])
+                && crafter.fighter().ticks_until_skill_ready(
+                    crafter.dodge(),
+                    skill == PRIMITIVE_GUARD_STANCE,
+                    false,
+                ) == Ok(0)
+                && crafter.can_spend_stamina(prim.stamina_cost).is_ok()
+        }
+        BufferedMeleeKind::Technique { belt, target, aim } => {
+            if in_sanctuary || !valid_target(target) {
+                return false;
+            }
+            let Ok(skill) = techniques::equipped(crafter, belt) else {
+                return false;
+            };
+            !(target == Some(Target::Actor(actor_slot)) && aim == [0; 2])
+                && crafter
+                    .fighter()
+                    .ticks_until_skill_ready(crafter.dodge(), false, false)
+                    == Ok(0)
+                && crafter.can_spend_stamina(skill.stamina_cost).is_ok()
+        }
+    }
 }
 
 /// Whether `actor` can throw `skill` now. The caller checks target and aim.
@@ -505,13 +549,16 @@ pub(super) fn resolve(
         let mut just_started_strike_aim: Option<[i16; 2]> = None;
 
         if dodge.is_some() && fighter.check_control().is_ok() {
-            // `Fighter::check_evade` only lets a dodge cut late recovery short.
-            // A stagger taken during a dodge still counts down below.
+            // `Fighter::ticks_until_evade_ready` only lets a dodge cut late recovery short.
+            // A stagger or flinch taken during a dodge still counts down below.
             fighter.action = CombatActionState::Neutral;
             fighter.phase_ticks = 0;
             fighter.clear_strike();
         } else if fighter.hitstop_ticks == 0 {
-            // A hitstop freezes the action, not the cooldown.
+            // A hitstop freezes the action and flinch, not the cooldown.
+            if fighter.flinch_ticks > 0 {
+                fighter.flinch_ticks -= 1;
+            }
             match fighter.action {
                 CombatActionState::Startup => {
                     if fighter.phase_ticks > fighter.startup_ticks() {
@@ -604,7 +651,9 @@ pub(super) fn resolve(
                 }
                 CombatActionState::Neutral => {
                     fighter.phase_ticks = 0;
-                    fighter.combo_hits = 0;
+                    if fighter.flinch_ticks == 0 {
+                        fighter.combo_hits = 0;
+                    }
                 }
             }
         }
@@ -824,6 +873,8 @@ pub(super) fn resolve(
                         remaining_ticks: outcome.staggered_ticks.min(STAGGER_DURATION_TICKS),
                     };
                     fighter.phase_ticks = 0;
+                    fighter.flinch_ticks = 0;
+                    fighter.buffered_action = None;
                     fighter.clear_strike();
                 } else if outcome.guard_broken_ticks > 0 {
                     fighter.action = CombatActionState::GuardBroken {
@@ -831,6 +882,20 @@ pub(super) fn resolve(
                             .guard_broken_ticks
                             .min(GUARD_BROKEN_DURATION_TICKS),
                     };
+                    fighter.phase_ticks = 0;
+                    fighter.flinch_ticks = 0;
+                    fighter.buffered_action = None;
+                    fighter.clear_strike();
+                } else if outcome.hitstun_ticks > 0
+                    && !matches!(
+                        fighter.action,
+                        CombatActionState::Staggered { .. } | CombatActionState::GuardBroken { .. }
+                    )
+                {
+                    fighter.flinch_ticks = fighter
+                        .flinch_ticks
+                        .max(outcome.hitstun_ticks.min(LONGEST_FLINCH_TICKS));
+                    fighter.action = CombatActionState::Neutral;
                     fighter.phase_ticks = 0;
                     fighter.clear_strike();
                 }
@@ -1215,5 +1280,129 @@ mod tests {
         blow_on_spirit(&mut sim);
         assert_eq!(spirit(&mut sim).staggered_ticks, STAGGER_DURATION_TICKS);
         assert_eq!(spirit(&mut sim).post_stagger_immunity_ticks, WINDOW);
+    }
+
+    #[test]
+    fn flinch_preserves_combo_until_recovery_and_stagger_supersedes_flinch_and_buffer() {
+        let mut sim = arena();
+        // First non-staggering blow (poise_damage 0 + 35 < 100): applies flinch, combo_hits = 1.
+        let [x, y, z] = sim.state.actors[0].position.0;
+        let hit_once = |sim: &mut Simulation| {
+            let f = fighter(sim);
+            f.hp = f.max_hp;
+            f.spirit_hitstop_ticks = 0;
+            let s = f.training_spirit.as_mut().unwrap();
+            s.body.position = PositionMm([x + 1_200, y, z]);
+            s.phase = SpiritPhase::Telegraph {
+                remaining_ticks: 1,
+                facing: [-1_000, 0],
+            };
+            sim.step(&[IDLE]).unwrap();
+        };
+
+        hit_once(&mut sim);
+        assert_eq!(fighter(&mut sim).flinch_ticks, HEAVY_FLINCH_TICKS);
+        assert_eq!(fighter(&mut sim).combo_hits, 1);
+
+        // Wait out hitstop + half of flinch: combo_hits must stay 1 while flinching.
+        let hitstop = fighter(&mut sim).hitstop_ticks;
+        for _ in 0..hitstop + 5 {
+            sim.step(&[IDLE]).unwrap();
+        }
+        assert!(fighter(&mut sim).flinch_ticks > 0);
+        assert_eq!(fighter(&mut sim).combo_hits, 1);
+
+        // Second non-staggering blow during flinch: combo_hits -> 2, flinch takes max
+        // (with -2 hitstun decay -> 16 ticks > remaining flinch).
+        hit_once(&mut sim);
+        assert_eq!(fighter(&mut sim).combo_hits, 2);
+        assert_eq!(fighter(&mut sim).flinch_ticks, HEAVY_FLINCH_TICKS - 2);
+
+        // Wait until late flinch and buffer a Light Strike, then land a poise-breaking blow.
+        while fighter(&mut sim).hitstop_ticks > 0 || fighter(&mut sim).flinch_ticks > 3 {
+            sim.step(&[IDLE]).unwrap();
+        }
+        sim.step(&[RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        }])
+        .unwrap();
+        assert!(fighter(&mut sim).buffered_action.is_some());
+
+        // Third blow breaks poise -> Staggered supersedes flinch and clears buffered_action!
+        blow_on_fighter(&mut sim);
+        let f = fighter(&mut sim);
+        assert_eq!(f.action, STAGGERED);
+        assert_eq!(f.flinch_ticks, 0);
+        assert_eq!(f.buffered_action, None);
+    }
+
+    #[test]
+    fn armored_trade_resists_flinch_while_post_stagger_immunity_still_flinches() {
+        let mut sim = arena();
+        let [x, y, z] = sim.state.actors[0].position.0;
+
+        // Heavy strike Active (hyper_armor_poise = 40, remaining poise = 100 >= 35) trading with spirit:
+        // combat.rs classifies ArmoredTrade and sets hitstun_ticks = 0 -> fighter does NOT flinch!
+        {
+            let f = fighter(&mut sim);
+            f.next_attack_id += 1;
+            let id = f.next_attack_id;
+            f.action = CombatActionState::Active;
+            f.phase_ticks = 3;
+            f.active_strike = Some(f.strike_spec(StrikeWeight::Heavy, id, [1_000, 0]));
+            f.active_contacts = ActiveAttackContacts::for_attack(id);
+            let s = f.training_spirit.as_mut().unwrap();
+            s.body.position = PositionMm([x + 1_200, y, z]);
+            s.phase = SpiritPhase::Telegraph {
+                remaining_ticks: 1,
+                facing: [-1_000, 0],
+            };
+        }
+        sim.step(&[IDLE]).unwrap();
+        let f = fighter(&mut sim);
+        assert_eq!(f.action, CombatActionState::Active);
+        assert_eq!(f.flinch_ticks, 0);
+        assert!(f.hp < f.max_hp);
+
+        // During post-stagger immunity, a poise-threshold blow cannot re-stagger,
+        // yet it still applies flinch!
+        let mut imm = arena();
+        fighter(&mut imm).post_stagger_immunity_ticks = WINDOW;
+        blow_on_fighter(&mut imm);
+        let f = fighter(&mut imm);
+        assert_eq!(f.action, CombatActionState::Neutral);
+        assert_eq!(f.flinch_ticks, HEAVY_FLINCH_TICKS);
+        assert_eq!(f.post_stagger_immunity_ticks, WINDOW - 1);
+    }
+
+    #[test]
+    fn dodge_recovery_buffers_strike_and_fires_on_first_free_tick() {
+        let mut sim = arena();
+        let light = RegionIntent::UseSkill {
+            skill: PRIMITIVE_LIGHT_STRIKE,
+            target: None,
+            aim: [1_000, 0],
+        };
+        sim.step(&[RegionIntent::Dodge([1_000, 0])]).unwrap();
+        // Earlier than MELEE_INPUT_BUFFER_TICKS before dodge ends: refused.
+        assert_eq!(sim.check(0, light), Err("Still dodging"));
+        while sim.dodge(0).is_some_and(|d| d.remaining_ticks() > 4) {
+            sim.step(&[IDLE]).unwrap();
+        }
+        assert_eq!(sim.dodge(0).unwrap().remaining_ticks(), 4);
+        assert_eq!(sim.check(0, light), Ok(()));
+        sim.step(&[light]).unwrap();
+        assert!(fighter(&mut sim).buffered_action.is_some());
+        assert_eq!(fighter(&mut sim).action, CombatActionState::Neutral);
+        for _ in 1..4 {
+            sim.step(&[IDLE]).unwrap();
+            assert_eq!(fighter(&mut sim).action, CombatActionState::Neutral);
+        }
+        sim.step(&[IDLE]).unwrap();
+        assert!(sim.dodge(0).is_none());
+        assert_eq!(fighter(&mut sim).action, CombatActionState::Startup);
+        assert_eq!(fighter(&mut sim).buffered_action, None);
     }
 }

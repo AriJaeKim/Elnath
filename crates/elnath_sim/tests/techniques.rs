@@ -444,6 +444,7 @@ fn a_technique_needs_its_compiled_stamina() {
         // A blow from the spirit holds even an idle fighter.
         let ready = fighter.cooldown_ticks == 0
             && fighter.hitstop_ticks == 0
+            && fighter.flinch_ticks == 0
             && matches!(
                 fighter.action,
                 CombatActionState::Neutral | CombatActionState::Recovery { .. }
@@ -783,21 +784,44 @@ fn one_technique_hits_a_target_once_and_pushes_it_back() {
 
 #[test]
 fn a_technique_locks_dodges_for_its_compiled_window() {
+    use elnath_sim::fighter::MELEE_INPUT_BUFFER_TICKS;
     let bundle = forge_bundle(16);
     for slots in [THRUST, SMASH] {
         let skill = compiled(slots);
         // The contact holds the swing inside its active window.
         let active = phase_ends(&skill)[1] + u64::from(skill.hitstop_ticks);
+        let unlock = active + u64::from(skill.dodge_cancel_lock_ticks);
+        let buffer_start = unlock.saturating_sub(u64::from(MELEE_INPUT_BUFFER_TICKS));
         let mut sim = armed(&bundle, slots);
         sim.step(&[technique(0)]).unwrap();
         let dodge = RegionIntent::Dodge([0, 1_000]);
-        for offset in 1..=active + u64::from(skill.dodge_cancel_lock_ticks) {
-            let expected = if offset <= active {
-                Err("Already mid-strike")
+        for offset in 1..=unlock {
+            if offset <= active {
+                assert_eq!(
+                    sim.check(0, dodge),
+                    Err("Already mid-strike"),
+                    "{slots:?} T+{offset}"
+                );
+            } else if offset <= buffer_start {
+                assert_eq!(
+                    sim.check(0, dodge),
+                    Err("Still recovering from a strike"),
+                    "{slots:?} T+{offset}"
+                );
             } else {
-                Err("Still recovering from a strike")
-            };
-            assert_eq!(sim.check(0, dodge), expected, "{slots:?} T+{offset}");
+                // Inside the early-press buffer window: accepted, but dodge must
+                // wait until the compiled lock finishes.
+                assert_eq!(sim.check(0, dodge), Ok(()), "{slots:?} T+{offset}");
+                let mut queued = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+                queued.step(&[dodge]).unwrap();
+                assert!(queued.dodge(0).is_none(), "{slots:?} T+{offset}");
+                for _ in offset..unlock {
+                    queued.step(&[IDLE]).unwrap();
+                    assert!(queued.dodge(0).is_none(), "{slots:?} T+{offset}");
+                }
+                queued.step(&[IDLE]).unwrap();
+                assert!(queued.dodge(0).is_some(), "{slots:?} T+{offset}");
+            }
             sim.step(&[IDLE]).unwrap();
         }
         assert_eq!(sim.check(0, dodge), Ok(()), "{slots:?}");
@@ -865,4 +889,56 @@ fn a_locked_technique_tracks_its_target_and_steady_ticks_do_not_allocate() {
     assert_eq!(sim.living().wilds.moved, roaming, "a creature walked");
     assert!(sim.fighter(0).unwrap().technique.is_some());
     assert_eq!(used.calls, 0, "{used:?}");
+}
+
+#[test]
+fn buffered_technique_fires_on_first_legal_tick() {
+    use elnath_sim::fighter::MELEE_INPUT_BUFFER_TICKS;
+    let bundle = forge_bundle(21);
+    let mut sim = armed(&bundle, THRUST);
+    sim.step(&[technique(0)]).unwrap();
+
+    // Wait until cooldown_ticks enters the 6-tick buffer window after active frames.
+    while sim.fighter(0).unwrap().cooldown_ticks > u16::from(MELEE_INPUT_BUFFER_TICKS)
+        || matches!(
+            sim.fighter(0).unwrap().action,
+            CombatActionState::Startup | CombatActionState::Active
+        )
+        || sim.fighter(0).unwrap().hitstop_ticks > 0
+        || sim.fighter(0).unwrap().flinch_ticks > 0
+    {
+        sim.step(&[IDLE]).unwrap();
+    }
+    let wait = sim.fighter(0).unwrap().cooldown_ticks;
+    assert!(
+        (1..=u16::from(MELEE_INPUT_BUFFER_TICKS)).contains(&wait),
+        "expected cooldown inside buffer window, got {wait}"
+    );
+    assert_eq!(sim.check(0, technique(0)), Ok(()));
+
+    let mut buffered = Simulation::restore(&bundle, &sim.save().unwrap()).unwrap();
+    buffered.step(&[technique(0)]).unwrap();
+    sim.step(&[IDLE]).unwrap();
+    assert!(buffered.fighter(0).unwrap().buffered_action.is_some());
+    assert_ne!(
+        buffered.fighter(0).unwrap().action,
+        CombatActionState::Startup
+    );
+
+    // Advance the remaining cooldown ticks: buffered fires on the exact tick
+    // cooldown hits 0, matching an unbuffered press on that same tick bit-for-bit.
+    for _ in 1..wait {
+        buffered.step(&[IDLE]).unwrap();
+        assert!(buffered.fighter(0).unwrap().buffered_action.is_some());
+        sim.step(&[IDLE]).unwrap();
+    }
+    buffered.step(&[IDLE]).unwrap();
+    sim.step(&[technique(0)]).unwrap();
+    assert_eq!(
+        buffered.fighter(0).unwrap().action,
+        CombatActionState::Startup
+    );
+    assert!(buffered.fighter(0).unwrap().technique.is_some());
+    assert_eq!(buffered.fighter(0).unwrap().buffered_action, None);
+    assert_eq!(buffered.digest().unwrap(), sim.digest().unwrap());
 }

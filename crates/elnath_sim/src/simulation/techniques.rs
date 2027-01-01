@@ -96,7 +96,7 @@ pub(super) fn check_use(
 }
 
 /// Compile the scroll in slot `belt`.
-fn equipped(crafter: &Crafter, belt: u8) -> Result<CompiledSkill, &'static str> {
+pub(super) fn equipped(crafter: &Crafter, belt: u8) -> Result<CompiledSkill, &'static str> {
     crafter
         .belt()
         .get(usize::from(belt))
