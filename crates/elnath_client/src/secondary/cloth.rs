@@ -65,6 +65,13 @@ const PANELS: usize = 8;
 // The far side of the skirt is about 0.3 m away.
 const LAYER_REACH_M: f32 = 0.06;
 const LAYER_ROUNDS: usize = 8;
+// Extra reach of a listed layer pair, and how far along any axis a node may
+// move before the list is made again. Two boxes can close by twice the drift,
+// so a fifth of the margin is left to cover rounding, out to `LISTED_MAX_M`
+// from the origin, where a coordinate is good to 0.25 mm.
+const PAIR_MARGIN_M: f32 = 0.02;
+const PAIR_DRIFT_M: f32 = 0.4 * PAIR_MARGIN_M;
+const LISTED_MAX_M: f32 = 4096.;
 // An anchor within this much of where the quiet window opened has not moved.
 pub(super) const STILL_SHIFT_M: f32 = 0.0005;
 pub(super) const STILL_TURN_RAD: f32 = 0.002;
@@ -260,22 +267,116 @@ const BOX_SLACK_M: f32 = 1e-5;
 
 /// A box around each body capsule and its contact margin, from where it was to
 /// where it is. Anything outside one cannot touch that capsule.
-struct Reach([Bounds; threadfit::SHAPES]);
+struct Reach {
+    boxes: [Bounds; threadfit::SHAPES],
+    // The x, y and z sides of the same boxes, four to a lane, for the walks
+    // that visit every capsule. A walk that can stop at a hit, or that moves
+    // the point, costs less one box at a time.
+    lo: [[Vec4; 3]; Self::LANES],
+    hi: [[Vec4; 3]; Self::LANES],
+    // Which boxes of each lane hold a capsule, one bit each, and the lanes that
+    // hold any.
+    used: [u32; Self::LANES],
+    lanes: usize,
+}
 
 impl Reach {
+    const LANES: usize = threadfit::SHAPES.div_ceil(4);
+
     fn new(old: &Body, now: &Body) -> Self {
-        Self(std::array::from_fn(|i| {
-            let (from, to) = (old.shapes[i], now.shapes[i]);
-            let pad = Vec3::splat(from.radius.max(to.radius) + THICKNESS + BOX_SLACK_M);
-            (
-                (from.a.min(from.b).min(to.a).min(to.b) - pad).into(),
-                (from.a.max(from.b).max(to.a).max(to.b) + pad).into(),
-            )
-        }))
+        Self::padded(old, now, BOX_SLACK_M)
+    }
+
+    /// Boxes that `Shape::push` cannot reach past at any distance from the
+    /// origin. Its closest point and the box sides each round by about one unit
+    /// in the last place of the largest coordinate.
+    fn rounded(body: &Body) -> Self {
+        const ULPS: f32 = 8.;
+        let far = body.shapes.iter().fold(0_f32, |far, s| {
+            far.max(s.a.abs().max(s.b.abs()).max_element() + s.radius)
+        });
+        Self::padded(body, body, BOX_SLACK_M + ULPS * f32::EPSILON * far)
+    }
+
+    fn padded(old: &Body, now: &Body, slack_m: f32) -> Self {
+        let mut reach = Self {
+            lo: [[Vec4::INFINITY; 3]; Self::LANES],
+            hi: [[Vec4::NEG_INFINITY; 3]; Self::LANES],
+            used: [0; Self::LANES],
+            lanes: 0,
+            boxes: [(Vec3A::INFINITY, Vec3A::NEG_INFINITY); threadfit::SHAPES],
+        };
+        let active = old.active.max(now.active);
+        for (i, (from, to)) in old.shapes.iter().zip(&now.shapes).enumerate().take(active) {
+            reach.used[i / 4] |= 1 << (i % 4);
+            reach.lanes = i / 4 + 1;
+            let pad = Vec3::splat(from.radius.max(to.radius) + THICKNESS + slack_m);
+            let lo = from.a.min(from.b).min(to.a).min(to.b) - pad;
+            let hi = from.a.max(from.b).max(to.a).max(to.b) + pad;
+            reach.boxes[i] = (lo.into(), hi.into());
+            for axis in 0..3 {
+                reach.lo[i / 4][axis][i % 4] = lo[axis];
+                reach.hi[i / 4][axis][i % 4] = hi[axis];
+            }
+        }
+        reach
     }
 
     fn misses(&self, shape: usize, bounds: Bounds) -> bool {
-        apart(bounds, self.0[shape], 0.)
+        apart(bounds, self.boxes[shape], 0.)
+    }
+
+    /// The capsules whose box holds `p`, in index order.
+    #[inline]
+    fn near(&self, p: Vec3) -> Near<'_> {
+        let p = p.to_array().map(Vec4::splat);
+        Near {
+            reach: self,
+            p,
+            lane: 0,
+            left: self.holding(0, &p),
+        }
+    }
+
+    /// Which boxes of one lane hold the point, a bit each. Like `apart`, a NaN
+    /// never rules one out.
+    #[inline]
+    fn holding(&self, lane: usize, p: &[Vec4; 3]) -> u32 {
+        let (lo, hi) = (&self.lo[lane], &self.hi[lane]);
+        let missed = p[0].cmpgt(hi[0])
+            | p[0].cmplt(lo[0])
+            | p[1].cmpgt(hi[1])
+            | p[1].cmplt(lo[1])
+            | p[2].cmpgt(hi[2])
+            | p[2].cmplt(lo[2]);
+        !missed.bitmask() & self.used[lane]
+    }
+}
+
+/// Walks the capsules near a point, a lane at a time.
+struct Near<'a> {
+    reach: &'a Reach,
+    p: [Vec4; 3],
+    lane: usize,
+    // Capsules of this lane still to visit, one bit each.
+    left: u32,
+}
+
+impl Iterator for Near<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        while self.left == 0 {
+            if self.lane + 1 >= self.reach.lanes {
+                return None;
+            }
+            self.lane += 1;
+            self.left = self.reach.holding(self.lane, &self.p);
+        }
+        let slot = self.left.trailing_zeros() as usize;
+        self.left &= self.left - 1;
+        Some(self.lane * 4 + slot)
     }
 }
 
@@ -308,6 +409,20 @@ struct Link {
     in_plane: bool,
     alpha: f32,
     lambda: f32,
+}
+
+/// An in-plane `Link` without what only the solver needs, so the fit walks a
+/// fifth of the memory.
+struct Yarn {
+    a: u32,
+    b: u32,
+    length: f32,
+}
+
+impl Yarn {
+    fn ends(&self) -> [usize; 2] {
+        [self.a as usize, self.b as usize]
+    }
 }
 
 // Unit inverse masses except for pins. Bound the largest free particle's
@@ -673,6 +788,40 @@ impl Incident {
     }
 }
 
+/// The inner face of a run of layer pairs, facing out of the body.
+#[derive(Default)]
+struct Under {
+    face: Option<u16>,
+    points: [Vec3; 3],
+    // A corner moved since the last layer pass.
+    moved: bool,
+    // Its normal, and how far along it the face reaches.
+    out: Option<(Vec3, f32, f32)>,
+}
+
+impl Under {
+    fn new(face: u16, points: [Vec3; 3]) -> Self {
+        Self {
+            face: Some(face),
+            points,
+            moved: false,
+            out: threadfit::outward(points).map(|out| {
+                let (low, high) = threadfit::span(points, out);
+                (out, low, high)
+            }),
+        }
+    }
+
+    /// Whether `threadfit::layer_gap` stops at its first test for this pair:
+    /// the outer face is already in front by `limit`, or too far behind.
+    fn clears(&self, over: [Vec3; 3], limit: f32, reach: f32) -> bool {
+        self.out.is_none_or(|(out, low, high)| {
+            let (near, far) = threadfit::span(over, out);
+            near - high >= limit || low - far > reach
+        })
+    }
+}
+
 // A face's unit normal as wound, and as `layer_faces` turns it when the face is
 // the inner one of a pair.
 type Normals = Option<[Vec3; 2]>;
@@ -692,11 +841,43 @@ enum SweepEvent {
     },
 }
 
+/// Parts of a step that the benchmark times. A phase also counts toward every
+/// phase it runs inside.
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    Substeps,
+    Sweep,
+    NodeFit,
+    ProjectFaces,
+    Retry,
+    OrderLayers,
+    LimitStrain,
+    Mend,
+}
+
+/// What a step spent and did.
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug)]
+struct Probe {
+    phase_s: [f64; Phase::Mend as usize + 1],
+    mend_sweeps: usize,
+    retries: usize,
+    strain_rounds: usize,
+    // Ordered pairs boxed within the layer reach, and whether to count them.
+    near_pairs: usize,
+    // Layer pair lists made with a margin.
+    listings: usize,
+    count_pairs: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Cloth {
     nodes: Vec<Node>,
     display: Vec<Vec3>,
     links: Vec<Link>,
+    // The in-plane links in the same order, and the link count they came from.
+    yarns: Vec<Yarn>,
+    yarns_of: usize,
     shears: Vec<Shear>,
     bends: Vec<Bend>,
     tethers: Vec<Tether>,
@@ -705,12 +886,22 @@ pub(super) struct Cloth {
     bend_evals: usize,
     #[cfg(test)]
     layer_scans: usize,
+    #[cfg(test)]
+    probe: Probe,
+    // Skip nothing that only saves time, for comparison.
+    #[cfg(test)]
+    exhaustive: bool,
     faces: Vec<Face>,
     // Face range of each layer, indexed by Layer.
     sheets: [Range<usize>; LAYERS.len()],
     // Reused every step so the solver never allocates once warm.
     bounds: Vec<Bounds>,
+    // Layer pairs that can come within reach, and the display positions they
+    // were listed at. Empty positions mean the list is out of date.
     pairs: Vec<(u16, u16)>,
+    listed_at: Vec<Vec3>,
+    // Display positions before one `mend` sweep.
+    unmended: Vec<Vec3>,
     prune: Prune,
     incident: Incident,
     // Face normals where the substep started, and where the nodes are now.
@@ -729,6 +920,7 @@ pub(super) struct Cloth {
     // crossing pairs back instead of pushing them.
     crossing: bool,
     response: Response,
+    ccd: ccd::Scratch,
     // The swept pass running now, and the last pass in which each node crossed
     // or was moved. A later pass skips a pair with no such node since the pass
     // before it: its answer cannot have changed.
@@ -1083,6 +1275,7 @@ impl Cloth {
             .map(|(outer, inners)| count(outer) * inners.iter().copied().map(count).sum::<usize>())
             .sum();
         c.pairs.reserve_exact(pairs);
+        c.ccd.reserve();
         c.before.reserve_exact(vertices);
         c.from.reserve_exact(vertices);
         c.queried.reserve_exact(vertices);
@@ -1111,6 +1304,34 @@ impl Cloth {
         self.from_normals.reserve_exact(faces);
         self.to_normals.reserve_exact(faces);
         self.stale.reserve_exact(nodes);
+        self.listed_at.reserve_exact(nodes);
+        self.unmended.reserve_exact(nodes);
+        self.index_yarns();
+    }
+
+    // Built at startup. Only a test changes the links afterwards.
+    fn index_yarns(&mut self) {
+        if self.yarns_of == self.links.len() {
+            return;
+        }
+        self.yarns_of = self.links.len();
+        self.yarns.clear();
+        let in_plane = self.links.iter().filter(|l| l.in_plane);
+        self.yarns.extend(in_plane.map(|l| Yarn {
+            a: l.a as u32,
+            b: l.b as u32,
+            length: l.length,
+        }));
+    }
+
+    #[cfg(not(test))]
+    const fn exhaustive(&self) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    const fn exhaustive(&self) -> bool {
+        self.exhaustive
     }
 
     // Slots 0 to 3 are the layer seats. 4 to 7 are left and right upper arm,
@@ -1274,41 +1495,64 @@ impl Cloth {
         self.display_gen = self.display_gen.wrapping_add(1);
     }
 
+    #[cfg(not(test))]
+    fn timed<R>(&mut self, _: Phase, work: impl FnOnce(&mut Self) -> R) -> R {
+        work(self)
+    }
+
+    #[cfg(test)]
+    fn timed<R>(&mut self, phase: Phase, work: impl FnOnce(&mut Self) -> R) -> R {
+        let began = std::time::Instant::now();
+        let done = work(self);
+        self.probe.phase_s[phase as usize] += began.elapsed().as_secs_f64();
+        done
+    }
+
     fn fit_solver(&mut self, body: &Body, reach: &Reach) {
         self.display.clear();
         self.display.extend(self.nodes.iter().map(|n| n.p));
         let material = !self.shears.is_empty() && !self.far;
         let layer_hits = self.stats.layer_hits;
-        let mut hits = self.project_faces(body, reach, true, material);
+        let mut hits = self.timed(Phase::ProjectFaces, |c| {
+            c.project_faces(body, reach, true, material)
+        });
         // A trapped face can flip and drive an outer layer through a seam.
         // Retry from the unrelaxed positions with the original contact cap.
         if material && self.overlong(body.hips.scale.y) {
             self.display.clear();
             self.display.extend(self.nodes.iter().map(|n| n.p));
             self.stats.layer_hits = layer_hits;
-            hits = self.project_faces(body, reach, true, false);
+            #[cfg(test)]
+            {
+                self.probe.retries += 1;
+            }
+            hits = self.timed(Phase::Retry, |c| c.project_faces(body, reach, true, false));
         }
         self.stats.body_hits += hits;
+        self.timed(Phase::NodeFit, |c| c.fit_shown(body, reach));
+        self.timed(Phase::Mend, |c| c.mend(body, reach));
+        if material {
+            self.timed(Phase::LimitStrain, |c| c.limit_strain(body, reach));
+        }
+        for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
+            n.p = p;
+        }
+    }
+
+    // Faces stop at three quarters of the margin. Finish corners that a second
+    // capsule left a few hundredths short.
+    fn fit_shown(&mut self, body: &Body, reach: &Reach) {
         self.moves += 1;
         for (i, p) in self.display.iter_mut().enumerate() {
             if self.nodes[i].rigid() {
                 continue;
             }
-            // Faces stop at three quarters of the margin. Finish corners
-            // that a second capsule left a few hundredths short.
             let fitted = Self::fit(body, reach, *p);
             if fitted != *p {
                 self.pushed[i] += fitted - *p;
                 *p = fitted;
                 self.moved[i] = self.moves;
             }
-        }
-        self.mend(body, reach);
-        if material {
-            self.limit_strain(body, reach);
-        }
-        for (n, &p) in self.nodes.iter_mut().zip(&self.display) {
-            n.p = p;
         }
     }
 
@@ -1329,16 +1573,27 @@ impl Cloth {
         // early exit after unscanned moves runs one more round that does.
         const ORDER_EVERY: usize = 4;
         let scale = body.hips.scale.y;
+        self.index_yarns();
         if !self.stretched(scale * TRIGGER) {
             return;
         }
+        let contact = if self.exhaustive() {
+            Reach::padded(body, body, f32::INFINITY)
+        } else {
+            Reach::rounded(body)
+        };
         let mut dirty_layers = false;
         let mut finishing = false;
         for round in 1..=ROUNDS {
+            #[cfg(test)]
+            {
+                self.probe.strain_rounds += 1;
+            }
             let mut changed = false;
             for _ in 0..SWEEPS {
-                for l in self.links.iter().filter(|l| l.in_plane) {
-                    let d = self.display[l.a] - self.display[l.b];
+                for l in &self.yarns {
+                    let [a, b] = l.ends();
+                    let d = self.display[a] - self.display[b];
                     let cap = l.length * scale * CAP;
                     if d.length_squared() > cap * cap {
                         let len = d.length();
@@ -1347,12 +1602,12 @@ impl Cloth {
                         if !len.is_finite() || !correction.is_finite() {
                             continue;
                         }
-                        let [a, b] = pin_shares(&self.nodes, l);
-                        self.display[l.a] -= correction * a;
-                        self.display[l.b] += correction * b;
+                        let share = pin_shares(&self.nodes, [a, b]);
+                        self.display[a] -= correction * share[0];
+                        self.display[b] += correction * share[1];
                         self.moves += 1;
-                        self.moved[l.a] = self.moves;
-                        self.moved[l.b] = self.moves;
+                        self.moved[a] = self.moves;
+                        self.moved[b] = self.moves;
                         changed = true;
                     }
                 }
@@ -1363,7 +1618,7 @@ impl Cloth {
             }
             let scan = finishing || round % ORDER_EVERY == 0 || round == ROUNDS;
             if scan {
-                changed |= self.order_layers(scale, false);
+                changed |= self.timed(Phase::OrderLayers, |c| c.order_layers(scale, false));
                 finishing = false;
             }
             // As in `fit_solver`, finish corners the faces left short.
@@ -1373,10 +1628,7 @@ impl Cloth {
                     continue;
                 }
                 let mut q = *p;
-                let mut normal = Vec3::ZERO;
-                for s in &body.shapes[..body.active] {
-                    s.push(&mut q, THICKNESS, &mut normal, Vec3::Z);
-                }
+                Self::push_out(body, &contact, &mut q);
                 if q != *p {
                     self.pushed[i] += q - *p;
                     *p = q;
@@ -1394,15 +1646,14 @@ impl Cloth {
             }
         }
         // A contact can leave a node past its tether again.
-        self.mend(body, reach);
+        self.timed(Phase::Mend, |c| c.mend(body, reach));
     }
 
     // Whether an in-plane link is drawn past `ratio` of its cut length.
     fn stretched(&self, ratio: f32) -> bool {
-        self.links.iter().any(|l| {
-            l.in_plane
-                && self.display[l.a].distance_squared(self.display[l.b])
-                    > (l.length * ratio).powi(2)
+        self.yarns.iter().any(|l| {
+            let [a, b] = l.ends().map(|i| self.display[i]);
+            a.distance_squared(b) > (l.length * ratio).powi(2)
         })
     }
 
@@ -1423,8 +1674,20 @@ impl Cloth {
                 if !self.overlong(scale) {
                     break;
                 }
+                #[cfg(test)]
+                {
+                    self.probe.mend_sweeps += 1;
+                }
+                self.unmended.clear();
+                self.unmended.extend_from_slice(&self.display);
                 self.hold_links(scale);
                 self.hold_shown(scale);
+                // A sweep that changed nothing would repeat until the limit.
+                let bits = |p: &Vec3| p.to_array().map(f32::to_bits);
+                let same = self.unmended.iter().map(bits);
+                if !self.exhaustive() && same.eq(self.display.iter().map(bits)) {
+                    break;
+                }
             }
             if round == ROUNDS {
                 break;
@@ -1433,7 +1696,7 @@ impl Cloth {
             for face in 0..self.faces.len() {
                 clear &= !self.clear_face(face, body, reach, false);
             }
-            clear &= !self.order_layers(scale, false);
+            clear &= !self.timed(Phase::OrderLayers, |c| c.order_layers(scale, false));
             clear &= !self.hold_shown(scale);
             if clear {
                 break;
@@ -1574,11 +1837,9 @@ impl Cloth {
         }
         for _ in 0..MAX_SWEEPS {
             let mut strained = false;
-            for l in &self.links {
-                if !l.in_plane {
-                    continue;
-                }
-                let d = self.display[l.a] - self.display[l.b];
+            for l in &self.yarns {
+                let [a, b] = l.ends();
+                let d = self.display[a] - self.display[b];
                 let sq = d.length_squared();
                 let cap = l.length * scale * STRETCH;
                 let goal = if sq > cap * cap {
@@ -1588,7 +1849,7 @@ impl Cloth {
                 } else if unfold
                     // The arm squeezes its sleeve against the torso. Forcing
                     // it open there flips it to the far side of the arm.
-                    && self.nodes[l.a].layer != Layer::Sleeve
+                    && self.nodes[a].layer != Layer::Sleeve
                     && sq > 1e-12 && sq < cap * cap * 0.96
                 {
                     cap * COMPRESSION
@@ -1596,11 +1857,11 @@ impl Cloth {
                     continue;
                 };
                 let correction = d * (0.5 * RELAXATION * (1. - goal / sq.sqrt()));
-                self.display[l.a] -= correction;
-                self.display[l.b] += correction;
+                self.display[a] -= correction;
+                self.display[b] += correction;
                 self.moves += 1;
-                self.moved[l.a] = self.moves;
-                self.moved[l.b] = self.moves;
+                self.moved[a] = self.moves;
+                self.moved[b] = self.moves;
                 changed = true;
             }
             if !strained {
@@ -1620,6 +1881,8 @@ impl Cloth {
         const FIRST_LAYER_PASS: usize = 15;
         let fit_weave = relax && !self.shears.is_empty() && !self.far;
         let relax_passes = if fit_weave { MATERIAL_PASSES + 9 } else { 14 };
+        self.index_yarns();
+        self.listed_at.clear();
         self.moves = 1;
         self.ordered = 0;
         self.moved.clear();
@@ -1649,7 +1912,7 @@ impl Cloth {
             // Intermediate positions are still sliding over the body. Test
             // layers on entry, convergence and every late clearance pass.
             if !fit_weave || clear || pass == 0 || pass >= FIRST_LAYER_PASS {
-                clear &= !self.order_layers(body.hips.scale.y, false);
+                clear &= !self.timed(Phase::OrderLayers, |c| c.order_layers(scale, false));
             }
             if clear {
                 return hits;
@@ -1662,7 +1925,10 @@ impl Cloth {
         // The skirt is final now. Move only the outer layers until they clear
         // both it and the body.
         for round in 0..LAYER_ROUNDS {
-            let mut clear = !self.order_layers(body.hips.scale.y, round >= LAYER_ROUNDS / 2);
+            let straight = round >= LAYER_ROUNDS / 2;
+            let mut clear = !self.timed(Phase::OrderLayers, |c| {
+                c.order_layers(body.hips.scale.y, straight)
+            });
             for face in 0..self.faces.len() {
                 let layer = self.nodes[self.faces[face][0]].layer;
                 if self.clearance_m[layer as usize] > 0.
@@ -1691,7 +1957,7 @@ impl Cloth {
                 if !len.is_finite() || !correction.is_finite() {
                     continue;
                 }
-                let [a, b] = pin_shares(&self.nodes, l);
+                let [a, b] = pin_shares(&self.nodes, [l.a, l.b]);
                 self.display[l.a] -= correction * a;
                 self.display[l.b] += correction * b;
                 self.moves += 1;
@@ -1732,11 +1998,10 @@ impl Cloth {
         // without touching it. A separating plane along the centroid's
         // radial direction can rule them out before the full feature test.
         let center = (points[0] + points[1] + points[2]) / 3.;
-        let near = (0..body.active).any(|i| {
+        let near = body.shapes[..body.active].iter().enumerate().any(|(i, s)| {
             if reach.misses(i, bounds) {
                 return false;
             }
-            let s = body.shapes[i];
             let axis = center - s.closest(center);
             let gap = Vec3::from(points.map(|p| (p - s.a).dot(axis))).min_element()
                 - (s.b - s.a).dot(axis).max(0.);
@@ -1783,15 +2048,48 @@ impl Cloth {
         true
     }
 
-    // Face indices for nearby (outer, inner) pairs. Bounds reject almost all
-    // pairs while the layers hang apart.
-    fn pair_layers(&mut self, reach: f32) {
+    // Box every display face where it is now.
+    fn box_faces(&mut self) {
         self.bounds.clear();
         self.bounds.extend(
             self.faces
                 .iter()
                 .map(|ids| around(ids.map(|i| self.display[i]))),
         );
+    }
+
+    // List the pairs in reach of the boxed faces. The list keeps a margin, so
+    // it stays complete until a node drifts out of it. The caller still tests
+    // the boxes of each pair, which leaves the same pairs in the same order as
+    // a new list would.
+    fn list_pairs(&mut self, reach: f32) {
+        let held = |(p, was): (&Vec3, &Vec3)| {
+            let drift = (*p - *was).abs();
+            drift.cmple(Vec3::splat(PAIR_DRIFT_M)).all()
+        };
+        if self.listed_at.len() == self.display.len()
+            && self.display.iter().zip(&self.listed_at).all(held)
+        {
+            return;
+        }
+        self.listed_at.clear();
+        // Rounding could outgrow the margin out here, and a NaN has no box.
+        let bounded = |p: &Vec3| p.abs().cmplt(Vec3::splat(LISTED_MAX_M)).all();
+        if self.exhaustive() || !self.display.iter().all(bounded) {
+            self.pair_layers(reach);
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.probe.listings += 1;
+        }
+        self.pair_layers(reach + PAIR_MARGIN_M);
+        self.listed_at.extend_from_slice(&self.display);
+    }
+
+    // Face indices for nearby (outer, inner) pairs. Bounds reject almost all
+    // pairs while the layers hang apart.
+    fn pair_layers(&mut self, reach: f32) {
         let none = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
         let sheet = |layer: Layer| {
             let faces = self.sheets[layer as usize].clone();
@@ -1841,24 +2139,51 @@ impl Cloth {
         }
         let reach = LAYER_REACH_M * scale;
         let mut hits = 0;
-        self.pair_layers(reach);
         let settled = std::mem::replace(&mut self.ordered, self.moves);
+        // Every pair would be skipped below.
+        if !self.exhaustive() && self.moved.iter().all(|&m| m <= settled) {
+            return false;
+        }
+        self.box_faces();
+        self.list_pairs(reach);
+        #[cfg(test)]
+        if self.probe.count_pairs {
+            let near = |&&(o, i): &&(u16, u16)| {
+                !apart(
+                    self.bounds[usize::from(o)],
+                    self.bounds[usize::from(i)],
+                    reach,
+                )
+            };
+            self.probe.near_pairs += self.pairs.iter().filter(near).count();
+        }
+        // Pairs come sorted by inner face, and no layer is outer and inner at
+        // once, so what this pass needs of an inner face holds for its run.
+        let mut under = Under::default();
         for &pair in &self.pairs {
             let [outer, inner] = self.layer_faces(pair);
-            if outer
-                .iter()
-                .chain(&inner)
-                .all(|&i| self.moved[i] <= settled)
-            {
+            if under.face != Some(pair.1) {
+                under = Under::new(pair.1, inner.map(|i| self.display[i]));
+                under.moved = inner.iter().any(|&i| self.moved[i] > settled);
+            }
+            if !under.moved && outer.iter().all(|&i| self.moved[i] <= settled) {
+                continue;
+            }
+            // The boxes are from the start of the pass, as the list is.
+            let [o, i] = [pair.0, pair.1].map(|f| self.bounds[usize::from(f)]);
+            if apart(o, i, reach) {
                 continue;
             }
             let limit = self.clearance_m[self.nodes[outer[0]].layer as usize];
-            let under = inner.map(|i| self.display[i]);
             // Accept half the clearance. Aiming for all of it keeps contacts
             // from flickering at the threshold.
+            let over = outer.map(|i| self.display[i]);
+            if !self.exhaustive() && under.clears(over, limit * 0.5, reach) {
+                continue;
+            }
             // A separating edge in the inner tangent plane makes the
             // triangles side by side and already beyond the clearance.
-            let over = outer.map(|i| self.display[i]);
+            let under = under.points;
             let normal = (under[1] - under[0]).cross(under[2] - under[0]);
             let beside = |t: [Vec3; 3]| {
                 [(0, 1), (1, 2), (2, 0)].iter().any(|&(i, j)| {
@@ -1906,6 +2231,8 @@ impl Cloth {
     // None while no ordered pair is within reach.
     fn layer_gap_mm(&mut self, scale: f32) -> Option<f32> {
         let reach = LAYER_REACH_M * scale;
+        self.listed_at.clear();
+        self.box_faces();
         self.pair_layers(reach);
         self.pairs
             .iter()
@@ -1936,22 +2263,29 @@ impl Cloth {
         }
     }
 
+    // Push a point out of each capsule in turn.
+    #[inline]
+    fn push_out(body: &Body, reach: &Reach, p: &mut Vec3) -> bool {
+        let mut pushed = false;
+        let mut normal = Vec3::ZERO;
+        for (i, s) in body.shapes[..body.active].iter().enumerate() {
+            pushed |= !reach.misses(i, ((*p).into(), (*p).into()))
+                && s.push(p, THICKNESS, &mut normal, Vec3::Z);
+        }
+        pushed
+    }
+
     // Fit the garment guides to the current body before pinning. Overlapping
     // capsules can alternate projections, so try escape directions only when
     // the ordinary static passes leave a measurable deficit.
     fn fit(body: &Body, reach: &Reach, mut p: Vec3) -> Vec3 {
-        let near = |i: usize, q: Vec3| !reach.misses(i, (q.into(), q.into()));
-        let clear = |q| {
-            let mut shapes = body.shapes[..body.active].iter().enumerate();
-            shapes.all(|(i, s)| !near(i, q) || s.gap(q, THICKNESS) >= -0.00001)
+        let clear = |q: Vec3| {
+            reach
+                .near(q)
+                .all(|i| body.shapes[i].gap(q, THICKNESS) >= -0.00001)
         };
         for _ in 0..6 {
-            let mut changed = false;
-            let mut normal = Vec3::ZERO;
-            for (i, s) in body.shapes[..body.active].iter().copied().enumerate() {
-                changed |= near(i, p) && s.push(&mut p, THICKNESS, &mut normal, Vec3::Z);
-            }
-            if !changed || clear(p) {
+            if !Self::push_out(body, reach, &mut p) || clear(p) {
                 return p;
             }
         }
@@ -2070,7 +2404,7 @@ impl Cloth {
         // after the body and tether passes, which can pull a node back through.
         #[cfg(test)]
         let began = std::time::Instant::now();
-        self.sweep_layers(scale);
+        self.timed(Phase::Sweep, |c| c.sweep_layers(scale));
         #[cfg(test)]
         {
             let took = began.elapsed().as_secs_f64();
@@ -2267,18 +2601,22 @@ impl Cloth {
             } else {
                 Self::between(&old, &body, substep as f32 / count)
             };
-            self.substep(substep, [&from, &to], &swept, &keep, scale);
+            self.timed(Phase::Substeps, |c| {
+                c.substep(substep, [&from, &to], &swept, &keep, scale);
+            });
             from = to;
         }
         // Back to the travel of a whole step at the final pace.
-        self.solved.clear();
-        self.solved.extend(self.nodes.iter_mut().map(|n| {
-            let p = n.p;
-            if n.free {
-                n.p = Self::fit(&body, &reach, p);
-            }
-            (p, (p - n.prev) * count, n.p - p)
-        }));
+        self.timed(Phase::NodeFit, |c| {
+            c.solved.clear();
+            c.solved.extend(c.nodes.iter_mut().map(|n| {
+                let p = n.p;
+                if n.free {
+                    n.p = Self::fit(&body, &reach, p);
+                }
+                (p, (p - n.prev) * count, n.p - p)
+            }));
+        });
         self.fit_solver(&body, &reach);
         for ((n, &(p, travel, first)), &pushed) in
             self.nodes.iter_mut().zip(&self.solved).zip(&self.pushed)
@@ -2301,11 +2639,8 @@ impl Cloth {
             }
             let peak = &mut self.stats.peak_mm[n.layer as usize];
             *peak = peak.max(n.p.distance(n.target) * 1000.);
-            for (i, s) in body.shapes[..body.active].iter().copied().enumerate() {
-                if reach.misses(i, (n.p.into(), n.p.into())) {
-                    continue;
-                }
-                let deficit = -s.gap(n.p, THICKNESS) * 1000.;
+            for i in reach.near(n.p) {
+                let deficit = -body.shapes[i].gap(n.p, THICKNESS) * 1000.;
                 self.stats.residual_mm = self.stats.residual_mm.max(deficit);
                 let layer = if n.free {
                     &mut self.stats.free_mm
@@ -2700,7 +3035,7 @@ impl Cloth {
         } else {
             ccd::edge_edge_ccd
         };
-        let hit = query(from, to, 0., CCD_TOL_M, CCD_ITERS).is_some();
+        let hit = query(from, to, 0., CCD_TOL_M, CCD_ITERS, &mut self.ccd).is_some();
         self.crossing |= hit;
         if hit {
             ids.into_iter().for_each(|i| self.mark(i));
@@ -3109,9 +3444,9 @@ impl Cloth {
 
 // How a link's correction splits between its ends. A rigid pin gives its
 // share to the other end.
-fn pin_shares(nodes: &[Node], l: &Link) -> [f32; 2] {
+fn pin_shares(nodes: &[Node], [a, b]: [usize; 2]) -> [f32; 2] {
     let rigid = |i: usize| nodes.get(i).is_some_and(Node::rigid);
-    match (rigid(l.a), rigid(l.b)) {
+    match (rigid(a), rigid(b)) {
         (false, false) => [1., 1.],
         (true, false) => [0., 2.],
         (false, true) => [2., 0.],
@@ -6566,6 +6901,206 @@ mod tests {
             "arm run {:.2?}",
             run(&|i| swept(Sweep::ArmRun, i as f32 * H))
         );
+    }
+
+    /// A 64-bit FNV-1a hash of everything a step decides.
+    fn mix(hash: &mut u64, c: &Cloth) {
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes {
+                *hash = (*hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for row in history_bits(c) {
+            row.iter().for_each(|v| eat(&v.to_le_bytes()));
+        }
+        for p in &c.display {
+            p.to_array()
+                .iter()
+                .for_each(|v| eat(&v.to_bits().to_le_bytes()));
+        }
+        eat(serde_json::to_string(&c.stats).unwrap().as_bytes());
+        for n in c.put_backs.iter().chain(&c.ccd_calls).chain(&c.ccd_hits) {
+            eat(&(*n as u64).to_le_bytes());
+        }
+        eat(&(c.ccd_left as u64).to_le_bytes());
+        eat(&c.pin_lag_m.to_bits().to_le_bytes());
+    }
+    const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+    // `exhaustive` scans every layer pair afresh, tests every capsule and runs
+    // every sweep, as the fit did before it kept any of that work.
+    #[test]
+    fn skipped_fit_work_changes_no_bit() {
+        const FRAMES: u32 = 180;
+        for sweep in [Sweep::KneeLift, Sweep::Jump, Sweep::ArmRun, Sweep::ArmDodge] {
+            let cloth = |exhaustive| {
+                let mut c = Cloth::pattern();
+                c.unaudited = true;
+                c.exhaustive = exhaustive;
+                c.reseed(&swept(sweep, 0.));
+                c.probe = Probe::default();
+                c.layer_scans = 0;
+                c
+            };
+            let mut pair = [cloth(false), cloth(true)];
+            for i in 0..FRAMES {
+                let pose = swept(sweep, i as f32 * H);
+                let hashes = pair.each_mut().map(|c| {
+                    let mut hash = FNV_BASIS;
+                    assert!(c.step(&pose));
+                    mix(&mut hash, c);
+                    c.prepare_display(&pose, i % 8 == 0);
+                    mix(&mut hash, c);
+                    hash
+                });
+                assert_eq!(hashes[0], hashes[1], "{sweep:?} step {i}");
+                let [kept, all] = pair.each_ref().map(history_bits);
+                assert_eq!(kept, all, "{sweep:?} step {i}");
+            }
+            let [kept, all] = &pair;
+            println!(
+                "{sweep:?}: {} layer scans, {} lists, mend sweeps {} -> {}",
+                kept.layer_scans,
+                kept.probe.listings,
+                all.probe.mend_sweeps,
+                kept.probe.mend_sweeps
+            );
+            assert_eq!(kept.layer_scans, all.layer_scans, "{sweep:?}");
+            assert!(kept.probe.listings < kept.layer_scans, "{sweep:?}");
+            assert!(kept.probe.mend_sweeps <= all.probe.mend_sweeps, "{sweep:?}");
+        }
+    }
+
+    #[test]
+    fn four_capsule_boxes_at_once_match_one_at_a_time() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1_u64 << 24) as f32 * 2. - 1.
+        };
+        let body = threadfit::envelope(&standing(), &default());
+        let reach = Reach::new(&body, &body);
+        let (mut near, mut missed) = (0, 0);
+        for round in 0..20_000 {
+            let mut p = Vec3::new(unit() * 0.4, unit() * 1.2, unit() * 0.4);
+            if round % 50 == 0 {
+                p[round / 50 % 3] = f32::NAN;
+            }
+            let found: Vec<_> = reach.near(p).collect();
+            let expected: Vec<_> = (0..body.active)
+                .filter(|&i| !reach.misses(i, (p.into(), p.into())))
+                .collect();
+            assert_eq!(found, expected, "{p:?}");
+            near += found.len();
+            missed += body.active - found.len();
+        }
+        assert!(near > 1000 && missed > 1000, "{near} near, {missed} missed");
+    }
+
+    // Every step of a sweep costs the same work on every run, so the least of
+    // `RUNS` timings of it is free of most host noise.
+    #[test]
+    #[ignore = "benchmark, run at opt-level 3"]
+    fn swept_step_cost() {
+        const STEPS: u32 = 240;
+        const RUNS: usize = 9;
+        const PHASES: usize = Phase::Mend as usize + 1;
+        let at = |us: &[f64], share: f64| {
+            let mut us = us.to_vec();
+            us.sort_by(f64::total_cmp);
+            us[((us.len() - 1) as f64 * share).round() as usize]
+        };
+        for sweep in [Sweep::ArmRun, Sweep::ArmDodge] {
+            let poses: Vec<_> = (0..STEPS).map(|i| swept(sweep, i as f32 * H)).collect();
+            let fresh = || {
+                let mut c = Cloth::pattern();
+                c.unaudited = true;
+                c.reseed(&poses[0]);
+                c.probe = Probe::default();
+                c.ccd.work = default();
+                c.layer_scans = 0;
+                c
+            };
+            let mut c = fresh();
+            c.probe.count_pairs = true;
+            let mut hash = FNV_BASIS;
+            for pose in &poses {
+                assert!(c.step(pose));
+                mix(&mut hash, &c);
+                c.prepare_display(pose, true);
+                mix(&mut hash, &c);
+            }
+            println!("{sweep:?}: step and display hash {hash:016x}");
+            let mut c = fresh();
+            c.probe.count_pairs = true;
+            for pose in &poses {
+                assert!(c.step(pose));
+            }
+            println!(
+                "{sweep:?}: {} scans, CCD calls {:?}, hits {:?}, {:?}, {:?}",
+                c.layer_scans, c.ccd_calls, c.ccd_hits, c.ccd.work, c.probe
+            );
+            let mut steps = vec![Vec::new(); RUNS];
+            let mut least = vec![[f64::INFINITY; PHASES + 2]; poses.len()];
+            for run in &mut steps {
+                let mut c = fresh();
+                for (pose, least) in poses.iter().zip(&mut least) {
+                    let before = c.probe.phase_s;
+                    let began = std::time::Instant::now();
+                    assert!(c.step(pose));
+                    let took = began.elapsed().as_secs_f64() * 1e6;
+                    run.push(took);
+                    least[0] = least[0].min(took);
+                    for k in 0..PHASES {
+                        let us = (c.probe.phase_s[k] - before[k]) * 1e6;
+                        least[k + 1] = least[k + 1].min(us);
+                    }
+                    let began = std::time::Instant::now();
+                    c.prepare_display(pose, false);
+                    let took = began.elapsed().as_secs_f64() * 1e6;
+                    least[PHASES + 1] = least[PHASES + 1].min(took);
+                }
+            }
+            for (name, share) in [("p50", 0.5), ("p95", 0.95), ("max", 1.)] {
+                let mut of_runs: Vec<_> = steps.iter().map(|us| at(us, share)).collect();
+                of_runs.sort_by(f64::total_cmp);
+                println!(
+                    "{sweep:?}: step {name} {:.0} us, median of {RUNS} runs ({:.0} to {:.0})",
+                    of_runs[RUNS / 2],
+                    of_runs[0],
+                    of_runs[RUNS - 1]
+                );
+            }
+            let row = |name: &str, k: usize| {
+                let us: Vec<f64> = least.iter().map(|l| l[k]).collect();
+                let mean = us.iter().sum::<f64>() / us.len() as f64;
+                println!(
+                    "{sweep:?}: {name:<12} least of {RUNS}: mean {mean:.0}, p50 {:.0}, p95 {:.0}, max {:.0} us",
+                    at(&us, 0.5),
+                    at(&us, 0.95),
+                    at(&us, 1.)
+                );
+            };
+            row("Step", 0);
+            for (k, phase) in [
+                Phase::Substeps,
+                Phase::Sweep,
+                Phase::NodeFit,
+                Phase::ProjectFaces,
+                Phase::Retry,
+                Phase::OrderLayers,
+                Phase::LimitStrain,
+                Phase::Mend,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                row(&format!("{phase:?}"), k + 1);
+            }
+            row("Display", PHASES + 1);
+        }
     }
 
     // A flat, upright sheet of `side` by `side` vertices, 0.1 m apart, hung by

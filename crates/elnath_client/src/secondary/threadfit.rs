@@ -214,6 +214,17 @@ pub(super) fn support(
     }
 }
 
+/// The unit normal a garment face is wound to. None when it has no area.
+pub(super) fn outward([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
+    (b - a).cross(c - b).try_normalize()
+}
+
+/// The least and greatest extent of a face along an axis.
+pub(super) fn span(t: [Vec3; 3], axis: Vec3) -> (f32, f32) {
+    let d = Vec3::from(t.map(|p| p.dot(axis)));
+    (d.min_element(), d.max_element())
+}
+
 // Signed clearance of an outer garment face over an inner one, with the axis
 // that restores it. The inner winding faces away from the body, so it also
 // tells a face hanging outside from one that already slipped behind. Returns
@@ -227,11 +238,7 @@ pub(super) fn layer_gap(
 ) -> Option<(f32, Vec3)> {
     let edges = |t: [Vec3; 3]| [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
     let (inner_edges, outer_edges) = (edges(inner), edges(outer));
-    let out = inner_edges[0].cross(inner_edges[1]).try_normalize()?;
-    let span = |t: [Vec3; 3], axis: Vec3| {
-        let d = Vec3::from(t.map(|p| p.dot(axis)));
-        (d.min_element(), d.max_element())
-    };
+    let out = outward(inner)?;
     let above = |axis: Vec3| span(outer, axis).0 - span(inner, axis).1;
     let depth = -above(out);
     if -depth >= limit || span(inner, out).0 - span(outer, out).1 > reach {
