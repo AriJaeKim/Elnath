@@ -1385,6 +1385,16 @@ fn shopfronts(kit: &mut Kit, front: Transform, window_x: f32, forge: bool) {
             [0., 0.29, 0.055],
             [2. * half, 0.05, 0.03],
         );
+        if !forge && side < 0. {
+            // The left display bay gets a retaining lip above the raised panels.
+            // Sink 2 mm into the riser face, leaving 28 mm proud.
+            kit.solid(
+                (IRONWORK, Iron, IRON),
+                bay,
+                [0., 0.68, 0.063],
+                [2. * (half - 0.04), 0.024, 0.03],
+            );
+        }
     }
     if forge {
         // One mark, on the panel beside the door. Near only, like the ironwork.
@@ -3853,12 +3863,89 @@ pub(crate) mod tests {
         })
     }
 
+    fn retaining_lip(part: &Part) -> bool {
+        part.name == "shopfront trim" && (0.65..0.71).contains(&part.min_y_m)
+    }
+
+    #[test]
+    fn cottage_retaining_lip_seats_in_the_left_riser_and_faces_outward() {
+        for house in houses() {
+            let front = front_openings(house);
+            let mut kit = Kit::default();
+            shopfronts(
+                &mut kit,
+                Transform::IDENTITY,
+                front.window_x,
+                house.kind == BuildingKind::Forge,
+            );
+            let mut lips = kit.0.iter().filter(|p| retaining_lip(p));
+            if house.kind == BuildingKind::Forge {
+                assert!(lips.next().is_none());
+                continue;
+            }
+            let lip = lips.next().unwrap();
+            assert!(lips.next().is_none());
+            assert_eq!(lip.finish, Finish::Iron);
+            assert_eq!(lip.mesh.count_vertices(), 36);
+            assert!(volume(&lip.mesh).unwrap() > 0.);
+            let [lo, hi] = bounds(lip);
+            let centre = lo.midpoint(hi);
+            let normals = vectors(&lip.mesh, Mesh::ATTRIBUTE_NORMAL);
+            assert_eq!(normals.len(), 36);
+            for ([a, b, c], ns) in triangles(&lip.mesh)
+                .into_iter()
+                .zip(normals.chunks_exact(3))
+            {
+                let outward = (b - a).cross(c - a).normalize();
+                assert!(outward.dot(a - centre) > 0.);
+                assert!(ns.iter().all(|n| n.dot(outward) > 0.9999));
+            }
+
+            let riser = named(&kit.0, "shopfronts")
+                .find(|p| p.min_y_m < 0.3 && bounds(p)[1].x < 0.)
+                .unwrap();
+            let [base, top] = bounds(riser);
+            assert!((lo.x - base.x - 0.04).abs() < TOLERANCE_M);
+            assert!((top.x - hi.x - 0.04).abs() < TOLERANCE_M);
+            assert!((top.z - lo.z - 0.002).abs() < TOLERANCE_M);
+            assert!((hi.z - top.z - 0.028).abs() < TOLERANCE_M);
+            assert!((top.y - hi.y - 0.018).abs() < TOLERANCE_M);
+            assert!((hi.y - lo.y - 0.024).abs() < TOLERANCE_M);
+            assert!(hi.x < -PORCH_HOOD_HALF_WIDTH_M - 0.03);
+            assert!((centre.x + front.window_x).abs() < TOLERANCE_M);
+            assert!(hi.x - centre.x < SHUTTER_OFFSET_M + 0.125);
+            assert!(hi.y < front.ground[0].sill - TIEBACK_DROP_M - 0.02);
+            for other in named(&kit.0, "shopfronts") {
+                assert_eq!(meet([lo, hi], bounds(other)), std::ptr::eq(other, riser));
+            }
+        }
+    }
+
     #[test]
     fn facade_sign_repairs_leave_the_far_mesh_and_batches_alone() {
         let mut far = [0, 0];
+        let mut totals = [[0usize; 6]; 2];
         for house in houses() {
             let (parts, tread) = assemble(house);
             let facade = Facade::build(house);
+            let forge = house.kind == BuildingKind::Forge;
+            let before = batch(parts.iter().filter(|p| !retaining_lip(p)));
+            let near = vertices(&facade.near);
+            assert_eq!(near, vertices(&before) + if forge { 0 } else { 36 });
+            assert!(near <= 12_000 * 3);
+            let finishes = |parts: &[Part]| parts.iter().map(|p| p.finish).collect::<Vec<_>>();
+            assert_eq!(finishes(&before), finishes(&facade.near));
+            let row = &mut totals[usize::from(forge)];
+            for (sum, value) in row.iter_mut().zip([
+                1,
+                vertices(&before),
+                near,
+                before.len(),
+                vertices(&facade.far),
+                facade.far.len(),
+            ]) {
+                *sum += value;
+            }
             let plain = || parts.iter().filter(|part| part.name != "shopfront trim");
             let expected =
                 batch(distant(&parts, tread.as_ref()).filter(|part| part.name != "shopfront trim"));
@@ -3873,9 +3960,11 @@ pub(crate) mod tests {
             }
             far[0] += vertices(&facade.far);
             far[1] += facade.far.len();
-            let finishes = |parts: &[Part]| parts.iter().map(|p| p.finish).collect::<Vec<_>>();
             assert_eq!(finishes(&facade.near), finishes(&batch(plain())));
         }
+        println!(
+            "Cottage, Forge [houses, near vertices before/after, near batches, far vertices, far batches]: {totals:?}"
+        );
         assert_eq!(far, BASE_FAR);
     }
 
