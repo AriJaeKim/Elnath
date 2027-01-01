@@ -17,6 +17,41 @@
 //! pitch leans the trunk forward and takes a hanging arm or leg back.
 use super::{TAU, Vec3, lerp, smooth};
 use std::f32::consts::PI;
+use std::sync::LazyLock;
+
+// Sample one canonical foot at each endpoint of the walk/run blend. In
+// stride::feet the right ankle is channel 32 + 2, relative to root height 2.
+// Both legs share this curve half a cycle apart. Decode once, outside IK.
+const SAMPLES: usize = 64;
+const MAX_EXTRA_LIFT_SHARE: f32 = 0.0075;
+pub(super) static LIFT: LazyLock<[[f32; SAMPLES]; 2]> = LazyLock::new(|| {
+    [false, true].map(|run| {
+        let speed = if run { super::RUN_MPS } else { super::WALK_MPS };
+        let heights = std::array::from_fn::<_, SAMPLES, _>(|i| {
+            let phase = i as f64 / SAMPLES as f64;
+            let y = ajian_motion::stride::phase::mean(speed.into(), phase, run);
+            (y[34] + y[2]) as f32
+        });
+        let low = heights.into_iter().fold(f32::INFINITY, f32::min);
+        let high = heights.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        heights.map(|h| (h - low) / (high - low).max(f32::EPSILON))
+    })
+});
+
+pub(super) fn swing_lift(phase: f32, run: f32, lift: f32) -> f32 {
+    if lift <= 0.5 {
+        return lift;
+    }
+    let x = phase * SAMPLES as f32;
+    let i = x as usize % SAMPLES;
+    let sample = |curve: &[f32; SAMPLES]| lerp(curve[i], curve[(i + 1) % SAMPLES], x.fract());
+    let height = lerp(sample(&LIFT[0]), sample(&LIFT[1]), run);
+    // Keep the lower half of the arc for support and slope fitting. Join
+    // with zero derivative at half height and at the original apex.
+    let u = 2. * lift - 1.;
+    let envelope = (4. * u * (1. - u)).powi(2);
+    lift + MAX_EXTRA_LIFT_SHARE * height * envelope
+}
 
 /// Speed at which the run starts to turn into a sprint, in m/s.
 const SPRINT_FROM_MPS: f32 = 3.42;

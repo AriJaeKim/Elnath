@@ -129,6 +129,10 @@ impl Gestures {
         self.next = Some((conversational_hands::plan(line), 0.));
     }
 
+    pub(super) fn acknowledge(&mut self, line: &str) {
+        self.next = Some((conversational_hands::acknowledgement(line), 0.));
+    }
+
     /// One pose tick of the speech. `free` marks the hands that hold nothing and
     /// have no other pose. A hand that is taken fades out and may come back.
     pub(super) fn converse(&mut self, free: [bool; 2]) {

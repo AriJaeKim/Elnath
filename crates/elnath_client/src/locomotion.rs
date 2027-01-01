@@ -897,6 +897,7 @@ fn turned_xz(by: Quat, v: Vec2) -> Vec2 {
 }
 
 pub fn register(app: &mut App) {
+    std::sync::LazyLock::force(&ajian_gait::LIFT);
     carried_props::register(app);
     if app.world().contains_resource::<Assets<Mesh>>() {
         app.add_systems(Update, bind).add_systems(
@@ -944,6 +945,8 @@ pub(crate) fn react(
             // The addressed resident says the line, as `expression` does.
             if resident.is_some_and(|r| r.slot == cue.slot) {
                 response.gait.gestures.talk(&cue.line);
+            } else if player {
+                response.gait.gestures.acknowledge(&cue.line);
             }
             if player || resident.is_some_and(|r| r.slot == cue.slot) {
                 response.gait.gestures.ask(match (cue.happy, player) {
@@ -1375,13 +1378,18 @@ impl Gait {
     // by exactly the distance the actor moves. A cubic return matches that velocity
     // at lift-off and touchdown.
     fn foot_path(&self, side: usize, phase: f32, amplitude: f32) -> (f32, f32) {
-        let (walking, _) = self.weights();
+        let (walking, run) = self.weights();
         let (phase, contact) = self.contact_phase(phase);
         let t = (phase + side as f32 * 0.5).rem_euclid(1.);
         let swing = ((t - contact) / (1. - contact)).max(0.);
         let distance = self.stride_m() * (contact * 0.5 - t + smooth(swing));
         let amplitude = walking * amplitude;
-        (distance * amplitude, (PI * swing).sin().powi(2) * amplitude)
+        let base = (PI * swing).sin().powi(2);
+        // The fitted gait assumes constant speed. Yield to the existing
+        // start/stop solver as acceleration approaches its gain limit.
+        let steady = 1. - smooth(self.speed_rate.abs() / SPEED_GAIN_MPS2);
+        let lift = lerp(base, ajian_gait::swing_lift(t, run, base), steady);
+        (distance * amplitude, lift * amplitude)
     }
 
     fn cadence(&self, phase: f32) -> Cadence {
@@ -3436,6 +3444,35 @@ mod tests {
         }
         assert!(gait.weights().0 < 1e-5);
         assert!((gait.phase % PI - REST_PHASE).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fitted_stride_preserves_stance_and_bounds_swing_without_allocating() {
+        for speed in [WALK_MPS, (WALK_MPS + RUN_MPS) * 0.5, RUN_MPS] {
+            let gait = Gait { speed, ..default() };
+            let mut peak = 0_f32;
+            let count = crate::heap::allocs(|| {
+                for i in 0..512 {
+                    let phase = TAU * i as f32 / 512.;
+                    let (t, contact) = gait.contact_phase(phase);
+                    let swing = ((t - contact) / (1. - contact)).max(0.);
+                    let base = (PI * swing).sin().powi(2);
+                    let (travel, lift) = gait.foot_path(0, phase, 1.);
+                    assert_eq!(
+                        travel,
+                        gait.stride_m() * (contact * 0.5 - t + smooth(swing))
+                    );
+                    if base <= 0.5 {
+                        assert_eq!(lift, base);
+                    }
+                    assert!((base..=1.).contains(&lift));
+                    peak = peak.max(lift - base);
+                }
+            });
+            eprintln!("fitted {speed} m/s peak extra lift {peak:.6}, allocations {count}");
+            assert_eq!(count, 0);
+            assert!((0.001..=0.007501).contains(&peak));
+        }
     }
 
     #[test]
