@@ -9,10 +9,9 @@ use elnath_sim::Task;
 const DIGITS: usize = 5;
 const THUMB: usize = 4;
 
-/// Where the saucer and the cup sit in the hand: metres along it from the wrist,
-/// then out of the palm.
+/// Where the saucer sits in the hand: metres along it from the wrist, then out
+/// of the palm.
 pub(crate) const SAUCER_GRIP_M: Vec2 = Vec2::new(0.075, 0.022);
-pub(crate) const CUP_GRIP_M: Vec2 = Vec2::new(0.085, 0.03);
 
 // Degrees from the VRM T-pose, in catalog digit order (index, middle, ring,
 // little, thumb). A finger row is knuckle, middle and tip flexion, then spread
@@ -52,8 +51,11 @@ enum Preset {
     Bundle,
     /// A full wrap around a handle.
     Tool,
-    /// Index and thumb pinch the cup. The other fingers curl under it.
-    Cup,
+    /// Index and thumb pinch a cup by its handle. The other fingers fold into
+    /// the palm, clear of the bowl and the saucer.
+    Handle,
+    /// `Handle` before it closes and after it lets go.
+    HandleOpen,
     /// A nearly flat palm under the saucer, thumb on its rim.
     Saucer,
 }
@@ -166,14 +168,24 @@ impl Preset {
                     [38., 28., 28., 4.],
                 ],
             ),
-            Self::Cup => (
+            Self::Handle => (
                 0.,
                 [
-                    [44., 50., 24., 2.],
-                    [52., 60., 32., 0.],
-                    [60., 68., 38., -2.],
-                    [66., 72., 40., -4.],
-                    [26., 20., 16., 4.],
+                    [85., 75., 0., -20.],
+                    [48., 69., 48., 2.],
+                    [84., 110., 40., 2.],
+                    [86., 100., 34., -2.],
+                    [35., 20., 15., -24.],
+                ],
+            ),
+            Self::HandleOpen => (
+                0.,
+                [
+                    [50., 30., 0., 0.],
+                    [36., 52., 36., 2.],
+                    [58., 81., 30., 2.],
+                    [64., 75., 26., -2.],
+                    [50., 0., 15., -25.],
                 ],
             ),
             Self::Saucer => (
@@ -247,6 +259,15 @@ impl Pose {
             }
         }
         pose
+    }
+
+    fn mix(mut self, end: Self, t: f32) -> Self {
+        self.wrist = self.wrist.lerp(end.wrist, t);
+        let angles = self.digits.as_flattened_mut().iter_mut();
+        for (angle, end) in angles.zip(end.digits.as_flattened()) {
+            *angle = angle.lerp(*end, t);
+        }
+        self
     }
 
     // Damping angles keeps every step between two poses inside the limits.
@@ -555,8 +576,43 @@ fn measure_bends(links: &mut [Link]) {
     }
 }
 
+// Where the right index finger and thumb meet on a handle, from the wrist and
+// in the axes of the bind pose: halfway between their last joints. The preset
+// and the bones never change, so this is measured once.
+fn measure_pinch(links: &[Link]) -> Option<Vec3> {
+    let find = |slot| links.iter().find(|l| (l.side, l.slot) == (1, slot));
+    let closed = Preset::Handle.pose();
+    let last_joint = |digit: usize| {
+        let first = 1 + digit * 3;
+        let mut at = find(first)?.joint.model.translation;
+        let mut turned = Quat::IDENTITY;
+        for slot in first..first + 2 {
+            let [link, next] = [find(slot)?, find(slot + 1)?];
+            turned *= closed.bounded_delta(slot, -1., link.bend);
+            at += turned * (next.joint.model.translation - link.joint.model.translation);
+        }
+        Some(at)
+    };
+    let meet = (last_joint(0)? + last_joint(THUMB)?) / 2.;
+    let from_wrist = meet - find(0)?.joint.model.translation;
+    from_wrist.is_finite().then_some(from_wrist)
+}
+
 #[derive(Default)]
-pub(super) struct Hands(Vec<Link>);
+pub(super) struct Hands {
+    links: Vec<Link>,
+    /// None without a full right index finger and thumb.
+    pub(super) pinch: Option<Vec3>,
+}
+
+/// Both hands while they hold the tea things.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Tea {
+    pub(super) weight: f32,
+    /// How far the right fingers have closed on the cup's handle.
+    pub(super) grip: f32,
+    pub(super) wrists: [Quat; 2],
+}
 
 // Actions override the clip. At rest a digit the clip leaves alone takes the
 // relaxed curl, fading out as the sampled rotation departs from the bind pose.
@@ -620,7 +676,8 @@ impl Hands {
             RightThumbDistalBoneEntity,
         );
         measure_bends(&mut links);
-        Self(links)
+        let pinch = measure_pinch(&links);
+        Self { links, pinch }
     }
 
     /// Wrists and fingers of the hands that follow speech, over the pose of
@@ -635,7 +692,7 @@ impl Hands {
             slot,
             side,
             bend,
-        } in &self.0
+        } in &self.links
         {
             let Some(hand) = speech[side] else {
                 continue;
@@ -662,15 +719,22 @@ impl Hands {
         bundle: Option<(f32, [Quat; 2])>,
         // Of an arm that a gesture has taken over.
         wrists: [Option<(f32, Quat)>; 2],
-        tea: Option<(f32, [Quat; 2])>,
+        tea: Option<Tea>,
         mut apply: impl FnMut(Entity, &dyn Fn(Quat) -> Quat),
     ) {
+        // An open palm under the saucer and a pinch on the cup's handle.
+        let tea = tea.map(|tea| {
+            let cup = Preset::HandleOpen
+                .pose()
+                .mix(Preset::Handle.pose(), tea.grip);
+            (tea, [Preset::Saucer.pose(), cup])
+        });
         for &Link {
             joint,
             slot,
             side,
             bend,
-        } in &self.0
+        } in &self.links
         {
             let track = &layer.tracks[side];
             let target = joint.rotated(track.pose.bounded_delta(slot, [1., -1.][side], bend));
@@ -688,20 +752,15 @@ impl Hands {
                 if let (0, Some((weight, wrist))) = (slot, wrists[side]) {
                     posed = blend(posed, joint.rotated(wrist), weight);
                 }
-                let Some((weight, wrists)) = tea else {
+                let Some((tea, hands)) = &tea else {
                     return posed;
                 };
-                // An open palm under the saucer and a grip on the cup.
                 let held = if slot == 0 {
-                    wrists[side]
+                    tea.wrists[side]
                 } else {
-                    [Preset::Saucer, Preset::Cup][side].pose().bounded_delta(
-                        slot,
-                        [1., -1.][side],
-                        bend,
-                    )
+                    hands[side].bounded_delta(slot, [1., -1.][side], bend)
                 };
-                blend(posed, joint.rotated(held), weight)
+                blend(posed, joint.rotated(held), tea.weight)
             });
         }
     }
@@ -765,7 +824,7 @@ mod tests {
     use super::super::STEP_S;
     use super::*;
 
-    const PRESETS: [Preset; 9] = [
+    const PRESETS: [Preset; 10] = [
         Preset::Relaxed,
         Preset::Grip,
         Preset::Precision,
@@ -773,7 +832,8 @@ mod tests {
         Preset::Fist,
         Preset::Bundle,
         Preset::Tool,
-        Preset::Cup,
+        Preset::Handle,
+        Preset::HandleOpen,
         Preset::Saucer,
     ];
     const GREET: Social = Social {
@@ -784,20 +844,6 @@ mod tests {
     const RIGHT: usize = 1;
 
     impl Pose {
-        fn mix(self, end: Self, t: f32) -> Self {
-            let mut out = self;
-            out.wrist = self.wrist.lerp(end.wrist, t);
-            for (angle, end) in out
-                .digits
-                .as_flattened_mut()
-                .iter_mut()
-                .zip(end.digits.as_flattened())
-            {
-                *angle = angle.lerp(*end, t);
-            }
-            out
-        }
-
         fn gap(&self, other: &Self) -> f32 {
             self.digits
                 .as_flattened()
@@ -1048,7 +1094,14 @@ mod tests {
             assert!(curl(Preset::Tool, d) > curl(Preset::Bundle, d) + 20.);
             assert!((20.0..50.).contains(&curl(Preset::Saucer, d)));
         }
-        assert!(curl(Preset::Cup, 3) > curl(Preset::Cup, 0) + 40.);
+        // The index finger reaches past the folded ones to the handle, and the
+        // whole hand is looser before it closes.
+        for d in 1..THUMB {
+            assert!(curl(Preset::Handle, d) >= curl(Preset::Handle, 0) + 5.);
+        }
+        for d in 0..THUMB {
+            assert!(curl(Preset::Handle, d) > curl(Preset::HandleOpen, d) + 35.);
+        }
         let check = Pose::sample(CARRY_HOLD, 142. / 263., Preset::Relaxed, Preset::Bundle);
         assert!(check.digits[THUMB][0] < 25. && check.digits[2][0] > 50.);
         assert_eq!(
@@ -1387,7 +1440,7 @@ mod tests {
             (Motion::Offer, [OpenWave; 2]),
             (Motion::Carry(Held::Bundle), [Bundle; 2]),
             (Motion::Carry(Held::Tool), [Relaxed, Tool]),
-            (Motion::Tea, [Saucer, Cup]),
+            (Motion::Tea, [Saucer, Handle]),
         ] {
             let mut layer = Layer::default();
             let mut last = [[Quat::IDENTITY; 16]; 2];
@@ -1417,7 +1470,11 @@ mod tests {
                 // Tea enters blend_hands as a separate overlay from the arm IK.
                 let tea = (action == Motion::Tea).then(|| {
                     let weight = smooth(tick.min(90 - tick) as f32 / 30.);
-                    (weight, [turn(Vec3::X, 0.2), turn(Vec3::Y, -0.3)])
+                    Tea {
+                        weight,
+                        grip: weight,
+                        wrists: [turn(Vec3::X, 0.2), turn(Vec3::Y, -0.3)],
+                    }
                 });
                 let mut count = 0;
                 hands.blend_hands(&layer, None, [None; 2], tea, |id, pose| {
@@ -1497,7 +1554,7 @@ mod tests {
     fn a_curled_bind_pose_counts_toward_the_joint_limits() {
         for bend in [-20., 0., 10., 30.] {
             let (hands, ids) = curled_rig(bend, [0.; 2]);
-            for link in &hands.0 {
+            for link in &hands.links {
                 let measured = (1..=12).contains(&link.slot) && (link.slot - 1) % 3 != 2;
                 let expected = if measured { bend } else { 0. };
                 assert!((link.bend - expected).abs() < 1e-3, "{bend}: {}", link.slot);
@@ -1552,7 +1609,7 @@ mod tests {
         }
         // A bone layout that is not a curled finger is ignored.
         let (hands, _) = curled_rig(120., [0.; 2]);
-        assert!(hands.0.iter().all(|l| l.bend == 0.));
+        assert!(hands.links.iter().all(|l| l.bend == 0.));
     }
 
     #[test]
@@ -1567,7 +1624,7 @@ mod tests {
         // Upward and downward tilts, each on both hands.
         for up in [[20., 20.], [-20., -20.], [20., -20.], [-20., 20.]] {
             let (hands, ids) = curled_rig(30., up);
-            for link in &hands.0 {
+            for link in &hands.links {
                 if (1..=12).contains(&link.slot) && (link.slot - 1) % 3 != 2 {
                     let at = (link.side, link.slot);
                     assert!(
@@ -1660,7 +1717,11 @@ mod tests {
                     &layer,
                     None,
                     wave,
-                    Some((0.5, [Quat::IDENTITY; 2])),
+                    Some(Tea {
+                        weight: 0.5,
+                        grip: 0.5,
+                        wrists: [Quat::IDENTITY; 2],
+                    }),
                     |_, pose| {
                         std::hint::black_box(pose(Quat::IDENTITY));
                     },
@@ -1830,7 +1891,11 @@ mod tests {
         assert!((bend - 60.).abs() < 0.1, "{bend}");
 
         // A role naming an entity that is not a bone binds nothing.
-        assert!(Hands::bind(&world.entity(partial), |_| None).0.is_empty());
+        assert!(
+            Hands::bind(&world.entity(partial), |_| None)
+                .links
+                .is_empty()
+        );
 
         let full = world.spawn_empty().id();
         let expected = spawn_hands(&mut world, full);

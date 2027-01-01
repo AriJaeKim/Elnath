@@ -43,7 +43,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Write the strike and guard cues from the solo practice dummy.
 - [x] Drink tea in solo play with T. The traveler raises a cup, the steam rises and the cup clinks once per sip. Any move, jump, dodge or action key ends it on the same frame.
 - [x] Blend the bundled traveler's sleeve weights across the elbow. The outer wedge of 59 to 79 degrees at the two tea bends is gone in a [CPU skinning check](evidence/2027-01-01-traveler-elbow-smooth-weights.md). The sleeve narrows at the elbow as it bends.
-- [ ] Replicate the tea break in connected play. Close the fingers on the cup handle. Review the raised sleeve on screen.
+- [x] Close the fingers on the cup handle. The cup now leads and the right hand follows it. On both bundled avatars the thumb and index finger stay within 0.1 mm of the handle for the whole sip in the [handle grip checks](evidence/2027-01-02-client-tea-handle-grip.md), on the CPU.
+- [ ] Replicate the tea break in connected play. Review the handle grip and the raised sleeve on screen.
 - [ ] Write the strike and guard cues from region-actor combat. Dodge plays on Shift in solo play. Connected play needs replicated dodge state.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
