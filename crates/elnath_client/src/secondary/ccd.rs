@@ -16,10 +16,17 @@ pub(crate) fn vertex_face_ccd<V: Into<DVec3>>(
     min_sep: f64,
     tol: f64,
     max_iters: usize,
+    scratch: &mut Scratch,
 ) -> Option<f64> {
-    search(start, end, min_sep, tol, max_iters, |[p, a, b, c]| {
-        [p - a, p - b, p - c, p - c]
-    })
+    search(
+        start,
+        end,
+        min_sep,
+        tol,
+        max_iters,
+        scratch,
+        |[p, a, b, c]| [p - a, p - b, p - c, p - c],
+    )
 }
 
 /// Each pose is [a, b, c, d] for segments ab and cd. The two interpolation
@@ -30,10 +37,17 @@ pub(crate) fn edge_edge_ccd<V: Into<DVec3>>(
     min_sep: f64,
     tol: f64,
     max_iters: usize,
+    scratch: &mut Scratch,
 ) -> Option<f64> {
-    search(start, end, min_sep, tol, max_iters, |[a, b, c, d]| {
-        [a - c, b - c, a - d, b - d]
-    })
+    search(
+        start,
+        end,
+        min_sep,
+        tol,
+        max_iters,
+        scratch,
+        |[a, b, c, d]| [a - c, b - c, a - d, b - d],
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -150,12 +164,38 @@ impl Cell {
     }
 }
 
+/// What the queries cost.
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct Work {
+    pub root_rejects: usize,
+    pub iterations: usize,
+    pub exhausted: usize,
+}
+
+/// Boxes waiting to be searched. The caller keeps them between queries, so a
+/// query neither allocates nor clears the 50 KB they take.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    pending: Vec<Cell>,
+    #[cfg(test)]
+    pub work: Work,
+}
+
+impl Scratch {
+    /// Make room for the deepest search.
+    pub fn reserve(&mut self) {
+        self.pending.reserve_exact(STACK_LEN);
+    }
+}
+
 fn search<P: Into<DVec3>>(
     start: [P; 4],
     end: [P; 4],
     min_sep: f64,
     tol: f64,
     max_iters: usize,
+    scratch: &mut Scratch,
     offsets: impl Fn([DVec3; 4]) -> [DVec3; 4],
 ) -> Option<f64> {
     let start = start.map(Into::into);
@@ -174,8 +214,30 @@ fn search<P: Into<DVec3>>(
     }
     let [a, b, c, d] = offsets(start);
     let [e, f, g, h] = offsets(end);
+    let corners = [a, b, c, d, e, f, g, h];
+    if max_iters == 0 {
+        return Some(0.0);
+    }
+    // Most queries end on this box around the whole step. Rounding outwards
+    // after the fold gives the same box as folding the rounded corners.
+    let root = Bounds {
+        lo: corners[1..].iter().copied().fold(a, DVec3::min),
+        hi: corners[1..].iter().copied().fold(a, DVec3::max),
+    };
+    let root = Bounds {
+        lo: root.lo.map(f64::next_down),
+        hi: root.hi.map(f64::next_up),
+    };
+    if root.separated(min_sep) {
+        #[cfg(test)]
+        {
+            scratch.work.root_rejects += 1;
+            scratch.work.iterations += 1;
+        }
+        return None;
+    }
     let mut cell = Cell {
-        corners: [a, b, c, d, e, f, g, h].map(Bounds::difference),
+        corners: corners.map(Bounds::difference),
         start: 0.0,
         end: 1.0,
     };
@@ -184,39 +246,39 @@ fn search<P: Into<DVec3>>(
     // A time split must cover the *whole* spatial domain again. Otherwise
     // visiting just one spatial branch could return a later collision first.
     let mut interval = cell;
-    let mut pending = [cell; STACK_LEN];
+    let pending = &mut scratch.pending;
+    pending.clear();
     let mut depth = 0;
-    let mut len = 0;
-    for _ in 0..max_iters {
+    for _round in 0..max_iters {
+        #[cfg(test)]
+        {
+            scratch.work.iterations += 1;
+            scratch.work.exhausted += usize::from(_round + 1 == max_iters);
+        }
         let bounds = cell.enclosure();
         if bounds.separated(min_sep) {
-            if len == 0 {
-                return None;
-            }
-            len -= 1;
-            cell = pending[len];
-            if len < depth {
-                depth = len;
+            cell = pending.pop()?;
+            if pending.len() < depth {
+                depth = pending.len();
                 interval = cell;
             }
             continue;
         }
-        if bounds.width() <= tol || len == STACK_LEN {
+        if bounds.width() <= tol || pending.len() == STACK_LEN {
             break;
         }
         let axis = cell.split_axis();
         if axis == TIME {
             cell = interval;
-            len = depth;
+            pending.truncate(depth);
         }
         let Some(high) = cell.split(axis) else {
             break;
         };
-        pending[len] = high;
-        len += 1;
+        pending.push(high);
         if axis == TIME {
             interval = cell;
-            depth = len;
+            depth = pending.len();
         }
     }
     // All earlier intervals have been proved clear, even on exhaustion.
@@ -226,6 +288,25 @@ fn search<P: Into<DVec3>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vertex_face_ccd<V: Into<DVec3>>(
+        a: [V; 4],
+        b: [V; 4],
+        s: f64,
+        t: f64,
+        n: usize,
+    ) -> Option<f64> {
+        super::vertex_face_ccd(a, b, s, t, n, &mut Scratch::default())
+    }
+    fn edge_edge_ccd<V: Into<DVec3>>(
+        a: [V; 4],
+        b: [V; 4],
+        s: f64,
+        t: f64,
+        n: usize,
+    ) -> Option<f64> {
+        super::edge_edge_ccd(a, b, s, t, n, &mut Scratch::default())
+    }
     use bevy::math::Vec3;
     use std::hint::black_box;
 
@@ -466,11 +547,111 @@ mod tests {
         }
     }
 
+    /// `search` with its own cleared stack and no early root test.
+    fn fresh_search(
+        corners: [[DVec3; 4]; 2],
+        min_sep: f64,
+        tol: f64,
+        max_iters: usize,
+    ) -> Option<f64> {
+        let [[a, b, c, d], [e, f, g, h]] = corners;
+        let mut cell = Cell {
+            corners: [a, b, c, d, e, f, g, h].map(Bounds::difference),
+            start: 0.0,
+            end: 1.0,
+        };
+        let mut interval = cell;
+        let mut pending = [cell; STACK_LEN];
+        let (mut depth, mut len) = (0, 0);
+        for _ in 0..max_iters {
+            let bounds = cell.enclosure();
+            if bounds.separated(min_sep) {
+                if len == 0 {
+                    return None;
+                }
+                len -= 1;
+                cell = pending[len];
+                if len < depth {
+                    depth = len;
+                    interval = cell;
+                }
+                continue;
+            }
+            if bounds.width() <= tol || len == STACK_LEN {
+                break;
+            }
+            let axis = cell.split_axis();
+            if axis == TIME {
+                cell = interval;
+                len = depth;
+            }
+            let Some(high) = cell.split(axis) else {
+                break;
+            };
+            pending[len] = high;
+            len += 1;
+            if axis == TIME {
+                interval = cell;
+                depth = len;
+            }
+        }
+        Some(interval.start)
+    }
+
+    #[test]
+    fn a_reused_stack_and_early_root_test_change_no_bit() {
+        let mut seed = 0x6a09_e667_f3bc_c909_u64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let mut scratch = Scratch::default();
+        let (mut hits, mut clear) = (0, 0);
+        for round in 0..24_000 {
+            let origin = [0.0, 30.0, 5000.0][round % 3];
+            let spread = [0.01, 0.1, 1.0][round / 3 % 3];
+            let mut point =
+                |size: f64| DVec3::splat(origin) + DVec3::new(unit(), unit(), unit()) * size;
+            let start: [DVec3; 4] = std::array::from_fn(|_| point(spread));
+            let end = start.map(|p| p + point(spread) - DVec3::splat(origin));
+            let min_sep = [0.0, 0.0005, 0.004][round / 9 % 3];
+            let max_iters = [0, 1, 2, 64, 256, LIMIT][round / 27 % 6];
+            let faces = [start, end].map(|[p, a, b, c]| [p - a, p - b, p - c, p - c]);
+            let lines = [start, end].map(|[a, b, c, d]| [a - c, b - c, a - d, b - d]);
+            for (found, corners) in [
+                (
+                    super::vertex_face_ccd(start, end, min_sep, TOL, max_iters, &mut scratch),
+                    faces,
+                ),
+                (
+                    super::edge_edge_ccd(start, end, min_sep, TOL, max_iters, &mut scratch),
+                    lines,
+                ),
+            ] {
+                let expected = fresh_search(corners, min_sep, TOL, max_iters);
+                assert_eq!(found.map(f64::to_bits), expected.map(f64::to_bits));
+                if found.is_some() {
+                    hits += 1;
+                } else {
+                    clear += 1;
+                }
+            }
+        }
+        assert!(hits > 1000 && clear > 1000, "{hits} hits, {clear} clear");
+        assert!(scratch.work.root_rejects < clear, "some need the search");
+    }
+
     #[test]
     fn ten_thousand_warm_queries_per_primitive_allocate_nothing() {
-        let run = || {
-            let vf = vertex_face_ccd(black_box(face(4.)), face(-2.), 0.125, 0.01, 128);
-            let ee = edge_edge_ccd(black_box(edges(4.)), edges(-2.), 0.125, 0.01, 128);
+        let mut scratch = Scratch::default();
+        let mut run = || {
+            let (face, edges) = ([face(4.), face(-2.)], [edges(4.), edges(-2.)]);
+            let [from, to] = black_box(face);
+            let vf = super::vertex_face_ccd(from, to, 0.125, 0.01, 128, &mut scratch);
+            let [from, to] = black_box(edges);
+            let ee = super::edge_edge_ccd(from, to, 0.125, 0.01, 128, &mut scratch);
             assert!(black_box(vf).is_some() && black_box(ee).is_some());
         };
         run();

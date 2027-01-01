@@ -81,7 +81,8 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [ ] Measure the swept pass in a release build with a dressed rig, and judge the put-back motion on screen.
 - [x] Bound the pin lag the put-back causes to 50 mm and 8 substeps, and its passes to two per substep ([evidence](evidence/2026-12-31-cloth-pin-lag-bound.md)). The bounds leave 5 arm-run and 27 arm-dodge substep crossings in 240 steps.
 - [x] Sweep and prune the swept pass along x and make a warm `Skin::update` allocation-free, with bit-identical cloth ([evidence](evidence/2026-12-31-cloth-ccd-sap-and-skin-zero-alloc.md)).
-- [ ] Bring the slowest arm-run cloth step under the 8.33 ms budget (over budget in every `opt-level=3` test run, 11 ms at best) and remove the crossings the pin bounds leave.
+- [x] Bring the slowest arm-run cloth step under the 8.33 ms budget in the `opt-level=3` benchmark, with bit-identical cloth. The median slowest step fell from 9.7–10.0 ms to 7.1–7.2 ms on a Ryzen 7 7800X3D, leaving out one base run that other work on the host disturbed ([evidence](evidence/2027-01-02-client-cloth-lossless-opt.md)). A release build and slower CPUs are unmeasured.
+- [ ] Remove the crossings the pin bounds leave (5 arm-run and 27 arm-dodge in 240 steps).
 - [x] Skip idle VFX scans and repeated skin checks (42,468 rows for 16 same-update rigs sharing two meshes). Mirror audio history and skip quiet limiter windows.
 - [x] Split F2–F5 sound controls, decouple Civics selectors and page through 16 notices in both locales.
 - [x] Add in-game audio shortcut hints: second F1 page and `F2-F5 Mix` on the controls strip ([evidence](evidence/2026-12-31-photo-help-audio-hints-orbit-guard.md)).
