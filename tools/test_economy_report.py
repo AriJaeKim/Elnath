@@ -1,10 +1,13 @@
 """Offline unit tests for tools/economy_report.py."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import random
 import re
 import sys
 from tempfile import TemporaryDirectory
@@ -121,12 +124,114 @@ class EconomyReportTests(unittest.TestCase):
             {"daily_spoilage_rate": -0.1},
             {"daily_spoilage_rate": 1.5},
             {"daily_spoilage_rate": float("nan")},
+            {"daily_spoilage_bps": -1},
+            {"daily_spoilage_bps": er.BPS_DENOM + 1},
+            {"daily_spoilage_bps": 12.5},
+            {"daily_spoilage_bps": True},
+            {"daily_spoilage_bps": 500, "daily_spoilage_rate": 0.05},
             {"practice_spend_every": -2},
             {"buy_cost_raw": 0},
         )
         for kwargs in bad_kwargs:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 er.Policy(id="bad", label="Bad", **kwargs)
+
+    def test_supply_cap_reached_triggers_for_capped_policy(self):
+        """Capped policies must raise SUPPLY_CAP_REACHED when largest_store hits store_cap_raw."""
+        cfg = eco.Config(days=30, players=1, residents=16, seed=42, sinks=False)
+        cap32 = er.CANDIDATE_POLICIES[0]
+        self.assertEqual(cap32.id, "cap_32_overflow")
+        report = er.simulate_policy(cfg, cap32)
+        final = report["horizons"][-1]
+        self.assertEqual(final["largest_store"], cap32.store_cap_raw)
+        self.assertIn("SUPPLY_CAP_REACHED", final["flags"])
+
+        # Boundary check on find_flags_policy directly.
+        side = {"recent_net_raw_per_day": 0.0, "recent_faucet_to_sink": 1.0, "gini": 0.0}
+        tiers = {"recent_upper_share": 0.0}
+        base_row = {
+            "economy": {"players": side, "residents": side},
+            "tiers": {"player": tiers, "resident": tiers},
+            "stall": {"state": "balanced"},
+            "largest_store": cap32.store_cap_raw - 1,
+        }
+        self.assertNotIn("SUPPLY_CAP_REACHED", er.find_flags_policy(base_row, cfg, cap32))
+        at_cap_row = {**base_row, "largest_store": cap32.store_cap_raw}
+        self.assertIn("SUPPLY_CAP_REACHED", er.find_flags_policy(at_cap_row, cfg, cap32))
+
+    def test_implemented_policy_matches_economy_sim_with_sinks_exactly(self):
+        """IMPLEMENTED_POLICY (integer bps) matches economy_sim.simulate(sinks=True) on every metric."""
+        cfg = eco.Config(days=90, players=16, residents=16, seed=42, sinks=True)
+        ref = eco.simulate(cfg)
+        got = er.simulate_policy(cfg, er.IMPLEMENTED_POLICY)
+        self.assertEqual(len(ref["horizons"]), len(got["horizons"]))
+        for r_row, g_row in zip(ref["horizons"], got["horizons"]):
+            self.assertEqual(r_row["day"], g_row["day"])
+            self.assertEqual(r_row["economy"], g_row["economy"])
+            self.assertEqual(r_row["tiers"], g_row["tiers"])
+            self.assertEqual(r_row["stall"], g_row["stall"])
+            self.assertEqual(r_row["largest_store"], g_row["largest_store"])
+            self.assertEqual(r_row["flags"], g_row["flags"])
+            for k, v in r_row["created_raw"].items():
+                self.assertEqual(g_row["created_raw"][k], v)
+            for k, v in r_row["destroyed_raw"].items():
+                self.assertEqual(g_row["destroyed_raw"][k], v)
+
+        # CLI --include-implemented appends the live Rust policy row and adapts the note.
+        code, stdout, stderr = self.run_cli(
+            "--days", "30", "--scenario", "solo", "--no-sensitivity",
+            "--include-implemented", "--summary",
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("`cap_64_spoilage_1250bps_tax_1`", stdout)
+        self.assertIn("included above using exact integer basis-point spoilage", stdout)
+        match = re.search(r"```json\n(.*?)\n```", stdout, re.S)
+        self.assertIsNotNone(match)
+        embedded = json.loads(match.group(1))
+        self.assertEqual(len(embedded["matrix"]), 7)
+        self.assertEqual(embedded["matrix"][-1]["policy_id"], "cap_64_spoilage_1250bps_tax_1")
+
+    def test_economy_sim_snapshot_uses_active_supply_cap_for_flags(self):
+        """economy_sim.snapshot() raises SUPPLY_CAP_REACHED at 64 with sinks=True and 65,535 with sinks=False."""
+        def snapshot_flags(store: int, *, sinks: bool) -> list[str]:
+            cfg = eco.Config(days=1, players=0, residents=1, seed=42, sinks=sinks)
+            village = eco.Village(1, random.Random(1), sinks=sinks)
+            village.residents[0].supplies = store
+            flows = Counter({"resident_gathered": store})
+            row = eco.snapshot(1, cfg, flows, Counter(), [0], [village], [])
+            return row["flags"]
+
+        self.assertNotIn("SUPPLY_CAP_REACHED", snapshot_flags(eco.MAX_RESIDENT_SUPPLIES - 1, sinks=True))
+        self.assertIn("SUPPLY_CAP_REACHED", snapshot_flags(eco.MAX_RESIDENT_SUPPLIES, sinks=True))
+        self.assertNotIn("SUPPLY_CAP_REACHED", snapshot_flags(eco.MAX_RESIDENT_SUPPLIES, sinks=False))
+        self.assertIn("SUPPLY_CAP_REACHED", snapshot_flags(eco.MAX_SUPPLIES, sinks=False))
+
+    def test_cli_atomic_overwrite_and_symlink_refusal(self):
+        """--overwrite writes atomically via temp+os.replace without truncating on error, and refuses symlinks."""
+        md_path = self.root / "study.md"
+        md_path.write_text("ORIGINAL CONTENT\n", encoding="utf-8")
+
+        # Simulated failure in os.replace leaves original intact and cleans up temp files.
+        with patch.object(os, "replace", side_effect=OSError("simulated replace failure")):
+            code, _, err = self.run_cli(
+                "--days", "30", "--scenario", "solo", "--no-sensitivity",
+                "--markdown", str(md_path), "--overwrite",
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("simulated replace failure", err)
+        self.assertEqual(md_path.read_text(encoding="utf-8"), "ORIGINAL CONTENT\n")
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+        # Symlink targets are refused both with and without --overwrite.
+        for extra in ((), ("--overwrite",)):
+            with self.subTest(extra=extra), patch.object(Path, "is_symlink", return_value=True):
+                code_sym, _, err_sym = self.run_cli(
+                    "--days", "30", "--scenario", "solo", "--no-sensitivity",
+                    "--markdown", str(md_path), *extra,
+                )
+            self.assertEqual(code_sym, 2)
+            self.assertIn("symlink", err_sym)
+            self.assertEqual(md_path.read_text(encoding="utf-8"), "ORIGINAL CONTENT\n")
 
     def test_cli_exports_embedded_json_and_overwrite_guard(self):
         md_path = self.root / "study.md"

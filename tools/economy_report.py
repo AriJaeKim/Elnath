@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Run a 365-day resident-store cap and sink sensitivity study over economy_sim.
+"""Run the historical M3 365-day resident-store cap and sink sensitivity study over economy_sim.
 
-Uses tools/economy_sim.py rules and strict faucet/sink ledger conservation to
-compare the current baseline (RUNAWAY_INFLATION:residents) against five
-concrete resident-store cap, upkeep/spoilage sink, practice sink, and market
-tax policies.
+Uses tools/economy_sim.py pre-sink (`sinks=False`) rules and strict faucet/sink
+ledger conservation to compare the historical pre-sink baseline
+(RUNAWAY_INFLATION:residents) against five concrete resident-store cap,
+upkeep/spoilage sink, practice sink, and market tax policies.
+
+Note on model scope:
+    The default 5-candidate matrix preserves the historical M3 study
+    (including floating-point `daily_spoilage_rate` on C4 over the `sinks=False`
+    baseline). Live Rust rules implement `cap_64_spoilage_1250bps_tax_1` using
+    integer basis-point spoilage (`tools/economy_sim.py`, `tools/economy_option_b.py`);
+    pass `--include-implemented` to include that exact integer-bps policy row.
 
 Usage:
     python -I -B tools/economy_report.py --summary
+    python -I -B tools/economy_report.py --include-implemented --summary
     python -I -B tools/economy_report.py --markdown docs/evidence/m3-economy-cap-study.md
     python -I -B tools/economy_report.py --json report.json
 """
@@ -47,6 +55,9 @@ TARGET_AFFORDABILITY_MIN_PCT = 95.0
 STEADY_STATE_BAND = 0.02  # within +/-2% of 1.00 recent 30-day faucet/sink
 
 
+BPS_DENOM = 10_000
+
+
 @dataclass(frozen=True)
 class Policy:
     """Resident-store cap and sink policy tested over economy_sim rules."""
@@ -56,6 +67,7 @@ class Policy:
     stop_gather_at_cap: bool = False
     daily_upkeep_raw: int = 0
     daily_spoilage_rate: float = 0.0
+    daily_spoilage_bps: int = 0
     spoilage_buffer_raw: int = 0
     market_tax_raw: int = 0
     practice_spend_every: int = 0
@@ -70,6 +82,8 @@ class Policy:
             val = getattr(self, name)
             if type(val) is not int or val < 0:
                 raise ValueError(f"{name} must be a non-negative int")
+        if type(self.daily_spoilage_bps) is not int or not 0 <= self.daily_spoilage_bps <= BPS_DENOM:
+            raise ValueError(f"daily_spoilage_bps must be an int in 0..{BPS_DENOM}")
         if type(self.buy_cost_raw) is not int or not 1 <= self.buy_cost_raw <= eco.INVENTORY_SLOTS:
             raise ValueError(f"buy_cost_raw must be an int in 1..{eco.INVENTORY_SLOTS}")
         if self.market_tax_raw >= self.buy_cost_raw:
@@ -78,6 +92,8 @@ class Policy:
             math.isfinite(self.daily_spoilage_rate) and 0.0 <= self.daily_spoilage_rate <= 1.0
         ):
             raise ValueError("daily_spoilage_rate must be a finite float in [0, 1]")
+        if self.daily_spoilage_bps > 0 and self.daily_spoilage_rate > 0.0:
+            raise ValueError("daily_spoilage_bps and daily_spoilage_rate are mutually exclusive")
 
 
 BASELINE_POLICY = Policy(
@@ -123,6 +139,15 @@ CANDIDATE_POLICIES: tuple[Policy, ...] = (
         practice_spend_every=4,
         market_tax_raw=1,
     ),
+)
+
+IMPLEMENTED_POLICY = Policy(
+    id="cap_64_spoilage_1250bps_tax_1",
+    label="Implemented Rust rules: Cap 64 + 12.5% integer bps spoilage + 1-raw stall tax",
+    store_cap_raw=eco.MAX_RESIDENT_SUPPLIES,
+    stop_gather_at_cap=False,
+    daily_spoilage_bps=eco.DAILY_SPOILAGE_BPS,
+    market_tax_raw=eco.STALL_TAX_RAW,
 )
 
 ALL_POLICIES: tuple[Policy, ...] = (BASELINE_POLICY, *CANDIDATE_POLICIES)
@@ -303,16 +328,23 @@ class PolicyVillage(eco.Village):
     def end_of_day_sinks(self, flows: Counter) -> None:
         """Apply deterministic daily workshop upkeep and surplus spoilage."""
         upkeep = self.policy.daily_upkeep_raw
+        spoilage_bps = self.policy.daily_spoilage_bps
         spoilage_rate = self.policy.daily_spoilage_rate
         spoilage_buffer = self.policy.spoilage_buffer_raw
-        if upkeep == 0 and spoilage_rate == 0.0:
+        if upkeep == 0 and spoilage_bps == 0 and spoilage_rate == 0.0:
             return
         for resident in self.residents:
             if upkeep > 0 and resident.supplies > 0:
                 spent = min(resident.supplies, upkeep)
                 resident.supplies -= spent
                 flows["upkeep_spent"] += spent
-            if spoilage_rate > 0.0 and resident.supplies > spoilage_buffer:
+            if spoilage_bps > 0 and resident.supplies > spoilage_buffer:
+                excess = resident.supplies - spoilage_buffer
+                lost = (excess * spoilage_bps) // BPS_DENOM
+                if lost > 0:
+                    resident.supplies -= lost
+                    flows["spoilage_lost"] += lost
+            elif spoilage_rate > 0.0 and resident.supplies > spoilage_buffer:
                 excess = resident.supplies - spoilage_buffer
                 lost = int(math.floor(excess * spoilage_rate + 1e-12))
                 if lost == 0 and excess > 0 and spoilage_rate > 0.0:
@@ -408,6 +440,11 @@ def policy_ledger(flows: Counter, policy: Policy) -> tuple[dict, dict, dict]:
     return created, destroyed, sides
 
 
+def find_flags_policy(row: dict, config: eco.Config, policy: Policy) -> list[str]:
+    """Alarms matching economy_sim.py, using policy.store_cap_raw for the cap alarm."""
+    return eco.find_flags(row, config, supply_cap=policy.store_cap_raw)
+
+
 def policy_snapshot(
     day: int,
     config: eco.Config,
@@ -489,7 +526,7 @@ def policy_snapshot(
         "destroyed_raw": destroyed,
         "flows": {key: flows[key] for key in sorted(flows)},
     }
-    row["flags"] = eco.find_flags(row, config)
+    row["flags"] = find_flags_policy(row, config, policy)
     return row
 
 
@@ -725,10 +762,13 @@ def run_study(
     scenario: str = DEFAULT_PRIMARY_SCENARIO,
     policies: tuple[Policy, ...] = ALL_POLICIES,
     include_sensitivity: bool = True,
+    include_implemented: bool = False,
 ) -> dict:
     """Run the full deterministic policy comparison matrix and cross-checks."""
     if scenario not in eco.SCENARIOS:
         raise ValueError(f"Unknown scenario {scenario!r}; expected one of {sorted(eco.SCENARIOS)}")
+    if include_implemented and all(p.id != IMPLEMENTED_POLICY.id for p in policies):
+        policies = (*policies, IMPLEMENTED_POLICY)
     t0 = time.perf_counter()
     players, residents = eco.SCENARIOS[scenario]
     primary_cfg = eco.Config(days=days, players=players, residents=residents, seed=seed, sinks=False)
@@ -815,7 +855,7 @@ def render_markdown(study: dict) -> str:
     lines: list[str] = [
         f"# {study['study']}",
         "",
-        "Deterministic forecast generated by `tools/economy_report.py` over `tools/economy_sim.py` rules.",
+        "Historical M3 pre-sink (`sinks=False`) sensitivity study generated by `tools/economy_report.py` over `tools/economy_sim.py` rules.",
         "Elnath has no currency yet, so all values are in **raw-material units** (`1 raw = 1`, `1 crafted piece = 2 raw`, default stall `BUY_COST = 3 raw`).",
         "Every run enforces strict per-side raw conservation (`faucet - sink == held`; any discrepancy raises `LedgerError`).",
         "",
@@ -971,13 +1011,20 @@ def render_markdown(study: dict) -> str:
             "is a separate XP-curve or tier-cap decision."
         )
 
+    has_implemented = any(p["id"] == IMPLEMENTED_POLICY.id for p in study["policies"])
+    rust_rules_note = (
+        "- **Rust rules:** Ariel chose `cap_64_spoilage_1250bps_tax_1`, included above using exact integer basis-point spoilage matching `crates/elnath_sim/src/routine.rs`, `tools/economy_sim.py`, and `tools/economy_option_b.py`. The baseline row models the pre-sink (`sinks=False`) rules before that choice."
+        if has_implemented
+        else "- **Rust rules:** Ariel chose `cap_64_spoilage_1250bps_tax_1`, which is omitted from the default historical M3 matrix (pass `--include-implemented` to add it, or use `tools/economy_sim.py` / `tools/economy_option_b.py`). `crates/elnath_sim/src/routine.rs` implements it with integer basis-point spoilage; the baseline row models the pre-sink (`sinks=False`) rules before that choice."
+    )
+
     lines += [
         "",
         "## Implementation Notes & Open Product Decisions",
         "",
         f"- **Gate outcomes ({days} {day_word}):** {gate_summary}",
-        "- **Rust rules:** Ariel chose `cap_64_spoilage_1250bps_tax_1`, which is not a row here. `crates/elnath_sim/src/routine.rs` implements it. The baseline is the game before that choice.",
-        "- **Limitations:** Forecast model with assumed player habits (`play_seconds=120`, `buy_chance=0.5`); no player-to-player currency market or price discovery yet.",
+        rust_rules_note,
+        "- **Limitations:** Historical M3 forecast model with assumed player habits (`play_seconds=120`, `buy_chance=0.5`, float `daily_spoilage_rate` on `C4`); no player-to-player currency market or price discovery yet.",
         "",
         "## Machine-Readable JSON Summary",
         "",
@@ -1007,6 +1054,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--scenario", choices=sorted(eco.SCENARIOS), default=DEFAULT_PRIMARY_SCENARIO)
     parser.add_argument("--no-sensitivity", action="store_true", help="skip cross-scenario and multi-seed tables")
+    parser.add_argument(
+        "--include-implemented",
+        action="store_true",
+        help="append the live Rust cap_64_spoilage_1250bps_tax_1 integer-bps policy row",
+    )
     parser.add_argument("--summary", action="store_true", help="print Markdown report to stdout")
     parser.add_argument("--markdown", type=Path, metavar="FILE", help="write Markdown report to FILE")
     parser.add_argument("--json", type=Path, metavar="FILE", help="write full JSON study to FILE")
@@ -1019,17 +1071,18 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             scenario=args.scenario,
             include_sensitivity=not args.no_sensitivity,
+            include_implemented=args.include_implemented,
         )
         md_text = render_markdown(study)
-        mode = "w" if args.overwrite else "x"
+        outputs: list[tuple[Path, str]] = []
         if args.markdown is not None:
-            args.markdown.parent.mkdir(parents=True, exist_ok=True)
-            with args.markdown.open(mode, encoding="utf-8", newline="\n") as handle:
-                handle.write(md_text)
+            outputs.append((args.markdown, md_text))
         if args.json is not None:
-            args.json.parent.mkdir(parents=True, exist_ok=True)
-            with args.json.open(mode, encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(study, indent=2) + "\n")
+            outputs.append((args.json, json.dumps(study, indent=2) + "\n"))
+        for path, _ in outputs:
+            eco.validate_export_path(path, overwrite=args.overwrite)
+        for path, text in outputs:
+            eco.write_text_export(path, text, overwrite=args.overwrite, create_parents=True)
     except (OSError, ValueError, eco.LedgerError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
