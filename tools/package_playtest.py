@@ -29,6 +29,16 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from audit_provenance import TEXT_CRLF_SUFFIXES
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from audit_provenance import TEXT_CRLF_SUFFIXES
+
 PLATFORM = "windows-x86_64"
 PROVENANCE_REL = "assets/PROVENANCE.json"
 INNER_SUMS_NAME = "SHA256SUMS.txt"
@@ -44,18 +54,23 @@ OPTIONAL_DOCS = ("NOTICE", "THANKS.md")
 APPROVED_ASSET_LICENSES = frozenset({"MIT", "Apache-2.0", "CC0-1.0"})
 REQUIRED_PROVENANCE_FIELDS = frozenset({"sha256", "license", "origin", "author"})
 OPTIONAL_PROVENANCE_FIELDS = frozenset({"generator"})
-CRLF_NORMALIZED_SUFFIXES = frozenset({".md", ".ftl"})
+CRLF_NORMALIZED_SUFFIXES = frozenset(TEXT_CRLF_SUFFIXES)
 
 FORBIDDEN_EXACT_NAMES = frozenset({
     "start.html",
     "thumbs.db",
     ".ds_store",
     "desktop.ini",
+    ".env",
 })
 FORBIDDEN_SUFFIXES = frozenset({
     ".ajian",
+    ".env",
+    ".journal",
+    ".key",
     ".mark",
     ".pdb",
+    ".pem",
     ".save",
     ".seats",
 })
@@ -102,7 +117,7 @@ def is_forbidden_filename(path_str: str) -> str | None:
         return "empty path"
     for part in parts:
         lower = part.lower()
-        if lower in FORBIDDEN_EXACT_NAMES:
+        if lower in FORBIDDEN_EXACT_NAMES or lower.startswith(".env."):
             return f"forbidden filename {part!r}"
         for suffix in FORBIDDEN_SUFFIXES:
             if lower.endswith(suffix):
@@ -128,16 +143,87 @@ def _sha256_file(path: Path) -> str:
 
 
 def _sha256_provenance_file(path: Path) -> str:
-    """Match tools/audit_provenance.py CRLF normalization for .md and .ftl files."""
+    """Match tools/audit_provenance.py CRLF normalization for TEXT_CRLF_SUFFIXES."""
     if path.suffix.lower() in CRLF_NORMALIZED_SUFFIXES:
         data = path.read_bytes().replace(b"\r\n", b"\n")
         return hashlib.sha256(data).hexdigest()
     return _sha256_file(path)
 
 
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True if path is a symlink or a Windows NTFS junction/reparse point."""
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    file_attrs = getattr(info, "st_file_attributes", 0)
+    if file_attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        return True
+    if hasattr(path, "is_junction") and path.is_junction():
+        return True
+    return False
+
+
+def _has_extended_or_unc_prefix(path: Path) -> bool:
+    """Return True if path uses Windows extended/device (\\\\?\\, \\\\.\\) or UNC syntax."""
+    raw = str(path)
+    if raw.startswith(("\\\\", "\\??\\", "//")):
+        return True
+    if os.name == "nt" and os.path.abspath(path).startswith("\\\\"):
+        return True
+    return False
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def _nearest_existing_ancestor(path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.exists():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _is_within_existing_dir(candidate: Path, existing_dir: Path) -> bool:
+    """Return True if candidate's nearest existing ancestor is inside existing_dir."""
+    nearest = _nearest_existing_ancestor(candidate)
+    if nearest is None:
+        return False
+    return any(_same_file(anc, existing_dir) for anc in (nearest, *nearest.parents))
+
+
+def _assert_no_reparse_in_tree(root: Path, label: str) -> None:
+    """Refuse trees containing symlinks or Windows junctions/reparse points."""
+    if _is_reparse_or_symlink(root):
+        raise PackagingError(f"{label} must not be a symlink or reparse point: {root}")
+    if not root.exists() or not root.is_dir():
+        return
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                entry_path = Path(entry.path)
+                if _is_reparse_or_symlink(entry_path):
+                    raise PackagingError(
+                        f"{label} contains a symlink or reparse point: {entry_path}"
+                    )
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(entry_path)
+
+
 def _check_regular_file(path: Path, label: str, *, allow_empty: bool = False) -> Path:
-    if path.is_symlink():
-        raise PackagingError(f"{label} must not be a symlink: {path}")
+    if _is_reparse_or_symlink(path):
+        raise PackagingError(f"{label} must not be a symlink or reparse point: {path}")
     if not path.exists():
         raise PackagingError(f"{label} does not exist: {path}")
     if not path.is_file():
@@ -148,14 +234,16 @@ def _check_regular_file(path: Path, label: str, *, allow_empty: bool = False) ->
 
 
 def _check_regular_file_within(root: Path, rel_posix: str, label: str, *, allow_empty: bool = True) -> Path:
+    if _is_reparse_or_symlink(root):
+        raise PackagingError(f"{label} root must not be a symlink or reparse point: {root}")
     root_resolved = root.resolve()
     candidate = root / Path(*PurePosixPath(rel_posix).parts)
-    # Check every path component between root and candidate for symlinks.
+    # Check every path component between root and candidate for symlinks or reparse points.
     current = root
     for part in PurePosixPath(rel_posix).parts:
         current = current / part
-        if current.is_symlink():
-            raise PackagingError(f"{label} traverses a symlink at {current}")
+        if _is_reparse_or_symlink(current):
+            raise PackagingError(f"{label} traverses a symlink or reparse point at {current}")
     _check_regular_file(candidate, label, allow_empty=allow_empty)
     resolved = candidate.resolve()
     if not resolved.is_relative_to(root_resolved):
@@ -178,11 +266,11 @@ def validate_provenance_and_assets(repo_root: Path) -> list[str]:
     Returns the sorted list of POSIX relative paths under ``assets/`` to stage
     (including ``assets/PROVENANCE.json`` itself).
     """
-    if not repo_root.exists() or not repo_root.is_dir():
-        raise PackagingError(f"repository root is not a directory: {repo_root}")
+    if _is_reparse_or_symlink(repo_root) or not repo_root.exists() or not repo_root.is_dir():
+        raise PackagingError(f"repository root is not a regular directory: {repo_root}")
 
     assets_dir = repo_root / "assets"
-    if assets_dir.is_symlink() or not assets_dir.is_dir():
+    if _is_reparse_or_symlink(assets_dir) or not assets_dir.is_dir():
         raise PackagingError(f"missing assets directory under {repo_root}")
 
     provenance_path = _check_regular_file_within(
@@ -208,8 +296,8 @@ def validate_provenance_and_assets(repo_root: Path) -> list[str]:
         for dirname in list(dirnames):
             sub = current_dir / dirname
             rel = sub.relative_to(repo_root).as_posix()
-            if sub.is_symlink():
-                errors.append(f"{rel}: symlink directory is not allowed under assets/")
+            if _is_reparse_or_symlink(sub):
+                errors.append(f"{rel}: symlink or reparse directory is not allowed under assets/")
                 dirnames.remove(dirname)
                 continue
             reason = is_forbidden_filename(rel)
@@ -222,8 +310,8 @@ def validate_provenance_and_assets(repo_root: Path) -> list[str]:
             if reason is not None:
                 errors.append(f"{rel}: {reason}")
                 continue
-            if file_path.is_symlink():
-                errors.append(f"{rel}: symlink file is not allowed under assets/")
+            if _is_reparse_or_symlink(file_path):
+                errors.append(f"{rel}: symlink or reparse file is not allowed under assets/")
                 continue
             if not file_path.is_file():
                 errors.append(f"{rel}: non-regular file under assets/")
@@ -266,10 +354,18 @@ def validate_provenance_and_assets(repo_root: Path) -> list[str]:
             errors.append(f"{key}: missing or invalid fields {missing_or_blank}")
             continue
 
-        if "generator" in record and (
-            not isinstance(record["generator"], str) or not record["generator"].strip()
-        ):
-            errors.append(f"{key}: invalid generator field")
+        if "generator" in record:
+            raw_generator = record["generator"]
+            if not isinstance(raw_generator, str) or not raw_generator.strip():
+                errors.append(f"{key}: invalid generator field")
+            else:
+                try:
+                    gen_rel = _normalize_repo_rel(raw_generator, f"{key} generator")
+                    _check_regular_file_within(
+                        repo_root, gen_rel, f"generator {gen_rel}", allow_empty=False
+                    )
+                except PackagingError as exc:
+                    errors.append(f"{key}: invalid generator ({exc})")
 
         if record["license"] not in APPROVED_ASSET_LICENSES:
             errors.append(f"{key}: unapproved asset license {record['license']!r}")
@@ -310,7 +406,7 @@ def _collect_docs(repo_root: Path) -> list[str]:
         docs.append(name)
     for name in OPTIONAL_DOCS:
         candidate = repo_root / name
-        if candidate.exists() or candidate.is_symlink():
+        if candidate.exists() or _is_reparse_or_symlink(candidate):
             _check_regular_file_within(
                 repo_root, name, f"optional document {name}", allow_empty=False
             )
@@ -447,6 +543,9 @@ def verify_release_archive(
                 f"inner {INNER_SUMS_NAME} file list does not match zip payload members"
             )
 
+        if stage_dir is not None:
+            _assert_no_reparse_in_tree(stage_dir, "stage directory")
+
         for rel, expected_digest in inner_entries:
             digest = hashlib.sha256()
             with zf.open(rel, "r") as handle:
@@ -460,7 +559,7 @@ def verify_release_archive(
                 )
             if stage_dir is not None:
                 staged_file = stage_dir / Path(*PurePosixPath(rel).parts)
-                if staged_file.is_symlink() or not staged_file.is_file():
+                if _is_reparse_or_symlink(staged_file) or not staged_file.is_file():
                     raise PackagingError(f"staged file missing or symlink during verification: {rel}")
                 staged_digest = _sha256_file(staged_file)
                 if staged_digest != expected_digest:
@@ -472,7 +571,7 @@ def verify_release_archive(
             staged_all = sorted(
                 p.relative_to(stage_dir).as_posix()
                 for p in stage_dir.rglob("*")
-                if p.is_file() or p.is_symlink()
+                if p.is_file() or _is_reparse_or_symlink(p)
             )
             if staged_all != member_names:
                 raise PackagingError("staged directory file set does not match zip member set")
@@ -497,16 +596,46 @@ def package_playtest(
     server_bin: Path,
     repo_root: Path,
     out_dir: Path,
+    force_clean: bool = False,
 ) -> dict[str, object]:
     """Validate inputs, stage files, write checksums and zip, verify, and emit manifest."""
     clean_tag = validate_tag(tag)
+    if _has_extended_or_unc_prefix(repo_root):
+        raise PackagingError(
+            f"repository root must not use extended-length, device, or UNC path syntax: {repo_root}"
+        )
+    if _has_extended_or_unc_prefix(out_dir):
+        raise PackagingError(
+            f"--out-dir must not use extended-length, device, or UNC path syntax: {out_dir}"
+        )
+    if _is_reparse_or_symlink(repo_root):
+        raise PackagingError(f"repository root must not be a symlink or reparse point: {repo_root}")
+    if not repo_root.exists() or not repo_root.is_dir():
+        raise PackagingError(f"repository root is not a regular directory: {repo_root}")
+
+    repo_abs = Path(os.path.abspath(repo_root))
+    out_abs = Path(os.path.abspath(out_dir))
+    repo_existing_ancestors = [p for p in (repo_abs, *repo_abs.parents) if p.exists()]
+    for component in (out_abs, *out_abs.parents):
+        if (
+            not _is_reparse_or_symlink(component)
+            and component.exists()
+            and any(_same_file(component, anc) for anc in repo_existing_ancestors)
+        ):
+            break
+        if _is_reparse_or_symlink(component):
+            raise PackagingError(
+                f"--out-dir must not be or traverse a symlink or reparse point: {out_dir}"
+            )
+    if out_abs.exists() and not out_abs.is_dir():
+        raise PackagingError(f"--out-dir is not a directory: {out_dir}")
+
     repo_resolved = repo_root.resolve()
     out_resolved = out_dir.resolve()
-    assets_resolved = (repo_root / "assets").resolve()
 
-    if out_resolved == repo_resolved or out_resolved.is_relative_to(assets_resolved):
+    if _is_within_existing_dir(out_abs, repo_root) or out_resolved.is_relative_to(repo_resolved):
         raise PackagingError(
-            f"--out-dir must not be the repository root or inside assets/: {out_dir}"
+            f"--out-dir must live outside the repository root ({repo_resolved}): {out_dir}"
         )
 
     client_path = validate_binary(client_bin, "client")
@@ -516,28 +645,67 @@ def package_playtest(
 
     archive_stem = f"elnath-{clean_tag}-{PLATFORM}"
     stage_dir = out_dir / archive_stem
+    if _is_reparse_or_symlink(stage_dir):
+        raise PackagingError(
+            f"stage directory must not be a symlink or reparse point: {stage_dir}"
+        )
     stage_resolved = stage_dir.resolve()
-    if repo_resolved.is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(repo_abs, stage_dir)) or (
+        repo_resolved.is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overlap repository root: {stage_dir}")
-    if client_path.resolve().is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(client_path, stage_dir)) or (
+        client_path.resolve().is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overwrite client binary: {stage_dir}")
-    if server_path.resolve().is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(server_path, stage_dir)) or (
+        server_path.resolve().is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overwrite server binary: {stage_dir}")
 
     zip_path = out_dir / f"{archive_stem}.zip"
     outer_sums_path = out_dir / OUTER_SUMS_NAME
     manifest_path = out_dir / MANIFEST_NAME
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if stage_dir.exists() or stage_dir.is_symlink():
-        if stage_dir.is_symlink() or not stage_dir.is_dir():
+    for target in (zip_path, outer_sums_path, manifest_path):
+        if _is_reparse_or_symlink(target):
+            raise PackagingError(
+                f"output artifact must not be a symlink or reparse point: {target}"
+            )
+        if target.exists() and not target.is_file():
+            raise PackagingError(
+                f"output artifact path is not a regular file: {target}"
+            )
+
+    for role, bin_path in (("client", client_path), ("server", server_path)):
+        bin_resolved = bin_path.resolve()
+        for artifact in (stage_dir, zip_path, outer_sums_path, manifest_path):
+            if (artifact.exists() and _same_file(bin_path, artifact)) or (
+                bin_resolved == artifact.resolve()
+            ):
+                raise PackagingError(
+                    f"{role} binary must not coincide with output artifact: {artifact}"
+                )
+
+    if stage_dir.exists():
+        if not force_clean:
+            raise PackagingError(
+                f"stage directory already exists (pass --force-clean to remove): {stage_dir}"
+            )
+        if not stage_dir.is_dir():
             stage_dir.unlink()
         else:
+            _assert_no_reparse_in_tree(stage_dir, "stage directory")
             shutil.rmtree(stage_dir)
     for target in (zip_path, outer_sums_path, manifest_path):
-        if target.exists() or target.is_symlink():
+        if target.exists():
+            if not force_clean:
+                raise PackagingError(
+                    f"output artifact already exists (pass --force-clean to overwrite): {target}"
+                )
             target.unlink()
 
+    out_dir.mkdir(parents=True, exist_ok=True)
     stage_dir.mkdir(parents=True, exist_ok=False)
 
     copy_plan: list[tuple[str, Path]] = [
@@ -620,16 +788,24 @@ def package_playtest(
         manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
         manifest_path.write_bytes(manifest_bytes)
         return manifest
-    except Exception:
+    except BaseException:
         for partial in (zip_path, outer_sums_path, manifest_path):
-            if partial.exists() or partial.is_symlink():
-                partial.unlink()
+            if not _is_reparse_or_symlink(partial) and partial.exists() and partial.is_file():
+                partial.unlink(missing_ok=True)
+        if stage_dir.exists() and not _is_reparse_or_symlink(stage_dir):
+            try:
+                _assert_no_reparse_in_tree(stage_dir, "stage directory")
+            except PackagingError:
+                pass
+            else:
+                shutil.rmtree(stage_dir, ignore_errors=True)
         raise
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Stage, checksum, verify, and manifest a reproducible Elnath Windows x86_64 playtest release."
+        description="Stage, checksum, verify, and manifest a reproducible Elnath Windows x86_64 playtest release.",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--tag",
@@ -660,6 +836,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Output directory for staged folder, zip archive, SHA256SUMS.txt, and release_manifest.json.",
     )
+    parser.add_argument(
+        "--force-clean",
+        action="store_true",
+        help="Remove a pre-existing stage directory and release outputs after verifying no symlinks or reparse points exist.",
+    )
     return parser
 
 
@@ -673,6 +854,7 @@ def main(argv: list[str] | None = None) -> int:
             server_bin=args.server_bin,
             repo_root=args.repo_root,
             out_dir=args.out_dir,
+            force_clean=args.force_clean,
         )
     except PackagingError as exc:
         print(f"error: {exc}", file=sys.stderr)

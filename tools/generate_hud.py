@@ -1,10 +1,7 @@
 """Original MIT HUD plates. Draw at 3x for antialiased diagonal edges."""
 from pathlib import Path
 
-from PIL import Image, ImageDraw
-
 OUT = Path(__file__).resolve().parents[1] / "assets/textures"
-OUT.mkdir(parents=True, exist_ok=True)
 INK = "#10121f"
 CHALK = "#fff9ed"
 LIME = "#d7ff39"
@@ -12,7 +9,9 @@ CORAL = "#ff5266"
 AQUA = "#61f6de"
 
 
-def plate(name, width, height):
+def plate(name, width, height, out=OUT):
+    from PIL import Image, ImageDraw
+
     pic = Image.new("RGBA", (3*width, 3*height))
     draw = ImageDraw.Draw(pic)
 
@@ -77,10 +76,17 @@ def plate(name, width, height):
         slash(LIME,0,0,5,height,.47)
         for x,w in [(25,58),(157,47),(292,87)]:
             slash(LIME,x,8,w,28)
-    pic.resize((width,height), Image.Resampling.LANCZOS).save(OUT / f"{name}.png")
+    pic.resize((width,height), Image.Resampling.LANCZOS).save(Path(out) / f"{name}.png")
 
 
-plate("region", 308, 108)
-plate("clock", 230, 36)
-plate("resident", 348, 202)
-plate("controls", 460, 44)
+def main(out=OUT):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    plate("region", 308, 108, out=out)
+    plate("clock", 230, 36, out=out)
+    plate("resident", 348, 202, out=out)
+    plate("controls", 460, 44, out=out)
+
+
+if __name__ == "__main__":
+    main()

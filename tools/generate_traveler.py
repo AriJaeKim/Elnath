@@ -7,7 +7,6 @@ import json
 import struct
 
 OUT = Path(__file__).resolve().parents[1] / "assets/avatars"
-OUT.mkdir(parents=True, exist_ok=True)
 nodes, origins, ids = [], [], {}
 sides = [("left", 1), ("right", -1)]
 
@@ -55,6 +54,8 @@ ELBOW_END_M = .476
 ELBOW_RING_STEPS = 10  # One shared ring every 10 mm across the ramp.
 
 humanoid = dict(humanBones={k: dict(node=v) for k, v in ids.items()})
+BASE_SKELETON = deepcopy((nodes, origins, ids))
+layered = False
 palette = dict(ink="191629", hair="393153", lilac="9984e9", skin="ffd6b7", rose="ff425b",
                teal="058b91", gold="ffb423", cream="fff7e7", jade="39fff3", boot="37344a",
                face="ffffff", iris="ffffff", ivory="fffafa", lash="211426", sole="d6d4ee")
@@ -529,7 +530,8 @@ def build_model():
                              (1.49, 0, -.124, .041, .027)])
 
 
-def export(clip):
+def export(clip, out=OUT):
+    out = Path(out)
     data, views, accessors = bytearray(), [], []
 
     def pack(values, kind, fmt="f", bounds=False):
@@ -583,7 +585,9 @@ def export(clip):
         meta = dict(name="Aster", authors=["Elnath contributors"], version="1.5" if layered else "1.4",
                     licenseUrl="https://vrm.dev/licenses/1.0/", otherLicenseUrl="https://spdx.org/licenses/MIT.html",
                     avatarPermission="everyone", commercialUsage="corporation", allowRedistribution=True,
-                    modification="allowModificationRedistribution", creditNotation="required")
+                    modification="allowModificationRedistribution", creditNotation="required",
+                    allowExcessivelyViolentUsage=False, allowExcessivelySexualUsage=False,
+                    allowPoliticalOrReligiousUsage=False, allowAntisocialOrHateUsage=False)
         springs = [dict(joints=[dict(node=ids[k], stiffness=stiffness, dragForce=.53)
                                 for k in (root, root+"End")])
                    for root, stiffness in [("ribbon", 1.8), ("ponytail", 3.1)]]
@@ -599,7 +603,7 @@ def export(clip):
         mats, primitives, images = [], [], []
         textures = {}
         for name in ("face", "shift", "iris", "hair", "gloss", "coat", "ring", "cloth"):
-            png = (OUT.parent / "textures" / (name + ".png")).read_bytes()
+            png = (out.parent / "textures" / (name + ".png")).read_bytes()
             data.extend(bytes(-len(data) % 4))
             images.append(dict(name=name, mimeType="image/png", bufferView=len(views)))
             views.append(dict(buffer=0, byteOffset=len(data), byteLength=len(png)))
@@ -639,13 +643,23 @@ def export(clip):
     header += b" "*(-len(header)%4)
     data.extend(bytes(-len(data)%4))
     raw = struct.pack("<4sIII4s", b"glTF", 2, 28+len(header)+len(data), len(header), b"JSON")
-    (OUT / ("traveler.vrma" if clip else "traveler-layered.vrm" if layered else "traveler.vrm")).write_bytes(
+    (out / ("traveler.vrma" if clip else "traveler-layered.vrm" if layered else "traveler.vrm")).write_bytes(
         raw + header + struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
-export(True)
-skeleton = nodes, origins, ids
-for layered in (False, True):
-    nodes, origins, ids = deepcopy(skeleton)
+def main(out=OUT):
+    global layered, nodes, origins, ids
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    nodes, origins, ids = deepcopy(BASE_SKELETON)
     parts.clear()
-    export(False)
+    export(True, out=out)
+    for is_layered in (False, True):
+        layered = is_layered
+        nodes, origins, ids = deepcopy(BASE_SKELETON)
+        parts.clear()
+        export(False, out=out)
+
+
+if __name__ == "__main__":
+    main()

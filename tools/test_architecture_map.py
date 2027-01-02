@@ -6,11 +6,13 @@
 import contextlib
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -338,6 +340,239 @@ class RustScanning(unittest.TestCase):
                 "app::Shared::ping  crates/app/src/lib.rs:3",
             ],
         )
+
+    def test_normalize_posix_preserves_leading_parent_segments(self):
+        self.assertEqual(gen.normalize_posix(PurePosixPath("../../foo")), "../../foo")
+        self.assertEqual(gen.normalize_posix(PurePosixPath("../../../a/b/../c")), "../../../a/c")
+        self.assertEqual(gen.normalize_posix(PurePosixPath("../a/../b")), "../b")
+        self.assertEqual(gen.normalize_posix(PurePosixPath("a/b/../c")), "a/c")
+        self.assertEqual(gen.normalize_posix(PurePosixPath("/a/../b")), "/b")
+
+    def test_impl_for_ref_and_mut_ref_records_real_owner(self):
+        src = (
+            "struct Foo;\n"
+            "struct Bar<'a>(&'a u8);\n"
+            "struct Frames;\n"
+            "impl Trait for &mut Foo {\n"
+            "    fn encode(&mut self) {}\n"
+            "}\n"
+            "impl<'a> Trait for &'a mut Bar<'a> {\n"
+            "    fn decode(&mut self) {}\n"
+            "}\n"
+            "impl<'a> IntoIterator for &'a Frames {\n"
+            "    fn into_iter(self) {}\n"
+            "}\n"
+            "impl Trait for &sub::Baz {\n"
+            "    fn read(&self) {}\n"
+            "}\n"
+        )
+        parsed = gen.parse_source("app", "lib", "crates/app/src/lib.rs", src)
+        owners = {fn.name: fn.owner for fn in parsed.fns}
+        self.assertEqual(
+            owners,
+            {"encode": "Foo", "decode": "Bar", "into_iter": "Frames", "read": "Baz"},
+        )
+
+        # Ensure `into_iter` on another receiver is not misattributed to `Frames::into_iter`.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+                "crates/app/Cargo.toml": '[package]\nname = "app"\n',
+                "crates/app/src/main.rs": (
+                    "struct Frames;\n"
+                    "impl<'a> IntoIterator for &'a Frames {\n"
+                    "    fn into_iter(self) {}\n"
+                    "}\n"
+                    "fn main() {\n"
+                    "    let items = vec![1u32];\n"
+                    "    let _ = items.into_iter();\n"
+                    "}\n"
+                ),
+            })
+            text = gen.generate(root)
+        tree = text.split("### `app` from `app::main`")[1].split("```text\n")[1].split("```")[0]
+        self.assertEqual([line.strip() for line in tree.strip().splitlines()], ["app::main  crates/app/src/main.rs:5"])
+
+    def test_comments_do_not_create_phantom_bin_exe_include_or_serde_edges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+                "crates/app/Cargo.toml": '[package]\nname = "app"\n',
+                "crates/app/src/main.rs": (
+                    "/// Example: `skip_serializing_if = \"State::is_empty\"`\n"
+                    "/// Embedded: `include_bytes!(\"../ghost_doc.bin\")`\n"
+                    "struct State;\n"
+                    "impl State {\n"
+                    "    fn is_empty(&self) -> bool { true }\n"
+                    "}\n"
+                    "macro_rules! sheet {\n"
+                    '    ($n:literal) => { include_bytes!(concat!("../", $n, ".png")) };\n'
+                    "}\n"
+                    "fn main() {\n"
+                    '    // let _ = include_str!("../ghost_line.txt");\n'
+                    '    /* let _ = sheet!("ghost_macro"); */\n'
+                    '    let _real = include_bytes!("../real.bin");\n'
+                    '    let _sheet = sheet!("real_sheet");\n'
+                    "}\n"
+                ),
+                "crates/app/tests/cli.rs": (
+                    "#[test]\n"
+                    "fn commented_spawn() {\n"
+                    '    // Command::new(env!("CARGO_BIN_EXE_app"));\n'
+                    '    /* "CARGO_BIN_EXE_app" */\n'
+                    "}\n"
+                    "#[test]\n"
+                    "fn real_spawn() {\n"
+                    '    let _ = env!("CARGO_BIN_EXE_app");\n'
+                    "}\n"
+                ),
+            })
+            text = gen.generate(root)
+        self.assertIn("`crates/app/real.bin`", text)
+        self.assertIn("`crates/app/real_sheet.png`", text)
+        self.assertNotIn("ghost_doc.bin", text)
+        self.assertNotIn("ghost_line.txt", text)
+        self.assertNotIn("ghost_macro.png", text)
+        self.assertNotIn("serde attribute at `crates/app/src/main.rs:1`", text)
+        tests_section = text.split("## 5. Tests")[1]
+        self.assertIn("| `commented_spawn` | `crates/app/tests/cli.rs:2` | - |", tests_section)
+        self.assertIn("| `real_spawn` | `crates/app/tests/cli.rs:7` | `app` |", tests_section)
+
+    def test_cfg_all_test_modules_and_functions_are_test_scoped(self):
+        self.assertTrue(gen.has_cfg_test_attr("#[cfg(test)]"))
+        self.assertTrue(gen.has_cfg_test_attr("#[cfg(all(test, unix))]"))
+        self.assertTrue(gen.has_cfg_test_attr('#[cfg(all(feature = "x", test, not(windows)))]'))
+        self.assertFalse(gen.has_cfg_test_attr("#[cfg(not(test))]"))
+        self.assertFalse(gen.has_cfg_test_attr("#[cfg(all(not(test), unix))]"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+                "crates/app/Cargo.toml": '[package]\nname = "app"\n',
+                "crates/app/src/lib.rs": (
+                    "#[cfg(all(test, unix))]\n"
+                    "mod ext_tests;\n"
+                    "#[cfg(all(test, not(windows)))]\n"
+                    "mod inline_tests {\n"
+                    "    pub fn inline_helper() {}\n"
+                    "}\n"
+                    "#[cfg(all(test, unix))]\n"
+                    "pub fn fn_test_only() {}\n"
+                    "#[cfg(all(not(test), unix))]\n"
+                    "pub fn prod_unix() {}\n"
+                ),
+                "crates/app/src/ext_tests.rs": (
+                    "pub fn ext_helper() {}\n"
+                    "#[test]\n"
+                    "fn runs() {}\n"
+                ),
+            })
+            ws = gen.Workspace(gen.load_workspace(root))
+        by_name = {fn.name: fn.test_scope for fn in ws.fns}
+        self.assertTrue(by_name["ext_helper"])
+        self.assertTrue(by_name["inline_helper"])
+        self.assertTrue(by_name["fn_test_only"])
+        self.assertFalse(by_name["prod_unix"])
+
+    def test_load_workspace_skips_symlinks_and_writes_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n',
+                "crates/app/Cargo.toml": '[package]\nname = "app"\n',
+                "crates/app/src/main.rs": "fn main() {}\n",
+                "crates/app/src/linked.rs": "pub fn ghost() {}\n",
+            })
+            orig_is_symlink = Path.is_symlink
+
+            def patched_is_symlink(p: Path) -> bool:
+                if p.name == "linked.rs":
+                    return True
+                return orig_is_symlink(p)
+
+            with mock.patch.object(Path, "is_symlink", patched_is_symlink):
+                crates = gen.load_workspace(root)
+            rels = [sf.rel for c in crates for sf in c.files]
+            self.assertEqual(rels, ["crates/app/src/main.rs"])
+
+            # Verify atomic write via os.replace and cleanup on failure.
+            out_dir = root / "out"
+            target = out_dir / "ARCHITECTURE_MAP.md"
+            replace_calls: list[tuple[Path, Path]] = []
+            real_replace = os.replace
+
+            def spy_replace(src, dst):
+                replace_calls.append((Path(src), Path(dst)))
+                return real_replace(src, dst)
+
+            with mock.patch.object(os, "replace", side_effect=spy_replace):
+                code, _ = run_main("--root", str(root), "--output", str(target))
+            self.assertEqual(code, 0)
+            self.assertEqual(len(replace_calls), 1)
+            self.assertEqual(replace_calls[0][1], target)
+            self.assertEqual(list(out_dir.iterdir()), [target])
+
+            # Failed os.replace must clean up the temporary file and leave existing target intact.
+            before = target.read_bytes()
+            with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    run_main("--root", str(root), "--output", str(target))
+            self.assertEqual(target.read_bytes(), before)
+            self.assertEqual(list(out_dir.iterdir()), [target])
+
+    def test_load_workspace_skips_symlinked_member_manifest_and_ancestors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": (
+                    '[workspace]\n'
+                    'members = [\n'
+                    '  "crates/good",\n'
+                    '  "crates/sym_manifest",\n'
+                    '  "crates/sym_crate",\n'
+                    '  "crates/sym_group/nested_app",\n'
+                    ']\n'
+                ),
+                "crates/good/Cargo.toml": '[package]\nname = "good"\n',
+                "crates/good/src/lib.rs": "pub fn ok() {}\n",
+                "crates/sym_manifest/Cargo.toml": '[package]\nname = "sym_manifest"\n',
+                "crates/sym_manifest/src/lib.rs": "pub fn bad1() {}\n",
+                "crates/sym_crate/Cargo.toml": '[package]\nname = "sym_crate"\n',
+                "crates/sym_crate/src/lib.rs": "pub fn bad2() {}\n",
+                "crates/sym_group/nested_app/Cargo.toml": '[package]\nname = "nested_app"\n',
+                "crates/sym_group/nested_app/src/lib.rs": "pub fn bad3() {}\n",
+            })
+            orig_is_symlink = Path.is_symlink
+            orig_read_text = Path.read_text
+            read_paths: list[Path] = []
+
+            def patched_is_symlink(p: Path) -> bool:
+                if p == root / "crates" / "sym_manifest" / "Cargo.toml":
+                    return True
+                if p.name in ("sym_crate", "sym_group"):
+                    return True
+                return orig_is_symlink(p)
+
+            def spy_read_text(p: Path, *args, **kwargs):
+                read_paths.append(p)
+                return orig_read_text(p, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "is_symlink", patched_is_symlink),
+                mock.patch.object(Path, "read_text", spy_read_text),
+            ):
+                crates = gen.load_workspace(root)
+
+            self.assertEqual([c.name for c in crates], ["good"])
+            self.assertEqual([sf.rel for c in crates for sf in c.files], ["crates/good/src/lib.rs"])
+            for forbidden in ("sym_manifest", "sym_crate", "sym_group"):
+                self.assertFalse(
+                    any(forbidden in p.parts for p in read_paths),
+                    f"Unexpected file read through symlinked component {forbidden}: {read_paths}",
+                )
 
 
 if __name__ == "__main__":

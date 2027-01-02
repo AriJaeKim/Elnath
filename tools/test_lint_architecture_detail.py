@@ -615,6 +615,290 @@ class LintArchitectureDetailTests(unittest.TestCase):
                     linter.main(bad_args)
                 self.assertEqual(ctx.exception.code, 2)
 
+    def test_implicit_zero_accessor_enforces_expanded_byte_cap(self):
+        # Single huge implicit-zero accessor (no bufferView): 100M VEC3 floats = 1.2 GB.
+        base_mat = [{"pbrMetallicRoughness": {"roughnessFactor": 0.85, "metallicFactor": 0.0}}]
+        huge_doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "oom_node", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+            "materials": base_mat,
+            "accessors": [
+                {"componentType": 5126, "count": 100_000_000, "type": "VEC3"},
+            ],
+        }
+        huge_path = self.write("huge_zero.gltf", json.dumps(huge_doc).encode("utf-8"))
+        rep_huge = linter.lint_file(huge_path)
+        self.assertEqual(rep_huge["status"], "error")
+        self.assertEqual(self.finding_codes(rep_huge), ["CONTAINER_INVALID"])
+        self.assertIn("expanded byte limit", rep_huge["findings"][0]["message"])
+
+        # Cumulative cap across two implicit-zero accessors exceeding max_bytes.
+        # Each VEC3 float accessor with count=100 is 1,200 bytes; two = 2,400 > 2,000.
+        cum_doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "cum_node", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "material": 0}]}],
+            "materials": base_mat,
+            "accessors": [
+                {"componentType": 5126, "count": 100, "type": "VEC3"},
+                {"componentType": 5126, "count": 100, "type": "VEC3"},
+            ],
+        }
+        cum_path = self.write("cum_zero.gltf", json.dumps(cum_doc).encode("utf-8"))
+        rep_cum = linter.lint_file(cum_path, max_bytes=2_000)
+        self.assertEqual(rep_cum["status"], "error")
+        self.assertIn("expanded byte limit", rep_cum["findings"][0]["message"])
+
+        # Implicit-zero accessor with non-zero byteOffset is rejected.
+        bad_off_doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "bad_off", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+            "materials": base_mat,
+            "accessors": [
+                {"componentType": 5126, "count": 3, "type": "VEC3", "byteOffset": 12},
+            ],
+        }
+        bad_off_path = self.write("zero_offset.gltf", json.dumps(bad_off_doc).encode("utf-8"))
+        rep_off = linter.lint_file(bad_off_path)
+        self.assertEqual(rep_off["status"], "error")
+        self.assertIn("byteOffset", rep_off["findings"][0]["message"])
+
+    def test_dag_fanout_and_multi_parent_nodes_rejected(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        # Exponential fan-out DAG: 20 nodes where each lists the next node twice (2^19 visits).
+        exp_nodes = [{"children": [i + 1, i + 1]} for i in range(19)]
+        exp_nodes.append({"name": "leaf", "mesh": 0})
+        doc_exp, blob_exp = _build_glb_from_meshes(
+            [{"positions": pos, "normals": norm, "indices": idx}],
+            nodes=exp_nodes,
+            scenes=[{"nodes": [0]}],
+        )
+        rep_exp = linter.lint_file(self.write("exp_dag.glb", _pack_glb(doc_exp, blob_exp)))
+        self.assertEqual(rep_exp["status"], "error")
+        self.assertEqual(self.finding_codes(rep_exp), ["CONTAINER_INVALID"])
+        self.assertIn("multiple parents", rep_exp["findings"][0]["message"])
+
+        # Diamond DAG: node 0 -> [1, 2], both 1 and 2 -> [3].
+        diamond_nodes = [
+            {"children": [1, 2]},
+            {"children": [3]},
+            {"children": [3]},
+            {"mesh": 0},
+        ]
+        doc_dia, blob_dia = _build_glb_from_meshes(
+            [{"positions": pos, "normals": norm, "indices": idx}],
+            nodes=diamond_nodes,
+            scenes=[{"nodes": [0]}],
+        )
+        rep_dia = linter.lint_file(self.write("diamond_dag.glb", _pack_glb(doc_dia, blob_dia)))
+        self.assertEqual(rep_dia["status"], "error")
+        self.assertIn("multiple parents", rep_dia["findings"][0]["message"])
+
+        # Duplicate root in scenes[0].nodes and non-root in scenes[0].nodes.
+        doc_dup_root, blob_dup_root = _build_glb_from_meshes(
+            [{"positions": pos, "normals": norm, "indices": idx}],
+            nodes=[{"mesh": 0}],
+            scenes=[{"nodes": [0, 0]}],
+        )
+        rep_dup_root = linter.lint_file(self.write("dup_root.glb", _pack_glb(doc_dup_root, blob_dup_root)))
+        self.assertEqual(rep_dup_root["status"], "error")
+        self.assertIn("repeats", rep_dup_root["findings"][0]["message"])
+
+        doc_non_root, blob_non_root = _build_glb_from_meshes(
+            [{"positions": pos, "normals": norm, "indices": idx}],
+            nodes=[{"children": [1]}, {"mesh": 0}],
+            scenes=[{"nodes": [0, 1]}],
+        )
+        rep_non_root = linter.lint_file(self.write("non_root.glb", _pack_glb(doc_non_root, blob_non_root)))
+        self.assertEqual(rep_non_root["status"], "error")
+        self.assertIn("non-root", rep_non_root["findings"][0]["message"])
+
+    def test_sparse_accessor_rejects_non_monotonic_indices_and_hidden_non_finite_base(self):
+        pos, norm, idx = _subdivided_box_geometry()
+
+        def build_sparse_glb(
+            sparse_indices: list[int],
+            sparse_values: list[tuple[float, float, float]],
+            base_positions: list[tuple[float, float, float]] | None = None,
+        ) -> bytes:
+            doc_sp, base_blob = _build_glb_from_meshes([
+                {
+                    "name": "sparse_case",
+                    "positions": base_positions if base_positions is not None else pos,
+                    "normals": norm,
+                    "indices": idx,
+                },
+            ])
+            blob_sp = bytearray(base_blob)
+            while len(blob_sp) % 4:
+                blob_sp.append(0)
+            idx_off = len(blob_sp)
+            idx_bytes = struct.pack(f"<{len(sparse_indices)}H", *sparse_indices)
+            blob_sp.extend(idx_bytes)
+            while len(blob_sp) % 4:
+                blob_sp.append(0)
+            val_off = len(blob_sp)
+            val_flat = [c for v in sparse_values for c in v]
+            val_bytes = struct.pack(f"<{len(val_flat)}f", *val_flat)
+            blob_sp.extend(val_bytes)
+            doc_sp["bufferViews"].append({"buffer": 0, "byteOffset": idx_off, "byteLength": len(idx_bytes)})
+            doc_sp["bufferViews"].append({"buffer": 0, "byteOffset": val_off, "byteLength": len(val_bytes)})
+            doc_sp["accessors"][0]["sparse"] = {
+                "count": len(sparse_indices),
+                "indices": {"bufferView": len(doc_sp["bufferViews"]) - 2, "componentType": 5123},
+                "values": {"bufferView": len(doc_sp["bufferViews"]) - 1},
+            }
+            doc_sp["buffers"][0]["byteLength"] = len(blob_sp)
+            return _pack_glb(doc_sp, bytes(blob_sp))
+
+        # Duplicate sparse index [0, 0] and decreasing sparse indices [2, 1].
+        for label, bad_indices in (("dup", [0, 0]), ("desc", [2, 1])):
+            with self.subTest(label=label):
+                data = build_sparse_glb(bad_indices, [(0.0, 0.0, 0.0), (0.0, 0.1, 0.0)])
+                rep = linter.lint_file(self.write(f"sparse_{label}.glb", data))
+                self.assertEqual(rep["status"], "error")
+                self.assertEqual(self.finding_codes(rep), ["CONTAINER_INVALID"])
+                self.assertIn("strictly increasing", rep["findings"][0]["message"])
+
+        # Base buffer contains NaN at index 0, masked by a finite sparse override.
+        nan_pos = list(pos)
+        nan_pos[0] = (float("nan"), 0.0, 0.0)
+        data_nan = build_sparse_glb([0], [(0.0, 0.0, 0.0)], base_positions=nan_pos)
+        rep_nan = linter.lint_file(self.write("sparse_hidden_nan.glb", data_nan))
+        self.assertEqual(rep_nan["status"], "error")
+        self.assertEqual(self.finding_codes(rep_nan), ["CONTAINER_INVALID"])
+        self.assertIn("non-finite", rep_nan["findings"][0]["message"])
+
+        # Base buffer contains +inf at index 1, masked by a finite sparse override.
+        inf_pos = list(pos)
+        inf_pos[1] = (0.0, float("inf"), 0.0)
+        data_inf = build_sparse_glb([1], [(0.0, 0.0, 0.0)], base_positions=inf_pos)
+        rep_inf = linter.lint_file(self.write("sparse_hidden_inf.glb", data_inf))
+        self.assertEqual(rep_inf["status"], "error")
+        self.assertIn("non-finite", rep_inf["findings"][0]["message"])
+
+    def test_buffer_uri_nul_byte_returns_container_error(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        doc, _ = _build_glb_from_meshes([{"positions": pos, "normals": norm, "indices": idx}])
+        for name, bad_uri in (("pct_nul.gltf", "evil%00.bin"), ("raw_nul.gltf", "evil\x00.bin")):
+            with self.subTest(name=name):
+                doc["buffers"][0]["uri"] = bad_uri
+                path = self.write(name, json.dumps(doc).encode("utf-8"))
+                report = linter.lint_file(path)
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(self.finding_codes(report), ["CONTAINER_INVALID"])
+                self.assertIn("NUL", report["findings"][0]["message"])
+                code, _, _ = self.run_cli("--format", "json", str(path))
+                self.assertEqual(code, 2)
+
+    def test_material_base_color_and_emissive_factor_validation(self):
+        # Valid baseColorFactor and emissiveFactor pass cleanly.
+        valid_mat = [{
+            "name": "lantern_stone",
+            "emissiveFactor": [0.0, 0.25, 0.1],
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.5, 0.5, 0.5, 1.0],
+                "roughnessFactor": 0.85,
+                "metallicFactor": 0.0,
+            },
+        }]
+        self.assertEqual(
+            linter.lint_file(self.write("valid_factors.glb", _valid_prop_glb(materials=valid_mat)))["status"],
+            "pass",
+        )
+
+        cases = (
+            ("base_gt_1", [{"pbrMetallicRoughness": {"baseColorFactor": [1.2, 0.5, 0.5, 1.0], "roughnessFactor": 0.8}}], 1),
+            ("base_neg", [{"pbrMetallicRoughness": {"baseColorFactor": [0.5, -0.1, 0.5, 1.0], "roughnessFactor": 0.8}}], 1),
+            ("base_len", [{"pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5], "roughnessFactor": 0.8}}], 1),
+            ("emissive_gt_1", [{"emissiveFactor": [0.0, 1.5, 0.0], "pbrMetallicRoughness": {"roughnessFactor": 0.8}}], 1),
+            ("emissive_neg", [{"emissiveFactor": [-0.2, 0.0, 0.0], "pbrMetallicRoughness": {"roughnessFactor": 0.8}}], 1),
+            ("emissive_len", [{"emissiveFactor": [0.5, 0.5], "pbrMetallicRoughness": {"roughnessFactor": 0.8}}], 1),
+            (
+                "both_bad",
+                [{
+                    "emissiveFactor": [2.0, 0.0, 0.0],
+                    "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5, 2.0], "roughnessFactor": 0.8},
+                }],
+                2,
+            ),
+        )
+        for label, mats, expected_count in cases:
+            with self.subTest(label=label):
+                rep = linter.lint_file(self.write(f"mat_{label}.glb", _valid_prop_glb(materials=mats)))
+                self.assertEqual(rep["status"], "fail")
+                self.assertEqual(self.finding_codes(rep).count("MATERIAL_FACTOR_OUT_OF_RANGE"), expected_count)
+
+    def test_deep_single_parent_node_chain_uses_iterative_traversal(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        chain_len = 1_501
+        nodes = [{"children": [i + 1], "translation": [0.001, 0.0, 0.0]} for i in range(chain_len - 1)]
+        nodes.append({"name": "deep_leaf", "mesh": 0})
+        doc, blob = _build_glb_from_meshes(
+            [{"name": "deep_prop", "positions": pos, "normals": norm, "indices": idx}],
+            nodes=nodes,
+            scenes=[{"nodes": [0]}],
+        )
+        deep_path = self.write("deep_chain_1501.glb", _pack_glb(doc, blob))
+        report = linter.lint_file(deep_path)
+        self.assertEqual(report["status"], "pass", report["findings"])
+        self.assertEqual(report["metrics"]["triangles"], 48)
+        # Default box has size_x=0.8 (x in [-0.4, +0.4]); 1,500 steps of +0.001 m shifts min.x to +1.1 m.
+        self.assertAlmostEqual(report["metrics"]["bounds_min_m"][0], 1.1, places=3)
+        self.assertAlmostEqual(report["metrics"]["min_y_mm"], 0.0, places=2)
+
+    def test_aliased_buffer_view_accessors_bounded_by_max_bytes(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        base_doc, base_blob = _build_glb_from_meshes(
+            [{"name": "aliased_prop", "positions": pos, "normals": norm, "indices": idx}],
+        )
+        # Accessor 0 is POSITION (VEC3 float, len(pos) * 12 bytes = 648 bytes).
+        pos_acc_template = dict(base_doc["accessors"][0])
+        pos_bytes = pos_acc_template["count"] * 12
+
+        # 1. 30 distinct aliased accessors pointing at the same POSITION bufferView.
+        aliased_doc = json.loads(json.dumps(base_doc))
+        aliased_prims = []
+        base_prim = aliased_doc["meshes"][0]["primitives"][0]
+        for k in range(30):
+            if k == 0:
+                acc_idx = 0
+            else:
+                acc_idx = len(aliased_doc["accessors"])
+                aliased_doc["accessors"].append(dict(pos_acc_template))
+            aliased_prims.append({
+                "attributes": {"POSITION": acc_idx, "NORMAL": base_prim["attributes"]["NORMAL"]},
+                "indices": base_prim["indices"],
+                "material": base_prim["material"],
+            })
+        aliased_doc["meshes"][0]["primitives"] = aliased_prims
+        aliased_glb = _pack_glb(aliased_doc, base_blob)
+
+        # Budget sits comfortably above file size, but well below 30 * pos_bytes.
+        budget = len(aliased_glb) + 4 * pos_bytes
+        self.assertLess(budget, 30 * pos_bytes)
+        aliased_path = self.write("aliased_30.glb", aliased_glb)
+        rep_aliased = linter.lint_file(aliased_path, max_bytes=budget)
+        self.assertEqual(rep_aliased["status"], "error")
+        self.assertEqual(self.finding_codes(rep_aliased), ["CONTAINER_INVALID"])
+        self.assertIn("expanded byte limit", rep_aliased["findings"][0]["message"])
+
+        # 2. 30 primitives sharing the SAME cached accessor index stay within budget and pass.
+        shared_doc = json.loads(json.dumps(base_doc))
+        shared_doc["meshes"][0]["primitives"] = [dict(base_prim) for _ in range(30)]
+        shared_path = self.write("shared_30.glb", _pack_glb(shared_doc, base_blob))
+        rep_shared = linter.lint_file(shared_path, max_bytes=budget)
+        self.assertEqual(rep_shared["status"], "pass", rep_shared["findings"])
+        self.assertEqual(rep_shared["metrics"]["primitives"], 30)
+
 
 if __name__ == "__main__":
     unittest.main()

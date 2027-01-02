@@ -17,8 +17,10 @@ import argparse
 import bisect
 from collections import deque
 import difflib
+import os
 import re
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -30,8 +32,8 @@ MAX_DIFF_LINES = 60
 # Receiver calls (`x.name(`) with these names are never resolved to a workspace
 # method, because the same name is a common standard-library method.
 AMBIGUOUS_METHODS = frozenset(
-    "apply as_str capacity clear clone contains finish first get insert is_empty is_none "
-    "is_some iter last len map max min new next open parse push remove state step "
+    "apply as_str capacity clear clone contains finish first get insert into_iter is_empty "
+    "is_none is_some iter last len map max min new next open parse push remove state step "
     "take".split()
 )
 
@@ -97,6 +99,8 @@ FIELD_RE = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?(\w+):\s*(.+?),?\s*$")
 DERIVE_RE = re.compile(r"derive\(([^)]*)\)")
 GENERICS_RE = re.compile(r"<[^<>]*>")
 WORD_HEAD_RE = re.compile(r"\w+")
+IMPL_REF_PREFIX_RE = re.compile(r"^(?:(?:&\s*(?:'[A-Za-z_]\w*\s+)?|\*\s*(?:const|mut)\s+)(?:mut\s+)?)+")
+CFG_ATTR_START_RE = re.compile(r"#\s*\[\s*cfg\s*\(")
 BRACE_DELIM_RE = re.compile(r"[{}]")
 PAREN_DELIM_RE = re.compile(r"[()]")
 FN_SIG_DELIM_RE = re.compile(r"[()\[\]{};]")
@@ -252,11 +256,56 @@ def normalize_posix(path: PurePosixPath) -> str:
     for part in path.parts:
         if part in ("", "."):
             continue
-        if part == ".." and parts:
+        if part == ".." and parts and parts[-1] not in ("..", "/"):
             parts.pop()
         else:
             parts.append(part)
+    if parts and parts[0] == "/":
+        return "/" + "/".join(parts[1:])
     return "/".join(parts)
+
+
+def has_cfg_test_attr(attrs: str) -> bool:
+    """Return True if `attrs` contains `#[cfg(test)]` or `#[cfg(all(..., test, ...))]`."""
+    for m in CFG_ATTR_START_RE.finditer(attrs):
+        open_idx = m.end() - 1
+        close_idx = match_delim(attrs, open_idx, "(", ")")
+        if close_idx <= open_idx or attrs[close_idx] != ")":
+            continue
+        inner = attrs[open_idx + 1 : close_idx].strip()
+        if inner == "test":
+            return True
+        if inner.startswith("all") and inner.endswith(")"):
+            after_all = inner[3:].lstrip()
+            if after_all.startswith("(") and match_delim(after_all, 0, "(", ")") == len(after_all) - 1:
+                body = after_all[1:-1]
+                depth = 0
+                start = 0
+                for idx, ch in enumerate(body):
+                    if ch in "([{":
+                        depth += 1
+                    elif ch in ")]}":
+                        depth = max(0, depth - 1)
+                    elif depth == 0 and ch == ",":
+                        if body[start:idx].strip() == "test":
+                            return True
+                        start = idx + 1
+                if body[start:].strip() == "test":
+                    return True
+    return False
+
+
+def _has_symlink_component(path: Path, stop_at: Path) -> bool:
+    """Return True if `path` or any ancestor component strictly below `stop_at` is a symlink."""
+    cur = path
+    while True:
+        if cur == stop_at:
+            return False
+        if cur.is_symlink():
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
 
 
 def strip_generics(text: str) -> str:
@@ -393,13 +442,13 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
     impls = []
     for m in IMPL_RE.finditer(clean):
         header = strip_generics(m.group(1)).split(" where ")[0]
-        header = header.split(" for ")[-1].strip().lstrip("&").split("::")[-1]
+        header = IMPL_REF_PREFIX_RE.sub("", header.split(" for ")[-1].strip()).split("::")[-1]
         name = WORD_HEAD_RE.match(header)
         if name:
             impls.append((m.end() - 1, match_brace(clean, m.end() - 1), name.group(0)))
     test_spans = []
     for m in MOD_RE.finditer(clean):
-        if "cfg(test)" in attrs_above(lines, sf.line_of(m.start())):
+        if has_cfg_test_attr(attrs_above(lines, sf.line_of(m.start()))):
             test_spans.append((m.end() - 1, match_brace(clean, m.end() - 1)))
 
     sf.crate_aliases = {m.group(2): m.group(1) for m in USE_ALIAS_RE.finditer(clean)}
@@ -441,7 +490,7 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
                 # Unit tests in src/.../tests/ or marked #[test]/#[cfg(test)] are test-only.
                 test_scope=target == "test"
                 or is_test
-                or "cfg(test)" in fn_attrs
+                or has_cfg_test_attr(fn_attrs)
                 or "/tests/" in rel.partition("/src/")[2]
                 or any(a < name_at < b for a, b in test_spans),
                 signature=" ".join(clean[m.start() : k].split()),
@@ -462,13 +511,20 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
 
 
 def load_workspace(root: Path) -> list[Crate]:
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    root_manifest = root / "Cargo.toml"
+    if root_manifest.is_symlink():
+        raise ValueError(f"Workspace manifest is a symlink: {root_manifest}")
+    manifest = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
     workspace = manifest["workspace"]
     shared = workspace.get("dependencies", {})
     defaults = set(workspace.get("default-members", workspace["members"]))
     crates = []
     for member in sorted(workspace["members"]):
-        cargo = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
+        crate_dir = root / member
+        member_manifest = crate_dir / "Cargo.toml"
+        if _has_symlink_component(member_manifest, root):
+            continue
+        cargo = tomllib.loads(member_manifest.read_text(encoding="utf-8"))
         name = cargo["package"]["name"]
         deps = []
         for dep, spec in sorted(cargo.get("dependencies", {}).items()):
@@ -486,14 +542,17 @@ def load_workspace(root: Path) -> list[Crate]:
                     "features": sorted(spec.get("features", [])),
                 }
             )
-        crate_dir = root / member
-        has_lib = "lib" in cargo or (crate_dir / "src" / "lib.rs").is_file()
+        lib_rs = crate_dir / "src" / "lib.rs"
+        has_lib = "lib" in cargo or (not _has_symlink_component(lib_rs, root) and lib_rs.is_file())
         bins = [(b["name"], f"{member}/{b['path']}") for b in cargo.get("bin", [])]
-        if not bins and (crate_dir / "src" / "main.rs").is_file():
+        main_rs = crate_dir / "src" / "main.rs"
+        if not bins and not _has_symlink_component(main_rs, root) and main_rs.is_file():
             bins = [(name, f"{member}/src/main.rs")]
         crate = Crate(name, member, member in defaults, has_lib, deps, sorted(bins))
         bin_paths = {path for _, path in bins}
         for path in sorted(crate_dir.rglob("*.rs"), key=lambda p: p.as_posix()):
+            if _has_symlink_component(path, root) or not path.is_file():
+                continue
             rel = path.relative_to(root).as_posix()
             sub = path.relative_to(crate_dir).parts
             if sub[0] == "tests":
@@ -530,7 +589,7 @@ def mark_cfg_test_files(crate: Crate) -> None:
             lines = sf.text.split("\n")
             for m in matches:
                 attrs = attrs_above(lines, sf.line_of(m.start()))
-                if sf.rel not in test_rels and "cfg(test)" not in attrs:
+                if sf.rel not in test_rels and not has_cfg_test_attr(attrs):
                     continue
                 mod_name = m.group(1)
                 parent = PurePosixPath(sf.rel).parent
@@ -646,6 +705,8 @@ class Workspace:
                 if caller.body:
                     self._resolve_body(sf, caller, visible)
             for m in SERDE_FN_RE.finditer(sf.text):
+                if sf.clean[m.start()] == " ":
+                    continue
                 attr = m.group(0)
                 owner, _, name = m.group(1).rpartition("::")
                 note = f"serde attribute at `{sf.rel}:{sf.line_of(m.start())}`"
@@ -750,6 +811,13 @@ class Workspace:
                 self._add(caller, callee)
         if "CARGO_BIN_EXE_" in sf.text:
             for m in BIN_ENV_RE.finditer(sf.text, start, end):
+                if not (
+                    m.start() > 0
+                    and sf.clean[m.start() - 1] == '"'
+                    and m.end() < len(sf.clean)
+                    and sf.clean[m.end()] == '"'
+                ):
+                    continue
                 for crate in self.crates:
                     for bin_name, path in crate.bins:
                         if bin_name == m.group(1):
@@ -1119,6 +1187,8 @@ def render(ws: Workspace) -> str:
         if f.target == "test" or f.test_file:
             continue
         for m in INCLUDE_RE.finditer(f.text):
+            if not f.clean.startswith("include_", m.start()):
+                continue
             resolved = normalize_posix(PurePosixPath(f.rel).parent / m.group(1))
             rows.append(["embedded content", f"`{resolved}`", f"`{f.rel}:{f.line_of(m.start())}`", "compile time"])
         macro_templates: list[tuple[str, int, int, list[tuple[str, str]]]] = []
@@ -1127,13 +1197,19 @@ def render(ws: Workspace) -> str:
             open_idx = m.end() - 1
             close_idx = match_brace(f.clean, open_idx)
             body = f.text[open_idx : close_idx + 1]
-            templates = [(cm.group(1), cm.group(3)) for cm in CONCAT_INCLUDE_RE.finditer(body)]
+            templates = [
+                (cm.group(1), cm.group(3))
+                for cm in CONCAT_INCLUDE_RE.finditer(body)
+                if f.clean.startswith("include_", open_idx + cm.start())
+            ]
             if templates:
                 macro_templates.append((m_name, m.start(), close_idx, templates))
         for m_name, def_start, def_end, templates in macro_templates:
             inv_re = re.compile(rf"\b{re.escape(m_name)}!\(\s*\"([^\"]+)\"")
             for inv in inv_re.finditer(f.text):
                 if def_start <= inv.start() <= def_end:
+                    continue
+                if not f.clean.startswith(m_name, inv.start()):
                     continue
                 arg = inv.group(1)
                 loc = f"`{f.rel}:{f.line_of(inv.start())}`"
@@ -1201,7 +1277,22 @@ def main(argv: list[str] | None = None) -> int:
     expected = generate(root)
     if not args.check:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(expected, encoding="utf-8", newline="\n")
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{output.name}.",
+            suffix=".tmp",
+            dir=output.parent,
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(expected)
+            os.replace(tmp_path, output)
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         print(f"wrote {output}")
         return 0
     actual = output.read_text(encoding="utf-8").replace("\r\n", "\n") if output.is_file() else ""

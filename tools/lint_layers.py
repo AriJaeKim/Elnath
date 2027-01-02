@@ -2,7 +2,10 @@
 """Check contacts between layer files using an external Sculta CLI.
 
 Sculta is GPL-3.0. It stays a separate program that a developer installs. This
-wrapper only runs `sculta lint` on temporary copies and never writes a model.
+wrapper only runs `sculta lint` on bounded temporary copies of standalone
+`.glb`, `.vrm`, or `.obj` files and never writes a model. External-URI `.gltf`
+files are not supported by this single-file `--fs-root` wrapper; export to
+`.glb`, `.vrm`, or `.obj` first.
 """
 
 import argparse
@@ -10,7 +13,6 @@ import json
 from math import comb
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,15 +22,19 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
     try:
         from _win_which import resolve_non_cwd_binary
+        import validate_props as vp
     finally:
         sys.path.remove(_TOOLS_DIR)
 else:
     from _win_which import resolve_non_cwd_binary
+    import validate_props as vp
 
 FORMATS = {".glb", ".vrm", ".obj"}
 KINDS = {"Intersecting": "INTERSECTING", "FlushContact": "CONTACT",
          "NearGap": "NEAR_GAP", "Disjoint": "DISJOINT"}
 TIMEOUT_SECONDS = 120
+MAX_FILE_BYTES = vp.MAX_FILE_BYTES
+COPY_CHUNK_BYTES = 1 << 20
 MODEL_SUFFIXES = FORMATS | {".gltf"}
 # Sculta can write models. No spelling of those options reaches it from here.
 WRITE_FLAGS = {"-o", "--out", "--output", "--write", "--export", "--save", "--fix",
@@ -48,25 +54,65 @@ def _resolve_binary(spec):
     return resolve_non_cwd_binary(spec)
 
 
+def _copy_bounded(src, dst, max_bytes):
+    if src.is_symlink():
+        raise ValueError(f"Refusing symlink layer file: {src}")
+    written = 0
+    with src.open("rb") as reader, dst.open("wb") as writer:
+        while True:
+            chunk = reader.read(min(COPY_CHUNK_BYTES, max_bytes - written + 1))
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                raise ValueError(f"Layer file {src} exceeds {max_bytes} byte limit")
+            writer.write(chunk)
+
+
 def layers(paths):
     files = {}
     for path in paths:
+        if path.is_symlink():
+            raise ValueError(f"Refusing symlink layer path: {path}")
+        if not path.is_dir() and path.suffix.lower() == ".gltf":
+            raise ValueError(
+                f".gltf is unsupported by Sculta single-file layer lint "
+                f"(export to .glb, .vrm, or .obj): {path}"
+            )
         candidates = sorted(path.iterdir()) if path.is_dir() else [path]
-        matches = [p for p in candidates if p.is_file() and p.suffix.lower() in FORMATS]
+        matches = []
+        saw_gltf = False
+        for candidate in candidates:
+            suffix = candidate.suffix.lower()
+            if suffix == ".gltf":
+                saw_gltf = True
+                continue
+            if suffix not in FORMATS:
+                continue
+            if candidate.is_symlink():
+                raise ValueError(f"Refusing symlink layer file: {candidate}")
+            if candidate.is_file():
+                matches.append(candidate)
         if not matches:
+            if saw_gltf:
+                raise ValueError(
+                    f"No .glb, .vrm or .obj layers found at {path} "
+                    "(.gltf is unsupported by Sculta single-file layer lint; export to .glb, .vrm, or .obj)"
+                )
             raise ValueError(f"No .glb, .vrm or .obj layers found at {path}")
         for file in matches:
             files.setdefault(file.resolve(), file)
     return {f"layer{i}": file for i, file in enumerate(files.values())}
 
 
-def lint(binary, parts):
+def lint(binary, parts, *, max_bytes=None):
     # Only generated names enter the script. VRM is a GLB container.
+    limit = MAX_FILE_BYTES if max_bytes is None else max_bytes
     with TemporaryDirectory() as folder:
         script = []
         for name, path in parts.items():
             filename = name + (".obj" if path.suffix.lower() == ".obj" else ".glb")
-            shutil.copyfile(path, Path(folder) / filename)
+            _copy_bounded(path, Path(folder) / filename, limit)
             script.append(f'{name} = load("{filename}")')
         try:
             result = subprocess.run(
@@ -81,7 +127,7 @@ def lint(binary, parts):
         detail = (result.stderr or result.stdout or "").strip()
         suffix = f": {detail}" if detail else ""
         raise ValueError(f"sculta lint exited {result.returncode}{suffix}")
-    return json.loads(result.stdout)
+    return vp.parse_json(result.stdout.encode("utf-8"))
 
 
 def summarize(graph, parts, args):

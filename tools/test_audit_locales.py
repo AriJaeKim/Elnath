@@ -560,6 +560,111 @@ class SyntheticFixtureTests(unittest.TestCase):
         self.assertEqual(payload["status"], "fail")
         self.assertIn("greet", payload["locales"]["ja-JP"]["placeholder_mismatches"])
 
+    def test_fluent_attributes_are_parsed_and_checked_for_parity(self):
+        self.write_ftl(
+            "en-US.ftl",
+            (
+                "save-btn = Save\n"
+                "    .tooltip = Save to { $slot }\n"
+                "    .aria-label = Save progress\n"
+                "search-box =\n"
+                "    .placeholder = Filter { $category }\n"
+            ),
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "save-btn = Hozon\n"
+                "    .tooltip = { $slot } ni hozon\n"
+                "    .aria-label = Shinkou wo hozon\n"
+                "search-box =\n"
+                "    .placeholder = { $category } de shiboru\n"
+            ),
+        )
+        ok_report = audit.audit_locales(self.dir)
+        self.assertEqual(ok_report["status"], "pass", ok_report["errors"])
+        # Keys: save-btn, save-btn.tooltip, save-btn.aria-label, search-box, search-box.placeholder
+        self.assertEqual(ok_report["total_keys"], 5)
+
+        # Dropping `.tooltip`, adding `.extra`, or mismatching attribute placeholders must fail.
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "save-btn = Hozon\n"
+                "    .aria-label = Shinkou wo hozon\n"
+                "    .extra = Yobun\n"
+                "search-box =\n"
+                "    .placeholder = Shiboru\n"
+            ),
+        )
+        bad_report = audit.audit_locales(self.dir)
+        self.assertEqual(bad_report["status"], "fail")
+        ja_info = bad_report["locales"]["ja-JP"]
+        self.assertEqual(ja_info["missing_keys"], ["save-btn.tooltip"])
+        self.assertEqual(ja_info["extra_keys"], ["save-btn.extra"])
+        self.assertIn("search-box.placeholder", ja_info["placeholder_mismatches"])
+
+    def test_fluent_attribute_empty_duplicate_and_dropped_parent_value_fail(self):
+        self.write_ftl(
+            "en-US.ftl",
+            (
+                "save-btn = Save\n"
+                "    .tooltip = Save now\n"
+                "    .tooltip = Duplicate tooltip\n"
+                "    .empty-attr =   \n"
+            ),
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            (
+                "save-btn =\n"
+                "    .tooltip = Ima hozon\n"
+                "    .empty-attr = Kara\n"
+            ),
+        )
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        self.assertIn("save-btn.tooltip", report["locales"]["en-US"]["duplicate_keys"])
+        self.assertIn("save-btn.empty-attr", report["locales"]["en-US"]["empty_keys"])
+        self.assertTrue(
+            any("ja-JP.ftl: empty value for key 'save-btn'" in e for e in report["errors"]),
+            report["errors"],
+        )
+
+    def test_utf8_bom_still_runs_key_and_placeholder_parity_checks(self):
+        self.write_ftl(
+            "en-US.ftl",
+            b"greet = Hello { $who }\nfarewell = Goodbye\n",
+        )
+        self.write_ftl(
+            "ja-JP.ftl",
+            b"\xef\xbb\xbfgreet = Konnichiwa\n",
+        )
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        ja_info = report["locales"]["ja-JP"]
+        self.assertFalse(ja_info["utf8_valid"])
+        self.assertTrue(ja_info["has_bom"])
+        self.assertEqual(ja_info["missing_keys"], ["farewell"])
+        self.assertIn("greet", ja_info["placeholder_mismatches"])
+        self.assertTrue(any("unexpected UTF-8 BOM" in e for e in report["errors"]))
+        self.assertTrue(any("missing key 'farewell'" in e for e in report["errors"]))
+        self.assertTrue(any("placeholder mismatch for key 'greet'" in e for e in report["errors"]))
+
+    def test_case_insensitive_ftl_discovery_and_unexpected_subdirectories(self):
+        self.write_ftl("en-US.ftl", "greet = Hello\nfarewell = Bye\n")
+        self.write_ftl("ja-JP.FTL", "greet = Konnichiwa\n")
+        (self.dir / "unexpected_sub").mkdir()
+
+        report = audit.audit_locales(self.dir)
+        self.assertEqual(report["status"], "fail")
+        self.assertIn("ja-JP", report["locales"])
+        self.assertEqual(report["locales"]["ja-JP"]["missing_keys"], ["farewell"])
+        self.assertTrue(
+            any("unexpected_sub: unexpected directory in locales directory" in e for e in report["errors"]),
+            report["errors"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
