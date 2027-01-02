@@ -503,12 +503,13 @@ fn house_look(hit: HouseHit, origin: vec3<f32>, ray: vec3<f32>, rough: f32) -> H
         let outward = min(ray.z, -1e-6);
         let french = masonry.pane_rects[hit.b][3];
         if french.z > french.x {
-            // The balcony's rail, then its deck, stand in front of the house.
+            // The balcony's rail, then its deck, stand in front of the house. Neither
+            // shows when the ray meets the house before it reaches them.
             let rail_m = (FACADE_RAIL_M - local.z) / outward;
             let deck_m = (FACADE_DECK_M - local.y) / max(ray.y, 1e-6);
-            let rail = FACADE_RAIL_COVER * step(0.0, rail_m)
+            let rail = FACADE_RAIL_COVER * step(0.0, rail_m) * step(rail_m, hit.enter)
                 * box_cover(local.xy + ray.xy * rail_m, facade_blur(rough, max(rail_m, 0.0)), FACADE_RAIL_RECT);
-            let deck = step(0.0, deck_m)
+            let deck = step(0.0, deck_m) * step(deck_m, hit.enter)
                 * box_cover(local.xz + ray.xz * deck_m, facade_blur(rough, max(deck_m, 0.0)), FACADE_DECK_RECT);
             tint = mix(mix(tint, FACADE_IRON, rail), FACADE_STONE * FACADE_FOOT_SHADE, deck);
             lit *= (1.0 - rail) * (1.0 - deck);
