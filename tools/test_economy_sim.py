@@ -2,14 +2,17 @@
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import csv
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import random
 import re
+import stat
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -379,6 +382,59 @@ class CommandLine(unittest.TestCase):
                 eco.write_text_export(nested, "{}\n", create_parents=True)
         self.assertFalse((link_dir / "nested").exists())
 
+        # Refuses an existing normal directory nested beneath a symlink ancestor.
+        existing_sub = link_dir / "existing" / "deeper"
+        existing_sub.mkdir(parents=True)
+        nested_existing = existing_sub / "out.json"
+        with patch.object(Path, "is_symlink", fake_parent_symlink):
+            self.assertEqual(self.main("--json", nested_existing), 2)
+            self.assertIn("symlink directory", self.log.getvalue())
+            with self.assertRaises(OSError):
+                eco.write_text_export(nested_existing, "{}\n", overwrite=False)
+            with self.assertRaises(OSError):
+                eco.write_text_export(nested_existing, "{}\n", overwrite=True)
+        self.assertFalse(nested_existing.exists())
+        self.assertEqual(list(existing_sub.glob("*.tmp")), [])
+
+    def test_validate_export_path_refuses_nested_windows_junction_ancestor(self):
+        junction_dir = self.root / "junction_dir"
+        existing_sub = junction_dir / "existing" / "leaf"
+        existing_sub.mkdir(parents=True)
+        target = existing_sub / "out.json"
+        orig_lstat = Path.lstat
+        mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+        def fake_lstat(self_path):
+            if self_path == junction_dir:
+                return SimpleNamespace(
+                    st_file_attributes=eco._WIN_REPARSE_POINT_ATTR,
+                    st_reparse_tag=mount_tag,
+                )
+            return orig_lstat(self_path)
+
+        # Exercise the Windows lstat reparse-tag check even when os.path.isjunction returns False.
+        with (
+            patch.object(os, "name", "nt"),
+            patch.object(os.path, "isjunction", return_value=False, create=True),
+            patch.object(Path, "lstat", fake_lstat),
+        ):
+            with self.assertRaises(OSError) as ctx:
+                eco.validate_export_path(target, overwrite=False)
+            self.assertIn("symlink directory", str(ctx.exception))
+            with self.assertRaises(OSError):
+                eco.write_text_export(target, "{}\n", overwrite=False)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(existing_sub.glob("*.tmp")), [])
+
+        # Also exercise the os.path.isjunction branch on a nested existing directory.
+        def fake_isjunction(path_like):
+            return Path(path_like) == junction_dir
+
+        with patch.object(os.path, "isjunction", side_effect=fake_isjunction, create=True):
+            with self.assertRaises(OSError) as ctx:
+                eco.validate_export_path(target, overwrite=True)
+            self.assertIn("symlink directory", str(ctx.exception))
+
     def test_write_text_export_atomic_replace_and_cleanup(self):
         path = self.root / "atomic.json"
         eco.write_text_export(path, "first\n", overwrite=False)
@@ -392,6 +448,16 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(list(self.root.glob("*.tmp")), [])
         eco.write_text_export(path, "second\n", overwrite=True)
         self.assertEqual(path.read_text(encoding="utf-8"), "second\n")
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_write_text_export_no_overwrite_fails_closed_when_hard_link_unsupported(self):
+        path = self.root / "no_link.json"
+        err = OSError(errno.EOPNOTSUPP, "hard links not supported")
+        with patch.object(os, "link", side_effect=err):
+            with self.assertRaises(OSError) as ctx:
+                eco.write_text_export(path, "payload\n", overwrite=False)
+        self.assertEqual(ctx.exception.errno, errno.EOPNOTSUPP)
+        self.assertFalse(path.exists())
         self.assertEqual(list(self.root.glob("*.tmp")), [])
 
 

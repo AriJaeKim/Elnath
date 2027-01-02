@@ -651,7 +651,11 @@ def snapshot(day, config, flows, earlier, fills, villages, players):
            "largest_store": max(r.supplies for r in residents),
            "created_raw": created, "destroyed_raw": destroyed,
            "flows": {key: flows[key] for key in sorted(flows)}}
-    row["flags"] = find_flags(row, config)
+    row["flags"] = find_flags(
+        row,
+        config,
+        supply_cap=MAX_RESIDENT_SUPPLIES if config.sinks else MAX_SUPPLIES,
+    )
     return row
 
 
@@ -876,10 +880,22 @@ def validate_export_path(path: Path, *, overwrite: bool = False) -> None:
     if _is_symlink_or_reparse(path):
         raise OSError(f"refusing to write through symlink: {path}")
     ancestor = path.parent
-    while ancestor != ancestor.parent and not (ancestor.exists() or _is_symlink_or_reparse(ancestor)):
-        ancestor = ancestor.parent
-    if ancestor != path and _is_symlink_or_reparse(ancestor):
-        raise OSError(f"refusing to write into symlink directory: {ancestor}")
+    while True:
+        if ancestor != path and _is_symlink_or_reparse(ancestor):
+            raise OSError(f"refusing to write into symlink directory: {ancestor}")
+        parent = ancestor.parent
+        if parent == ancestor:
+            break
+        ancestor = parent
+    if not path.is_absolute():
+        ancestor = Path.cwd()
+        while True:
+            if _is_symlink_or_reparse(ancestor):
+                raise OSError(f"refusing to write into symlink directory: {ancestor}")
+            parent = ancestor.parent
+            if parent == ancestor:
+                break
+            ancestor = parent
     if not overwrite and (path.exists() or path.is_symlink()):
         raise FileExistsError(f"Output file already exists: {path}")
 
@@ -917,15 +933,7 @@ def write_text_export(
             os.replace(tmp_path, path)
             tmp_path = None
         else:
-            try:
-                os.link(tmp_path, path)
-            except FileExistsError:
-                raise
-            except OSError:
-                with path.open("x", encoding="utf-8", newline="\n") as handle:
-                    handle.write(text)
-                    handle.flush()
-                    os.fsync(handle.fileno())
+            os.link(tmp_path, path)
     finally:
         if tmp_path is not None:
             try:
