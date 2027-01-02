@@ -12,9 +12,14 @@ use crate::{
     scaffold::{OnboardingScaffold, PlayerAction},
 };
 use bevy::prelude::*;
-use elnath_core::{Item, PositionMm, RegionId, Skill, TICKS_PER_SECOND};
+use elnath_core::{
+    DODGE_COST, Item, PositionMm, RegionId, STAMINA_REGEN_PER_TICK, Skill, TICKS_PER_SECOND,
+};
 use elnath_net::{self as net, OwnerState, Who, ZoneView};
-use elnath_sim::{ActorAction, RegionIntent, WorldClock};
+use elnath_sim::{
+    ActionKind, ActorAction, LIGHT_FLINCH_TICKS, MovementTerrain, RegionIntent, WorldClock,
+    combat::CombatActionState, fighter::MELEE_INPUT_BUFFER_TICKS,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddrV4,
@@ -23,6 +28,12 @@ use std::{
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE: RegionIntent = RegionIntent::Move([0; 3]);
+
+/// How much later than the newest server state a press may take effect, in
+/// ticks. A dodge that could be accepted by then is sent.
+const DODGE_LEAD_TICKS: u8 = 6;
+/// How far the private fighter view may trail the server, in ticks.
+const FIGHTER_VIEW_LAG_TICKS: u8 = 5;
 
 fn seq_newer(seq: u32, previous: u32) -> bool {
     matches!(seq.wrapping_sub(previous), 1..=0x7fff_ffff)
@@ -502,6 +513,67 @@ fn receive(
     }
 }
 
+/// Why the server would still refuse a dodge that reaches it
+/// `DODGE_LEAD_TICKS` from now, in the order and words of `Simulation::check`.
+/// `None` when it would not, or when too little is known to say.
+///
+/// `flinch_age` is how long the player's flinch has been seen. Hitstop, strike
+/// recovery and a flinch longer than the shortest are not sent to the client,
+/// so the server alone refuses those.
+fn dodge_refusal(
+    snapshot: &Snapshot,
+    ack: Option<&net::OwnerTickAck>,
+    terrain: &MovementTerrain,
+    walk: [i16; 3],
+    flinch_age: u64,
+) -> Option<&'static str> {
+    let mut body = snapshot.owner.body;
+    for _ in 0..DODGE_LEAD_TICKS {
+        body = terrain.predict(body, walk);
+    }
+    // Only a body in the air moves without walking.
+    if terrain.predict(body, [0; 3]) != body {
+        return Some("Dodge needs footing");
+    }
+    // A stagger and a guard break cannot be dodged out of early.
+    let fixed = DODGE_LEAD_TICKS + FIGHTER_VIEW_LAG_TICKS;
+    match snapshot.owner.mastery.fighter.action {
+        CombatActionState::Staggered { remaining_ticks } if remaining_ticks > fixed => {
+            return Some("Staggered");
+        }
+        CombatActionState::GuardBroken { remaining_ticks } if remaining_ticks > fixed => {
+            return Some("Guard broken");
+        }
+        _ => {}
+    }
+    match snapshot.action.kind {
+        ActionKind::Startup(_) | ActionKind::Active(_) => return Some("Already mid-strike"),
+        ActionKind::Guard => return Some("Already guarding"),
+        _ => {}
+    }
+    // A living world keeps a press made this early and starts it in time.
+    let early = DODGE_LEAD_TICKS
+        + if snapshot.owner.board.living_rev >= 1 {
+            MELEE_INPUT_BUFFER_TICKS
+        } else {
+            0
+        };
+    if ack.is_some_and(|ack| ack.dodge_remaining_ticks() > early) {
+        return Some("Still dodging");
+    }
+    if snapshot.action.kind == ActionKind::Flinch
+        && flinch_age + u64::from(early) < u64::from(LIGHT_FLINCH_TICKS)
+    {
+        return Some("Flinching");
+    }
+    ack.filter(|ack| {
+        let regen = DODGE_LEAD_TICKS.saturating_sub(ack.stamina_regen_delay());
+        ack.stamina() + STAMINA_REGEN_PER_TICK * u16::from(regen) < DODGE_COST
+    })
+    .map(|_| "Not enough stamina")
+}
+
+#[expect(clippy::too_many_arguments, reason = "one system, disjoint resources")]
 fn send(
     mut link: NonSendMut<Connection>,
     snapshot: Res<Snapshot>,
@@ -510,9 +582,17 @@ fn send(
     valley: Res<Valley>,
     player: Option<Single<&Transform, With<Player>>>,
     mut conversation: Conversation,
+    // The `seq` of the flinch on show and the tick it was first seen.
+    mut flinch: Local<Option<(u8, u64)>>,
 ) {
     if snapshot.region != valley.id {
         return;
+    }
+    let ActorAction { kind, seq, .. } = snapshot.action;
+    if kind != ActionKind::Flinch {
+        *flinch = None;
+    } else if flinch.is_none_or(|(seen, _)| seen != seq) {
+        *flinch = Some((seq, snapshot.tick));
     }
     let nearest = snapshot.nearest(&valley);
     let nearby = nearest
@@ -538,9 +618,26 @@ fn send(
     {
         return;
     }
-    // A dodge goes first, as in solo play. Only the server can refuse it.
+    // A dodge goes first, as in solo play. One the server is sure to refuse
+    // only shows why, because sending it would stop the walk for a round trip.
     let facing = player.map_or(Vec3::Z, |transform| transform.rotation * Vec3::Z);
-    let intent = match controls.take_dodge(facing) {
+    let dodge = controls.take_dodge(facing).filter(|_| {
+        let walk = match link.sent {
+            RegionIntent::Move([x, _, z]) => [x, 0, z],
+            _ => [0; 3],
+        };
+        let ack = link.client.world().resource::<net::Owner>().last_ack;
+        let age = flinch.map_or(0, |(_, since)| snapshot.tick.saturating_sub(since));
+        // The old region's collision says nothing about this one.
+        let refusal = (presentation.region == snapshot.region)
+            .then(|| dodge_refusal(&snapshot, ack.as_ref(), &presentation.terrain, walk, age))
+            .flatten();
+        if let Some(reason) = refusal {
+            conversation.rejection(snapshot.tick, reason);
+        }
+        refusal.is_none()
+    });
+    let intent = match dodge {
         Some(dodge) => dodge,
         None => controls.intent(input, &valley).unwrap_or_else(|reason| {
             conversation.rejection(snapshot.tick, reason);
@@ -587,6 +684,8 @@ fn send(
 pub(crate) struct Presentation {
     region: RegionId,
     prediction: net::Prediction,
+    /// The region's collision, to tell whether a jump is over in time to dodge.
+    terrain: MovementTerrain,
     remote: net::RemotePoses,
     /// First `present` after a region transition snaps translation without
     /// recomputing facing from the cross-region local-coordinate wrap.
@@ -594,10 +693,11 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
-    pub fn new(region: RegionId, prediction: net::Prediction) -> Self {
+    pub fn new(region: RegionId, prediction: net::Prediction, terrain: MovementTerrain) -> Self {
         Self {
             region,
             prediction,
+            terrain,
             remote: default(),
             pending_snap: true,
         }
@@ -638,6 +738,11 @@ impl Dressing<'_> {
 /// dodge, ends in 1 mm steps whose heading is only rounding.
 const TURN_MIN_MPS: f32 = 0.5;
 
+/// Nor does a shorter step, in metres. Above 333 fps the limit above is less
+/// than the 1 mm that positions are rounded to. Walking then turns the player
+/// only on frames that move it further than this.
+const TURN_MIN_M: f32 = 0.0015;
+
 /// Move there, facing the way travelled if it is further than `turn_min_m`.
 fn place(transform: &mut Transform, position: PositionMm, turn_min_m: f32) {
     let feet = Motion::feet(position);
@@ -665,7 +770,8 @@ pub(crate) fn present(
     if std::mem::take(&mut presentation.pending_snap) {
         player.translation = Motion::feet(at);
     } else {
-        place(&mut player, at, TURN_MIN_MPS * time.delta_secs());
+        let turn_min_m = (TURN_MIN_MPS * time.delta_secs()).max(TURN_MIN_M);
+        place(&mut player, at, turn_min_m);
     }
     presentation.remote.frame(
         time.delta(),
@@ -1063,6 +1169,269 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_shift_leaves_the_connected_walk_alone() {
+        use crate::live::tests::{connect, frame, press};
+        let atlas = elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate);
+        let (mut app, mut server) = connect(atlas.unwrap(), "en-US");
+        // Every frame: what was last sent, where the player is on the server,
+        // and how many dodges the server started.
+        let mut dodging = false;
+        let mut run = |app: &mut App, frames: usize| {
+            let (mut sent, mut path, mut dodges) = (vec![], vec![], 0);
+            for _ in 0..frames {
+                frame(app, 17);
+                server.update();
+                let zone = server.world().resource::<net::ZoneServer>();
+                let sim = zone.sim(0).unwrap();
+                dodges += usize::from(sim.dodge(0).is_some() && !dodging);
+                dodging = sim.dodge(0).is_some();
+                path.push(sim.actor(0).unwrap());
+                sent.push(app.world().non_send::<Connection>().sent);
+            }
+            (sent, path, dodges)
+        };
+        let shift = |app: &mut App| {
+            press(app, KeyCode::ShiftLeft);
+        };
+        let release = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::ShiftLeft);
+        };
+        // What the player reads, which a server refusal would also set.
+        let said = |app: &mut App, line: &str| crate::live::tests::lines(app).contains(line);
+        let walks = |sent: &[RegionIntent]| {
+            sent.iter()
+                .all(|i| matches!(i, RegionIntent::Move([x, 0, z]) if [*x, *z] != [0; 2]))
+        };
+        press(&mut app, KeyCode::KeyD);
+        assert_eq!(run(&mut app, 20).2, 0);
+
+        // Again while the first dodge still runs.
+        shift(&mut app);
+        assert_eq!(run(&mut app, 12).2, 1);
+        release(&mut app);
+        assert!(!said(&mut app, "Still dodging"));
+        shift(&mut app);
+        let (sent, _, dodges) = run(&mut app, 20);
+        release(&mut app);
+        assert!(walks(&sent), "{sent:?}");
+        assert_eq!(dodges, 0);
+        assert!(said(&mut app, "Still dodging"));
+
+        // Two more as soon as they are allowed leave too little stamina.
+        for _ in 0..2 {
+            run(&mut app, 20);
+            shift(&mut app);
+            assert_eq!(run(&mut app, 30).2, 1);
+            release(&mut app);
+        }
+        run(&mut app, 16);
+        shift(&mut app);
+        let (sent, path, dodges) = run(&mut app, 12);
+        release(&mut app);
+        assert!(walks(&sent), "{sent:?}");
+        assert_eq!(dodges, 0);
+        assert!(said(&mut app, "Not enough stamina"));
+        // The walk went on, without a tick's pause.
+        assert!(path.windows(2).all(|step| step[0] != step[1]), "{path:?}");
+        // No refusal came from the server.
+        assert!(app.world().resource::<Snapshot>().owner.rejected.is_none());
+        // Rested, the same key dodges again.
+        run(&mut app, 90);
+        shift(&mut app);
+        assert_eq!(run(&mut app, 12).2, 1);
+    }
+
+    #[test]
+    fn only_a_dodge_that_is_sure_to_be_refused_is_held_back() {
+        use elnath_core::{MAX_STAMINA, STAMINA_REGEN_DELAY_TICKS, Stamina};
+        use elnath_sim::{Atlas, StrikeWeight};
+        let start = || Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
+        let base = test_snapshot(crate::REGION, 100, 1, 0);
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let terrain = MovementTerrain::new(&bundle.region).unwrap();
+        let ask = |snapshot: &Snapshot, ack: Option<&net::OwnerTickAck>, age| {
+            dodge_refusal(snapshot, ack, &terrain, [0; 3], age)
+        };
+        assert_eq!(ask(&base, None, 0), None);
+
+        // A real dodge, asked about on each of its ticks. What is held back is
+        // still refused when it would arrive, in the same words.
+        for living in [false, true] {
+            let mut atlas = start();
+            let mut snapshot = base.clone();
+            if living {
+                atlas.enable_living();
+                snapshot.owner.board.living_rev = atlas.living_rev();
+            }
+            let dodge = RegionIntent::Dodge([1_000, 0]);
+            let mut held = BTreeMap::new();
+            for _ in 0..4 {
+                while atlas.check(0, dodge).is_err() {
+                    atlas.step(&[IDLE]).unwrap();
+                }
+                atlas.step(&[dodge]).unwrap();
+                // Why each tick's press is held back, and whether the server
+                // would refuse one that arrives in that tick.
+                let (mut local, mut server) = (vec![], vec![]);
+                for _ in 0..50 {
+                    let sim = atlas.region([0, 0]).unwrap();
+                    snapshot.owner.body = sim.actor_body(0).unwrap();
+                    let ack = net::OwnerTickAck::new(
+                        1,
+                        1,
+                        0,
+                        snapshot.owner.body,
+                        sim.stamina(0),
+                        sim.dodge(0),
+                        0,
+                    );
+                    local.push(ask(&snapshot, Some(&ack), 0));
+                    server.push(atlas.check(0, dodge).is_err());
+                    atlas.step(&[IDLE]).unwrap();
+                }
+                let reach = usize::from(DODGE_LEAD_TICKS) + 1;
+                for (reason, refused) in local.iter().zip(server.windows(reach)) {
+                    if let Some(reason) = *reason {
+                        *held.entry(reason).or_insert(0) += 1;
+                        assert!(refused.iter().all(|r| *r), "{living} {reason}");
+                    }
+                }
+            }
+            assert!(held["Still dodging"] > 60, "{held:?}");
+            assert!(held["Not enough stamina"] > 10, "{held:?}");
+        }
+
+        // In the air until the last ticks before landing.
+        let mut atlas = start();
+        let mut snapshot = base.clone();
+        atlas.step(&[RegionIntent::Move([0, 75, 0])]).unwrap();
+        let (mut air, mut held) = (0, 0);
+        loop {
+            let sim = atlas.region([0, 0]).unwrap();
+            snapshot.owner.body = sim.actor_body(0).unwrap();
+            if sim.check(0, RegionIntent::Dodge([1_000, 0])).is_ok() {
+                break;
+            }
+            air += 1;
+            held += usize::from(ask(&snapshot, None, 0) == Some("Dodge needs footing"));
+            atlas.step(&[IDLE]).unwrap();
+        }
+        assert!(air > 30, "{air}");
+        assert!((air - 8..=air - 5).contains(&held), "{held} of {air}");
+        assert_eq!(ask(&snapshot, None, 0), None);
+
+        // Stuns count down in the private view.
+        for (long, short, reason) in [
+            (
+                CombatActionState::Staggered {
+                    remaining_ticks: 12,
+                },
+                CombatActionState::Staggered {
+                    remaining_ticks: 11,
+                },
+                "Staggered",
+            ),
+            (
+                CombatActionState::GuardBroken {
+                    remaining_ticks: 12,
+                },
+                CombatActionState::GuardBroken {
+                    remaining_ticks: 11,
+                },
+                "Guard broken",
+            ),
+        ] {
+            let mut snapshot = base.clone();
+            snapshot.owner.mastery.fighter.action = long;
+            assert_eq!(ask(&snapshot, None, 0), Some(reason));
+            snapshot.owner.mastery.fighter.action = short;
+            assert_eq!(ask(&snapshot, None, 0), None);
+        }
+
+        // The public action gives no countdown. A flinch is at least 18 ticks.
+        let show = |kind| {
+            let mut snapshot = base.clone();
+            snapshot.action.kind = kind;
+            snapshot
+        };
+        let mut flinch = show(ActionKind::Flinch);
+        assert_eq!(ask(&flinch, None, 11), Some("Flinching"));
+        assert_eq!(ask(&flinch, None, 12), None);
+        flinch.owner.board.living_rev = 1;
+        assert_eq!(ask(&flinch, None, 5), Some("Flinching"));
+        assert_eq!(ask(&flinch, None, 6), None);
+        for (kind, reason) in [
+            (
+                ActionKind::Startup(StrikeWeight::Light),
+                Some("Already mid-strike"),
+            ),
+            (
+                ActionKind::Active(StrikeWeight::Heavy),
+                Some("Already mid-strike"),
+            ),
+            (ActionKind::Guard, Some("Already guarding")),
+            (ActionKind::Recovery, None),
+            (ActionKind::Neutral, None),
+        ] {
+            assert_eq!(ask(&show(kind), None, 0), reason);
+        }
+
+        // Stamina that comes back before the press arrives counts.
+        let mut tired = Stamina::default();
+        for _ in 0..3 {
+            tired.spend(DODGE_COST).unwrap();
+        }
+        assert_eq!(tired.current(), MAX_STAMINA - 3 * DODGE_COST);
+        for _ in 0..STAMINA_REGEN_DELAY_TICKS {
+            tired.recover();
+        }
+        let missing = DODGE_COST - tired.current();
+        let ready = missing.div_ceil(STAMINA_REGEN_PER_TICK);
+        for tick in 0..=ready {
+            let ack = net::OwnerTickAck::new(1, 1, 0, base.owner.body, Some(tired), None, 0);
+            let soon = tick + u16::from(DODGE_LEAD_TICKS) >= ready;
+            let expected = (!soon).then_some("Not enough stamina");
+            assert_eq!(ask(&base, Some(&ack), 0), expected, "{tick}");
+            tired.recover();
+        }
+    }
+
+    #[test]
+    fn a_rounding_step_never_turns_the_player_at_any_frame_rate() {
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let snapshot = test_snapshot(crate::REGION, 10, 1, 0);
+        let facing = Quat::from_rotation_y(0.3);
+        // 1,000, 500 and 60 fps, and whether a 2 mm step turns the player.
+        for (micros, turns) in [(1_000, true), (2_000, true), (16_667, false)] {
+            let prediction = net::Prediction::new(&bundle.region, &snapshot.owner).unwrap();
+            let terrain = MovementTerrain::new(&bundle.region).unwrap();
+            let mut presentation = Presentation::new(crate::REGION, prediction, terrain);
+            presentation.pending_snap = false;
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_micros(micros));
+            let at = Motion::feet(snapshot.me);
+            let mut app = App::new();
+            app.insert_resource(time)
+                .insert_resource(presentation)
+                .insert_resource(snapshot.clone())
+                .add_systems(Update, present);
+            let pose = Transform::from_translation(at).with_rotation(facing);
+            let player = app.world_mut().spawn((Player, pose)).id();
+            for (step_m, turned) in [(0.001, false), (0.002, turns), (0.02, true)] {
+                // As if the last frame had drawn it `step_m` to one side.
+                let mut pose = app.world_mut().get_mut::<Transform>(player).unwrap();
+                *pose = Transform::from_translation(at - Vec3::X * step_m).with_rotation(facing);
+                app.update();
+                let pose = app.world().get::<Transform>(player).unwrap();
+                assert_eq!(pose.translation, at);
+                assert_eq!(pose.rotation != facing, turned, "{micros} {step_m}");
+            }
+        }
+    }
+
+    #[test]
     fn presentation_reset_is_atomic_and_preserves_facing_across_crossing() {
         let west = RegionId {
             seed: 8,
@@ -1087,7 +1456,11 @@ mod tests {
         let pred_west = net::Prediction::new(&west_bundle.region, &snap_west.owner).unwrap();
         let mut app = App::new();
         app.insert_resource(Time::<()>::default());
-        app.insert_resource(Presentation::new(west, pred_west));
+        app.insert_resource(Presentation::new(
+            west,
+            pred_west,
+            MovementTerrain::new(&west_bundle.region).unwrap(),
+        ));
         app.insert_resource(snap_west.clone());
         let facing_east = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
         let player = app
@@ -1139,7 +1512,11 @@ mod tests {
         // Production Presentation reset path (matching `main.rs::stream`) keeps facing
         // and tracks only east poses.
         let pred_east = net::Prediction::new(&east_bundle.region, &snap_east.owner).unwrap();
-        *app.world_mut().resource_mut::<Presentation>() = Presentation::new(east, pred_east);
+        *app.world_mut().resource_mut::<Presentation>() = Presentation::new(
+            east,
+            pred_east,
+            MovementTerrain::new(&east_bundle.region).unwrap(),
+        );
         app.update();
         let pres = app.world().resource::<Presentation>();
         assert_eq!(pres.region, east);

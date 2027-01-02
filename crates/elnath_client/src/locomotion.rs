@@ -1187,6 +1187,12 @@ impl Gait {
         self.combat.advance(action);
     }
 
+    /// Weights of the windup, hit, guard and recoil poses.
+    #[cfg(test)]
+    pub(crate) fn combat_weights(&self) -> [f32; 4] {
+        self.combat.weights
+    }
+
     // Which shoes stand on the ground this tick, for the bearing they hold.
     fn hold_bearings(&mut self, yaw: f32) {
         let turning = self.pivot.yaw_offset_rad() != 0.;
