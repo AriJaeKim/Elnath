@@ -18,7 +18,7 @@ deterministic, MIT-licensed, strictly SFW PNG maps tailored to Elnath's
         (linear alpha).
 
 2. `yura_iris_hdmf.png` (RGB8, linear — no sRGB chunk, matching
-   `silk.rs::linear_hdmf()` and `silk.wesl::recessed_uv()` / `iris_light`):
+   `silk.rs::LinearMaps::linear_data_map()` and `silk.wesl::recessed_uv()` / `iris_light`):
    - R: recessed iris stroma sheen and lower transmitted caustic lobe
         (sampled at parallax-recessed UV by `silk.wesl` for `iris_light`).
    - G: HDMF recessed depth (`depth = 1.0 - G`); `1.0` (255) anchors the flat

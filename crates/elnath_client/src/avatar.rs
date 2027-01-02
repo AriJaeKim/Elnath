@@ -14,7 +14,7 @@ const PUBLIC_DIR: &str = "assets/avatars";
 /// Stable identity, independent of the file path and the rig's shading model.
 /// Only a canonical match against the registry may give a rig this component.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[require(Shipped)]
+#[require(Shipped, SrgbFaceShift)]
 pub(crate) struct ShippedId(pub(crate) &'static str);
 
 #[derive(Clone, Copy)]
@@ -34,12 +34,24 @@ const TRAVELER: ShippedAvatar = ShippedAvatar {
 };
 pub(crate) const SHIPPED_AVATARS: &[ShippedAvatar] = &[YURA, TRAVELER];
 
+/// The bare rig shares Traveler's painted face but has no registry entry, so it
+/// loads as a local avatar without a `ShippedId`.
+const BARE_TRAVELER: &str = "traveler.vrm";
+
+/// The face shift map was generated as sRGB, so sampling it as sRGB already
+/// yields the linear field. This describes the texture only. It says nothing
+/// about whether the rig is shipped or its nodes may be named.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct SrgbFaceShift;
+
 /// Rigs without their own clip play this idle loop.
 const IDLE: &str = "traveler.vrma";
 
 #[derive(Clone)]
 struct Model {
     shipped: Option<ShippedId>,
+    /// Set for a rig outside the registry that needs `SrgbFaceShift`.
+    srgb_face_shift: bool,
     file: PathBuf,
     path: AssetPath<'static>,
     clip: Option<AssetPath<'static>>,
@@ -61,6 +73,7 @@ impl Model {
             .then(|| AssetPath::from(file.with_extension("vrma")).with_source(source));
         Some(Self {
             shipped: None,
+            srgb_face_shift: false,
             file: path.to_owned(),
             path: AssetPath::from(file).with_source(source),
             clip,
@@ -78,6 +91,8 @@ impl Model {
         }
         Some(Self {
             shipped: Some(avatar.id),
+            // `ShippedId` brings the marker with it.
+            srgb_face_shift: false,
             file,
             path: AssetPath::from(name).with_source("public"),
             clip: Some(AssetPath::from(IDLE).with_source("public")),
@@ -96,7 +111,12 @@ pub fn register(app: &mut App, custom: Option<&Path>, overlay: Option<&Path>) {
     register_from(app, Path::new(PUBLIC_DIR), custom, overlay);
 }
 
-fn register_from(app: &mut App, public: &Path, custom: Option<&Path>, overlay: Option<&Path>) {
+pub(crate) fn register_from(
+    app: &mut App,
+    public: &Path,
+    custom: Option<&Path>,
+    overlay: Option<&Path>,
+) {
     // The importer can split a primitive for first-person visibility. Normalize
     // the final mesh before either the CPU contact sites or the GPU see it.
     app.add_systems(
@@ -123,12 +143,13 @@ fn register_from(app: &mut App, public: &Path, custom: Option<&Path>, overlay: O
     let aster = lookup(TRAVELER.id);
     let requested = custom.and_then(|path| {
         // Preserve the requested spelling for QA, but resolve identity by file.
-        if let Ok(canonical) = path.canonicalize()
+        let canonical = path.canonicalize().ok();
+        if let Some(canonical) = &canonical
             && let Some(model) = shipped.iter().find(|model| {
                 model
                     .file
                     .canonicalize()
-                    .is_ok_and(|file| file == canonical)
+                    .is_ok_and(|file| file == *canonical)
             })
         {
             return Some(Model {
@@ -136,7 +157,10 @@ fn register_from(app: &mut App, public: &Path, custom: Option<&Path>, overlay: O
                 ..model.clone()
             });
         }
-        Model::register(app, "local", path)
+        let mut model = Model::register(app, "local", path)?;
+        model.srgb_face_shift =
+            canonical.is_some() && canonical == public.join(BARE_TRAVELER).canonicalize().ok();
+        Some(model)
     });
     let mut player = requested
         .or_else(|| lookup(YURA.id))
@@ -248,6 +272,9 @@ impl DressingRoom<'_> {
         }
         if let Some(id) = model.shipped {
             commands.entity(root).insert(id);
+        }
+        if model.srgb_face_shift {
+            commands.entity(root).insert(SrgbFaceShift);
         }
         if model.shipped != Some(TRAVELER.id) {
             // The importer supplies this rig's expression settings and morph binds.
@@ -823,6 +850,27 @@ mod selection_tests {
     }
 
     #[test]
+    fn only_the_public_bare_traveler_is_marked_outside_the_registry() {
+        let public = Path::new(SHIPPED);
+        let marked = |custom: &Path| {
+            let model = wardrobe(public, Some(custom)).player.unwrap();
+            assert_eq!(model.shipped, None);
+            model.srgb_face_shift
+        };
+        assert!(marked(&public.join(BARE_TRAVELER)));
+        let respelled = Path::new("../elnath_client/../../assets/avatars").join(BARE_TRAVELER);
+        assert!(marked(&respelled));
+        // A file with the same name elsewhere is an external avatar.
+        let dir = std::env::temp_dir().join(format!("elnath-bare-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join(BARE_TRAVELER);
+        std::fs::write(&copy, []).unwrap();
+        let copied = marked(&copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!copied);
+    }
+
+    #[test]
     fn missing_shipped_rigs_fall_back_to_aster_then_primitives() {
         let dir = std::env::temp_dir().join(format!("elnath-wardrobe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -867,6 +915,8 @@ mod selection_tests {
             assert_eq!(rig.contains::<Shipped>(), shipped);
             let expected = if aster { TRAVELER.id } else { YURA.id };
             assert_eq!(rig.get::<ShippedId>().copied(), shipped.then_some(expected));
+            // The bare rig keeps its face encoding without becoming shipped.
+            assert!(rig.contains::<SrgbFaceShift>());
             assert_eq!(rig.contains::<PlayerRig>(), slot.is_none());
         }
     }

@@ -524,6 +524,7 @@ mod tests {
             .init_resource::<Studio>()
             .init_resource::<crate::scenery::RimLight>()
             .init_resource::<silk::RenderStyleMode>()
+            .init_resource::<silk::LinearMaps>()
             .insert_resource(Valley {
                 id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
@@ -650,6 +651,7 @@ mod tests {
             .init_resource::<Studio>()
             .init_resource::<crate::scenery::RimLight>()
             .init_resource::<silk::RenderStyleMode>()
+            .init_resource::<silk::LinearMaps>()
             .insert_resource(Valley {
                 id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
@@ -729,6 +731,7 @@ mod tests {
             .init_resource::<Studio>()
             .init_resource::<crate::scenery::RimLight>()
             .init_resource::<silk::RenderStyleMode>()
+            .init_resource::<silk::LinearMaps>()
             .insert_resource(Valley {
                 id: crate::REGION,
                 ground: HeightMap::new(2, 2, 1.),
