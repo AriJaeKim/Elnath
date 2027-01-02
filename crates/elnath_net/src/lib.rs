@@ -49,13 +49,16 @@ pub use world_id::{WORLD_ID_BYTES, WorldFence, WorldInstanceId, WorldRevision};
 use bevy_app::App;
 use bevy_ecs::component::Component;
 use elnath_core::{
-    Disciplines, Inventory, ItemKind, PositionMm, RegionId, RulesDigest, Skills, TICKS_PER_SECOND,
+    Disciplines, INVENTORY_SLOTS, Inventory, Item, ItemKind, PositionMm, RegionId, RulesDigest,
+    Skills, TICKS_PER_SECOND,
 };
 use elnath_sim::{
     ActorAction, MAX_REGION_PLOTS, OwnerMastery, PlotSiteView, RegionBoard, RegionIntent, Task,
 };
 use lightyear::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, SeqAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 use std::time::Duration;
 
 pub use lightyear::netcode::{ConnectToken, Key};
@@ -113,6 +116,14 @@ pub const AOI_CELL_MM: i32 = 8_000;
 pub const AOI_RADIUS_CELLS: i32 = 1;
 /// Longest hold one submission may ask for. A silent client stops after it.
 pub const MAX_HOLD_TICKS: u16 = 10 * TICKS_PER_SECOND as u16;
+/// Longest [`ZoneStamp::digest`] a client decodes: a BLAKE3 hash in hex.
+pub const MAX_ZONE_DIGEST_BYTES: usize = 64;
+/// Longest [`Rejection::reason`] a client decodes, in UTF-8 bytes.
+pub const MAX_REJECTION_REASON_BYTES: usize = 256;
+/// Most residents of one region a client decodes, in `commissions` and `met`.
+/// Each resident has its own lot and `LotId::slot` is a `u8`. Generated regions
+/// have at most 16.
+pub const MAX_WIRE_RESIDENTS: usize = 256;
 
 /// The cell a position falls in.
 pub fn cell(at: PositionMm) -> [i32; 2] {
@@ -151,6 +162,8 @@ pub struct ZoneStamp {
     pub bridge: elnath_sim::BridgeState,
     pub tick: u64,
     /// Whole-atlas BLAKE3 after this exact tick. Empty between digest samples.
+    /// At most [`MAX_ZONE_DIGEST_BYTES`].
+    #[serde(deserialize_with = "read_text::<_, MAX_ZONE_DIGEST_BYTES>")]
     pub digest: String,
     /// Canonical BLAKE3 digest of the zone's active rules registry.
     pub rules_digest: RulesDigest,
@@ -189,6 +202,8 @@ pub struct Submit {
 pub struct Rejection {
     pub seq: u32,
     pub tick: u64,
+    /// At most [`MAX_REJECTION_REASON_BYTES`].
+    #[serde(deserialize_with = "read_text::<_, MAX_REJECTION_REASON_BYTES>")]
     pub reason: String,
 }
 
@@ -204,6 +219,8 @@ pub struct OwnerState {
     pub remaining: u16,
     /// Present on generated zones hosted by the dedicated server.
     pub region: Option<RegionId>,
+    /// At most [`INVENTORY_SLOTS`] items.
+    #[serde(deserialize_with = "read_inventory")]
     pub inventory: Inventory,
     /// Only participants have an expedition pack.
     pub expedition: Option<elnath_sim::ExpeditionPack>,
@@ -211,11 +228,15 @@ pub struct OwnerState {
     /// Bounded per-character discipline XP map (always serialized in binary).
     pub disciplines: Disciplines,
     pub boosts: elnath_sim::Boosts,
-    /// Public orders in resident slot order. None once filled today.
+    /// Public orders in resident slot order. None once filled today. At most
+    /// [`MAX_WIRE_RESIDENTS`].
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_WIRE_RESIDENTS>")]
     pub commissions: Vec<Option<elnath_sim::Commission>>,
     pub material: ItemKind,
     /// Gather and craft durations in server ticks.
     pub work_ticks: [u16; 2],
+    /// At most [`MAX_WIRE_RESIDENTS`].
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_WIRE_RESIDENTS>")]
     pub met: Vec<u16>,
     pub task: Option<(Task, u16)>,
     pub rejected: Option<Rejection>,
@@ -244,22 +265,100 @@ pub struct OwnerState {
     pub help: Option<HelpReply>,
 }
 
-// Fail closed on absent or unreadable optional presentation data. Errors
-// decoding any field in the authoritative prefix still reject the message.
-fn read_help<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HelpReply>, D::Error> {
-    Ok(Option::deserialize(d).unwrap_or(None))
+/// [`OwnerState::help`]. A message may end before this trailer, which reads as
+/// `None`. A trailer that is there but truncated or malformed is an error.
+fn read_help<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HelpReply>, D::Error> {
+    struct Trailer;
+    impl<'de> Visitor<'de> for Trailer {
+        type Value = Option<HelpReply>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a help reply, or the end of the message")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            // Any byte is a valid `u8`, so this read fails only at the end.
+            match seq.next_element::<u8>() {
+                Err(_) | Ok(None | Some(0)) => Ok(None),
+                Ok(Some(1)) => match seq.next_element()? {
+                    Some(reply) => Ok(Some(reply)),
+                    None => Err(de::Error::invalid_length(1, &self)),
+                },
+                Ok(Some(tag)) => Err(de::Error::invalid_value(
+                    Unexpected::Unsigned(tag.into()),
+                    &self,
+                )),
+            }
+        }
+    }
+    if d.is_human_readable() {
+        return Option::deserialize(d);
+    }
+    // Postcard writes an option as a tag byte and then its value, and a tuple as
+    // its bare members. Reading the tag alone tells the end from a bad reply.
+    d.deserialize_tuple(2, Trailer)
 }
 
-/// [`OwnerLedgerDelta::plot_sites`], with the bound of [`OwnerState::plot_sites`].
-fn read_plot_sites<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Vec<PlotSiteView>>, D::Error> {
+/// A string of at most `LIMIT` bytes, checked before it is copied.
+fn read_text<'de, D: Deserializer<'de>, const LIMIT: usize>(d: D) -> Result<String, D::Error> {
+    struct Text<const LIMIT: usize>;
+    impl<const LIMIT: usize> Visitor<'_> for Text<LIMIT> {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "at most {LIMIT} bytes of text")
+        }
+
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<String, E> {
+            if text.len() > LIMIT {
+                return Err(E::invalid_length(text.len(), &self));
+            }
+            Ok(text.to_owned())
+        }
+    }
+    d.deserialize_str(Text::<LIMIT>)
+}
+
+/// [`elnath_core::bounded`] for an optional list.
+fn read_some_rows<'de, D, T, const LIMIT: usize>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
     #[derive(Deserialize)]
-    struct Sites(
-        #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
-        Vec<PlotSiteView>,
+    #[serde(bound = "T: Deserialize<'de>")]
+    struct Rows<T, const LIMIT: usize>(
+        #[serde(deserialize_with = "elnath_core::bounded::<_, _, LIMIT>")] Vec<T>,
     );
-    Ok(Option::<Sites>::deserialize(d)?.map(|Sites(sites)| sites))
+    Ok(Option::<Rows<T, LIMIT>>::deserialize(d)?.map(|Rows(rows)| rows))
+}
+
+/// [`Inventory`] as it is on the wire, refused past [`INVENTORY_SLOTS`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireInventory {
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, INVENTORY_SLOTS>")]
+    items: Vec<Item>,
+}
+
+impl WireInventory {
+    fn unpack<E: de::Error>(self) -> Result<Inventory, E> {
+        let mut inventory = Inventory::default();
+        for item in self.items {
+            inventory.add(item).map_err(E::custom)?;
+        }
+        Ok(inventory)
+    }
+}
+
+fn read_inventory<'de, D: Deserializer<'de>>(d: D) -> Result<Inventory, D::Error> {
+    WireInventory::deserialize(d)?.unpack()
+}
+
+fn read_some_inventory<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Inventory>, D::Error> {
+    Option::<WireInventory>::deserialize(d)?
+        .map(WireInventory::unpack)
+        .transpose()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,14 +574,17 @@ pub struct OwnerLedgerDelta {
     /// Co-located tick acknowledgement so body/seq reconcile atomically with ledger changes.
     pub ack: OwnerTickAck,
     pub region: Option<Option<RegionId>>,
+    #[serde(deserialize_with = "read_some_inventory")]
     pub inventory: Option<Inventory>,
     pub expedition: Option<Option<elnath_sim::ExpeditionPack>>,
     pub skills: Option<Skills>,
     pub disciplines: Option<Disciplines>,
     pub boosts: Option<elnath_sim::Boosts>,
+    #[serde(deserialize_with = "read_some_rows::<_, _, MAX_WIRE_RESIDENTS>")]
     pub commissions: Option<Vec<Option<elnath_sim::Commission>>>,
     pub material: Option<ItemKind>,
     pub work_ticks: Option<[u16; 2]>,
+    #[serde(deserialize_with = "read_some_rows::<_, _, MAX_WIRE_RESIDENTS>")]
     pub met: Option<Vec<u16>>,
     pub task: Option<Option<(Task, u16)>>,
     pub rejected: Option<Option<Rejection>>,
@@ -491,7 +593,7 @@ pub struct OwnerLedgerDelta {
     pub board: Option<RegionBoard>,
     /// Sent with `region`, and neither applies without the other. A list longer
     /// than [`MAX_REGION_PLOTS`] fails to decode.
-    #[serde(deserialize_with = "read_plot_sites")]
+    #[serde(deserialize_with = "read_some_rows::<_, _, MAX_REGION_PLOTS>")]
     pub plot_sites: Option<Vec<PlotSiteView>>,
 }
 
@@ -840,6 +942,154 @@ mod tests {
             );
             *bytes.last_mut().unwrap() = 8;
             assert!(postcard::from_bytes::<elnath_sim::Body>(bytes).is_err());
+        }
+    }
+
+    /// Whether `value` decodes again from its postcard bytes.
+    fn survives<T>(value: &T) -> bool
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        use bevy_replicon::postcard;
+        let mut buf = [0u8; 8192];
+        let bytes = postcard::to_slice(value, &mut buf).unwrap();
+        match postcard::from_bytes::<T>(bytes) {
+            Ok(decoded) => {
+                assert_eq!(&decoded, value);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn still_owner() -> OwnerState {
+        let body = serde_json::json!({
+            "position": [0, 0, 0], "vertical_qmm": 0, "grounded": true,
+        });
+        owner_state(serde_json::from_value(body).unwrap())
+    }
+
+    fn empty_delta() -> OwnerLedgerDelta {
+        OwnerLedgerDelta {
+            dirty: 0,
+            ack: OwnerTickAck::new(1, 1, 0, still_owner().body, None, None, 0),
+            region: None,
+            inventory: None,
+            expedition: None,
+            skills: None,
+            disciplines: None,
+            boosts: None,
+            commissions: None,
+            material: None,
+            work_ticks: None,
+            met: None,
+            task: None,
+            rejected: None,
+            help: None,
+            mastery: None,
+            board: None,
+            plot_sites: None,
+        }
+    }
+
+    #[test]
+    fn text_past_its_limit_in_bytes_is_refused() {
+        let atlas = elnath_sim::Atlas::new(42, 1, elnath_worldgen::generate).unwrap();
+        let stamp = |digest: String| ZoneStamp {
+            bridge: atlas.bridge(),
+            tick: 1,
+            digest,
+            rules_digest: elnath_core::builtin_rules_digest(),
+            world_id: Default::default(),
+            world_generation: 0,
+        };
+        assert!(survives(&stamp(String::new())));
+        assert!(survives(&stamp("f".repeat(MAX_ZONE_DIGEST_BYTES))));
+        assert!(!survives(&stamp("f".repeat(MAX_ZONE_DIGEST_BYTES + 1))));
+
+        let rejection = |reason: String| Rejection {
+            seq: 1,
+            tick: 1,
+            reason,
+        };
+        // Two bytes a letter: the limit counts bytes, not characters.
+        let full = "é".repeat(MAX_REJECTION_REASON_BYTES / 2);
+        let long = format!("{full}!");
+        for (reason, fits) in [(full, true), (long, false)] {
+            assert_eq!(survives(&rejection(reason.clone())), fits);
+            let mut owner = still_owner();
+            owner.rejected = Some(rejection(reason.clone()));
+            assert_eq!(survives(&owner), fits);
+            let mut delta = empty_delta();
+            delta.rejected = Some(Some(rejection(reason)));
+            assert_eq!(survives(&delta), fits);
+        }
+    }
+
+    #[test]
+    fn more_residents_than_a_region_can_have_are_refused() {
+        for (count, fits) in [(MAX_WIRE_RESIDENTS, true), (MAX_WIRE_RESIDENTS + 1, false)] {
+            let (met, orders) = (vec![u16::MAX; count], vec![None; count]);
+            let mut owner = still_owner();
+            owner.met = met.clone();
+            assert_eq!(survives(&owner), fits, "met {count}");
+            let mut owner = still_owner();
+            owner.commissions = orders.clone();
+            assert_eq!(survives(&owner), fits, "commissions {count}");
+            let mut delta = empty_delta();
+            delta.met = Some(met);
+            assert_eq!(survives(&delta), fits, "met {count}");
+            let mut delta = empty_delta();
+            delta.commissions = Some(orders);
+            assert_eq!(survives(&delta), fits, "commissions {count}");
+        }
+    }
+
+    #[test]
+    fn a_bag_with_more_items_than_slots_is_refused() {
+        let item = serde_json::to_value(Item::raw_with_purity(ItemKind::Ore, 77)).unwrap();
+        for (count, fits) in [(INVENTORY_SLOTS, true), (INVENTORY_SLOTS + 1, false)] {
+            // `Inventory::add` stops at the limit. Its own decoder does not.
+            let bag = serde_json::json!({ "items": vec![item.clone(); count] });
+            let bag: Inventory = serde_json::from_value(bag).unwrap();
+            assert_eq!(bag.items().len(), count);
+            let mut owner = still_owner();
+            owner.inventory = bag.clone();
+            assert_eq!(survives(&owner), fits, "{count}");
+            let mut delta = empty_delta();
+            delta.inventory = Some(bag);
+            assert_eq!(survives(&delta), fits, "{count}");
+        }
+    }
+
+    #[test]
+    fn only_a_missing_help_trailer_reads_as_none() {
+        use bevy_replicon::postcard::{from_bytes, to_slice};
+        let mut owner = still_owner();
+        let mut buf = [0u8; 1024];
+        let prefix = to_slice(&owner, &mut buf).unwrap().to_vec();
+        assert_eq!(from_bytes::<OwnerState>(&prefix).unwrap(), owner);
+        let with = |tail: &[u8]| from_bytes::<OwnerState>(&[&prefix[..], tail].concat());
+        assert_eq!(with(&[0]).unwrap(), owner);
+        // An option tag that is neither, and a reply of an unknown line.
+        assert!(with(&[2]).is_err());
+        assert!(with(&[1, 2, 0x7f]).is_err());
+
+        owner.help = Some(HelpReply {
+            resident: 300,
+            line: HelpLine::NewsHelp(1),
+        });
+        let whole = to_slice(&owner, &mut buf).unwrap();
+        assert_eq!(from_bytes::<OwnerState>(whole).unwrap(), owner);
+        for end in prefix.len() + 1..whole.len() {
+            assert!(from_bytes::<OwnerState>(&whole[..end]).is_err(), "{end}");
+        }
+
+        // JSON names its fields, so it takes the ordinary path.
+        for help in [owner.help, None] {
+            owner.help = help;
+            let json = serde_json::to_string(&owner).unwrap();
+            assert_eq!(serde_json::from_str::<OwnerState>(&json).unwrap(), owner);
         }
     }
 }

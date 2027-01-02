@@ -511,8 +511,7 @@ mod tests {
                 prefix.as_slice()
             );
             assert!(!tail.is_empty());
-            let truncated = from_bytes::<OwnerState>(&extended[..extended.len() - 1]).unwrap();
-            assert_eq!(truncated.help, None);
+            assert!(from_bytes::<OwnerState>(&extended[..extended.len() - 1]).is_err());
             assert_eq!(from_bytes::<OwnerState>(extended).unwrap(), owner);
         }
     }

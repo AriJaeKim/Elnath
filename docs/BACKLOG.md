@@ -104,7 +104,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Give the repair worker one budget of five attempts and one second of pauses. Keep a repair pending after a conflict on its last attempt. Reuse prepared statements per connection.
 - [x] Send plot coordinates and stream flow to connected clients ([evidence](evidence/2027-01-02-net-protocol15-foundation.md)).
 - [x] Show distance and reach in the connected plots panel from `OwnerState::plot_sites` ([evidence](evidence/2027-01-02-client-connected-flora-and-plot-reach.md)).
-- [ ] Measure the first plot site read on a loaded server. It bakes the region's hydrology during publication, once per region. Consider baking it with the region prefetch.
+- [ ] Measure the first plot site read on a loaded server. It bakes the region's hydrology during publication, once per region and again if 64 others were read since. Consider baking it with the region prefetch.
 - [ ] Run the PostgreSQL tests against a live server. Request write-through renames on Windows.
 - [ ] Review the craft and plots panels on a GPU and with a human player.
 

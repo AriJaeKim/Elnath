@@ -365,6 +365,42 @@ fn no_sites_are_kept_for_a_world_without_the_living_rules() {
     assert_eq!(sites.builds, 1);
 }
 
+#[test]
+fn the_site_cache_drops_the_region_read_longest_ago() {
+    const VISITED: i32 = MAX_CACHED_PLOT_SITE_REGIONS as i32 + 8;
+    // Two lands stand in for many: the cache only sees the coordinate.
+    let worlds = [SITE_SEED, SITE_SEED + 1].map(|seed| {
+        let mut atlas = Atlas::new(seed, 1, elnath_worldgen::generate).unwrap();
+        atlas.enable_living();
+        atlas
+    });
+    let land = |x: i32| worlds[x as usize % 2].region([0, 0]).unwrap();
+    let derived = [0, 1].map(|x| land(x).plot_site_views());
+    assert!(!derived[0].is_empty());
+    assert_ne!(derived[0], derived[1]);
+    let expected = |x: i32| &derived[x as usize % 2][..];
+
+    let mut sites = PlotSites::default();
+    for x in 0..VISITED {
+        assert_eq!(sites.of([x, 0], land(x)), expected(x));
+        // Read again each time, the first region is never the oldest.
+        assert_eq!(sites.of([0, 0], land(0)), expected(0));
+        assert!(sites.regions.len() <= MAX_CACHED_PLOT_SITE_REGIONS);
+    }
+    assert_eq!(sites.regions.len(), MAX_CACHED_PLOT_SITE_REGIONS);
+    assert_eq!(sites.builds, VISITED as usize);
+    let kept: Vec<_> = sites.regions.keys().map(|at| at[0]).collect();
+    let newest = VISITED - MAX_CACHED_PLOT_SITE_REGIONS as i32 + 1..VISITED;
+    assert_eq!(kept, std::iter::once(0).chain(newest).collect::<Vec<_>>());
+
+    // A dropped region derives the same sites. A kept one is not derived again.
+    for _ in 0..2 {
+        assert_eq!(sites.of([1, 0], land(1)), expected(1));
+        assert_eq!(sites.builds, VISITED as usize + 1);
+        assert_eq!(sites.regions.len(), MAX_CACHED_PLOT_SITE_REGIONS);
+    }
+}
+
 /// How long the first owner in a region holds up publication. Run by hand.
 #[test]
 #[ignore = "measures"]
