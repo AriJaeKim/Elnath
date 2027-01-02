@@ -24,6 +24,7 @@ import re
 import struct
 import sys
 import tempfile
+import unicodedata
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -91,48 +92,119 @@ ALLOWED_META_KEYS = (
     | frozenset(OPTIONAL_STRING_META_FIELDS)
     | frozenset({"references", "thumbnailImage", "extensions", "extras"})
 )
-_MIT_TOKEN_RE = re.compile(r"\bMIT\b", re.IGNORECASE)
-_NEGATED_MIT_RE = re.compile(
+_MAX_COPYRIGHT_CHARS = 256
+_COPYRIGHT_PREFIX = r"(?:Copyright(?:\s*(?:\(c\)|©))?|\(c\)|©)"
+_COPYRIGHT_YEARS = r"\d{4}(?:\s*[-–]\s*\d{4})?(?:\s*,\s*\d{4}(?:\s*[-–]\s*\d{4})?)*,?"
+# Clean author/holder tokens: Unicode letters/digits with optional internal
+# apostrophes/hyphens/dots, or '&', separated by whitespace (no underscores,
+# commas, semicolons, slashes, quotes, or clause punctuation).
+_HOLDER_TOKEN = r"(?:[^\W_]+(?:['\-.][^\W_]+)*\.?|&)"
+_HOLDER = rf"(?P<holder>{_HOLDER_TOKEN}(?:\s+{_HOLDER_TOKEN}){{0,11}})"
+_MIT_LICENSE_DECL = (
     r"(?:"
-    r"\b(?:not|no|non|without|except|excluding|unlike)"
-    r"(?:[\s,-]+(?:a|an|the|under|licensed|covered|released|distributed|available|in|for|by|as|strictly|truly|actually|really)){0,4}"
-    r"[\s,-]+MIT\b"
-    r"|\bMIT\b[\s,-]+(?:is\s+not|does\s+not\s+apply|not\s+(?:applicable|allowed|permitted|valid|used|licensed))"
-    r")",
+    r"SPDX-License-Identifier\s*:\s*MIT"
+    r"|(?:Licensed|Released)\s+under\s+(?:the\s+MIT\s+Licen[cs]e|MIT(?:\s+Licen[cs]e)?)"
+    r"|The\s+MIT\s+Licen[cs]e"
+    r"|MIT(?:\s+Licen[cs]e)?"
+    r")"
+)
+_MIT_STANDALONE_RE = re.compile(
+    rf"\A(?:{_MIT_LICENSE_DECL}|\(\s*{_MIT_LICENSE_DECL}\s*\))\.?\Z",
     re.IGNORECASE,
 )
-_CONTRADICTORY_COPYRIGHT_RE = re.compile(
-    r"\b(?:"
-    r"all\s+rights\s+reserved"
-    r"|proprietary"
-    r"|non[\s-]?commercial(?:\s+use(?:\s+only)?)?"
-    r"|no[\s-]?derivatives?"
-    r"|no[\s-]?redistribution"
-    r"|share[\s-]?alike"
-    r"|personal\s+use\s+only"
-    r"|internal\s+use\s+only"
-    r"|evaluation\s+only"
-    r"|commercial\s+(?:use\s+)?(?:prohibited|forbidden|restricted|not\s+(?:allowed|permitted))"
-    r"|redistribution\s+(?:is\s+)?(?:prohibited|forbidden|not\s+(?:allowed|permitted))"
-    r"|not\s+for\s+(?:commercial|resale|redistribution)"
-    r"|[AL]?GPL(?:[\s-]?v?\d(?:\.\d)?)?(?:[\s-]?(?:only|or[\s-]?later))?"
-    r"|(?:GNU\s+)?(?:Lesser\s+|Affero\s+)?General\s+Public\s+License"
-    r"|CC[\s-]?(?:BY[\s-]?)?(?:NC|ND|SA)(?:[\s-]?(?:NC|ND|SA))*"
-    r"|MPL(?:[\s-]?v?\d(?:\.\d)?)?"
-    r"|SSPL(?:[\s-]?v?\d(?:\.\d)?)?"
-    r"|MIT\s+(?:for\s+code|code\s+only)"
-    r")\b",
+_MIT_AFTER_COPYRIGHT_RE = re.compile(
+    rf"\A{_COPYRIGHT_PREFIX}\s+(?:{_COPYRIGHT_YEARS}\s+)?{_HOLDER}"
+    rf"(?:"
+    rf"(?:\s*[—–;,]\s*|\s+-\s+|\.\s+){_MIT_LICENSE_DECL}"
+    rf"|(?:\s*[—–;,]\s*|\s+-\s+|\.\s+|\s+)\(\s*{_MIT_LICENSE_DECL}\s*\)"
+    rf")\.?\Z",
     re.IGNORECASE,
 )
+_MIT_BEFORE_COPYRIGHT_RE = re.compile(
+    rf"\A{_MIT_LICENSE_DECL}"
+    rf"(?:\s*[—–;,]\s*|\s+-\s+|\.\s+)"
+    rf"{_COPYRIGHT_PREFIX}\s+(?:{_COPYRIGHT_YEARS}\s+)?{_HOLDER}\.?\Z",
+    re.IGNORECASE,
+)
+_FORBIDDEN_HOLDER_WORDS = frozenset({
+    "not",
+    "no",
+    "non",
+    "never",
+    "cannot",
+    "without",
+    "except",
+    "excluding",
+    "unlike",
+    "only",
+    "prohibited",
+    "forbidden",
+    "restricted",
+    "reserved",
+    "proprietary",
+    "commercial",
+    "noncommercial",
+    "redistribution",
+    "derivative",
+    "derivatives",
+    "sharealike",
+    "personal",
+    "internal",
+    "evaluation",
+    "applicable",
+    "apply",
+    "longer",
+    "rights",
+    "license",
+    "licence",
+    "licensed",
+    "unlicensed",
+    "copyleft",
+    "mit",
+    "gpl",
+    "lgpl",
+    "agpl",
+    "mpl",
+    "sspl",
+    "apache",
+    "bsd",
+    "cc",
+    "spdx",
+    "gnu",
+})
+_FORBIDDEN_HOLDER_PREFIX_RE = re.compile(r"\A(?:[al]?gpl|mpl|sspl)v?\d", re.IGNORECASE)
+
+
+def _is_clean_copyright_holder(holder: str) -> bool:
+    """Reject negation, restriction, caveat, or other-license words inside a copyright holder."""
+    if not any(ch.isalnum() for ch in holder):
+        return False
+    for raw_token in re.split(r"[\s\-.]+", holder):
+        token = raw_token.lower()
+        if not token or token == "&":
+            continue
+        if token in _FORBIDDEN_HOLDER_WORDS or token.endswith("n't"):
+            return False
+        if _FORBIDDEN_HOLDER_PREFIX_RE.match(token):
+            return False
+    return True
 
 
 def is_mit_compatible_copyright(text: str) -> bool:
-    """Return True if copyrightInformation explicitly references MIT without negation or restrictive terms."""
-    return (
-        bool(_MIT_TOKEN_RE.search(text))
-        and not _NEGATED_MIT_RE.search(text)
-        and not _CONTRADICTORY_COPYRIGHT_RE.search(text)
-    )
+    """Return True only if copyrightInformation matches a clean, unambiguous MIT allowlist form."""
+    if not isinstance(text, str):
+        return False
+    if any(unicodedata.category(ch)[0] == "C" or ch in "\u2028\u2029" for ch in text):
+        return False
+    cleaned = text.strip()
+    if not cleaned or len(cleaned) > _MAX_COPYRIGHT_CHARS:
+        return False
+    if _MIT_STANDALONE_RE.fullmatch(cleaned):
+        return True
+    match = _MIT_AFTER_COPYRIGHT_RE.fullmatch(cleaned) or _MIT_BEFORE_COPYRIGHT_RE.fullmatch(cleaned)
+    if match is None:
+        return False
+    return _is_clean_copyright_holder(match.group("holder"))
 
 
 class PatchError(vp.Broken):
@@ -300,8 +372,8 @@ def validate_vrm_metadata(document: dict, require_mit: bool = False) -> list[str
         if "copyrightInformation" in meta and isinstance(meta["copyrightInformation"], str):
             if not is_mit_compatible_copyright(meta["copyrightInformation"]):
                 errors.append(
-                    "MIT/SFW policy requires meta.copyrightInformation to mention MIT without "
-                    f"contradictory restrictive terms, got {meta['copyrightInformation']!r}"
+                    "MIT/SFW policy requires meta.copyrightInformation to match an unambiguous MIT notice "
+                    f"without negation, restrictions, or extra license caveats, got {meta['copyrightInformation']!r}"
                 )
         unexpected = sorted(set(meta) - ALLOWED_META_KEYS)
         if unexpected:
@@ -425,7 +497,7 @@ def patch_vrm_document(
         cleaned_copyright = copyright_info.strip()
         if not is_mit_compatible_copyright(cleaned_copyright):
             raise PatchError(
-                "--copyright must mention MIT without contradictory restrictive terms"
+                "--copyright must match an unambiguous MIT notice without negation, restrictions, or extra license caveats"
             )
         new_meta["copyrightInformation"] = cleaned_copyright
     elif "copyrightInformation" in existing_meta:

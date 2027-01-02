@@ -514,6 +514,56 @@ class PatchVrmMetadataTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--apply-mit", str(extra_src), "--out", str(extra_out))[0], 2)
         self.assertFalse(extra_out.exists())
 
+    def test_is_mit_compatible_copyright_fail_closed_allowlist(self):
+        """Allowlist accepts clean MIT notice forms and rejects negated, restrictive, or caveat-laden notices."""
+        valid_notices = (
+            "MIT",
+            "MIT License",
+            "The MIT License",
+            "Copyright (c) 2026 Elnath Contributors — MIT License",
+            "Copyright (c) Elnath contributors. MIT License.",
+            "(c) Elnath contributors (MIT)",
+            "© 2026 Elnath Contributors (MIT License)",
+            "Licensed under the MIT License",
+            "Released under the MIT License",
+            "SPDX-License-Identifier: MIT",
+            "Copyright (c) 2025-2026 Elnath Contributors; SPDX-License-Identifier: MIT",
+            "MIT License — Copyright (c) 2026 Elnath Contributors",
+        )
+        for notice in valid_notices:
+            with self.subTest(valid=notice):
+                self.assertTrue(pvm.is_mit_compatible_copyright(notice))
+
+        rejected_notices = (
+            "MIT License does not apply",
+            "MIT License is not applicable",
+            "Not released under the terms of the MIT License",
+            "no longer MIT",
+            "never MIT",
+            "isn't MIT",
+            "not (MIT)",
+            'not "MIT"',
+            "MIT; commercial use is prohibited",
+            "MIT, commercial use is prohibited",
+            "MIT; no commercial use",
+            "no commercial use, MIT",
+            "MIT for scripts only",
+            "CC_BY_NC MIT",
+            "Copyright (c) 2026 Elnath Contributors — MIT License (scripts only)",
+            "Copyright (c) 2026 Elnath Contributors, all rights reserved — MIT License",
+            "Copyright (c) 2026 Non-commercial — MIT License",
+            "Copyright (c) 2026 Elnath Contributors — Not MIT License",
+            "MIT\nAll rights reserved",
+            "MIT-0",
+            "MIT OR GPL-3.0",
+            "SPDX-License-Identifier: MIT AND Apache-2.0",
+            "",
+            "   ",
+        )
+        for notice in rejected_notices:
+            with self.subTest(rejected=notice):
+                self.assertFalse(pvm.is_mit_compatible_copyright(notice))
+
     def test_apply_mit_refuses_broken_symlink_without_overwrite(self):
         _, _, valid_glb = make_synthetic_vrm()
         src = self.root / "src_sym.vrm"
