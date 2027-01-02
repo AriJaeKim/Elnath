@@ -1,7 +1,7 @@
 # Offline economy simulation and report scripts hardening
 
 - Date: 2027-01-02 JST
-- Tested commit: d897fbeba312eb6cb7ec1962c894ca620ad336ff
+- Tested commit: 26136ef5a51518edbee0937278c01cc2dc071aef
 - Base: origin/main at 43d74cb8f69c2a97ca1121327b23b94ceb37e85f
 - Host: Windows 11 (`10.0.26300`), Python 3.14.7. Pure Python stdlib slice; no Rust build and no GPU run.
 
