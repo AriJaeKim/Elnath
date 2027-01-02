@@ -224,7 +224,8 @@ const MASTERY_INTERVAL_TICKS: u32 = elnath_core::TICKS_PER_SECOND / 10;
 #[derive(Default)]
 struct Seat {
     /// The last peer seated here, kept across disconnects. An open claim ends
-    /// `OPEN_SEAT_HOLD_TICKS` after its link does.
+    /// `OPEN_SEAT_HOLD_TICKS` after its link does. A named one is saved beside
+    /// the atlas and outlives the process.
     owner: Option<PeerId>,
     /// `owner` came with an open token.
     open_claim: bool,
@@ -348,6 +349,10 @@ impl Seat {
                 _ => self.seq,
             },
             started: self.started,
+            named_owner: match self.owner {
+                Some(PeerId::Netcode(id)) if !self.open_claim => Some(id),
+                _ => None,
+            },
         }
     }
 
@@ -1086,11 +1091,13 @@ impl ZoneServer {
         self.seats.iter().map(Seat::numbers).collect()
     }
 
-    /// Continue the numbers of a saved zone. Call before any link is seated.
+    /// Continue the numbers of a saved zone and keep its named seats for their
+    /// owners. Call before any link is seated.
     pub(crate) fn restore_seat_numbers(&mut self, numbers: &[SeatNumbers]) {
-        assert_eq!(numbers.len(), self.seats.len(), "one number pair per seat");
+        assert_eq!(numbers.len(), self.seats.len(), "one entry per seat");
         for (seat, saved) in self.seats.iter_mut().zip(numbers) {
             (seat.seq, seat.started) = (saved.seq, saved.started);
+            (seat.owner, seat.open_claim) = (saved.named_owner.map(PeerId::Netcode), false);
         }
     }
 

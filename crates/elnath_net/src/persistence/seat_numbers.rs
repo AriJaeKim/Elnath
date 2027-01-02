@@ -10,6 +10,9 @@
 //! backup therefore shows an older generation than its clients and operator
 //! have seen, and [`WorldFence`] refuses it. `--restore-backup` accepts the
 //! loss by giving that copy a new name.
+//!
+//! A seat claimed by name also keeps its owner here, so an open token cannot
+//! take that player's saved actor after a restart.
 use super::{ReplaceError, generation_mark::GenerationMark, replace, save_temp_name};
 use crate::{WorldFence, WorldInstanceId, WorldRevision};
 use elnath_core::seal;
@@ -28,17 +31,26 @@ use std::{
 /// next commit writes schema 2.
 const SCHEMA: u32 = 2;
 /// Neither read nor written past this. Slots are `u16`, and two checkpoints of
-/// that many seats fit.
-const MAX_BYTES: u64 = 8 << 20;
+/// that many named seats fit.
+const MAX_BYTES: u64 = 12 << 20;
+/// Upper bound on one encoded seat with its comma: both counters and an owner
+/// at their widest.
+const SEAT_BYTES: usize = 77;
 
 /// What a seat still knows after its link and hold are gone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeatNumbers {
     pub seq: u32,
     pub started: u32,
+    /// Netcode client id of the peer that claimed this seat by name. None for a
+    /// free seat, an open claim, and every file from before this field. It is
+    /// left out when None, because [`unseal`] compares the encoding byte for
+    /// byte and those files must still match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_owner: Option<u64>,
 }
 
-/// One number pair per seat, for the atlas file with this BLAKE3.
+/// One entry per seat, for the atlas file with this BLAKE3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Checkpoint {
     atlas: String,
@@ -184,9 +196,13 @@ impl fmt::Display for SeatFileError {
 }
 
 fn encode(body: &Body) -> serde_json::Result<Vec<u8>> {
-    // The widest pair of numbers takes 41 bytes and the rest under 140 each.
+    // The header takes under 256 bytes and the rest of a checkpoint under 140.
     let seats: usize = body.checkpoints.iter().map(|c| c.seats.len()).sum();
-    Ok(seal(body, 256 + 140 * body.checkpoints.len() + 42 * seats)?.1)
+    Ok(seal(
+        body,
+        256 + 140 * body.checkpoints.len() + SEAT_BYTES * seats,
+    )?
+    .1)
 }
 
 /// Encoding again covers the digest and anything the parser would ignore.
@@ -715,7 +731,12 @@ mod tests {
     const SEED: u64 = 8;
 
     fn numbers(seq: u32) -> Vec<SeatNumbers> {
-        vec![SeatNumbers { seq, started: seq }, SeatNumbers::default()]
+        let first = SeatNumbers {
+            seq,
+            started: seq,
+            named_owner: None,
+        };
+        vec![first, SeatNumbers::default()]
     }
 
     /// An empty directory, and a save path in it that no test has written.
@@ -838,8 +859,16 @@ mod tests {
         fs::write(&save, &atlas).unwrap();
         let (mut file, _) = open_at(&save, None, SEED, 2).unwrap();
         let latest = vec![
-            SeatNumbers { seq: 5, started: 5 },
-            SeatNumbers { seq: 9, started: 8 },
+            SeatNumbers {
+                seq: 5,
+                started: 5,
+                named_owner: Some(41),
+            },
+            SeatNumbers {
+                seq: 9,
+                started: 8,
+                named_owner: None,
+            },
         ];
         file.commit(b"old", numbers(4), || Ok(())).unwrap();
         file.commit(b"latest", latest.clone(), || Ok(())).unwrap();
@@ -1450,12 +1479,48 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_2_file_without_owners_is_read_and_gains_them_on_the_next_commit() {
+        let (dir, save) = scratch("seat-owner");
+        let path = seat_path(&save);
+        let old = format!(
+            "{{\"schema\":2,\"seed\":{SEED},\"world_id\":\"{}\",\"checkpoints\":[{{\"atlas\":\"{}\",\
+             \"generation\":1,\"seats\":[{{\"seq\":5,\"started\":5}},{{\"seq\":0,\"started\":0}}]}}]}}",
+            "07".repeat(16),
+            file_hash(b"one"),
+        );
+        // Sealed by hand, as the last release wrote it.
+        let shipped = format!("[\"{}\",{old}]", file_hash(old.as_bytes()));
+        fs::write(&path, &shipped).unwrap();
+        let (mut file, seats) = open_at(&save, Some(b"one"), SEED, 2).unwrap();
+        assert_eq!(seats, numbers(5));
+        assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
+
+        // A new owner alone is a change worth committing.
+        let mut owned = numbers(5);
+        owned[0].named_owner = Some(41);
+        file.commit(b"one", owned.clone(), || panic!("the atlas is on disk"))
+            .unwrap();
+        assert_eq!(file.revision().generation, 2);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(
+            "\"seats\":[{\"seq\":5,\"started\":5,\"named_owner\":41},{\"seq\":0,\"started\":0}]"
+        ));
+        assert_eq!(restored(&save, Some(b"one"), 2), owned);
+        // The digest covers the owner.
+        fs::write(&path, text.replace(":41}", ":42}")).unwrap();
+        let error = open_at(&save, Some(b"one"), SEED, 2).unwrap_err();
+        assert_eq!(error, SeatFileError::Damaged);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn every_file_that_is_written_can_be_read() {
         let (dir, save) = scratch("seat-size");
         let full = |seats| {
             let most = SeatNumbers {
                 seq: u32::MAX,
                 started: u32::MAX,
+                named_owner: Some(u64::MAX),
             };
             vec![most; seats]
         };
