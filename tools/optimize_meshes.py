@@ -23,6 +23,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote_to_bytes
 
@@ -30,28 +31,36 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
     try:
+        from _win_which import resolve_non_cwd_binary
         from validate_props import (
             AVATAR_TRIANGLE_BUDGETS,
             BOUND_TOLERANCE,
             COMPONENTS,
             DEFAULT_AVATAR_BUDGET_TIER,
+            MAX_FILE_BYTES,
+            check_file,
             evaluate_avatar_budget,
             format_budget_line,
             is_count,
             is_number,
+            split_glb,
         )
     finally:
         sys.path.remove(_TOOLS_DIR)
 else:
+    from _win_which import resolve_non_cwd_binary
     from validate_props import (
         AVATAR_TRIANGLE_BUDGETS,
         BOUND_TOLERANCE,
         COMPONENTS,
         DEFAULT_AVATAR_BUDGET_TIER,
+        MAX_FILE_BYTES,
+        check_file,
         evaluate_avatar_budget,
         format_budget_line,
         is_count,
         is_number,
+        split_glb,
     )
 
 # Matches the cache behind the ratios that crates/elnath_client/src/mesh_lod.rs prints.
@@ -81,22 +90,13 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def load(path):
+def load(path, max_bytes=MAX_FILE_BYTES):
     """Returns the JSON and binary chunks of a GLB container."""
-    data = Path(path).read_bytes()
-    require(len(data) >= 20, "not a GLB file")
-    magic, version, size, length, kind = struct.unpack_from("<4sIIII", data)
-    require((magic, version, size, kind) == (b"glTF", 2, len(data), GLB_JSON)
-            and length <= len(data) - 20, "not a GLB file")
-    doc = json.loads(data[20:20 + length])
-    require(isinstance(doc, dict), "the JSON chunk is not an object")
-    rest = 20 + length
-    if rest == len(data):
-        return doc, memoryview(b"")
-    require(rest + 8 <= len(data), "truncated binary chunk")
-    length, kind = struct.unpack_from("<II", data, rest)
-    require(kind == GLB_BIN and rest + 8 + length <= len(data), "truncated binary chunk")
-    return doc, memoryview(data)[rest + 8:rest + 8 + length]
+    with Path(path).open("rb") as handle:
+        data = handle.read(max_bytes + 1)
+    require(len(data) <= max_bytes, f"file exceeds {max_bytes} bytes")
+    doc, binary = split_glb(data)
+    return doc, (binary if binary is not None else memoryview(b""))
 
 
 def accessor_at(doc, index):
@@ -105,36 +105,89 @@ def accessor_at(doc, index):
     return accessors[index]
 
 
-def values(doc, blob, index, codes, width):
-    """Reads one dense accessor, tightly packed or interleaved."""
-    accessor = accessor_at(doc, index)
-    code = codes.get(accessor["componentType"])
-    require(code and WIDTHS.get(accessor.get("type")) == width, f"accessor {index} has the wrong type")
-    require("sparse" not in accessor and "bufferView" in accessor,
-            f"accessor {index} is sparse or empty")
-    bv_index = accessor["bufferView"]
+def _read_view_bytes(doc, blob, source, count, elem_size, comp_size, label, *, sparse=False):
+    bv_index = source.get("bufferView")
     views = doc["bufferViews"]
-    require(is_count(bv_index) and bv_index < len(views), f"accessor {index} has an invalid bufferView")
+    require(is_count(bv_index) and bv_index < len(views), f"{label} has an invalid bufferView")
     view = views[bv_index]
-    require(type(view.get("buffer")) is int and view.get("buffer") == 0 and "uri" not in doc["buffers"][0],
-            f"accessor {index} is outside the file")
-    size = COMPONENTS[accessor["componentType"]][1] * width
-    stride = view.get("byteStride", size)
+    if sparse:
+        require("byteStride" not in view and "target" not in view,
+                f"{label} requires a tightly packed bufferView without a target")
+    require(type(view.get("buffer")) is int and view.get("buffer") == 0
+            and doc.get("buffers") and "uri" not in doc["buffers"][0],
+            f"{label} is outside the file")
+    stride = view.get("byteStride", elem_size)
     view_offset = view.get("byteOffset", 0)
-    acc_offset = accessor.get("byteOffset", 0)
+    acc_offset = source.get("byteOffset", 0)
     view_length = view["byteLength"]
-    count = accessor["count"]
+    buf_length = doc["buffers"][0].get("byteLength")
     require(
-        all(is_count(v) for v in (count, view_offset, acc_offset, view_length, stride))
-        and stride >= size,
-        f"accessor {index} is out of bounds",
+        all(is_count(v) for v in (count, view_offset, acc_offset, view_length, stride, buf_length))
+        and stride >= elem_size,
+        f"{label} is out of bounds",
+    )
+    require(
+        acc_offset % comp_size == 0 and (view_offset + acc_offset) % comp_size == 0,
+        f"{label} is not aligned to {comp_size} bytes",
     )
     start = view_offset + acc_offset
-    end = start + (stride * (count - 1) + size if count else 0)
+    end = start + (stride * (count - 1) + elem_size if count else 0)
     limit = view_offset + view_length
-    require(end <= min(limit, len(blob)), f"accessor {index} is out of bounds")
-    raw = (blob[start:end] if stride == size
-           else b"".join(blob[at:at + size] for at in range(start, end, stride)))
+    require(end <= min(limit, buf_length, len(blob)), f"{label} is out of bounds")
+    return (blob[start:end] if stride == elem_size
+            else b"".join(blob[at:at + elem_size] for at in range(start, end, stride)))
+
+
+def values(doc, blob, index, codes, width):
+    """Reads one accessor, dense, interleaved, implicit-zero, or sparse."""
+    accessor = accessor_at(doc, index)
+    comp_type = accessor.get("componentType")
+    code = codes.get(comp_type)
+    require(code and WIDTHS.get(accessor.get("type")) == width, f"accessor {index} has the wrong type")
+    count = accessor.get("count")
+    require(is_count(count), f"accessor {index} is out of bounds")
+    comp_size = COMPONENTS[comp_type][1]
+    elem_size = comp_size * width
+    if "bufferView" in accessor:
+        raw = _read_view_bytes(doc, blob, accessor, count, elem_size, comp_size, f"accessor {index}")
+    else:
+        acc_offset = accessor.get("byteOffset", 0)
+        require(type(acc_offset) is int and acc_offset == 0,
+                f"accessor {index} has an offset without a bufferView")
+        require(count * elem_size <= MAX_FILE_BYTES,
+                f"accessor {index} exceeds expanded byte limit")
+        raw = bytearray(count * elem_size)
+    if "sparse" in accessor:
+        sparse = accessor["sparse"]
+        require(isinstance(sparse, dict), f"accessor {index} has invalid sparse data")
+        sparse_count = sparse.get("count")
+        require(is_count(sparse_count) and 0 < sparse_count <= count,
+                f"accessor {index} has invalid sparse count")
+        s_indices = sparse.get("indices")
+        s_values = sparse.get("values")
+        require(isinstance(s_indices, dict) and isinstance(s_values, dict),
+                f"accessor {index} sparse requires indices and values")
+        idx_ct = s_indices.get("componentType")
+        idx_code = INDEX_CODES.get(idx_ct)
+        require(idx_code is not None, f"accessor {index} sparse indices have invalid componentType")
+        idx_size = COMPONENTS[idx_ct][1]
+        idx_raw = _read_view_bytes(
+            doc, blob, s_indices, sparse_count, idx_size, idx_size,
+            f"accessor {index} sparse indices", sparse=True,
+        )
+        val_raw = _read_view_bytes(
+            doc, blob, s_values, sparse_count, elem_size, comp_size,
+            f"accessor {index} sparse values", sparse=True,
+        )
+        require(count * elem_size <= MAX_FILE_BYTES,
+                f"accessor {index} exceeds expanded byte limit")
+        packed = raw if isinstance(raw, bytearray) else bytearray(raw)
+        previous = -1
+        for i, (slot,) in enumerate(struct.iter_unpack("<" + idx_code, idx_raw)):
+            require(previous < slot < count, f"accessor {index} sparse indices must strictly increase")
+            packed[slot * elem_size:(slot + 1) * elem_size] = val_raw[i * elem_size:(i + 1) * elem_size]
+            previous = slot
+        raw = packed
     out = array(code)
     out.frombytes(raw)
     if sys.byteorder == "big":
@@ -150,8 +203,6 @@ def bounds_fault(doc, blob, index):
     if not all(isinstance(bound, list) and len(bound) == width and all(map(is_number, bound))
                for bound in bounds):
         return "has no valid min and max"
-    if "sparse" in row or "bufferView" not in row:
-        return None  # tools/validate_props.py expands these
     data = values(doc, blob, index, ATTRIBUTE_CODES, width)
     for bound, pick in zip(bounds, (min, max)):
         for axis in range(width if data else 0):
@@ -258,7 +309,11 @@ def inspect(path, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER, enforce_avatar_budget=
     total = {key: sum(row[key] for row in rows)
              for key in ("vertices", "triangles", "shaded", "used")}
     extensions = sorted(doc.get("extensionsUsed", []))
-    is_avatar = is_avatar or is_vrm(path) or "VRMC_vrm" in extensions
+    ext_required = doc.get("extensionsRequired", [])
+    doc_extensions = doc.get("extensions")
+    has_vrm_ext = isinstance(doc_extensions, dict) and "VRMC_vrm" in doc_extensions
+    has_vrm_req = isinstance(ext_required, list) and "VRMC_vrm" in ext_required
+    is_avatar = is_avatar or is_vrm(path) or "VRMC_vrm" in extensions or has_vrm_req or has_vrm_ext
     budget = evaluate_avatar_budget(total["triangles"], tier=avatar_tier, is_avatar=is_avatar)
     report = dict(
         file=str(path),
@@ -284,13 +339,7 @@ def inspect(path, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER, enforce_avatar_budget=
 
 def find_binary(spec):
     """An installed executable. A bare name never resolves to the current folder."""
-    found = shutil.which(spec)
-    if not found:
-        return None
-    found = Path(found).absolute()
-    if Path(spec).name == spec and found.parent.resolve() == Path.cwd().resolve():
-        return None
-    return found
+    return resolve_non_cwd_binary(spec)
 
 
 def oriented_triangles(vertices, mode):
@@ -476,6 +525,39 @@ def contract(path):
     }
 
 
+def _write_new_atomic(output, payload):
+    """Write `payload` to a new `output` path via same-dir temp file + atomic link."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=output.parent,
+            prefix=f".{output.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_path, output)
+        except FileExistsError as exc:
+            raise ValueError(f"{output} exists") from exc
+        except OSError as exc:
+            raise OSError(
+                f"Atomic hard-link publish failed for {output} "
+                f"(refusing non-atomic fallback write): {exc}"
+            ) from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def optimize(source, output, binary, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER,
              enforce_avatar_budget=False):
     """Runs gltfpack on a copy and keeps the result only if nothing was lost.
@@ -506,13 +588,15 @@ def optimize(source, output, binary, avatar_tier=DEFAULT_AVATAR_BUDGET_TIER,
                          is_avatar=is_vrm(source) or is_vrm(output))
         report["file"] = str(output)
         require(not report["faults"], f"gltfpack wrote a broken file: {report['faults']}")
+        validation = check_file(packed)
+        require(not validation["errors"],
+                f"gltfpack wrote an invalid file: {validation['errors']}")
         if enforce_avatar_budget:
             enforce_budget(report)
             if report["faults"]:
                 report["faults"].append("Nothing was written.")
                 return report
-        with output.open("xb") as stream:
-            stream.write(packed.read_bytes())
+        _write_new_atomic(output, packed.read_bytes())
     return report
 
 
@@ -535,7 +619,8 @@ def format_budget_report_text(reports):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        description=__doc__, allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inspect", action="store_true", help="print metrics (default)")
     mode.add_argument("--check", action="store_true", help="exit 1 if a file has faults")

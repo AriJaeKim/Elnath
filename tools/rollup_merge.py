@@ -141,14 +141,32 @@ def parse_config(raw_config: object) -> Config:
     )
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise UsageError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def reject_constant(token: str) -> object:
+    raise UsageError(f"non-standard JSON constant {token!r}")
+
+
 def load_config(root: Path, explicit: Path | None) -> Config:
     path = explicit or root / DEFAULT_CONFIG
     if explicit is None and not path.is_file():
         print(f"No {DEFAULT_CONFIG}. Every conflict will stop the rollup and no checks are configured.")
         return Config()
     try:
-        return parse_config(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError) as error:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=unique_object,
+            parse_constant=reject_constant,
+        )
+        return parse_config(raw)
+    except (OSError, ValueError, UsageError) as error:
         raise UsageError(f"cannot read {path}: {error}") from error
 
 
@@ -199,9 +217,14 @@ def output_tail(result: subprocess.CompletedProcess) -> str:
     return "\n".join(lines[-MAX_OUTPUT_LINES:])
 
 
+def clean_git_env() -> dict[str, str]:
+    """Strip inherited GIT_* hook variables so child processes inspect `root`."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def run_configured(root: Path, command: list[str]) -> None:
     argv = [sys.executable, *command[1:]] if command[0] in ("python", "python3") else command
-    result = run_process(argv, root)
+    result = run_process(argv, root, env=clean_git_env())
     if result.returncode:
         raise RollupError(f"exit {result.returncode}: {shlex.join(command)}\n{output_tail(result)}")
     print(f"  ok: {shlex.join(command)}")
@@ -213,7 +236,8 @@ class Repo:
         self.env = env
 
     def try_git(self, *args: str) -> subprocess.CompletedProcess:
-        return run_process(["git", *args], self.root, self.env)
+        env = clean_git_env() if self.env is None else self.env
+        return run_process(["git", *args], self.root, env)
 
     def git(self, *args: str) -> str:
         result = self.try_git(*args)
@@ -244,7 +268,7 @@ class Repo:
 def open_repo(start: Path) -> Repo:
     if not start.is_dir():
         raise UsageError(f"{start} is not a directory")
-    result = run_process(["git", "rev-parse", "--show-toplevel"], start)
+    result = run_process(["git", "rev-parse", "--show-toplevel"], start, env=clean_git_env())
     if result.returncode:
         raise UsageError(f"{start} is not in a Git working tree")
     return Repo(Path(result.stdout.rstrip("\n")))
@@ -305,9 +329,8 @@ def dry_run(repo: Repo, config: Config, branches: list[Branch]) -> int:
     """Trial-merge in a throwaway object store. No ref, index or file changes."""
     objects = Path(repo.root, repo.git("rev-parse", "--git-path", "objects").rstrip("\n")).resolve()
     with tempfile.TemporaryDirectory(prefix="rollup-dry-run-") as temporary:
-        env = dict(os.environ)
-        inherited = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(filter(None, [str(objects), inherited]))
+        env = clean_git_env()
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(objects)
         env["GIT_OBJECT_DIRECTORY"] = str(Path(temporary, "objects"))
         env["GIT_INDEX_FILE"] = str(Path(temporary, "index"))
         for role in ("AUTHOR", "COMMITTER"):
@@ -358,9 +381,15 @@ def trial_merges(trial: Repo, config: Config, branches: list[Branch], head: str)
 
 def regenerate(repo: Repo, targets: list[Generated]) -> None:
     """Rebuild and stage targets. Fail if a command touches any other file."""
+    before_stage = set(repo.paths("ls-files", "--stage", "-z"))
+    before_cached = set(repo.paths("diff", "--cached", "--name-only", "-z"))
     for target in targets:
         run_configured(repo.root, target.command)
+    after_stage = set(repo.paths("ls-files", "--stage", "-z"))
+    after_cached = set(repo.paths("diff", "--cached", "--name-only", "-z"))
     changed = set(repo.paths("diff", "--name-only", "-z"))
+    changed.update(after_cached - before_cached)
+    changed.update(record.split("\t", 1)[1] for record in (before_stage ^ after_stage) if "\t" in record)
     changed.update(repo.paths("ls-files", "--others", "--exclude-standard", "-z"))
     stray = sorted(changed - {g.path for g in targets})
     if stray:

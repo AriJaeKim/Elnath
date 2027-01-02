@@ -2,13 +2,17 @@
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import csv
+import errno
 import io
 import json
+import os
 from pathlib import Path
 import random
 import re
+import stat
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -283,6 +287,15 @@ class Forecast(unittest.TestCase):
         self.assertIn("TIER_INFLATION:resident", flags(upper=0.6))
         self.assertIn("STALL_SOLD_OUT", flags(state="sold out"))
         self.assertIn("SUPPLY_CAP_REACHED", flags(store=eco.MAX_SUPPLIES))
+        side = {"recent_net_raw_per_day": 0.0, "recent_faucet_to_sink": 1.0, "gini": 0.0}
+        tiers = {"recent_upper_share": 0.0}
+        row = {"economy": {"players": side, "residents": side}, "largest_store": 31,
+               "tiers": {"player": tiers, "resident": tiers}, "stall": {"state": "balanced"}}
+        self.assertNotIn("SUPPLY_CAP_REACHED", eco.find_flags(row, eco.Config(), supply_cap=32))
+        self.assertIn("SUPPLY_CAP_REACHED", eco.find_flags({**row, "largest_store": 32}, eco.Config(), supply_cap=32))
+        for bad_cap in (0, eco.MAX_SUPPLIES + 1, True, 32.0):
+            with self.subTest(bad_cap=bad_cap), self.assertRaises(ValueError):
+                eco.find_flags(row, eco.Config(), supply_cap=bad_cap)
 
     def test_config_is_strict(self):
         for bad in ({"days": 0}, {"days": 1.5}, {"days": True}, {"players": -1}, {"residents": 0},
@@ -338,6 +351,115 @@ class CommandLine(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         compile(text, str(path), "exec")
         self.assertIn("16p/16r residents", text)
+
+    def test_cli_refuses_symlink_target_and_parent(self):
+        target = self.root / "out.json"
+        good = self.root / "good.csv"
+        orig_is_symlink = Path.is_symlink
+
+        # Refuses symlink target and writes neither file when another export is paired.
+        def fake_target_symlink(self_path):
+            return self_path == target or orig_is_symlink(self_path)
+
+        with patch.object(Path, "is_symlink", fake_target_symlink):
+            self.assertEqual(self.main("--csv", good, "--json", target), 2)
+        self.assertIn("symlink", self.log.getvalue())
+        self.assertFalse(good.exists())
+        self.assertFalse(target.exists())
+
+        # Refuses symlink parent / ancestor directory.
+        link_dir = self.root / "link_dir"
+        link_dir.mkdir()
+        nested = link_dir / "nested" / "out.json"
+
+        def fake_parent_symlink(self_path):
+            return self_path == link_dir or orig_is_symlink(self_path)
+
+        with patch.object(Path, "is_symlink", fake_parent_symlink):
+            self.assertEqual(self.main("--json", link_dir / "out.json"), 2)
+            self.assertIn("symlink directory", self.log.getvalue())
+            with self.assertRaises(OSError):
+                eco.write_text_export(nested, "{}\n", create_parents=True)
+        self.assertFalse((link_dir / "nested").exists())
+
+        # Refuses an existing normal directory nested beneath a symlink ancestor.
+        existing_sub = link_dir / "existing" / "deeper"
+        existing_sub.mkdir(parents=True)
+        nested_existing = existing_sub / "out.json"
+        with patch.object(Path, "is_symlink", fake_parent_symlink):
+            self.assertEqual(self.main("--json", nested_existing), 2)
+            self.assertIn("symlink directory", self.log.getvalue())
+            with self.assertRaises(OSError):
+                eco.write_text_export(nested_existing, "{}\n", overwrite=False)
+            with self.assertRaises(OSError):
+                eco.write_text_export(nested_existing, "{}\n", overwrite=True)
+        self.assertFalse(nested_existing.exists())
+        self.assertEqual(list(existing_sub.glob("*.tmp")), [])
+
+    def test_validate_export_path_refuses_nested_windows_junction_ancestor(self):
+        junction_dir = self.root / "junction_dir"
+        existing_sub = junction_dir / "existing" / "leaf"
+        existing_sub.mkdir(parents=True)
+        target = existing_sub / "out.json"
+        orig_lstat = Path.lstat
+        mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+        def fake_lstat(self_path):
+            if self_path == junction_dir:
+                return SimpleNamespace(
+                    st_mode=stat.S_IFDIR,
+                    st_file_attributes=eco._WIN_REPARSE_POINT_ATTR,
+                    st_reparse_tag=mount_tag,
+                )
+            return orig_lstat(self_path)
+
+        # Exercise the Windows lstat reparse-tag check even when os.path.isjunction returns False.
+        with (
+            patch.object(os, "name", "nt"),
+            patch.object(os.path, "isjunction", return_value=False, create=True),
+            patch.object(Path, "lstat", fake_lstat),
+        ):
+            with self.assertRaises(OSError) as ctx:
+                eco.validate_export_path(target, overwrite=False)
+            self.assertIn("symlink directory", str(ctx.exception))
+            with self.assertRaises(OSError):
+                eco.write_text_export(target, "{}\n", overwrite=False)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(existing_sub.glob("*.tmp")), [])
+
+        # Also exercise the os.path.isjunction branch on a nested existing directory.
+        def fake_isjunction(path_like):
+            return Path(path_like) == junction_dir
+
+        with patch.object(os.path, "isjunction", side_effect=fake_isjunction, create=True):
+            with self.assertRaises(OSError) as ctx:
+                eco.validate_export_path(target, overwrite=True)
+            self.assertIn("symlink directory", str(ctx.exception))
+
+    def test_write_text_export_atomic_replace_and_cleanup(self):
+        path = self.root / "atomic.json"
+        eco.write_text_export(path, "first\n", overwrite=False)
+        self.assertEqual(path.read_text(encoding="utf-8"), "first\n")
+        with self.assertRaises(FileExistsError):
+            eco.write_text_export(path, "second\n", overwrite=False)
+        with patch.object(os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                eco.write_text_export(path, "second\n", overwrite=True)
+        self.assertEqual(path.read_text(encoding="utf-8"), "first\n")
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+        eco.write_text_export(path, "second\n", overwrite=True)
+        self.assertEqual(path.read_text(encoding="utf-8"), "second\n")
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_write_text_export_no_overwrite_fails_closed_when_hard_link_unsupported(self):
+        path = self.root / "no_link.json"
+        err = OSError(errno.EOPNOTSUPP, "hard links not supported")
+        with patch.object(os, "link", side_effect=err):
+            with self.assertRaises(OSError) as ctx:
+                eco.write_text_export(path, "payload\n", overwrite=False)
+        self.assertEqual(ctx.exception.errno, errno.EOPNOTSUPP)
+        self.assertFalse(path.exists())
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
 
 
 if __name__ == "__main__":

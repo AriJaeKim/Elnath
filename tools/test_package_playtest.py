@@ -19,6 +19,16 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _dir_link(link_path: Path, destination: Path) -> Path:
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(destination), str(link_path))
+    else:
+        link_path.symlink_to(destination, target_is_directory=True)
+    return link_path
+
+
 class SyntheticRepoMixin:
     """Helpers for building isolated synthetic repositories and binaries."""
 
@@ -176,8 +186,33 @@ class StagingAndChecksumsTests(SyntheticRepoMixin, unittest.TestCase):
             (out_dir_2 / "release_manifest.json").read_bytes(),
         )
 
-    def test_crlf_ftl_and_md_accepted_against_lf_provenance(self):
+    def test_crlf_ftl_md_svg_and_gltf_accepted_against_lf_provenance(self):
+        self.assertEqual(
+            packager.CRLF_NORMALIZED_SUFFIXES,
+            frozenset(packager.TEXT_CRLF_SUFFIXES),
+        )
+        for required_suffix in (".md", ".ftl", ".svg", ".gltf"):
+            self.assertIn(required_suffix, packager.CRLF_NORMALIZED_SUFFIXES)
+
         repo, client_bin, server_bin, out_dir = self.make_workspace()
+        svg_rel = "assets/textures/badge.svg"
+        gltf_rel = "assets/avatars/prop.gltf"
+        svg_lf = b"<svg xmlns='http://www.w3.org/2000/svg'>\n</svg>\n"
+        gltf_lf = b'{\n  "asset": {"version": "2.0"}\n}\n'
+        (repo / svg_rel).write_bytes(svg_lf.replace(b"\n", b"\r\n"))
+        (repo / gltf_rel).write_bytes(gltf_lf.replace(b"\n", b"\r\n"))
+
+        prov_path = repo / "assets" / "PROVENANCE.json"
+        records = json.loads(prov_path.read_text(encoding="utf-8"))
+        for rel, lf_bytes in ((svg_rel, svg_lf), (gltf_rel, gltf_lf)):
+            records[rel] = {
+                "sha256": _sha256(lf_bytes),
+                "license": "MIT",
+                "origin": "Synthetic text asset",
+                "author": "Test",
+            }
+        prov_path.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
         ftl = repo / "assets" / "locales" / "en-US.ftl"
         ftl.write_bytes(b"title = Elnath\r\n")
 
@@ -235,6 +270,12 @@ class ForbiddenFileTests(SyntheticRepoMixin, unittest.TestCase):
             "assets/solo.save",
             "assets/world.seats",
             "assets/world.mark",
+            "assets/.env",
+            "assets/sub/.env.local",
+            "assets/secrets.env",
+            "assets/tls.pem",
+            "assets/signing.key",
+            "assets/session.journal",
         ]
         for rel in cases:
             with self.subTest(rel=rel):
@@ -449,8 +490,20 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
             )
 
         repo2, client_bin2, server_bin2, out_dir2 = self.make_workspace()
-        for bad_out in (repo2, repo2 / "assets"):
+        for bad_out in (
+            repo2,
+            repo2 / "assets",
+            repo2 / "docs",
+            repo2 / "tools",
+            repo2 / "crates",
+            repo2 / "target",
+            repo2 / "docs" / "nested",
+        ):
             with self.subTest(bad_out=bad_out):
+                sentinel_stage = bad_out / "elnath-v0.2.0-playtest.1-windows-x86_64"
+                sentinel_stage.mkdir(parents=True, exist_ok=True)
+                sentinel = sentinel_stage / "keep.txt"
+                sentinel.write_text("must survive", encoding="utf-8")
                 with self.assertRaisesRegex(packager.PackagingError, "--out-dir"):
                     packager.package_playtest(
                         tag="v0.2.0-playtest.1",
@@ -458,9 +511,12 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
                         server_bin=server_bin2,
                         repo_root=repo2,
                         out_dir=bad_out,
+                        force_clean=True,
                     )
+                self.assertTrue(sentinel.is_file())
 
-        overlapping_stage = out_dir2 / "elnath-v0.2.0-playtest.1-windows-x86_64"
+        repo3, client_bin3, server_bin3, out_dir3 = self.make_workspace()
+        overlapping_stage = out_dir3 / "elnath-v0.2.0-playtest.1-windows-x86_64"
         overlapping_stage.mkdir(parents=True)
         nested_client = overlapping_stage / "elnath_client.exe"
         nested_client.write_bytes(b"nested-client")
@@ -468,10 +524,279 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
             packager.package_playtest(
                 tag="v0.2.0-playtest.1",
                 client_bin=nested_client,
-                server_bin=server_bin2,
-                repo_root=repo2,
-                out_dir=out_dir2,
+                server_bin=server_bin3,
+                repo_root=repo3,
+                out_dir=out_dir3,
             )
+
+    def test_extended_length_unc_and_samefile_out_dir_spellings_rejected(self):
+        repo, client_bin, server_bin, _ = self.make_workspace()
+        bad_spellings = [
+            Path("\\\\?\\" + str(repo / "out_inside")),
+            Path("//?/" + repo.as_posix().lstrip("/") + "/out_inside"),
+            Path(r"\\localhost\share\elnath_out"),
+            Path("//localhost/share/elnath_out"),
+            Path(r"\\.\C:\elnath_out"),
+        ]
+        if os.name == "nt":
+            flipped_case = str(repo / "docs" / "nested_out").swapcase()
+            bad_spellings.append(Path(flipped_case))
+
+        for bad_out in bad_spellings:
+            with self.subTest(bad_out=str(bad_out)):
+                with self.assertRaisesRegex(packager.PackagingError, "--out-dir"):
+                    packager.package_playtest(
+                        tag="v0.2.0-playtest.1",
+                        client_bin=client_bin,
+                        server_bin=server_bin,
+                        repo_root=repo,
+                        out_dir=bad_out,
+                        force_clean=True,
+                    )
+
+        # Also verify nearest-existing-ancestor containment directly via _is_within_existing_dir.
+        self.assertTrue(packager._is_within_existing_dir(repo / "new_a" / "new_b", repo))
+        self.assertFalse(packager._is_within_existing_dir(repo.parent / "sibling_out", repo))
+
+    def test_input_binary_coinciding_with_output_artifact_rejected_before_force_clean(self):
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        tag = "v0.2.0-playtest.overlap"
+        packager.package_playtest(
+            tag=tag,
+            client_bin=client_bin,
+            server_bin=server_bin,
+            repo_root=repo,
+            out_dir=out_dir,
+        )
+        stem = f"elnath-{tag}-windows-x86_64"
+        artifacts = (
+            out_dir / f"{stem}.zip",
+            out_dir / "SHA256SUMS.txt",
+            out_dir / "release_manifest.json",
+        )
+        before_bytes = {artifact: artifact.read_bytes() for artifact in artifacts}
+
+        for artifact in artifacts:
+            with self.subTest(role="client", artifact=artifact.name):
+                with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+                    packager.package_playtest(
+                        tag=tag,
+                        client_bin=artifact,
+                        server_bin=server_bin,
+                        repo_root=repo,
+                        out_dir=out_dir,
+                        force_clean=True,
+                    )
+                self.assertTrue(artifact.is_file())
+                self.assertEqual(artifact.read_bytes(), before_bytes[artifact])
+
+            with self.subTest(role="server", artifact=artifact.name):
+                with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+                    packager.package_playtest(
+                        tag=tag,
+                        client_bin=client_bin,
+                        server_bin=artifact,
+                        repo_root=repo,
+                        out_dir=out_dir,
+                        force_clean=True,
+                    )
+                self.assertTrue(artifact.is_file())
+                self.assertEqual(artifact.read_bytes(), before_bytes[artifact])
+
+        # Also check hardlinked input binary coinciding with an output artifact.
+        linked_zip = out_dir.parent / "hardlinked_client.exe"
+        os.link(out_dir / f"{stem}.zip", linked_zip)
+        with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+            packager.package_playtest(
+                tag=tag,
+                client_bin=linked_zip,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=out_dir,
+                force_clean=True,
+            )
+        self.assertEqual((out_dir / f"{stem}.zip").read_bytes(), before_bytes[out_dir / f"{stem}.zip"])
+
+    def test_existing_stage_dir_requires_force_clean(self):
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        tag = "v0.2.0-playtest.clean"
+        packager.package_playtest(
+            tag=tag,
+            client_bin=client_bin,
+            server_bin=server_bin,
+            repo_root=repo,
+            out_dir=out_dir,
+        )
+        stage_dir = out_dir / f"elnath-{tag}-windows-x86_64"
+        stale_marker = stage_dir / "stale.txt"
+        stale_marker.write_text("keep unless force_clean", encoding="utf-8")
+
+        with self.assertRaisesRegex(packager.PackagingError, "--force-clean"):
+            packager.package_playtest(
+                tag=tag,
+                client_bin=client_bin,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=out_dir,
+            )
+        self.assertTrue(stale_marker.is_file())
+
+        manifest = packager.package_playtest(
+            tag=tag,
+            client_bin=client_bin,
+            server_bin=server_bin,
+            repo_root=repo,
+            out_dir=out_dir,
+            force_clean=True,
+        )
+        self.assertTrue(manifest["zip_verified"])
+        self.assertFalse(stale_marker.exists())
+
+    def test_junction_or_symlink_in_out_dir_stage_dir_or_assets_rejected(self):
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        external = out_dir.parent / "external_precious"
+        external.mkdir()
+        precious = external / "important.txt"
+        precious.write_text("do not delete", encoding="utf-8")
+
+        # 1. --out-dir itself is a junction/symlink (including one pointing to a repo ancestor).
+        linked_out = _dir_link(out_dir.parent / "linked_out", external)
+        with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+            packager.package_playtest(
+                tag="v0.2.0-playtest.link1",
+                client_bin=client_bin,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=linked_out,
+                force_clean=True,
+            )
+        self.assertTrue(precious.is_file())
+
+        linked_ancestor = _dir_link(out_dir.parent / "linked_ancestor", repo.parent)
+        try:
+            with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+                packager.package_playtest(
+                    tag="v0.2.0-playtest.link1b",
+                    client_bin=client_bin,
+                    server_bin=server_bin,
+                    repo_root=repo,
+                    out_dir=linked_ancestor,
+                    force_clean=True,
+                )
+        finally:
+            linked_ancestor.rmdir() if os.name == "nt" else linked_ancestor.unlink()
+
+        # 2. stage_dir itself is a junction/symlink (even with force_clean=True).
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tag = "v0.2.0-playtest.link2"
+        stage_link = _dir_link(out_dir / f"elnath-{tag}-windows-x86_64", external)
+        with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+            packager.package_playtest(
+                tag=tag,
+                client_bin=client_bin,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=out_dir,
+                force_clean=True,
+            )
+        self.assertTrue(precious.is_file())
+        stage_link.rmdir() if os.name == "nt" else stage_link.unlink()
+
+        # 3. Real stage_dir containing a nested junction/symlink before force_clean rmtree.
+        tag3 = "v0.2.0-playtest.link3"
+        stage_real = out_dir / f"elnath-{tag3}-windows-x86_64"
+        stage_real.mkdir()
+        nested_link = _dir_link(stage_real / "nested_junction", external)
+        with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+            packager.package_playtest(
+                tag=tag3,
+                client_bin=client_bin,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=out_dir,
+                force_clean=True,
+            )
+        self.assertTrue(precious.is_file())
+        nested_link.rmdir() if os.name == "nt" else nested_link.unlink()
+
+        # 4. Junction/symlink under assets/ rejected.
+        assets_link = _dir_link(repo / "assets" / "linked_sub", external)
+        try:
+            with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+                packager.package_playtest(
+                    tag="v0.2.0-playtest.link4",
+                    client_bin=client_bin,
+                    server_bin=server_bin,
+                    repo_root=repo,
+                    out_dir=out_dir.parent / "fresh_out",
+                )
+        finally:
+            assets_link.rmdir() if os.name == "nt" else assets_link.unlink()
+
+    def test_provenance_generator_must_exist_inside_repo(self):
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        gen_file = repo / "tools" / "gen_avatar.py"
+        gen_file.parent.mkdir(parents=True, exist_ok=True)
+        gen_file.write_text("# generator\n", encoding="utf-8")
+
+        prov_path = repo / "assets" / "PROVENANCE.json"
+        base_records = json.loads(prov_path.read_text(encoding="utf-8"))
+        base_records["assets/avatars/traveler.vrm"]["generator"] = "tools/gen_avatar.py"
+        prov_path.write_text(json.dumps(base_records), encoding="utf-8")
+
+        manifest = packager.package_playtest(
+            tag="v0.2.0-playtest.genok",
+            client_bin=client_bin,
+            server_bin=server_bin,
+            repo_root=repo,
+            out_dir=out_dir,
+        )
+        self.assertTrue(manifest["zip_verified"])
+
+        empty_gen = repo / "tools" / "empty_gen.py"
+        empty_gen.write_bytes(b"")
+        outside_gen = repo.parent / "outside_gen.py"
+        outside_gen.write_text("# outside\n", encoding="utf-8")
+
+        for idx, bad_gen in enumerate(
+            ("tools/missing.py", "../outside_gen.py", "tools\\gen_avatar.py", "tools/empty_gen.py")
+        ):
+            with self.subTest(bad_gen=bad_gen):
+                records = json.loads(json.dumps(base_records))
+                records["assets/avatars/traveler.vrm"]["generator"] = bad_gen
+                prov_path.write_text(json.dumps(records), encoding="utf-8")
+                with self.assertRaisesRegex(packager.PackagingError, "invalid generator"):
+                    packager.package_playtest(
+                        tag=f"v0.2.0-playtest.genbad{idx}",
+                        client_bin=client_bin,
+                        server_bin=server_bin,
+                        repo_root=repo,
+                        out_dir=out_dir.parent / f"out_genbad_{idx}",
+                    )
+
+    def test_base_exception_cleans_partial_release_artifacts(self):
+        from unittest import mock
+
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        tag = "v0.2.0-playtest.interrupt"
+        stem = f"elnath-{tag}-windows-x86_64"
+
+        with mock.patch.object(
+            packager, "verify_release_archive", side_effect=KeyboardInterrupt
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                packager.package_playtest(
+                    tag=tag,
+                    client_bin=client_bin,
+                    server_bin=server_bin,
+                    repo_root=repo,
+                    out_dir=out_dir,
+                )
+
+        self.assertFalse((out_dir / f"{stem}.zip").exists())
+        self.assertFalse((out_dir / "SHA256SUMS.txt").exists())
+        self.assertFalse((out_dir / "release_manifest.json").exists())
+        self.assertFalse((out_dir / stem).exists())
 
 
 class ZipRoundTripTests(SyntheticRepoMixin, unittest.TestCase):

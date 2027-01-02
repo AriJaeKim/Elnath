@@ -101,7 +101,7 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SeatToken {
     pub protocol: u64,
-    /// `None` asks the zone for the first seat no peer has held since startup.
+    /// `None` asks the zone for the first unclaimed seat.
     pub seat: Option<u16>,
     pub client_id: u64,
     /// Unix seconds.
