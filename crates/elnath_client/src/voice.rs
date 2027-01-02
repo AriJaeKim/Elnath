@@ -16,21 +16,36 @@ const VOICE_SAMPLE_RATE: SampleRate = match SampleRate::new(RATE_HZ as u32) {
     Some(rate) => rate,
     None => unreachable!(),
 };
+const STEREO: ChannelCount = match ChannelCount::new(2) {
+    Some(channels) => channels,
+    None => unreachable!(),
+};
 
 #[derive(Asset, TypePath, Clone)]
 pub struct Voice {
     samples: Arc<[f32]>,
     cues: Option<Arc<CueTrack>>,
     sample_rate: SampleRate,
+    /// Left and right gain of a placed clip. Without them it plays as mono.
+    ears: Option<[f32; 2]>,
     index: usize,
 }
 
 impl Voice {
+    /// The same PCM in stereo, each ear at its own gain. Shares the samples.
+    pub(crate) fn placed(&self, ears: [f32; 2]) -> Self {
+        Self {
+            ears: Some(ears),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn pcm(samples: Vec<f32>, sample_rate_hz: u32) -> Self {
         Self {
             samples: samples.into(),
             cues: None,
             sample_rate: SampleRate::new(sample_rate_hz).unwrap_or(VOICE_SAMPLE_RATE),
+            ears: None,
             index: 0,
         }
     }
@@ -55,6 +70,7 @@ impl Voice {
             samples,
             cues: None,
             sample_rate: VOICE_SAMPLE_RATE,
+            ears: None,
             index: 0,
         })
     }
@@ -91,7 +107,10 @@ impl Decodable for Voice {
 impl Iterator for Voice {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        let sample = *self.samples.get(self.index)?;
+        let sample = match self.ears {
+            None => *self.samples.get(self.index)?,
+            Some(ears) => *self.samples.get(self.index / 2)? * ears[self.index % 2],
+        };
         self.index += 1;
         Some(sample)
     }
@@ -102,7 +121,10 @@ impl Source for Voice {
         None
     }
     fn channels(&self) -> ChannelCount {
-        ChannelCount::MIN
+        match self.ears {
+            None => ChannelCount::MIN,
+            Some(_) => STEREO,
+        }
     }
     fn sample_rate(&self) -> SampleRate {
         self.sample_rate
@@ -216,6 +238,19 @@ mod tests {
             assert_eq!(decoder.next(), None);
             assert_eq!(decoder.next(), None);
         }
+    }
+
+    #[test]
+    fn a_placed_clip_is_the_same_length_in_stereo_with_a_gain_for_each_ear() {
+        let mono = Voice::pcm(vec![0.5, -1., 0.25], 48_000);
+        let placed = mono.placed([1., 0.5]);
+        assert!(Arc::ptr_eq(&mono.samples, &placed.samples));
+        assert_eq!((mono.channels().get(), placed.channels().get()), (1, 2));
+        assert_eq!(mono.total_duration(), placed.total_duration());
+        assert_eq!(
+            placed.collect::<Vec<_>>(),
+            [0.5, 0.25, -1., -0.5, 0.25, 0.125]
+        );
     }
 
     fn vowel_frame() -> Vec<u8> {
