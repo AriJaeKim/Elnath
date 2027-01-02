@@ -251,7 +251,7 @@ jobs:
               errors.append(".osv-scanner.toml: IgnoredVulns must be an array of tables")
               osv_rows = []
           now_utc = datetime.datetime.now(datetime.timezone.utc)
-          advisory_re = re.compile(r"^(?:RUSTSEC|GHSA|CVE)-\d{4}-[0-9A-Za-z-]+$")
+          advisory_re = re.compile(r"^(?:RUSTSEC-\d{4}-\d{4,}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})$")
           for idx, row in enumerate(osv_rows):
               vuln_id = row.get("id")
               until = row.get("ignoreUntil")
@@ -382,7 +382,7 @@ jobs:
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-on-failure: true
+          cache-on-failure: false
           cache-targets: false
           shared-key: cargo-registry-${{ env.RUST_TOOLCHAIN }}
       # Metadata includes all targets and the desktop client. No build is needed.

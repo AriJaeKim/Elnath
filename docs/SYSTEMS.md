@@ -1364,7 +1364,7 @@ The fixed angles reach both profiles. The back of the head remains open. The fou
 | Advisories in `Cargo.lock` | OSV query on 2026-12-17 JST for the 626 registry packages before `elnath_net`, and a second query for the 221 it added, returned 12 advisories on 4 transitive packages: `chrono 0.4.46` (RUSTSEC-2026-0543, unmaintained, required by `lightyear_core 0.31.0`); `heapless 0.8.0` (RUSTSEC-2026-0574 to -0582, unsound, fixed in 0.9.4, reached from `elnath_sim` through `rapier3d 0.36.1` → `parry3d 0.31.1` → `rstar 0.13.1`, which requires heapless 0.8); `paste 1.0.15` (RUSTSEC-2024-0436, unmaintained, through `bevy_vrm1`); `ttf-parser 0.25.1` (RUSTSEC-2026-0192, unmaintained, through `winit` → `sctk-adwaita`). `.osv-scanner.toml` ignores these 12 IDs until 2027-03-01. Whether `rstar` reaches the affected heapless APIs was not audited. | Recheck upstream before 2027-03-01. Upgrade and delete each entry when a fixed release exists. |
 | Minimum toolchain untested | `rust-version` is 1.97.1. Local runs and CI use 1.100.1. | Add a 1.97.1 job if the minimum matters. |
 | Loopback login only | Default keys are public. Connect tokens are bearer credentials with no account checks. The login service is plain HTTP and trusts its one caller. A compromised zone could mint tokens, because it shares both keys. Revocations are one local file per zone. | Keep key files and issued tokens private and outside the checkout. TLS and external account authentication remain open. |
-| Client outside CI | CI builds and tests the four headless crates only. Nothing checks the client on a runner. Local Windows checks include a hidden Vulkan capture. | Add a client check job if wanted (needs Linux system packages for windowing and audio). |
+| Client outside CI | `ci.yml` compiles and tests the four headless crates only (`codeql.yml` runs `build-mode: none` Rust extraction across `crates/elnath_client`, and `ci.yml` runs `rustfmt`, provenance, shader, locale, save-schema and hot-path checks across client files, without linking or running client tests on a runner). Local Windows checks include a hidden Vulkan capture. | Add a client `cargo check`/`test` job if wanted (needs Linux system packages for windowing and audio). |
 
 ## License and asset provenance
 
@@ -1393,23 +1393,26 @@ The fixed angles reach both profiles. The back of the head remains open. The fou
 
 ## Gates
 
-`.github/workflows/ci.yml` runs on every push and pull request:
+`.github/workflows/ci.yml` runs on pushes to `main`, all `pull_request` events and `workflow_dispatch:`:
 
-| Job | Commands |
-|---|---|
-| `rust` | `cargo fetch --locked`, `python3 -I -B tools/audit_provenance.py`, `cargo fmt --all -- --check`, `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`, `cargo test --locked` on the same four crates |
-| `python` | `python3 -I -B -m unittest discover -s tools -p test_provenance_audit.py` |
-| `architecture-map` | `python3 -I -B tools/generate_architecture_map.py --check` and isolated `unittest` discovery for each `tools/test_*.py` except `test_textures.py`, which requires Pillow |
-| `osv` | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
+| Job | Runner & gate | Commands |
+|---|---|---|
+| `changes` | `ubuntu-24.04` (always) | Classifies PR changed paths (`rust`, `client`, `assets`, `lockfile`, `python`, `docs`, `ci`; treats renames as delete + add and sets `ci=true` for non-PR runs, unknown paths or uncertain bases) |
+| `fast-checks` | `ubuntu-24.04` (always) | `python3 -I -B tools/generate_architecture_map.py --check`, `python3 -I -B tools/audit_privacy.py`, inline stdlib hygiene audit (offline `audit_provenance.audit_assets` across all tracked assets/media including `docs/*`, bounded 32 MiB BOM-aware and symlink-safe credential and forbidden-filename scan reusing `tools/package_playtest.py::is_forbidden_filename`, `Cargo.toml` / `crates/*` workspace-crate coverage across `ci.yml` and `codeql.yml`, and `.osv-scanner.toml` schema, per-family `RUSTSEC`/`CVE`/`GHSA` ID and `ignoreUntil` expiry validation), `python3 -I -B tools/audit_save_compat.py --check-repo`, `python3 -I -B tools/audit_locales.py`, `python3 -I -B tools/audit_shaders.py --strict`, `python3 -I -B tools/economy_audit.py`, and advisory `python3 -I -B tools/lint_hotpaths.py` (using `--baseline tools/hotpaths_baseline.json` when present) |
+| `python-tools` | `ubuntu-24.04` (`ci`, `python`, `rust`, `client` or `docs`) | Isolated `python3 -I -B -m unittest discover -s tools -p <file>` for every `tools/test_*.py` except `test_textures.py` (which requires Pillow 12.2) |
+| `python-tools-windows` | `windows-2025` (`ci` or `python`, `core.autocrlf=false`) | Isolated `python -I -B -m unittest discover -s tools -p <file>` across all standard-library `tools/test_*.py` suites (`Python >= 3.11`, skipping `test_textures.py`) |
+| `rust-fmt-and-provenance` | `ubuntu-24.04` (`ci`, `rust`, `client`, `assets`, `lockfile`, `python` or `docs`) | `cargo fetch --locked`, `python3 -I -B tools/audit_provenance.py`, `cargo fmt --all -- --check` (`cache-on-failure: false`) |
+| `rust` | `ubuntu-24.04` (`ci`, `rust` or `lockfile`) | `cargo clippy --locked -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net --all-targets -- -D warnings`, SHA-256-verified `cargo-nextest 0.9.154` + `cargo test --locked --doc` (or `cargo test --locked` fallback) on the four headless crates (`cache-on-failure: false`) |
+| `osv` | `ubuntu-24.04` (`ci` or `lockfile`) | `google/osv-scanner-action` v2.8.0 on `Cargo.lock` with `--config=.osv-scanner.toml` |
 
-The CI token is read-only. The local checks did not run OSV. All three workflows pin actions to commit SHAs and disable credential persistence at checkout.
+The CI token is read-only (`permissions: contents: read`), all Cargo cache steps set `cache-on-failure: false`, and all three workflows pin actions to 40-hex commit SHAs and disable credential persistence at checkout. `.github/dependabot.yml` groups weekly `github-actions` and `cargo` update PRs (`open-pull-requests-limit: 2`).
 
-Both security workflows run on pushes to `main` and on Sundays (UTC). Only the analysis jobs can upload SARIF to GitHub code scanning. Hosted results and uploads are pending.
+Both security workflows run on pushes to `main`, on Sundays (UTC) and via `workflow_dispatch:`. Only the analysis jobs can upload SARIF to GitHub code scanning.
 
 | Workflow | Additional trigger | Scope and permissions |
 |---|---|---|
-| `codeql.yml` | Pull requests targeting `main` | Separate Rust, Python and GitHub Actions scans. Rust uses [no-build extraction](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages#building-rust) with the four headless crate paths and CI toolchain. It can run build scripts and macros without linking the desktop client. The job also reads Actions metadata. |
-| `scorecard.yml` | Branch protection rule changes | [OpenSSF Scorecard](https://github.com/ossf/scorecard-action#publishing-results) checks the public default branch. Only this job can request an OIDC token to publish public results. It skips non-public repositories. |
+| `codeql.yml` | All `pull_request` branches and `workflow_dispatch:` | Path-filtered (`changes`) separate Rust, Python and GitHub Actions scans (`build-mode: none`). `analyze-rust` installs Ubuntu 24.04 development headers (`pkg-config`, `libx11-dev`, `libasound2-dev`, `libudev-dev`, `libwayland-dev`, `libxkbcommon-dev`) and scans all five workspace crates under `crates/*` (`elnath_core`, `elnath_sim`, `elnath_worldgen`, `elnath_net` and `elnath_client`) with the CI toolchain (`rust-src`), evaluating client `-sys` build scripts and macros without linking the desktop binary. Analysis jobs hold `actions: read` and `security-events: write`. |
+| `scorecard.yml` | `branch_protection_rule` and `workflow_dispatch:` | [OpenSSF Scorecard](https://github.com/ossf/scorecard-action#publishing-results) v2.6.0 checks the public default branch. Only this job can request an OIDC token (`id-token: write`, `security-events: write`) to publish public results. It skips non-public repositories and non-default branches. |
 
 ### Local LLM NPC adapter and offline replay
 
