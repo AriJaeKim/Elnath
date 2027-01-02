@@ -1954,7 +1954,9 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
             });
         voices.play_effect(
             &mut commands,
-            // Other players' fights never silence the player's own.
+            // At `Ambience`, other players' blows never silence the player's own
+            // `Combat` or `Critical` sounds. They can replace other ambience
+            // or foley.
             if blow.own {
                 VoicePriority::Combat
             } else {
@@ -1978,7 +1980,7 @@ fn playback<S: AudioSinkPlayback + Component<Mutability = Mutable>>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::live::{QueuedIntent, tests as live};
     use bevy::ecs::system::RunSystemOnce;
@@ -2053,7 +2055,7 @@ mod tests {
     /// [`clearing_atlas`] with the spirit awake and nobody yet touched. It
     /// wakes uphill of the swing that called it, and a few steps up and to the
     /// west then bring the player within its reach.
-    fn missed_atlas() -> Atlas {
+    pub(crate) fn missed_atlas() -> Atlas {
         let mut atlas = clearing_atlas();
         atlas
             .step(&[skill(PRIMITIVE_LIGHT_STRIKE, [0, -1_000])])

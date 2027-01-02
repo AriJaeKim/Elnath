@@ -1182,6 +1182,60 @@ mod tests {
     }
 
     #[test]
+    fn a_solo_flinch_recoils_as_a_stagger_and_returns_to_neutral() {
+        // The training spirit is about to hit a player who stands still, after
+        // a strike of their own that missed.
+        let mut app = live::tests::client_from(crate::sound::tests::missed_atlas());
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<crate::Player>>()
+            .single(world)
+            .unwrap();
+        let [rig, ..] = crate::locomotion::test_rig(world, player);
+        app.add_systems(PostUpdate, solo);
+        // The same rig, told of a stagger for as long as the flinch lasts.
+        let mut staggered = crate::locomotion::Gait::default();
+        let (mut flinched, mut rest, mut last, mut peak) = (0, 0, 0., 0.);
+        for _ in 0..400 {
+            live::tests::frame(&mut app, 17);
+            let fighter = live::tests::sim(&app).fighter(0).unwrap();
+            let flinching = fighter.flinch_ticks > 0;
+            if flinched > 0 || flinching {
+                assert_eq!(fighter.action, CombatActionState::Neutral);
+            }
+            staggered.combat_tick(if flinching {
+                CombatActionState::Staggered { remaining_ticks: 9 }
+            } else {
+                fighter.action
+            });
+            let gait = &app.world().get::<Response>(rig).unwrap().gait;
+            let weights = gait.combat_weights();
+            assert_eq!(weights, staggered.combat_weights());
+            let [wind, hit, guard, recoil] = weights;
+            if flinched > 0 || flinching {
+                assert!(wind + hit + guard < 1e-3, "{weights:?}");
+            }
+            if flinching {
+                assert!(recoil >= last, "the recoil only grows: {recoil} {last}");
+                flinched += 1;
+                peak = recoil;
+            } else if flinched > 0 {
+                assert!(recoil <= last, "then it only fades: {recoil} {last}");
+                rest += 1;
+            } else {
+                assert_eq!(recoil, 0.);
+            }
+            last = recoil;
+            if rest == 40 {
+                break;
+            }
+        }
+        assert!(flinched > 0 && rest == 40, "{flinched} {rest}");
+        assert!(peak > 0.95, "{peak}");
+        assert!(last < 1e-3, "{last}");
+    }
+
+    #[test]
     fn curb_step_045m_stays_grounded_while_real_jump_and_drop_enter_airborne() {
         const CURB_M: f32 = 0.045;
         let mut r = Response::default();
