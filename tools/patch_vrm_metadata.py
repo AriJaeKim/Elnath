@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -84,6 +85,19 @@ MIT_SFW_META = {
     "allowPoliticalOrReligiousUsage": False,
     "allowAntisocialOrHateUsage": False,
 }
+
+ALLOWED_META_KEYS = (
+    frozenset(REQUIRED_EXPLICIT_FIELDS)
+    | frozenset(OPTIONAL_STRING_META_FIELDS)
+    | frozenset({"references", "thumbnailImage", "extensions", "extras"})
+)
+_MIT_TOKEN_RE = re.compile(r"\bMIT\b", re.IGNORECASE)
+_CONTRADICTORY_COPYRIGHT_RE = re.compile(r"\b(all\s+rights\s+reserved|proprietary)\b", re.IGNORECASE)
+
+
+def is_mit_compatible_copyright(text: str) -> bool:
+    """Return True if copyrightInformation explicitly references MIT without restrictive terms."""
+    return bool(_MIT_TOKEN_RE.search(text)) and not _CONTRADICTORY_COPYRIGHT_RE.search(text)
 
 
 class PatchError(vp.Broken):
@@ -248,6 +262,17 @@ def validate_vrm_metadata(document: dict, require_mit: bool = False) -> list[str
             actual = meta.get(key)
             if type(actual) is not type(expected) or actual != expected:
                 errors.append(f"MIT/SFW policy requires meta.{key}={expected!r}, got {actual!r}")
+        if "copyrightInformation" in meta and isinstance(meta["copyrightInformation"], str):
+            if not is_mit_compatible_copyright(meta["copyrightInformation"]):
+                errors.append(
+                    "MIT/SFW policy requires meta.copyrightInformation to mention MIT without "
+                    f"contradictory restrictive terms, got {meta['copyrightInformation']!r}"
+                )
+        unexpected = sorted(set(meta) - ALLOWED_META_KEYS)
+        if unexpected:
+            errors.append(
+                f"MIT/SFW policy rejects unexpected meta keys: {', '.join(unexpected)}"
+            )
 
     return errors
 
@@ -293,6 +318,7 @@ def patch_vrm_document(
     *,
     name: str | None = None,
     authors: list[str] | None = None,
+    copyright_info: str | None = None,
     fallback_name: str = "Elnath Avatar",
 ) -> dict:
     """Return a deep-copied document with clean MIT/SFW VRM 1.0 metadata applied.
@@ -358,6 +384,23 @@ def patch_vrm_document(
         new_meta["version"] = existing_meta["version"]
     for key, value in MIT_SFW_META.items():
         new_meta[key] = value
+    if copyright_info is not None:
+        if not isinstance(copyright_info, str) or not copyright_info.strip():
+            raise PatchError("--copyright must be a non-blank string mentioning MIT")
+        cleaned_copyright = copyright_info.strip()
+        if not is_mit_compatible_copyright(cleaned_copyright):
+            raise PatchError(
+                "--copyright must mention MIT without contradictory restrictive terms"
+            )
+        new_meta["copyrightInformation"] = cleaned_copyright
+    elif "copyrightInformation" in existing_meta:
+        prev_copy = existing_meta["copyrightInformation"]
+        if not isinstance(prev_copy, str) or not is_mit_compatible_copyright(prev_copy):
+            raise PatchError(
+                "Existing meta.copyrightInformation is not MIT-compatible "
+                f"({prev_copy!r}); pass --copyright with a MIT-compatible notice to replace it"
+            )
+        new_meta["copyrightInformation"] = prev_copy
     for key, value in existing_meta.items():
         if key not in new_meta:
             new_meta[key] = value
@@ -395,6 +438,8 @@ def _write_atomic(out: Path, payload: bytes, *, overwrite: bool) -> None:
             except FileExistsError:
                 raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
             except OSError:
+                if out.is_symlink():
+                    raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
                 # Fallback on filesystems without hard-link support: atomic exclusive create.
                 with out.open("xb") as handle:
                     handle.write(payload)
@@ -414,6 +459,7 @@ def apply_mit_file(
     *,
     name: str | None = None,
     authors: list[str] | None = None,
+    copyright_info: str | None = None,
     overwrite: bool = False,
     max_bytes: int = vp.MAX_FILE_BYTES,
 ) -> dict:
@@ -422,7 +468,7 @@ def apply_mit_file(
     out_resolved = out.resolve()
     if src_resolved == out_resolved:
         raise PatchError("Refusing in-place overwrite: --out must differ from input path")
-    if out.exists() and not overwrite:
+    if (out.exists() or out.is_symlink()) and not overwrite:
         raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
 
     with src.open("rb") as handle:
@@ -436,6 +482,7 @@ def apply_mit_file(
         document,
         name=name,
         authors=authors,
+        copyright_info=copyright_info,
         fallback_name=src.stem or "Elnath Avatar",
     )
     raw_out = pack_glb_chunks(patched_doc, trailing)
@@ -481,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-mit", action="store_true", help="with --check, enforce MIT/SFW policy values")
     parser.add_argument("--name", type=str, help="override meta.name when using --apply-mit")
     parser.add_argument("--author", action="append", dest="authors", help="override meta.authors (repeatable)")
+    parser.add_argument("--copyright", type=str, dest="copyright_info",
+                        help="override meta.copyrightInformation with a MIT-compatible notice when using --apply-mit")
     parser.add_argument("--overwrite", action="store_true", help="allow replacing an existing --out file")
     parser.add_argument("--max-bytes", type=int, default=vp.MAX_FILE_BYTES)
     parser.add_argument("--json", action="store_true", dest="as_json", help="print machine-readable JSON summary")
@@ -490,8 +539,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--max-bytes must be positive")
 
     if args.check is not None:
-        if args.out is not None or args.name is not None or args.authors is not None or args.overwrite:
-            parser.error("--out, --name, --author and --overwrite can only be used with --apply-mit")
+        if (args.out is not None or args.name is not None or args.authors is not None
+                or args.copyright_info is not None or args.overwrite):
+            parser.error("--out, --name, --author, --copyright and --overwrite can only be used with --apply-mit")
         report = check_vrm_file(args.check, require_mit=args.require_mit, max_bytes=args.max_bytes)
         if args.as_json:
             _emit(json.dumps(report, indent=2))
@@ -513,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out,
             name=args.name,
             authors=args.authors,
+            copyright_info=args.copyright_info,
             overwrite=args.overwrite,
             max_bytes=args.max_bytes,
         )

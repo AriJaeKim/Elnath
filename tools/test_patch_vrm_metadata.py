@@ -410,7 +410,7 @@ class PatchVrmMetadataTests(unittest.TestCase):
         valid_opt = {
             **base_meta,
             "version": "1.2",
-            "copyrightInformation": "(c) Elnath contributors",
+            "copyrightInformation": "(c) Elnath contributors (MIT)",
             "contactInformation": "https://example.invalid/contact",
             "thirdPartyLicenses": "None",
             "references": ["https://example.invalid/ref"],
@@ -445,6 +445,91 @@ class PatchVrmMetadataTests(unittest.TestCase):
                 code, _, _ = self.run_cli("--apply-mit", str(src), "--out", str(out))
                 self.assertEqual(code, 2)
                 self.assertFalse(out.exists())
+
+    def test_copyright_policy_override_and_unexpected_meta_keys(self):
+        base_meta = {"name": "CopyCheck", "authors": ["Elnath"], **pvm.MIT_SFW_META}
+        for bad_copy in (
+            "All rights reserved - Proprietary",
+            "(c) Elnath contributors",
+            "MIT License - All rights reserved",
+            "MIT Proprietary",
+        ):
+            with self.subTest(bad_copy=bad_copy):
+                _, _, data = make_synthetic_vrm({**base_meta, "copyrightInformation": bad_copy})
+                src = self.root / f"copy_{abs(hash(bad_copy)) % 10000}.vrm"
+                out = self.root / f"copy_out_{abs(hash(bad_copy)) % 10000}.vrm"
+                src.write_bytes(data)
+                # Plain VRM 1.0 --check passes, but --require-mit rejects it.
+                self.assertTrue(pvm.check_vrm_file(src, require_mit=False)["valid"])
+                rep = pvm.check_vrm_file(src, require_mit=True)
+                self.assertFalse(rep["valid"])
+                self.assertTrue(any("copyrightInformation" in e for e in rep["errors"]))
+                # --apply-mit without --copyright refuses to carry contradictory copyright.
+                code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(out))
+                self.assertEqual(code, 2)
+                self.assertIn("--copyright", stderr)
+                self.assertFalse(out.exists())
+                # --apply-mit WITH MIT-compatible --copyright succeeds and replaces it.
+                ok_code, _, ok_err = self.run_cli(
+                    "--apply-mit", str(src), "--out", str(out),
+                    "--copyright", "Copyright (c) Elnath contributors. MIT License.",
+                )
+                self.assertEqual(ok_code, 0, ok_err)
+                ok_rep = pvm.check_vrm_file(out, require_mit=True)
+                self.assertTrue(ok_rep["valid"])
+                self.assertEqual(
+                    ok_rep["meta"]["copyrightInformation"],
+                    "Copyright (c) Elnath contributors. MIT License.",
+                )
+
+        # Invalid --copyright override is refused, and --copyright with --check is refused.
+        _, _, clean_data = make_synthetic_vrm(base_meta)
+        clean_src = self.root / "clean.vrm"
+        clean_out = self.root / "clean_out.vrm"
+        clean_src.write_bytes(clean_data)
+        self.assertEqual(
+            self.run_cli("--apply-mit", str(clean_src), "--out", str(clean_out), "--copyright", "All rights reserved")[0],
+            2,
+        )
+        with self.assertRaises(SystemExit) as stop:
+            self.run_cli("--check", str(clean_src), "--copyright", "MIT")
+        self.assertEqual(stop.exception.code, 2)
+
+        # Unexpected extra meta keys are rejected under --require-mit and --apply-mit.
+        _, _, extra_data = make_synthetic_vrm({**base_meta, "internalNote": "do not ship"})
+        extra_src = self.root / "extra.vrm"
+        extra_out = self.root / "extra_out.vrm"
+        extra_src.write_bytes(extra_data)
+        extra_rep = pvm.check_vrm_file(extra_src, require_mit=True)
+        self.assertFalse(extra_rep["valid"])
+        self.assertTrue(any("internalNote" in e for e in extra_rep["errors"]))
+        self.assertEqual(self.run_cli("--apply-mit", str(extra_src), "--out", str(extra_out))[0], 2)
+        self.assertFalse(extra_out.exists())
+
+    def test_apply_mit_refuses_broken_symlink_without_overwrite(self):
+        _, _, valid_glb = make_synthetic_vrm()
+        src = self.root / "src_sym.vrm"
+        out = self.root / "broken_link.vrm"
+        src.write_bytes(valid_glb)
+        # Always verify via mocked is_symlink (works even on Windows without SeCreateSymbolicLinkPrivilege).
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda self_p: self_p == out):
+            code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(out))
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", stderr)
+        # Also test a real broken symlink if the host OS allows creating symlinks.
+        try:
+            os.symlink(self.root / "does_not_exist.vrm", out)
+        except OSError:
+            return
+        code_real, _, stderr_real = self.run_cli("--apply-mit", str(src), "--out", str(out))
+        self.assertEqual(code_real, 2)
+        self.assertIn("already exists", stderr_real)
+        self.assertTrue(out.is_symlink())
+
+    def test_bundled_yura_passes_require_mit(self):
+        yura = Path(__file__).resolve().parents[1] / "assets" / "avatars" / "yura.vrm"
+        rep = pvm.check_vrm_file(yura, require_mit=True)
+        self.assertTrue(rep["valid"], rep["errors"])
 
 
 if __name__ == "__main__":

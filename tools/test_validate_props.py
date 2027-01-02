@@ -942,6 +942,214 @@ class ValidateProps(unittest.TestCase):
         self.assertIn("avatar_budget[hero_lod0]: FAIL 867,696 tris", self.log.getvalue())
         self.assertEqual(self.main(yura, "--enforce-avatar-budget", "--avatar-tier", "hero_lod0"), 1)
 
+    def test_vrm_spring_bone_validation(self):
+        def make_spring_avatar():
+            doc, binary = avatar()
+            doc["extensionsUsed"].append("VRMC_springBone")
+            doc["extensions"]["VRMC_springBone"] = {
+                "specVersion": "1.0",
+                "colliders": [
+                    {"node": 1, "shape": {"sphere": {"offset": [0, 0, 0], "radius": 0.08}}},
+                    {"node": 2, "shape": {"capsule": {"offset": [0, 0, 0], "tail": [0, 0.1, 0], "radius": 0.05}}},
+                ],
+                "colliderGroups": [{"name": "body", "colliders": [0, 1]}],
+                "springs": [{
+                    "name": "hair",
+                    "center": 1,
+                    "colliderGroups": [0],
+                    "joints": [{
+                        "node": 3,
+                        "hitRadius": 0.02,
+                        "stiffness": 1.5,
+                        "gravityPower": 0.5,
+                        "gravityDir": [0, -1, 0],
+                        "dragForce": 0.4,
+                    }],
+                }],
+            }
+            return doc, binary
+
+        self.assertEqual(self.check(make_spring_avatar(), "body.vrm")["errors"], [])
+
+        cases = [
+            (lambda d: d["extensions"]["VRMC_springBone"].update(specVersion="0.9"), "specVersion"),
+            (lambda d: d["extensionsUsed"].remove("VRMC_springBone"), "extensionsUsed does not list VRMC_springBone"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliders"][0].update(node=999), "colliders[0].node"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliders"][0]["shape"]["sphere"].update(radius=-0.1), "radius"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliders"][1]["shape"]["capsule"].update(radius=-1.0), "radius"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliders"][1]["shape"]["capsule"].update(tail=[0, 1]), "tail"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliders"][0].update(shape={}), "sphere or capsule"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["colliderGroups"][0].update(colliders=[9]), "colliderGroups[0].colliders"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0].update(center=999), "springs[0].center"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0].update(colliderGroups=[5]), "springs[0].colliderGroups"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0].update(joints=[]), "non-empty array"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(node=999), "joints[0].node"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(hitRadius=-5.0), "hitRadius"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(gravityPower=-9.0), "gravityPower"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(stiffness=-0.1), "stiffness"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(dragForce=1.5), "dragForce"),
+            (lambda d: d["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0].update(gravityDir=[0, -1]), "gravityDir"),
+        ]
+        for mutate, expected in cases:
+            with self.subTest(expected=expected):
+                doc, binary = make_spring_avatar()
+                mutate(doc)
+                self.assert_error(self.check((doc, binary), "body.vrm"), expected)
+
+    def test_primitive_mode_triangles_divisibility_and_normalized_rules(self):
+        # Invalid primitive modes.
+        for bad_mode in (-1, 7, 99, True, "4"):
+            with self.subTest(bad_mode=bad_mode):
+                doc, binary = model()
+                doc["meshes"][0]["primitives"][0]["mode"] = bad_mode
+                self.assert_error(self.check((doc, binary)), ".mode is")
+
+        # TRIANGLES (mode=4) with index count not divisible by 3 must fail; TRIANGLE_STRIP (5) passes.
+        for mode, should_pass in ((4, False), (5, True)):
+            with self.subTest(mode=mode):
+                doc, binary = model()
+                idx_bytes = struct.pack("<4H", 0, 1, 2, 0)
+                offset = len(binary)
+                binary += idx_bytes
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                doc["accessors"].append({"bufferView": 1, "componentType": 5123, "count": 4, "type": "SCALAR"})
+                doc["meshes"][0]["primitives"][0].update(indices=1, mode=mode)
+                doc["buffers"][0]["byteLength"] = len(binary)
+                report = self.check((doc, binary))
+                if should_pass:
+                    self.assertEqual(report["errors"], [])
+                else:
+                    self.assert_error(report, "not divisible by 3")
+
+        # Indices with normalized=True must be rejected across all index componentTypes.
+        for ct, fmt in ((5121, "<3B"), (5123, "<3H"), (5125, "<3I")):
+            with self.subTest(norm_idx_ct=ct):
+                doc, binary = model()
+                idx_bytes = struct.pack(fmt, 0, 1, 2)
+                offset = len(binary)
+                binary += idx_bytes + bytes(-len(idx_bytes) % 4)
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(idx_bytes)})
+                doc["accessors"].append({
+                    "bufferView": 1, "componentType": ct, "count": 3, "type": "SCALAR", "normalized": True,
+                })
+                doc["meshes"][0]["primitives"][0]["indices"] = 1
+                doc["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((doc, binary)), "indices must not be normalized")
+
+        # FLOAT (5126) and UNSIGNED_INT (5125) accessors cannot have normalized=True.
+        for ct, kind, raw in ((5126, "VEC2", struct.pack("<6f", 0, 0, 1, 0, 0, 1)),
+                              (5125, "SCALAR", struct.pack("<3I", 0, 1, 2))):
+            with self.subTest(non_norm_ct=ct):
+                doc, binary = model()
+                offset = len(binary)
+                binary += raw
+                doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw)})
+                doc["accessors"].append({
+                    "bufferView": 1, "componentType": ct, "count": 3, "type": kind, "normalized": True,
+                })
+                if kind == "VEC2":
+                    doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = 1
+                doc["buffers"][0]["byteLength"] = len(binary)
+                self.assert_error(self.check((doc, binary)), "normalized cannot be true")
+
+    def test_morph_targets_skins_samplers_and_gltf_uri_traversal(self):
+        # Morph targets: valid VEC3 FLOAT TANGENT passes; VEC4 TANGENT, missing bounds, non-FLOAT fail.
+        doc, binary = model()
+        delta_bytes = struct.pack("<9f", 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        offset = len(binary)
+        binary += delta_bytes
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(delta_bytes)})
+        doc["accessors"].append({
+            "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0, 0, 0], "max": [0, 0, 0],
+        })
+        doc["meshes"][0]["primitives"][0]["targets"] = [{"POSITION": 1, "TANGENT": 1}]
+        doc["buffers"][0]["byteLength"] = len(binary)
+        self.assertEqual(self.check((doc, binary))["errors"], [])
+
+        # Missing POSITION bounds on morph target fails.
+        bad_bounds = copy.deepcopy(doc)
+        del bad_bounds["accessors"][1]["min"]
+        self.assert_error(self.check((bad_bounds, binary)), "morph[0] POSITION has no finite bounds")
+
+        # Non-FLOAT morph target fails.
+        bad_ct = copy.deepcopy(doc)
+        bad_ct["accessors"][1]["componentType"] = 5123
+        bad_ct["bufferViews"][1]["byteLength"] = 18
+        self.assert_error(self.check((bad_ct, binary)), "morph[0] POSITION expected FLOAT")
+
+        # VEC4 morph TANGENT fails (glTF 2.0 morph TANGENT must be VEC3).
+        bad_tan_doc, bad_tan_bin = model()
+        tan4_bytes = struct.pack("<12f", *(0, 0, 1, 1) * 3)
+        bad_tan_doc["bufferViews"].append({"buffer": 0, "byteOffset": len(bad_tan_bin), "byteLength": len(tan4_bytes)})
+        bad_tan_bin += tan4_bytes
+        bad_tan_doc["accessors"].append({"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC4"})
+        bad_tan_doc["meshes"][0]["primitives"][0]["targets"] = [{"TANGENT": 1}]
+        bad_tan_doc["buffers"][0]["byteLength"] = len(bad_tan_bin)
+        self.assert_error(self.check((bad_tan_doc, bad_tan_bin)), "expected VEC3")
+
+        # Skin skeleton OOB and inverseBindMatrices componentType/normalized checks.
+        skin_doc, skin_bin = avatar()
+        ibm_bytes = struct.pack("<16f", *([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])) * len(props.REQUIRED_BONES)
+        skin_doc["bufferViews"].append({"buffer": 0, "byteOffset": len(skin_bin), "byteLength": len(ibm_bytes)})
+        skin_bin += ibm_bytes
+        skin_doc["accessors"].append({
+            "bufferView": len(skin_doc["bufferViews"]) - 1, "componentType": 5126,
+            "count": len(props.REQUIRED_BONES), "type": "MAT4",
+        })
+        ibm_idx = len(skin_doc["accessors"]) - 1
+        skin_doc["skins"][0]["skeleton"] = 1
+        skin_doc["skins"][0]["inverseBindMatrices"] = ibm_idx
+        skin_doc["buffers"][0]["byteLength"] = len(skin_bin)
+        self.assertEqual(self.check((skin_doc, skin_bin), "body.vrm")["errors"], [])
+
+        oob_skel = copy.deepcopy(skin_doc)
+        oob_skel["skins"][0]["skeleton"] = 999
+        self.assert_error(self.check((oob_skel, skin_bin), "body.vrm"), "skins[0].skeleton")
+
+        norm_ibm = copy.deepcopy(skin_doc)
+        norm_ibm["accessors"][ibm_idx]["normalized"] = True
+        self.assert_error(self.check((norm_ibm, skin_bin), "body.vrm"), "inverseBindMatrices expected FLOAT")
+
+        int_ibm = copy.deepcopy(skin_doc)
+        int_ibm["accessors"][ibm_idx]["componentType"] = 5123
+        self.assert_error(self.check((int_ibm, skin_bin), "body.vrm"), "inverseBindMatrices expected FLOAT")
+
+        # Texture sampler bounds.
+        tex_doc, tex_bin = model()
+        tex_doc["images"] = [{"uri": "data:image/png;base64,AA=="}]
+        tex_doc["samplers"] = [{}]
+        tex_doc["textures"] = [{"source": 0, "sampler": 0}]
+        self.assertEqual(self.check((tex_doc, tex_bin))["errors"], [])
+        tex_doc["textures"][0]["sampler"] = 1
+        self.assert_error(self.check((tex_doc, tex_bin)), "textures[0].sampler")
+
+        # External .gltf image and buffer URI path traversal checks.
+        for bad_uri in ("../secret.png", "%2e%2e/secret.png", "a/../../secret.png",
+                        "/etc/passwd", "C:\\secret.png", "file:///etc/passwd", "http://example.com/a.png"):
+            with self.subTest(bad_uri=bad_uri):
+                gltf_doc, _ = model()
+                gltf_doc["buffers"][0]["uri"] = "prop.bin"
+                gltf_doc["images"] = [{"uri": bad_uri}]
+                self.assert_error(self.check(json.dumps(gltf_doc).encode(), "prop.gltf"), "escapes the asset directory")
+
+        safe_gltf, _ = model()
+        safe_gltf["buffers"][0]["uri"] = "sub/prop.bin"
+        safe_gltf["images"] = [{"uri": "textures/albedo.png"}]
+        self.assertEqual(self.check(json.dumps(safe_gltf).encode(), "prop.gltf")["errors"], [])
+
+    def test_run_validator_rejects_duplicate_keys_and_non_finite_json(self):
+        self.which.return_value = str(self.root / "bin" / "gltf_validator")
+        prop = self.root / "prop.glb"
+        prop.write_bytes(pack(*model()))
+        for bad_stdout in (
+            '{"issues":{"numErrors":1,"numErrors":0,"numWarnings":0}}',
+            '{"issues":{"numErrors":NaN,"numWarnings":0}}',
+        ):
+            with self.subTest(bad_stdout=bad_stdout):
+                self.run_cli.return_value = subprocess.CompletedProcess([], 0, bad_stdout, "")
+                self.assertEqual(self.main(prop), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
