@@ -317,6 +317,8 @@ fn mastery_event(sent: &OwnerMastery, now: &OwnerMastery) -> bool {
 
 impl Seat {
     fn reject(&mut self, tick: u64, reason: &'static str) {
+        // The client would refuse the whole owner message.
+        debug_assert!(reason.len() <= crate::MAX_REJECTION_REASON_BYTES);
         self.hold = None;
         self.rejected = Some(Rejection {
             seq: self.seq,
@@ -1011,14 +1013,24 @@ impl RegionalListing {
     }
 }
 
-/// The plot sites of every region an owner has been sent, derived once each.
-/// They come from the generated land alone and the atlas never forgets a region,
-/// so nothing here goes stale or outgrows it.
+/// Regions whose plot sites [`PlotSites`] keeps.
+const MAX_CACHED_PLOT_SITE_REGIONS: usize = 64;
+
+/// The plot sites of the regions owners were last sent. They come from the
+/// generated land alone, so nothing here goes stale, and a region that was
+/// dropped for a newer one derives the same sites again.
 #[derive(Default)]
 struct PlotSites {
-    regions: BTreeMap<RegionCoord, Vec<PlotSiteView>>,
+    regions: BTreeMap<RegionCoord, CachedSites>,
+    /// Counts reads. No two regions share a `read_at`, so eviction has no ties.
+    reads: u64,
     #[cfg(test)]
     builds: usize,
+}
+
+struct CachedSites {
+    read_at: u64,
+    sites: Vec<PlotSiteView>,
 }
 
 impl PlotSites {
@@ -1028,13 +1040,25 @@ impl PlotSites {
         if sim.living_rev() == 0 {
             return &[];
         }
-        self.regions.entry(region).or_insert_with(|| {
+        self.reads += 1;
+        if self.regions.len() >= MAX_CACHED_PLOT_SITE_REGIONS
+            && !self.regions.contains_key(&region)
+            && let Some((&oldest, _)) = self.regions.iter().min_by_key(|(_, kept)| kept.read_at)
+        {
+            self.regions.remove(&oldest);
+        }
+        let kept = self.regions.entry(region).or_insert_with(|| {
             #[cfg(test)]
             {
                 self.builds += 1;
             }
-            sim.plot_site_views()
-        })
+            CachedSites {
+                read_at: 0,
+                sites: sim.plot_site_views(),
+            }
+        });
+        kept.read_at = self.reads;
+        &kept.sites
     }
 }
 
