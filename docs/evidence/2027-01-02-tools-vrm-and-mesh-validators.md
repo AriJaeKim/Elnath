@@ -1,7 +1,7 @@
 # VRM, mesh, layer, and secondary-motion validator hardening
 
 - Date: 2027-01-02 JST
-- Tested commit: `ad91ffdcdeaab79cde6b744f00de729f0295d101`
+- Tested commit: `09dfd91bb028845d425213196f2947e01037409c`
 - Base: `origin/main` at `f24ef6efda4d0a5d35248211dffbb90ede511673`
 - Host: Windows 11, CPU only, Python 3 (standard library only; no Cargo run)
 
