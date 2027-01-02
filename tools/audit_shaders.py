@@ -76,6 +76,10 @@ HANDLE_TYPE_RE = re.compile(
 VAR_DECL_FULL_RE = re.compile(
     r"^var(?:\s*<([^>]*)>)?\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=;]+)"
 )
+ALIAS_DECL_RE = re.compile(
+    r"^alias\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$",
+    re.DOTALL,
+)
 STRUCT_HEADER_RE = re.compile(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 DISCARD_RE = re.compile(r"\bdiscard\s*;")
 BREAK_STMT_RE = re.compile(r"^break$")
@@ -1236,6 +1240,7 @@ def _scan_module(
     depth: int = 0,
     module_vars: list[ModuleVarItem] | None = None,
     structs: dict[str, StructItem] | None = None,
+    type_aliases: dict[str, list[str]] | None = None,
 ) -> None:
     """Walk top-level WGSL/WESL declarations while tracking @if/@elif/@else guards."""
     if depth > MAX_NESTING_DEPTH:
@@ -1337,6 +1342,7 @@ def _scan_module(
                 depth + 1,
                 module_vars,
                 structs,
+                type_aliases,
             )
             update_chain()
             pos = close + 1
@@ -1403,6 +1409,21 @@ def _scan_module(
                     update_chain()
                     pos = after
                     continue
+
+        if kw == "alias":
+            semi = _find_statement_end(clean, pos, end)
+            if type_aliases is not None:
+                alias_m = ALIAS_DECL_RE.match(clean[pos:semi].strip())
+                if alias_m:
+                    alias_name = alias_m.group(1)
+                    alias_target = re.sub(r"\s+", " ", alias_m.group(2).strip())
+                    if alias_target:
+                        targets = type_aliases.setdefault(alias_name, [])
+                        if alias_target not in targets:
+                            targets.append(alias_target)
+            update_chain()
+            pos = semi + 1 if semi < end else end
+            continue
 
         # Variable / binding declaration or other semicolon-terminated item
         semi = _find_statement_end(clean, pos, end)
@@ -2885,8 +2906,16 @@ def _apply_negated_guard_bounds(
     local_unit: set[str],
     local_nonneg: set[str],
     local_pos: set[str],
+    immutable_vars: set[str] | None = None,
 ) -> None:
-    """Refine `local_nonneg`/`local_pos` after falling past `if <cond> { return; }`."""
+    """Refine `local_nonneg`/`local_pos` after falling past `if <cond> { return; }`.
+
+    Restricted strictly to immutable bindings (`let`, `const`, and formal
+    function parameters) so mutable `var` bindings cannot carry stale guard
+    facts past reassignments, pointer mutations, or loop back-edges.
+    """
+    if not immutable_vars:
+        return
     for clause in _split_top_level_logical_or(cond_text):
         cmp_parts = _split_top_level_comparison(clause)
         if cmp_parts is None:
@@ -2896,7 +2925,7 @@ def _apply_negated_guard_bounds(
         if op in {">=", ">"} and IDENT_RE.fullmatch(rhs) and not IDENT_RE.fullmatch(lhs):
             lhs, rhs = rhs, lhs
             op = "<=" if op == ">=" else "<"
-        if not IDENT_RE.fullmatch(lhs):
+        if not IDENT_RE.fullmatch(lhs) or lhs not in immutable_vars:
             continue
         if op == "<=":
             # Negation: lhs > rhs
@@ -3046,102 +3075,130 @@ LET_INIT_RE = re.compile(
     r"^(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$",
     re.DOTALL,
 )
+INC_DEC_PREFIX_RE = re.compile(
+    r"(?:\+\+|--)\s*(?:[\(*]\s*)*([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+INC_DEC_POSTFIX_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\)?(?:\s*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]*\]))*\s*(?:\+\+|--)"
+)
 
 
-def _apply_math_local_decl(
-    stmt_text: str,
-    has_cond_attr: bool,
-    local_consts: ConstScope,
-    declared_here: set[str],
-    local_unit: set[str],
-    local_signed: set[str],
-    local_nonneg: set[str],
-    local_pos: set[str],
-) -> None:
-    """Update local constant values and math-domain sets for `const`/`let`/`var`."""
+def _extract_addr_taken_idents(span: str) -> set[str]:
+    """Return identifiers whose address is taken via unary `&ident` in `span`."""
+    taken: set[str] = set()
+    n = len(span)
+    i = 0
+    while i < n:
+        if span[i] != "&":
+            i += 1
+            continue
+        if i + 1 < n and span[i + 1] in ("&", "="):
+            i += 2
+            continue
+        if i > 0 and span[i - 1] == "&":
+            i += 1
+            continue
+        prev_idx = i - 1
+        while prev_idx >= 0 and span[prev_idx].isspace():
+            prev_idx -= 1
+        is_unary = True
+        if prev_idx >= 0 and (span[prev_idx].isalnum() or span[prev_idx] in "_.)]"):
+            word_start = prev_idx
+            while word_start >= 0 and (
+                span[word_start].isalnum() or span[word_start] == "_"
+            ):
+                word_start -= 1
+            prev_word = span[word_start + 1:prev_idx + 1]
+            if prev_word not in {"return"}:
+                is_unary = False
+        if is_unary:
+            k = i + 1
+            while k < n and (span[k].isspace() or span[k] in "(*"):
+                k += 1
+            m = IDENT_RE.match(span, k)
+            if m:
+                taken.add(m.group(0))
+        i += 1
+    return taken
+
+
+def _extract_stmt_mutated_idents(stmt_text: str) -> set[str]:
+    """Return identifiers mutated in `stmt_text` via assignment, `++`/`--`, or `&x`."""
     stmt = stmt_text.strip()
-    m_let = LET_INIT_RE.match(stmt)
-    if m_let:
-        name, rhs = m_let.group(1), m_let.group(2).strip()
-        rhs_unit = _is_unit_interval_expr(
-            rhs, local_consts, local_unit, 0, local_nonneg, local_pos
-        )
-        rhs_signed = rhs_unit or _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed)
-        rhs_nonneg = rhs_unit or _is_nonneg_expr(
-            rhs, local_consts, local_unit, local_nonneg, 0, local_pos
-        )
-        rhs_pos = _is_strictly_pos_expr(
-            rhs, local_consts, local_pos, 0, local_unit, local_nonneg
-        )
-        ambiguous_cond = name in declared_here or (has_cond_attr and name in local_consts)
-        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
-        local_unit.discard(name)
-        local_signed.discard(name)
-        local_nonneg.discard(name)
-        local_pos.discard(name)
-        if not ambiguous_cond:
-            if rhs_unit:
-                local_unit.add(name)
-            if rhs_signed:
-                local_signed.add(name)
-            if rhs_nonneg or rhs_pos:
-                local_nonneg.add(name)
-            if rhs_pos:
-                local_pos.add(name)
-        return
-    m_let_any = LET_STMT_RE.match(stmt)
-    if m_let_any:
-        name = m_let_any.group(1)
-        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
-        local_unit.discard(name)
-        local_signed.discard(name)
-        local_nonneg.discard(name)
-        local_pos.discard(name)
-        return
-    m_var = VAR_STMT_RE.match(stmt)
-    if m_var:
-        name = m_var.group(1)
-        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
-        local_unit.discard(name)
-        local_signed.discard(name)
-        local_nonneg.discard(name)
-        local_pos.discard(name)
-        return
-    m_assign = ASSIGN_IDENT_RE.match(stmt)
-    if m_assign:
-        name = m_assign.group(1)
-        local_unit.discard(name)
-        local_signed.discard(name)
-        local_nonneg.discard(name)
-        local_pos.discard(name)
+    if not stmt:
+        return set()
+    mutated = _extract_addr_taken_idents(stmt)
+    for m in INC_DEC_PREFIX_RE.finditer(stmt):
+        mutated.add(m.group(1))
+    for m in INC_DEC_POSTFIX_RE.finditer(stmt):
+        mutated.add(m.group(1))
+
+    if LET_STMT_RE.match(stmt) or VAR_STMT_RE.match(stmt) or CONST_STMT_RE.match(stmt):
+        return mutated
+
+    paren = brack = brace = 0
+    n = len(stmt)
+    for i, ch in enumerate(stmt):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            brack += 1
+        elif ch == "]":
+            brack = max(0, brack - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "=" and paren == 0 and brack == 0 and brace == 0:
+            if i + 1 < n and stmt[i + 1] == "=":
+                continue
+            if i > 0 and stmt[i - 1] in ("!", "<", ">", "="):
+                if not (i >= 2 and stmt[i - 2:i] in ("<<", ">>")):
+                    continue
+            lhs_end = i
+            if i >= 2 and stmt[i - 2:i] in ("<<", ">>"):
+                lhs_end = i - 2
+            elif i >= 1 and stmt[i - 1] in "+-*/%&|^":
+                lhs_end = i - 1
+            lhs = stmt[:lhs_end].lstrip()
+            while lhs and lhs[0] in "(*":
+                lhs = lhs[1:].lstrip()
+            m_lhs = IDENT_RE.match(lhs)
+            if m_lhs:
+                mutated.add(m_lhs.group(0))
+            break
+    return mutated
 
 
-def _track_math_bounds_in_block(
+def _collect_outer_mutations_in_block(
     clean: str,
     start: int,
     end: int,
-    constants: ConstScope,
-    unit_vars: set[str],
-    signed_unit_vars: set[str],
-    nonneg_vars: set[str],
-    pos_vars: set[str],
-    line_starts: list[int],
-    findings: list[Finding],
     depth: int = 0,
-    helper_call_re: re.Pattern[str] | None = None,
-    helper_call_sites: dict[str, list[list[tuple[bool, bool, bool, bool]]]] | None = None,
-) -> None:
+) -> set[str]:
+    """Return identifiers mutated in `start..end` prior to any local declaration."""
     if depth > MAX_NESTING_DEPTH:
         raise ShaderParseDepthError(
             f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
         )
-    local_consts = dict(constants)
     declared_here: set[str] = set()
-    local_unit = set(unit_vars)
-    local_signed = set(signed_unit_vars)
-    local_nonneg = set(nonneg_vars)
-    local_pos = set(pos_vars)
+    outer_mutated: set[str] = set()
     pos = start
+
+    def record_stmt(seg: str, decl_set: set[str]) -> None:
+        stripped = seg.strip()
+        if not stripped:
+            return
+        for name in _extract_stmt_mutated_idents(stripped):
+            if name not in decl_set:
+                outer_mutated.add(name)
+        for decl_re in (CONST_STMT_RE, LET_STMT_RE, VAR_STMT_RE):
+            dm = decl_re.match(stripped)
+            if dm:
+                decl_set.add(dm.group(1))
+                break
 
     while pos < end:
         pos = skip_ws(clean, pos, end)
@@ -3150,35 +3207,22 @@ def _track_math_bounds_in_block(
         if clean[pos] == ";":
             pos += 1
             continue
-        has_cond_attr = False
         while pos < end and clean[pos] == "@":
             ident_match = IDENT_RE.match(clean, pos + 1)
             if not ident_match:
                 pos += 1
                 break
-            if ident_match.group(0) in {"if", "elif", "else"}:
-                has_cond_attr = True
             _, next_pos = _read_attr_args(clean, ident_match.end(), end)
             pos = skip_ws(clean, next_pos, end)
         if pos >= end:
             break
         if clean[pos] == "{":
             close = match_delim(clean, pos, end, "{", "}")
-            _track_math_bounds_in_block(
-                clean,
-                pos + 1,
-                close,
-                local_consts,
-                local_unit,
-                local_signed,
-                local_nonneg,
-                local_pos,
-                line_starts,
-                findings,
-                depth + 1,
-                helper_call_re,
-                helper_call_sites,
-            )
+            for name in _collect_outer_mutations_in_block(
+                clean, pos + 1, close, depth + 1
+            ):
+                if name not in declared_here:
+                    outer_mutated.add(name)
             pos = close + 1
             continue
 
@@ -3212,12 +3256,284 @@ def _track_math_bounds_in_block(
                 header_open = skip_ws(clean, kw_match.end(), brace_at)
                 if header_open < brace_at and clean[header_open] == "(":
                     header_close = match_delim(clean, header_open, brace_at, "(", ")")
+                    loop_decls = set(declared_here)
+                    parts = _split_top_level_semis(clean[header_open + 1:header_close])
+                    for _, seg in parts:
+                        record_stmt(seg, loop_decls)
+                    for name in _collect_outer_mutations_in_block(
+                        clean, brace_at + 1, close, depth + 1
+                    ):
+                        if name not in loop_decls:
+                            outer_mutated.add(name)
+                    pos = close + 1
+                    continue
+            hdr = clean[stmt_start:brace_at]
+            for name in _extract_addr_taken_idents(hdr):
+                if name not in declared_here:
+                    outer_mutated.add(name)
+            for m in INC_DEC_PREFIX_RE.finditer(hdr):
+                if m.group(1) not in declared_here:
+                    outer_mutated.add(m.group(1))
+            for m in INC_DEC_POSTFIX_RE.finditer(hdr):
+                if m.group(1) not in declared_here:
+                    outer_mutated.add(m.group(1))
+            for name in _collect_outer_mutations_in_block(
+                clean, brace_at + 1, close, depth + 1
+            ):
+                if name not in declared_here:
+                    outer_mutated.add(name)
+            pos = close + 1
+            continue
+
+        stmt_body_end = semi_at if semi_at is not None else end
+        record_stmt(clean[stmt_start:stmt_body_end], declared_here)
+        pos = (semi_at + 1) if semi_at is not None else end
+
+    return outer_mutated
+
+
+def _invalidate_math_ident(
+    name: str,
+    local_consts: ConstScope,
+    local_unit: set[str],
+    local_signed: set[str],
+    local_nonneg: set[str],
+    local_pos: set[str],
+    local_immutable: set[str],
+) -> None:
+    local_unit.discard(name)
+    local_signed.discard(name)
+    local_nonneg.discard(name)
+    local_pos.discard(name)
+    local_immutable.discard(name)
+    if name in local_consts:
+        local_consts[name] = None
+
+
+def _apply_math_local_decl(
+    stmt_text: str,
+    has_cond_attr: bool,
+    local_consts: ConstScope,
+    declared_here: set[str],
+    local_unit: set[str],
+    local_signed: set[str],
+    local_nonneg: set[str],
+    local_pos: set[str],
+    local_immutable: set[str] | None = None,
+    outer_mutated: set[str] | None = None,
+) -> None:
+    """Update local constant values, immutability, and math-domain sets."""
+    stmt = stmt_text.strip()
+    imm = local_immutable if local_immutable is not None else set()
+    for mut_name in _extract_stmt_mutated_idents(stmt):
+        _invalidate_math_ident(
+            mut_name,
+            local_consts,
+            local_unit,
+            local_signed,
+            local_nonneg,
+            local_pos,
+            imm,
+        )
+        if outer_mutated is not None and mut_name not in declared_here:
+            outer_mutated.add(mut_name)
+
+    m_let = LET_INIT_RE.match(stmt)
+    if m_let:
+        name, rhs = m_let.group(1), m_let.group(2).strip()
+        rhs_unit = _is_unit_interval_expr(
+            rhs, local_consts, local_unit, 0, local_nonneg, local_pos
+        )
+        rhs_signed = rhs_unit or _is_signed_unit_expr(rhs, local_consts, local_unit, local_signed)
+        rhs_nonneg = rhs_unit or _is_nonneg_expr(
+            rhs, local_consts, local_unit, local_nonneg, 0, local_pos
+        )
+        rhs_pos = _is_strictly_pos_expr(
+            rhs, local_consts, local_pos, 0, local_unit, local_nonneg
+        )
+        ambiguous_cond = name in declared_here or (has_cond_attr and name in local_consts)
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+        if ambiguous_cond:
+            imm.discard(name)
+        else:
+            imm.add(name)
+            if rhs_unit:
+                local_unit.add(name)
+            if rhs_signed:
+                local_signed.add(name)
+            if rhs_nonneg or rhs_pos:
+                local_nonneg.add(name)
+            if rhs_pos:
+                local_pos.add(name)
+        return
+    m_let_any = LET_STMT_RE.match(stmt)
+    if m_let_any:
+        name = m_let_any.group(1)
+        ambiguous_cond = name in declared_here or (has_cond_attr and name in local_consts)
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+        if ambiguous_cond:
+            imm.discard(name)
+        else:
+            imm.add(name)
+        return
+    m_var = VAR_STMT_RE.match(stmt)
+    if m_var:
+        name = m_var.group(1)
+        _apply_local_decl(stmt, has_cond_attr, local_consts, declared_here)
+        local_unit.discard(name)
+        local_signed.discard(name)
+        local_nonneg.discard(name)
+        local_pos.discard(name)
+        imm.discard(name)
+        return
+    m_assign = ASSIGN_IDENT_RE.match(stmt)
+    if m_assign:
+        name = m_assign.group(1)
+        _invalidate_math_ident(
+            name,
+            local_consts,
+            local_unit,
+            local_signed,
+            local_nonneg,
+            local_pos,
+            imm,
+        )
+        if outer_mutated is not None and name not in declared_here:
+            outer_mutated.add(name)
+
+
+def _track_math_bounds_in_block(
+    clean: str,
+    start: int,
+    end: int,
+    constants: ConstScope,
+    unit_vars: set[str],
+    signed_unit_vars: set[str],
+    nonneg_vars: set[str],
+    pos_vars: set[str],
+    line_starts: list[int],
+    findings: list[Finding],
+    depth: int = 0,
+    helper_call_re: re.Pattern[str] | None = None,
+    helper_call_sites: dict[str, list[list[tuple[bool, bool, bool, bool]]]] | None = None,
+    immutable_vars: set[str] | None = None,
+) -> set[str]:
+    if depth > MAX_NESTING_DEPTH:
+        raise ShaderParseDepthError(
+            f"function block nesting depth exceeds {MAX_NESTING_DEPTH}"
+        )
+    local_consts = dict(constants)
+    declared_here: set[str] = set()
+    outer_mutated: set[str] = set()
+    local_unit = set(unit_vars)
+    local_signed = set(signed_unit_vars)
+    local_nonneg = set(nonneg_vars)
+    local_pos = set(pos_vars)
+    local_immutable = set(immutable_vars) if immutable_vars is not None else set()
+    pos = start
+
+    def invalidate_outer_or_local(name: str) -> None:
+        _invalidate_math_ident(
+            name,
+            local_consts,
+            local_unit,
+            local_signed,
+            local_nonneg,
+            local_pos,
+            local_immutable,
+        )
+        if name not in declared_here:
+            outer_mutated.add(name)
+
+    while pos < end:
+        pos = skip_ws(clean, pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == ";":
+            pos += 1
+            continue
+        has_cond_attr = False
+        while pos < end and clean[pos] == "@":
+            ident_match = IDENT_RE.match(clean, pos + 1)
+            if not ident_match:
+                pos += 1
+                break
+            if ident_match.group(0) in {"if", "elif", "else"}:
+                has_cond_attr = True
+            _, next_pos = _read_attr_args(clean, ident_match.end(), end)
+            pos = skip_ws(clean, next_pos, end)
+        if pos >= end:
+            break
+        if clean[pos] == "{":
+            close = match_delim(clean, pos, end, "{", "}")
+            child_muts = _track_math_bounds_in_block(
+                clean,
+                pos + 1,
+                close,
+                local_consts,
+                local_unit,
+                local_signed,
+                local_nonneg,
+                local_pos,
+                line_starts,
+                findings,
+                depth + 1,
+                helper_call_re,
+                helper_call_sites,
+                local_immutable,
+            )
+            for mut_name in child_muts:
+                invalidate_outer_or_local(mut_name)
+            pos = close + 1
+            continue
+
+        stmt_start = pos
+        paren = brack = 0
+        brace_at: int | None = None
+        semi_at: int | None = None
+        k = pos
+        while k < end:
+            ch = clean[k]
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                brack += 1
+            elif ch == "]":
+                brack = max(0, brack - 1)
+            elif ch == "{" and paren == 0 and brack == 0:
+                brace_at = k
+                break
+            elif ch == ";" and paren == 0 and brack == 0:
+                semi_at = k
+                break
+            k += 1
+
+        if brace_at is not None:
+            close = match_delim(clean, brace_at, end, "{", "}")
+            kw_match = IDENT_RE.match(clean, stmt_start)
+            kw = kw_match.group(0) if kw_match else ""
+            if kw == "for":
+                header_open = skip_ws(clean, kw_match.end(), brace_at)
+                if header_open < brace_at and clean[header_open] == "(":
+                    header_close = match_delim(clean, header_open, brace_at, "(", ")")
                     loop_consts: ConstScope = dict(local_consts)
                     loop_declared: set[str] = set()
+                    loop_outer_muts: set[str] = set()
                     loop_unit = set(local_unit)
                     loop_signed = set(local_signed)
                     loop_nonneg = set(local_nonneg)
                     loop_pos = set(local_pos)
+                    loop_immutable = set(local_immutable)
                     parts = _split_top_level_semis(clean[header_open + 1:header_close])
                     if parts:
                         init_off, init_seg = parts[0]
@@ -3245,7 +3561,29 @@ def _track_math_bounds_in_block(
                             loop_signed,
                             loop_nonneg,
                             loop_pos,
+                            loop_immutable,
+                            loop_outer_muts,
                         )
+                    backedge_muts: set[str] = set()
+                    for _, part_seg in parts[1:]:
+                        backedge_muts.update(_extract_stmt_mutated_idents(part_seg))
+                    backedge_muts.update(
+                        _collect_outer_mutations_in_block(
+                            clean, brace_at + 1, close, depth + 1
+                        )
+                    )
+                    for mut_name in backedge_muts:
+                        _invalidate_math_ident(
+                            mut_name,
+                            loop_consts,
+                            loop_unit,
+                            loop_signed,
+                            loop_nonneg,
+                            loop_pos,
+                            loop_immutable,
+                        )
+                        if mut_name not in loop_declared:
+                            loop_outer_muts.add(mut_name)
                     for part_off, part_seg in parts[1:]:
                         part_abs = header_open + 1 + part_off
                         _check_math_domain_in_span(
@@ -3262,7 +3600,7 @@ def _track_math_bounds_in_block(
                             helper_call_re,
                             helper_call_sites,
                         )
-                    _track_math_bounds_in_block(
+                    body_muts = _track_math_bounds_in_block(
                         clean,
                         brace_at + 1,
                         close,
@@ -3276,9 +3614,29 @@ def _track_math_bounds_in_block(
                         depth + 1,
                         helper_call_re,
                         helper_call_sites,
+                        loop_immutable,
                     )
+                    for mut_name in body_muts:
+                        if mut_name not in loop_declared:
+                            loop_outer_muts.add(mut_name)
+                    for mut_name in loop_outer_muts:
+                        invalidate_outer_or_local(mut_name)
                     pos = close + 1
                     continue
+
+            header_span = clean[stmt_start:brace_at]
+            header_muts = set(_extract_addr_taken_idents(header_span))
+            for m in INC_DEC_PREFIX_RE.finditer(header_span):
+                header_muts.add(m.group(1))
+            for m in INC_DEC_POSTFIX_RE.finditer(header_span):
+                header_muts.add(m.group(1))
+            if kw in {"while", "loop"}:
+                loop_body_muts = _collect_outer_mutations_in_block(
+                    clean, brace_at + 1, close, depth + 1
+                )
+                for mut_name in header_muts | loop_body_muts:
+                    invalidate_outer_or_local(mut_name)
+
             _check_math_domain_in_span(
                 clean,
                 stmt_start,
@@ -3293,7 +3651,9 @@ def _track_math_bounds_in_block(
                 helper_call_re,
                 helper_call_sites,
             )
-            _track_math_bounds_in_block(
+            for mut_name in header_muts:
+                invalidate_outer_or_local(mut_name)
+            child_muts = _track_math_bounds_in_block(
                 clean,
                 brace_at + 1,
                 close,
@@ -3307,8 +3667,11 @@ def _track_math_bounds_in_block(
                 depth + 1,
                 helper_call_re,
                 helper_call_sites,
+                local_immutable,
             )
-            if kw_match and kw_match.group(0) == "if" and not has_cond_attr:
+            for mut_name in child_muts:
+                invalidate_outer_or_local(mut_name)
+            if kw == "if" and not has_cond_attr:
                 after_if = skip_ws(clean, close + 1, end)
                 else_m = IDENT_RE.match(clean, after_if)
                 has_else = bool(else_m and else_m.group(0) == "else")
@@ -3320,6 +3683,7 @@ def _track_math_bounds_in_block(
                         local_unit,
                         local_nonneg,
                         local_pos,
+                        local_immutable,
                     )
             pos = close + 1
             continue
@@ -3349,8 +3713,12 @@ def _track_math_bounds_in_block(
             local_signed,
             local_nonneg,
             local_pos,
+            local_immutable,
+            outer_mutated,
         )
         pos = stmt_end
+
+    return outer_mutated
 
 
 def check_math_domain_hazards(
@@ -3417,6 +3785,7 @@ def check_math_domain_hazards(
                 fn_consts = dict(constants)
                 for param in fn.params:
                     fn_consts[param] = None
+                fn_immutable = set(constants) | set(fn.params)
                 s_unit, s_signed, s_nonneg, s_pos = seeded_bounds.get(
                     fn.name, (set(), set(), set(), set())
                 )
@@ -3434,6 +3803,7 @@ def check_math_domain_hazards(
                     0,
                     helper_call_re,
                     call_sites,
+                    fn_immutable,
                 )
             next_seeded: dict[str, tuple[set[str], set[str], set[str], set[str]]] = {}
             for name, helper_fn in candidate_helpers.items():
@@ -3493,6 +3863,7 @@ def check_math_domain_hazards(
         fn_consts = dict(constants)
         for param in fn.params:
             fn_consts[param] = None
+        fn_immutable = set(constants) | set(fn.params)
         s_unit, s_signed, s_nonneg, s_pos = seeded_bounds.get(
             fn.name, (set(), set(), set(), set())
         )
@@ -3508,6 +3879,7 @@ def check_math_domain_hazards(
             line_starts,
             findings,
             0,
+            immutable_vars=fn_immutable,
         )
 
 
@@ -3517,8 +3889,95 @@ def check_math_domain_hazards(
 
 STRUCT_FIELD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^,;]+)")
 UNSIZED_ARRAY_RE = re.compile(r"\barray\s*<\s*[^,<>]+\s*>")
+ARRAY_START_RE = re.compile(r"\barray\s*<")
 NON_HOST_SHAREABLE_RE = re.compile(r"\b(?:bool|atomic|ptr)\b")
 NON_STORAGE_SHAREABLE_RE = re.compile(r"\b(?:bool|ptr)\b")
+MAX_ALIAS_EXPANSION_DEPTH = 32
+MAX_ALIAS_VARIANTS = 16
+MAX_ALIAS_EXPANSION_CHARS = 4096
+
+
+def _has_unsized_array(type_expr: str) -> bool:
+    """Return True if `type_expr` contains a runtime-sized `array<Elem>` (no length arg)."""
+    for match in ARRAY_START_RE.finditer(type_expr):
+        open_idx = match.end() - 1
+        depth = 0
+        has_top_comma = False
+        closed = False
+        for k in range(open_idx, len(type_expr)):
+            ch = type_expr[k]
+            if ch == "<":
+                depth += 1
+            elif ch == ">":
+                depth -= 1
+                if depth == 0:
+                    closed = True
+                    break
+            elif ch == "," and depth == 1:
+                has_top_comma = True
+        if closed and not has_top_comma:
+            return True
+    return False
+
+
+def _expand_type_variants(
+    type_expr: str,
+    type_aliases: dict[str, list[str]] | None,
+    expanding: frozenset[str] = frozenset(),
+    depth: int = 0,
+) -> list[str]:
+    """Resolve WGSL `alias Name = Target;` type names with a cycle guard."""
+    norm = re.sub(r"\s+", " ", type_expr.strip())
+    if (
+        not type_aliases
+        or not norm
+        or depth >= MAX_ALIAS_EXPANSION_DEPTH
+        or len(norm) > MAX_ALIAS_EXPANSION_CHARS
+    ):
+        return [norm]
+
+    variants: list[str] = [""]
+    last = 0
+    for match in IDENT_RE.finditer(norm):
+        ident = match.group(0)
+        prefix = norm[last:match.start()]
+        last = match.end()
+        if ident in type_aliases and ident not in expanding:
+            target_expansions: list[str] = []
+            for target in type_aliases[ident]:
+                for expanded in _expand_type_variants(
+                    target,
+                    type_aliases,
+                    expanding | {ident},
+                    depth + 1,
+                ):
+                    if expanded not in target_expansions:
+                        target_expansions.append(expanded)
+                    if len(target_expansions) >= MAX_ALIAS_VARIANTS:
+                        break
+                if len(target_expansions) >= MAX_ALIAS_VARIANTS:
+                    break
+            if not target_expansions:
+                target_expansions = [ident]
+            next_variants: list[str] = []
+            for base in variants:
+                for repl in target_expansions:
+                    candidate = base + prefix + repl
+                    if len(candidate) > MAX_ALIAS_EXPANSION_CHARS:
+                        candidate = base + prefix + ident
+                    if candidate not in next_variants:
+                        next_variants.append(candidate)
+                    if len(next_variants) >= MAX_ALIAS_VARIANTS:
+                        break
+                if len(next_variants) >= MAX_ALIAS_VARIANTS:
+                    break
+            variants = next_variants
+        else:
+            variants = [base + prefix + ident for base in variants]
+    tail = norm[last:]
+    if tail:
+        variants = [base + tail for base in variants]
+    return variants
 
 
 def _check_storage_struct_fields(
@@ -3528,6 +3987,7 @@ def _check_storage_struct_fields(
     var_line: int,
     findings: list[Finding],
     visited: set[str],
+    type_aliases: dict[str, list[str]] | None = None,
 ) -> None:
     if struct_name in visited or struct_name not in structs:
         return
@@ -3536,24 +3996,36 @@ def _check_storage_struct_fields(
     for match in STRUCT_FIELD_RE.finditer(item.body):
         field_name = match.group(1)
         field_type = re.sub(r"\s+", " ", match.group(2).strip())
-        bad_kind = NON_STORAGE_SHAREABLE_RE.search(field_type)
-        if bad_kind:
-            findings.append(
-                Finding(
-                    rule="binding-uniform-consistency",
-                    severity="error",
-                    line=var_line,
-                    message=(
-                        f"storage '{var_name}' uses struct '{struct_name}' containing "
-                        f"non-host-shareable '{bad_kind.group(0)}' field '{field_name}'"
-                    ),
+        resolved_variants = _expand_type_variants(field_type, type_aliases)
+        reported_kinds: set[str] = set()
+        for resolved_field_type in resolved_variants:
+            for bad_kind in NON_STORAGE_SHAREABLE_RE.finditer(resolved_field_type):
+                kind = bad_kind.group(0)
+                if kind in reported_kinds:
+                    continue
+                reported_kinds.add(kind)
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=var_line,
+                        message=(
+                            f"storage '{var_name}' uses struct '{struct_name}' containing "
+                            f"non-host-shareable '{kind}' field '{field_name}'"
+                        ),
+                    )
                 )
-            )
-        for nested in IDENT_RE.finditer(field_type):
-            if nested.group(0) in structs:
-                _check_storage_struct_fields(
-                    nested.group(0), structs, var_name, var_line, findings, visited
-                )
+            for nested in IDENT_RE.finditer(resolved_field_type):
+                if nested.group(0) in structs:
+                    _check_storage_struct_fields(
+                        nested.group(0),
+                        structs,
+                        var_name,
+                        var_line,
+                        findings,
+                        visited,
+                        type_aliases,
+                    )
 
 
 def _check_uniform_struct_fields(
@@ -3563,6 +4035,7 @@ def _check_uniform_struct_fields(
     var_line: int,
     findings: list[Finding],
     visited: set[str],
+    type_aliases: dict[str, list[str]] | None = None,
 ) -> None:
     if struct_name in visited or struct_name not in structs:
         return
@@ -3571,43 +4044,58 @@ def _check_uniform_struct_fields(
     for match in STRUCT_FIELD_RE.finditer(item.body):
         field_name = match.group(1)
         field_type = re.sub(r"\s+", " ", match.group(2).strip())
-        bad_kind = NON_HOST_SHAREABLE_RE.search(field_type)
-        if bad_kind:
-            findings.append(
-                Finding(
-                    rule="binding-uniform-consistency",
-                    severity="error",
-                    line=var_line,
-                    message=(
-                        f"uniform '{var_name}' uses struct '{struct_name}' containing "
-                        f"non-host-shareable '{bad_kind.group(0)}' field '{field_name}'"
-                    ),
+        resolved_variants = _expand_type_variants(field_type, type_aliases)
+        reported_kinds: set[str] = set()
+        reported_unsized = False
+        for resolved_field_type in resolved_variants:
+            for bad_kind in NON_HOST_SHAREABLE_RE.finditer(resolved_field_type):
+                kind = bad_kind.group(0)
+                if kind in reported_kinds:
+                    continue
+                reported_kinds.add(kind)
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=var_line,
+                        message=(
+                            f"uniform '{var_name}' uses struct '{struct_name}' containing "
+                            f"non-host-shareable '{kind}' field '{field_name}'"
+                        ),
+                    )
                 )
-            )
-        if UNSIZED_ARRAY_RE.search(field_type):
-            findings.append(
-                Finding(
-                    rule="binding-uniform-consistency",
-                    severity="error",
-                    line=var_line,
-                    message=(
-                        f"uniform '{var_name}' uses struct '{struct_name}' containing "
-                        f"runtime-sized array field '{field_name}: {field_type}' "
-                        f"(illegal in var<uniform>; use var<storage> or fixed length)"
-                    ),
+            if not reported_unsized and _has_unsized_array(resolved_field_type):
+                reported_unsized = True
+                findings.append(
+                    Finding(
+                        rule="binding-uniform-consistency",
+                        severity="error",
+                        line=var_line,
+                        message=(
+                            f"uniform '{var_name}' uses struct '{struct_name}' containing "
+                            f"runtime-sized array field '{field_name}: {field_type}' "
+                            f"(illegal in var<uniform>; use var<storage> or fixed length)"
+                        ),
+                    )
                 )
-            )
-        for nested in IDENT_RE.finditer(field_type):
-            if nested.group(0) in structs:
-                _check_uniform_struct_fields(
-                    nested.group(0), structs, var_name, var_line, findings, visited
-                )
+            for nested in IDENT_RE.finditer(resolved_field_type):
+                if nested.group(0) in structs:
+                    _check_uniform_struct_fields(
+                        nested.group(0),
+                        structs,
+                        var_name,
+                        var_line,
+                        findings,
+                        visited,
+                        type_aliases,
+                    )
 
 
 def check_binding_uniform_consistency(
     module_vars: list[ModuleVarItem],
     structs: dict[str, StructItem],
     findings: list[Finding],
+    type_aliases: dict[str, list[str]] | None = None,
 ) -> None:
     for item in module_vars:
         if (item.group is None) != (item.binding is None):
@@ -3651,8 +4139,10 @@ def check_binding_uniform_consistency(
                 )
 
         if item.type_name:
-            is_handle = bool(HANDLE_TYPE_RE.match(item.type_name))
-            if is_handle and item.addr_space in {"uniform", "storage"}:
+            resolved_types = _expand_type_variants(item.type_name, type_aliases)
+            any_handle = any(bool(HANDLE_TYPE_RE.match(rt)) for rt in resolved_types)
+            any_non_handle = any(not HANDLE_TYPE_RE.match(rt) for rt in resolved_types)
+            if any_handle and item.addr_space in {"uniform", "storage"}:
                 findings.append(
                     Finding(
                         rule="binding-uniform-consistency",
@@ -3664,7 +4154,7 @@ def check_binding_uniform_consistency(
                         ),
                     )
                 )
-            elif not is_handle and item.addr_space is None and item.group is not None:
+            elif any_non_handle and item.addr_space is None and item.group is not None:
                 findings.append(
                     Finding(
                         rule="binding-uniform-consistency",
@@ -3678,7 +4168,7 @@ def check_binding_uniform_consistency(
                 )
 
             if item.addr_space == "uniform":
-                if UNSIZED_ARRAY_RE.search(item.type_name):
+                if any(_has_unsized_array(rt) for rt in resolved_types):
                     findings.append(
                         Finding(
                             rule="binding-uniform-consistency",
@@ -3690,55 +4180,69 @@ def check_binding_uniform_consistency(
                             ),
                         )
                     )
-                bad_uniform = NON_HOST_SHAREABLE_RE.search(item.type_name)
-                if bad_uniform:
-                    findings.append(
-                        Finding(
-                            rule="binding-uniform-consistency",
-                            severity="error",
-                            line=item.line,
-                            message=(
-                                f"var<uniform> '{item.var_name}: {item.type_name}' uses "
-                                f"non-host-shareable type '{bad_uniform.group(0)}'"
-                            ),
+                reported_uniform_kinds: set[str] = set()
+                for rt in resolved_types:
+                    for bad_uniform in NON_HOST_SHAREABLE_RE.finditer(rt):
+                        kind = bad_uniform.group(0)
+                        if kind in reported_uniform_kinds:
+                            continue
+                        reported_uniform_kinds.add(kind)
+                        findings.append(
+                            Finding(
+                                rule="binding-uniform-consistency",
+                                severity="error",
+                                line=item.line,
+                                message=(
+                                    f"var<uniform> '{item.var_name}: {item.type_name}' uses "
+                                    f"non-host-shareable type '{kind}'"
+                                ),
+                            )
                         )
-                    )
                 visited_structs: set[str] = set()
-                for ident in IDENT_RE.finditer(item.type_name):
-                    if ident.group(0) in structs:
-                        _check_uniform_struct_fields(
-                            ident.group(0),
-                            structs,
-                            item.var_name,
-                            item.line,
-                            findings,
-                            visited_structs,
-                        )
+                for rt in resolved_types:
+                    for ident in IDENT_RE.finditer(rt):
+                        if ident.group(0) in structs:
+                            _check_uniform_struct_fields(
+                                ident.group(0),
+                                structs,
+                                item.var_name,
+                                item.line,
+                                findings,
+                                visited_structs,
+                                type_aliases,
+                            )
             elif item.addr_space == "storage":
-                bad_storage = NON_STORAGE_SHAREABLE_RE.search(item.type_name)
-                if bad_storage:
-                    findings.append(
-                        Finding(
-                            rule="binding-uniform-consistency",
-                            severity="error",
-                            line=item.line,
-                            message=(
-                                f"var<storage> '{item.var_name}: {item.type_name}' uses "
-                                f"non-host-shareable type '{bad_storage.group(0)}'"
-                            ),
+                reported_storage_kinds: set[str] = set()
+                for rt in resolved_types:
+                    for bad_storage in NON_STORAGE_SHAREABLE_RE.finditer(rt):
+                        kind = bad_storage.group(0)
+                        if kind in reported_storage_kinds:
+                            continue
+                        reported_storage_kinds.add(kind)
+                        findings.append(
+                            Finding(
+                                rule="binding-uniform-consistency",
+                                severity="error",
+                                line=item.line,
+                                message=(
+                                    f"var<storage> '{item.var_name}: {item.type_name}' uses "
+                                    f"non-host-shareable type '{kind}'"
+                                ),
+                            )
                         )
-                    )
                 visited_storage_structs: set[str] = set()
-                for ident in IDENT_RE.finditer(item.type_name):
-                    if ident.group(0) in structs:
-                        _check_storage_struct_fields(
-                            ident.group(0),
-                            structs,
-                            item.var_name,
-                            item.line,
-                            findings,
-                            visited_storage_structs,
-                        )
+                for rt in resolved_types:
+                    for ident in IDENT_RE.finditer(rt):
+                        if ident.group(0) in structs:
+                            _check_storage_struct_fields(
+                                ident.group(0),
+                                structs,
+                                item.var_name,
+                                item.line,
+                                findings,
+                                visited_storage_structs,
+                                type_aliases,
+                            )
 
 
 # ---------------------------------------------------------------------------
@@ -3764,6 +4268,7 @@ def audit_shader_source(
     functions: list[FunctionItem] = []
     module_vars: list[ModuleVarItem] = []
     structs: dict[str, StructItem] = {}
+    type_aliases: dict[str, list[str]] = {}
     _scan_module(
         clean,
         0,
@@ -3777,6 +4282,7 @@ def audit_shader_source(
         0,
         module_vars,
         structs,
+        type_aliases,
     )
 
     findings: list[Finding] = []
@@ -3785,7 +4291,7 @@ def audit_shader_source(
     check_smoothstep_order(clean, constants, line_starts, findings, functions)
     check_duplicate_bindings(bindings, findings)
     check_math_domain_hazards(clean, constants, functions, line_starts, findings)
-    check_binding_uniform_consistency(module_vars, structs, findings)
+    check_binding_uniform_consistency(module_vars, structs, findings, type_aliases)
     findings.sort(key=lambda f: (f.line, f.rule, f.message))
 
     feature_guards, if_directive_count = extract_feature_guards(clean)

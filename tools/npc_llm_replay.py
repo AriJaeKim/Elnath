@@ -471,7 +471,7 @@ def parse_jsonl_strict(tape_text: str) -> tuple[list[dict[str, Any]], list[str]]
             break
         try:
             parsed = loads_strict_json(trimmed)
-        except (json.JSONDecodeError, DuplicateKeyError, NonFiniteJsonError) as exc:
+        except (ValueError, OverflowError, RecursionError) as exc:
             errors.append(f"line {idx}: invalid JSON ({exc})")
             continue
         if not isinstance(parsed, dict):
@@ -922,7 +922,15 @@ def probe_loopback_server(
         if not isinstance(content, str) or not content.strip():
             raise ValueError("empty choices[0].message.content")
         reply = loads_strict_json(content.strip())
-    except (UnicodeDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except (
+        UnicodeDecodeError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
         return {
             "ok": False,
             "status": status,
@@ -1216,7 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tape_text = read_utf8_raw(tape_path)
         contexts = _load_contexts_file(args.contexts) if args.contexts else None
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

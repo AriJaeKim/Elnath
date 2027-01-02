@@ -553,7 +553,7 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
         for rs_file, rel, clean in net_cleaned:
             if rs_file.resolve() in net_outline_tests:
                 continue
-            if re.search(r"\b(?:const|static)\s+PROTOCOL_ID\b", clean):
+            if re.search(r"\b(?:const|static(?:\s+mut)?)\s+PROTOCOL_ID\b", clean):
                 errors.append(f"{rel}: duplicate PROTOCOL_ID definition outside {net_lib_rel}")
             for literal in PROTOCOL_LITERAL_RE.findall(clean):
                 if _parse_protocol_literal(literal) != protocol_id:
@@ -595,11 +595,17 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
             if rs_file.resolve() in client_outline_tests:
                 continue
             for decl_match in re.finditer(
-                r"\b(?:const|static)\s+PROTOCOL_ID\b(?:\s*:\s*([^=;]+))?(?:\s*=\s*([^;]+))?;",
+                r"\b(const|static(?:\s+mut)?)\s+PROTOCOL_ID\b(?:\s*:\s*([^=;]+))?(?:\s*=\s*([^;]+))?;",
                 clean,
             ):
-                raw_type = decl_match.group(1) or ""
-                raw_expr = (decl_match.group(2) or "").strip()
+                decl_kind = " ".join(decl_match.group(1).split())
+                if decl_kind != "const":
+                    errors.append(
+                        f"{rel}: conflicting PROTOCOL_ID definition ({decl_kind} PROTOCOL_ID not allowed; expected const u64 = 0x{protocol_id:016X})"
+                    )
+                    continue
+                raw_type = decl_match.group(2) or ""
+                raw_expr = (decl_match.group(3) or "").strip()
                 norm_type = "".join(raw_type.split())
                 norm_expr = "".join(raw_expr.split())
                 if norm_type != "u64":

@@ -578,6 +578,45 @@ class SaveCompatAuditorTests(unittest.TestCase):
                     errors,
                 )
 
+    def test_check_repo_rejects_static_and_static_mut_protocol_id(self) -> None:
+        client_static_snippets = (
+            "static PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+            "static PROTOCOL_ID: u64 = elnath_net::PROTOCOL_ID;\n",
+            "static mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_0099;\n",
+            "static mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+            "static   mut   PROTOCOL_ID: u64 = elnath_net::PROTOCOL_ID;\n",
+        )
+        for snippet in client_static_snippets:
+            with self.subTest(snippet=snippet.strip()), tempfile.TemporaryDirectory() as tmp:
+                fake_root = Path(tmp)
+                make_minimal_repo_copy(fake_root)
+                online = fake_root / "crates" / "elnath_client" / "src" / "online.rs"
+                online.write_text(
+                    online.read_text(encoding="utf-8") + "\n" + snippet,
+                    encoding="utf-8",
+                )
+                _, errors = auditor.audit_repo(fake_root)
+                self.assertTrue(
+                    any("conflicting PROTOCOL_ID" in err for err in errors),
+                    errors,
+                )
+
+        # `static mut PROTOCOL_ID` in elnath_net outside lib.rs is also rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            make_minimal_repo_copy(fake_root)
+            token_rs = fake_root / "crates" / "elnath_net" / "src" / "token.rs"
+            token_rs.write_text(
+                token_rs.read_text(encoding="utf-8")
+                + "\nstatic mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+                encoding="utf-8",
+            )
+            _, errors = auditor.audit_repo(fake_root)
+            self.assertTrue(
+                any("duplicate PROTOCOL_ID" in err for err in errors),
+                errors,
+            )
+
         # Matching u64 re-alias to elnath_net::PROTOCOL_ID remains valid.
         with tempfile.TemporaryDirectory() as tmp:
             fake_root = Path(tmp)

@@ -1185,6 +1185,187 @@ class MathDomainAndUniformBindingTest(unittest.TestCase):
                 _run_cli("--str", str(good))
             self.assertEqual(abbr_cm.exception.code, 2)
 
+    def test_early_exit_guard_bounds_do_not_survive_mutations(self) -> None:
+        bad_cases = {
+            "if_block_reassignment": """
+            fn bad(x: f32, c: bool) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                if c {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "postfix_decrement": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                y--;
+                return sqrt(y);
+            }
+            """,
+            "loop_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                loop {
+                    y = -1.0;
+                    break;
+                }
+                return sqrt(y);
+            }
+            """,
+            "bare_block_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "address_taken_call": """
+            fn clobber(p: ptr<function, f32>) {
+                *p = -1.0;
+            }
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                clobber(&y);
+                return sqrt(y);
+            }
+            """,
+            "address_taken_let_ptr": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                let p = &y;
+                *p = -1.0;
+                return sqrt(y);
+            }
+            """,
+            "for_backedge_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                var acc: f32 = 0.0;
+                for (var i: i32 = 0; i < 2; i++) {
+                    acc += sqrt(y);
+                    y = -1.0;
+                }
+                return acc;
+            }
+            """,
+            "let_nested_if_mutation_invalid_wgsl": """
+            fn bad(x: f32, c: bool) -> f32 {
+                let y = saturate(x);
+                if c {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "let_decrement_invalid_wgsl": """
+            fn bad(x: f32) -> f32 {
+                let y = saturate(x);
+                y--;
+                return sqrt(y);
+            }
+            """,
+            "param_loop_and_addr_mutation_invalid_wgsl": """
+            fn clobber(p: ptr<function, f32>) { *p = -1.0; }
+            fn bad(y: f32) -> f32 {
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                {
+                    clobber(&y);
+                }
+                return sqrt(y);
+            }
+            """,
+        }
+        for label, src in bad_cases.items():
+            with self.subTest(case=label):
+                rep = audit_shaders.audit_shader_source(src, f"{label}.wgsl", strict=True)
+                self.assertEqual(rep["status"], "fail", rep)
+                self.assertGreaterEqual(rep["error_count"], 1, rep)
+                self.assertTrue(
+                    all(f["rule"] == "math-domain-hazard" for f in rep["findings"]),
+                    rep,
+                )
+
+    def test_wgsl_type_aliases_resolved_for_host_shareability_and_cycles(self) -> None:
+        prompt_src = """
+        alias Flag = bool;
+        @group(0) @binding(0) var<storage, read> flags: array<Flag>;
+        """
+        prompt_rep = audit_shaders.audit_shader_source(prompt_src, "alias_flag.wgsl", strict=True)
+        self.assertEqual(prompt_rep["status"], "fail", prompt_rep)
+        self.assertEqual(prompt_rep["error_count"], 1, prompt_rep)
+        self.assertEqual(prompt_rep["findings"][0]["rule"], "binding-uniform-consistency")
+        self.assertIn("bool", prompt_rep["findings"][0]["message"])
+
+        chained_bad_src = """
+        alias RawFlag = bool;
+        alias Flag2 = RawFlag;
+        alias StoragePtr = ptr<storage, u32>;
+        alias UniformCounter = atomic<u32>;
+        alias DynamicVecs = array<vec4<f32>>;
+        struct InnerBad {
+            f: Flag2,
+        }
+        alias InnerAlias = InnerBad;
+        struct OuterBad {
+            items: array<InnerAlias, 2>,
+        }
+        @group(0) @binding(0) var<storage, read> s_struct: OuterBad;
+        @group(0) @binding(1) var<storage, read> s_ptr: StoragePtr;
+        @group(0) @binding(2) var<uniform> u_atom: UniformCounter;
+        @group(0) @binding(3) var<uniform> u_dyn: DynamicVecs;
+        """
+        chained_rep = audit_shaders.audit_shader_source(
+            chained_bad_src, "alias_chained_bad.wgsl", strict=True
+        )
+        self.assertEqual(chained_rep["status"], "fail", chained_rep)
+        self.assertEqual(chained_rep["error_count"], 4, chained_rep)
+        self.assertTrue(
+            all(f["rule"] == "binding-uniform-consistency" for f in chained_rep["findings"]),
+            chained_rep,
+        )
+
+        # Cyclic aliases must terminate cleanly without hanging or missing real errors.
+        cycle_src = """
+        alias CycleA = CycleB;
+        alias CycleB = CycleA;
+        alias SelfArr = array<SelfArr, 2>;
+        alias Tex2D = texture_2d<f32>;
+        alias SafeWord = u32;
+        @group(0) @binding(0) var<storage, read> s_cycle: array<CycleA, 4>;
+        @group(0) @binding(1) var<storage, read> s_self: SelfArr;
+        @group(0) @binding(2) var tex: Tex2D;
+        @group(0) @binding(3) var<storage, read> words: array<SafeWord>;
+        """
+        cycle_rep = audit_shaders.audit_shader_source(cycle_src, "alias_cycle.wgsl", strict=True)
+        self.assertEqual(cycle_rep["status"], "pass", cycle_rep)
+        self.assertEqual(cycle_rep["findings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

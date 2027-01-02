@@ -638,16 +638,15 @@ class CliTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            ctx = sample_context()
             tape_path = root / "tape.jsonl"
-            content = to_jsonl([sample_record(ctx, tick=60)])
-            raw_bytes = content.encode("utf-8")
-            tape_path.write_bytes(raw_bytes)
-            exact_len = len(raw_bytes)
+            sample_line = '{"schema_version":1,"tick":60}\n'
+            encoded_line = sample_line.encode("utf-8")
+            tape_path.write_bytes(encoded_line)
+            exact_len = len(encoded_line)
 
             self.assertEqual(
                 harness.read_utf8_raw(tape_path, max_bytes=exact_len),
-                content,
+                sample_line,
             )
             with self.assertRaises(ValueError) as cm:
                 harness.read_utf8_raw(tape_path, max_bytes=exact_len - 1)
@@ -718,6 +717,27 @@ class CliTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     self._invoke(argv)
                 self.assertEqual(cm.exception.code, 2)
+
+    def test_validate_rejects_oversized_5000_digit_json_integer_cleanly(self):
+        oversized_line = '{"tick":' + ("9" * 5000) + "}\n"
+        rep = harness.validate_tape_text(oversized_line)
+        self.assertFalse(rep["ok"])
+        self.assertTrue(
+            any(e.startswith("line 1: invalid JSON") for e in rep["errors"]),
+            rep["errors"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tape_path = Path(tmp).resolve() / "oversized_tick.jsonl"
+            tape_path.write_bytes(oversized_line.encode("utf-8"))
+            code, out, err = self._invoke(["--validate", str(tape_path), "--json"])
+            self.assertEqual(code, 1, err)
+            parsed = json.loads(out)
+            self.assertFalse(parsed["ok"])
+            self.assertTrue(
+                any(e.startswith("line 1: invalid JSON") for e in parsed["errors"]),
+                parsed["errors"],
+            )
 
 
 if __name__ == "__main__":
