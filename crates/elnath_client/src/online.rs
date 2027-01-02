@@ -569,7 +569,6 @@ fn dodge_refusal(
     .map(|_| "Not enough stamina")
 }
 
-#[expect(clippy::too_many_arguments, reason = "one system, disjoint resources")]
 fn send(
     mut link: NonSendMut<Connection>,
     snapshot: Res<Snapshot>,
