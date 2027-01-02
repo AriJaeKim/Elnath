@@ -17,9 +17,12 @@ from dataclasses import asdict, dataclass
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import random
+import stat
 import sys
+import tempfile
 
 # crates/elnath_core/src/lib.rs
 TICKS_PER_SECOND = 60
@@ -652,8 +655,10 @@ def snapshot(day, config, flows, earlier, fills, villages, players):
     return row
 
 
-def find_flags(row, config):
+def find_flags(row, config, *, supply_cap=MAX_SUPPLIES):
     """Alarms over the last 30 days, so an opening stock-up fades from view."""
+    if type(supply_cap) is not int or not 1 <= supply_cap <= MAX_SUPPLIES:
+        raise ValueError(f"supply_cap must be a whole number from 1 to {MAX_SUPPLIES}")
     flags = []
     for name in ("players", "residents"):
         if name == "players" and not config.players:
@@ -671,7 +676,7 @@ def find_flags(row, config):
             flags.append(f"TIER_INFLATION:{maker}")
     if row["stall"]["state"] in ("glut", "sold out"):
         flags.append("STALL_" + row["stall"]["state"].upper().replace(" ", "_"))
-    if row["largest_store"] == MAX_SUPPLIES:
+    if row["largest_store"] >= supply_cap:
         flags.append("SUPPLY_CAP_REACHED")
     return flags
 
@@ -836,6 +841,98 @@ if __name__ == "__main__":
 
 EXPORTS = {"json": to_json, "csv": to_csv, "markdown": to_markdown, "html": to_html, "marimo": to_marimo}
 
+_WIN_REPARSE_POINT_ATTR = 0x0400
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    """Return True if path is a symlink or a Windows NTFS junction/symlink reparse point."""
+    if path.is_symlink():
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if is_junction is not None:
+        try:
+            if is_junction(path):
+                return True
+        except OSError:
+            pass
+    if os.name == "nt":
+        try:
+            st = path.lstat()
+        except OSError:
+            return False
+        if getattr(st, "st_file_attributes", 0) & _WIN_REPARSE_POINT_ATTR:
+            tag = getattr(st, "st_reparse_tag", None)
+            if tag is None:
+                return True
+            return tag in (
+                getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+                getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+            )
+    return False
+
+
+def validate_export_path(path: Path, *, overwrite: bool = False) -> None:
+    """Reject symlink/reparse targets or ancestor dirs, and existing files unless overwrite=True."""
+    if _is_symlink_or_reparse(path):
+        raise OSError(f"refusing to write through symlink: {path}")
+    ancestor = path.parent
+    while ancestor != ancestor.parent and not (ancestor.exists() or _is_symlink_or_reparse(ancestor)):
+        ancestor = ancestor.parent
+    if ancestor != path and _is_symlink_or_reparse(ancestor):
+        raise OSError(f"refusing to write into symlink directory: {ancestor}")
+    if not overwrite and (path.exists() or path.is_symlink()):
+        raise FileExistsError(f"Output file already exists: {path}")
+
+
+def write_text_export(
+    path: Path,
+    text: str,
+    *,
+    overwrite: bool = False,
+    create_parents: bool = False,
+) -> None:
+    """Write UTF-8 LF text atomically via a same-directory temp file, refusing symlinks."""
+    validate_export_path(path, overwrite=overwrite)
+    if create_parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        validate_export_path(path, overwrite=overwrite)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if _is_symlink_or_reparse(path):
+            raise OSError(f"refusing to write through symlink: {path}")
+        if overwrite:
+            os.replace(tmp_path, path)
+            tmp_path = None
+        else:
+            try:
+                os.link(tmp_path, path)
+            except FileExistsError:
+                raise
+            except OSError:
+                with path.open("x", encoding="utf-8", newline="\n") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
@@ -863,9 +960,10 @@ def main(argv=None):
                 players=players if args.players is None else args.players,
                 residents=residents if args.residents is None else args.residents)))
         texts = {name: EXPORTS[name](reports) for name in chosen}
+        for path in chosen.values():
+            validate_export_path(path, overwrite=False)
         for name, path in chosen.items():
-            with path.open("x", encoding="utf-8", newline="\n") as output:
-                output.write(texts[name])
+            write_text_export(path, texts[name], overwrite=False)
     except (OSError, ValueError, LedgerError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

@@ -22,7 +22,12 @@ import sys
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
-import economy_sim as eco  # noqa: E402
+    try:
+        import economy_sim as eco  # noqa: E402
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    import economy_sim as eco  # noqa: E402
 
 BPS_DENOM = 10_000
 DEFAULT_HORIZONS = (365, 1_000)
@@ -388,26 +393,7 @@ def snapshot_option_b(day, config, policy, flows, earlier, fills, villages, play
 
 def find_flags_option_b(row, config: eco.Config, policy: OptionBPolicy):
     """Alarms matching economy_sim.py, using policy.supply_cap for the cap alarm."""
-    flags = []
-    for name in ("players", "residents"):
-        if name == "players" and not config.players:
-            continue
-        side = row["economy"][name]
-        net, rate = side["recent_net_raw_per_day"], side["recent_faucet_to_sink"]
-        if net > 0 and (rate is None or rate > eco.RUNAWAY_RATIO):
-            flags.append(f"RUNAWAY_INFLATION:{name}")
-        if net < 0 and rate is not None and rate < 1 / eco.RUNAWAY_RATIO:
-            flags.append(f"RUNAWAY_DEFLATION:{name}")
-        if side["gini"] > eco.GINI_ALARM:
-            flags.append(f"WEALTH_CONCENTRATION:{name}")
-    for maker, tiers in row["tiers"].items():
-        if tiers["recent_upper_share"] > eco.UPPER_TIER_ALARM:
-            flags.append(f"TIER_INFLATION:{maker}")
-    if row["stall"]["state"] in ("glut", "sold out"):
-        flags.append("STALL_" + row["stall"]["state"].upper().replace(" ", "_"))
-    if row["largest_store"] == policy.supply_cap:
-        flags.append("SUPPLY_CAP_REACHED")
-    return flags
+    return eco.find_flags(row, config, supply_cap=policy.supply_cap)
 
 
 def parse_horizons(days: int, horizons: tuple[int, ...] | None = None) -> list[int]:
@@ -825,9 +811,10 @@ def main(argv=None) -> int:
         policies = CANDIDATES if args.candidate == "all" else (CANDIDATES_BY_NAME[args.candidate],)
         summary = evaluate_all(policies, scenarios=scenarios, seeds=seeds, horizons=horizons)
         texts = {name: EXPORTS[name](summary) for name in chosen}
+        for path in chosen.values():
+            eco.validate_export_path(path, overwrite=False)
         for name, path in chosen.items():
-            with path.open("x", encoding="utf-8", newline="\n") as output:
-                output.write(texts[name])
+            eco.write_text_export(path, texts[name], overwrite=False)
     except (OSError, ValueError, eco.LedgerError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

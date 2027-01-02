@@ -290,7 +290,7 @@ python -I -B tools/economy_sim.py --days 365 --residents 64 --seed 42 --summary
 python -I -B tools/economy_sim.py --scenario all --json report.json --csv report.csv --markdown report.md
 ```
 
-`--scenario` picks one player with 16 residents (`solo`), 16 with 16 (`seats16`), 16 with 64 (`crowd64`) or `all`. `--players` and `--residents` set other sizes. The same settings and seed give the same bytes. Exit 0 means a report was made, 1 means a flag was raised under `--fail-on-flags`, and 2 means bad input, a missing optional library or a ledger error. Report files must be new.
+`--scenario` picks one player with 16 residents (`solo`), 16 with 16 (`seats16`), 16 with 64 (`crowd64`) or `all`. `--players` and `--residents` set other sizes. The same settings and seed give the same bytes. Exit 0 means a report was made, 1 means a flag was raised under `--fail-on-flags`, and 2 means bad input, a missing optional library, a symlink/reparse output path or a ledger error. Report files must be new and are written atomically via a same-directory temp file.
 
 **Rules from the crates.** Gathering time, recipes, skill levels, quality tiers, daily commissions, shortages, tonic and ration doses, stall slots, shelf life, reserved maker slots, weather and the resident goal scores each cite their crate file. `tools/test_economy_sim.py` reads those files and fails if a listed number or scoring line changes.
 
@@ -312,7 +312,7 @@ On seed 42 every scenario raises `TIER_INFLATION:resident` after a year, because
 
 `--html` needs `plotly` and writes one self-contained page. `--marimo` needs `marimo` and writes a notebook, which needs `plotly` to draw its charts. Neither library is a project dependency, and CI installs neither.
 
-`tools/economy_report.py` extends `tools/economy_sim.py` (standard library only, exact baseline parity and strict per-side ledger conservation) to compare the baseline against five concrete resident-store cap, gather-stop, daily workshop upkeep, surplus spoilage, practice material sink and 1-raw stall tax policies over 365 days across scenarios and seeds. See [`docs/evidence/m3-economy-cap-study.md`](evidence/m3-economy-cap-study.md) for the decision matrix and JSON summary. The selected policy is `cap_64_spoilage_1250bps_tax_1`: a 64-unit cap, 12.5% daily spoilage and a 1-raw stall tax. The study passes `sinks=False`, so its baseline is still the game before that choice.
+`tools/economy_report.py` extends `tools/economy_sim.py` (standard library only, exact baseline parity and strict per-side ledger conservation) as the historical M3 pre-sink (`sinks=False`) study comparing the pre-sink baseline against five concrete resident-store cap, gather-stop, daily workshop upkeep, surplus spoilage (historical float rate on `C4`), practice material sink and 1-raw stall tax policies over 365 days across scenarios and seeds, raising `SUPPLY_CAP_REACHED` against each policy's `store_cap_raw` (`find_flags_policy`) and writing `--markdown`/`--json` atomically with symlink refusal. See [`docs/evidence/m3-economy-cap-study.md`](evidence/m3-economy-cap-study.md) for the decision matrix and JSON summary. The selected policy is `cap_64_spoilage_1250bps_tax_1`: a 64-unit cap, 12.5% integer basis-point daily spoilage and a 1-raw stall tax (available in `economy_report.py` via `--include-implemented`, and default in `economy_sim.py` and `economy_option_b.py`). The study passes `sinks=False`, so its baseline is still the game before that choice.
 
 ## Prop and avatar validation
 
