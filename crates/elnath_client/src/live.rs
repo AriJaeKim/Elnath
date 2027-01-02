@@ -2477,7 +2477,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn climbs_reversals_and_landings_leave_digest_and_saves_unchanged() {
+    fn climbs_reversals_jumps_and_landings_leave_digest_and_saves_unchanged() {
         use crate::secondary::{self, Response};
         let mut plain = client();
         let mut dressed = client();
@@ -2488,7 +2488,7 @@ pub(crate) mod tests {
             .single(world)
             .unwrap();
         let [rig, ..] = crate::locomotion::test_rig(world, player);
-        let mut most = [0_f32; 3];
+        let mut most = [0_f32; 4];
         // The first leg is long enough to reach a slope.
         for (keys, ticks) in [
             (&[KeyCode::KeyW][..], 225),
@@ -2527,8 +2527,9 @@ pub(crate) mod tests {
             assert!(state(&plain) == state(&dressed), "{keys:?}");
         }
         // The skills did run, so equal bytes mean something.
-        println!("grade, reversal pitch, landing: {most:?}");
-        assert!(most[0] > 0.2 && most[1] > 0.05 && most[2] > 0.1, "{most:?}");
+        println!("grade, reversal pitch, landing, jump arms: {most:?}");
+        assert!(most[0] > 0.2 && most[1] > 0.05, "{most:?}");
+        assert!(most[2] > 0.1 && most[3] > 0.3, "{most:?}");
         assert_replay(&dressed);
     }
 

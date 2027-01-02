@@ -655,8 +655,9 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
   - [x] Adapt the causal turn steering and curved support bearing of Ajian Motion 6.4.0 to `ajian_turn.rs`: speed-based banking, pelvis, chest and head leads, and a planted shoe that keeps its bearing. CPU tests only. See the [systems list](SYSTEMS.md#humanoid-motion) and the [run](evidence/2026-12-31-locomotion-ajian-v640-turn-support.md).
   - [ ] Review turns by eye on both public rigs: the strength of the lean and head lead, the 80 ms bearing release, and turns at a run, where the bearing fades.
   - [x] Sample the stair, reversal and crouch skills of the pinned `ajian-motion` crate (Ajian Motion 6.5.0) in `ajian_skills.rs`. CPU tests only. See the [systems list](SYSTEMS.md#humanoid-motion) and the [run](evidence/2027-01-01-client-ajian-v650-skills.md).
-  - [ ] Review the stair, reversal and landing motion by eye on the GPU.
-  - [ ] Give the `jump` and `vault` skills a caller. A vault needs a simulation action first. `sample_balance_step` needs adding to `ajian-motion-rs-realtime-engine`.
+  - [x] Move to `ajian-motion` 0.2.0 and sample its jump on takeoff. CPU tests only. See the [run](evidence/2027-01-02-client-ajian-v020-wiring.md).
+  - [ ] Review the stair, reversal, jump and landing motion by eye on the GPU.
+  - [ ] Give the `vault`, `ladder`, `door` and `seating` skills a caller. Each needs a simulation action first. `sample_balance_step` needs adding to `ajian-motion-rs-realtime-engine`.
   - [ ] Maintainer review of the [Ajian Motion PR candidates](upstream/ajian-pr-candidates.md). None has been opened.
   - [ ] Measure foot drift and ankle clearance during turns and on uneven terrain. Straight starts and stops on flat and 25% grades are measured in `gait_continuity.rs`. Inspect connected gestures, a second standard VRM and extreme profile heights in motion. The lighting sweep freezes after gathering.
   - [x] Wave E slot 2: soften the soft-tissue drive with a 15 ms first-order lag and commit the lag and springs together only when finite (`client/secondary/soft_tissue/drive_filter.rs`). CPU checked. Open: GPU capture and human review of the softer stop and its 7 to 11% lower peak travel.

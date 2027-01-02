@@ -238,8 +238,8 @@ dependencies = [
 
 [[package]]
 name = "ajian-motion"
-version = "0.1.0"
-source = "git+https://github.com/AriJaeKim/ajian-motion-rs-realtime-engine?rev=2b9f3fbc18bceb2c054f7eac7e6b2829702360e8#2b9f3fbc18bceb2c054f7eac7e6b2829702360e8"
+version = "0.2.0"
+source = "git+https://github.com/AriJaeKim/ajian-motion-rs-realtime-engine?rev=78bbbde46ac59a9b1ac3d190cddfd8c87906b670#78bbbde46ac59a9b1ac3d190cddfd8c87906b670"
 dependencies = [
  "glam 0.30.10",
  "miniz_oxide 0.8.9",
