@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
   schedule:
     - cron: '17 3 * * 0'
 
@@ -47,13 +47,13 @@ jobs:
              git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$paths" && [[ -s "$paths" ]]; then
             while IFS= read -r -d '' path; do
               case "$path" in
-                crates/elnath_core/*|crates/elnath_sim/*|crates/elnath_worldgen/*|crates/elnath_net/*|Cargo.toml|Cargo.lock)
+                crates/*|Cargo.toml|Cargo.lock)
                   rust=true ;;
                 tools/*)
                   python=true ;;
                 .github/*)
                   rust=true; python=true; actions=true ;;
-                docs/*|assets/*|crates/elnath_client/*|README.md|SPEC.md|CORE_LOOP.md|MECHANICS_LOCK.md|OSS_LANDSCAPE.md|AGENTS.md)
+                docs/*|assets/*|.osv-scanner.toml|LICENSE|NOTICE|THANKS.md|README.md|SPEC.md|CORE_LOOP.md|MECHANICS_LOCK.md|OSS_LANDSCAPE.md|AGENTS.md)
                   ;;
                 *)
                   rust=true; python=true; actions=true ;;
@@ -73,7 +73,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -82,6 +82,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Install Linux development headers for workspace build scripts
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends
+          pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
       - name: Install Rust for rust-analyzer
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rust-src
@@ -96,6 +101,7 @@ jobs:
               - crates/elnath_sim
               - crates/elnath_worldgen
               - crates/elnath_net
+              - crates/elnath_client
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:rust
