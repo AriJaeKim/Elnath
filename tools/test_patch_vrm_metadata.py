@@ -515,26 +515,58 @@ class PatchVrmMetadataTests(unittest.TestCase):
         self.assertFalse(extra_out.exists())
 
     def test_is_mit_compatible_copyright_fail_closed_allowlist(self):
-        """Allowlist accepts clean MIT notice forms and rejects negated, restrictive, or caveat-laden notices."""
+        """Allowlist accepts exact MIT declarations and trusted Elnath holders, and rejects untrusted/caveated/homoglyph notices."""
         valid_notices = (
             "MIT",
             "MIT License",
             "The MIT License",
+            "The MIT License (MIT)",
+            "MIT License (MIT)",
+            "Licensed under MIT",
+            "Licensed under the MIT License",
+            "Released under MIT",
+            "Released under the MIT License",
+            "SPDX-License-Identifier: MIT",
+            pvm.DEFAULT_COPYRIGHT,
             "Copyright (c) 2026 Elnath Contributors — MIT License",
             "Copyright (c) Elnath contributors. MIT License.",
             "(c) Elnath contributors (MIT)",
             "© 2026 Elnath Contributors (MIT License)",
-            "Licensed under the MIT License",
-            "Released under the MIT License",
-            "SPDX-License-Identifier: MIT",
             "Copyright (c) 2025-2026 Elnath Contributors; SPDX-License-Identifier: MIT",
             "MIT License — Copyright (c) 2026 Elnath Contributors",
+            "Copyright (c) 2026 Ariel - The MIT License (MIT)",
+            "Copyright 2026 AriJaeKim, MIT License (MIT)",
+            "Copyright 2026 Elnath Project – MIT License",
+            "Copyright 2026 Elnath Authors; MIT",
+            "Copyright 2026 Yura (MIT)",
+            "Copyright 2026 Elnath / Yura — MIT License",
         )
         for notice in valid_notices:
             with self.subTest(valid=notice):
                 self.assertTrue(pvm.is_mit_compatible_copyright(notice))
 
         rejected_notices = (
+            # R3 adversarial caveat, restriction, untrusted-holder, and homoglyph cases
+            "MIT License — Copyright 2026 Alice. Resale banned.",
+            "Copyright 2026 Alice. Permission required for reuse. MIT License.",
+            "MIT; Copyright 2026 Foo resale banned",
+            "Copyright 2026 Foo prohibits resale; MIT",
+            "Copyright 2026 Foo academic use; MIT",
+            "MIT; Copyright 2026 Foo for code",
+            "MIT; Copyright 2026 Foo until 2027",
+            "MIT; Copyright 2026 Foo EULA applies",
+            "Copyright 2026 Foo revoked; MIT",
+            "Copyright 2026 Foo Nobody may use under; MIT",
+            "MIT; Copyright 2026 Foo \uff2e\uff2f\uff34 valid",  # full-width NOT
+            "MIT; Copyright 2026 Foo n\u043et valid",  # Cyrillic small o
+            # Untrusted holder even with clean MIT wording, and trusted holder with extra words or homoglyphs
+            "Copyright 2026 Alice — MIT License",
+            "MIT; Copyright 2026 Elnath resale banned",
+            "MIT License — Copyright 2026 Elnath. Resale banned.",
+            "Copyright 2026 Elnath Contributors. Permission required for reuse. MIT License.",
+            "Copyright 2026 Elnath Contributors — \u041cIT License",  # Cyrillic M
+            "Copyright 2026 \u0415lnath — MIT",  # Cyrillic E
+            # Existing negation, caveat, dual-license, control-char, and blank rejections
             "MIT License does not apply",
             "MIT License is not applicable",
             "Not released under the terms of the MIT License",
@@ -554,6 +586,7 @@ class PatchVrmMetadataTests(unittest.TestCase):
             "Copyright (c) 2026 Non-commercial — MIT License",
             "Copyright (c) 2026 Elnath Contributors — Not MIT License",
             "MIT\nAll rights reserved",
+            "MIT\tLicense",
             "MIT-0",
             "MIT OR GPL-3.0",
             "SPDX-License-Identifier: MIT AND Apache-2.0",
