@@ -1012,8 +1012,15 @@ mod house_mirror {
                 let deck_m = (FACADE_DECK_M - local.y) / ray.y.max(1e-6);
                 let rail_at = local.xy() + ray.xy() * rail_m;
                 let deck_at = local.xz() + ray.xz() * deck_m;
-                let rail = FACADE_RAIL_COVER * crossed(rail_m, rail_at, FACADE_RAIL_RECT);
-                let deck = crossed(deck_m, deck_at, FACADE_DECK_RECT);
+                // Neither shows when the ray meets the house before it reaches them.
+                let ahead = |travel: f32, at: Vec2, rect: Vec4| {
+                    if travel > hit.enter {
+                        return 0.;
+                    }
+                    crossed(travel, at, rect)
+                };
+                let rail = FACADE_RAIL_COVER * ahead(rail_m, rail_at, FACADE_RAIL_RECT);
+                let deck = ahead(deck_m, deck_at, FACADE_DECK_RECT);
                 tint = tint
                     .lerp(FACADE_IRON, rail)
                     .lerp(FACADE_STONE * FACADE_FOOT_SHADE, deck);
@@ -3988,6 +3995,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_hit_in_front_of_the_balcony_takes_no_rail_or_deck() {
+        const ROUGH: f32 = 0.3;
+        const FROM_WALL_M: f32 = 3.;
+        for house in sampled_houses().into_iter().skip(1).flatten() {
+            let (walls, door) = packed_alone(house);
+            let mut bare = walls;
+            bare.panes[0].swap(0, 3);
+            bare.panes[0][3] = Vec4::ZERO;
+            let from = door + Vec3::Z * FROM_WALL_M;
+            let same = |hit: HouseHit, ray: Vec3, rough: f32| {
+                house_look(hit, from, ray, rough, &walls)
+                    == house_look(hit, from, ray, rough, &bare)
+            };
+
+            // Just below the deck the ray meets the front wall first. It would reach
+            // the deck's height inside the house, within the blur of the deck's root.
+            let ray = Vec3::new(0., FACADE_DECK_M - 0.05, -FROM_WALL_M).normalize();
+            let hit = house_hit(0, from, ray, ROUGH, &walls);
+            let deck_m = FACADE_DECK_M / ray.y;
+            assert_eq!(hit.part, HousePart::Front);
+            assert!(hit.cover > 0. && hit.enter < deck_m);
+            assert!(-(FROM_WALL_M + ray.z * deck_m) < facade_blur(ROUGH, deck_m));
+            assert!(same(hit, ray, ROUGH));
+
+            // A part just short of each crossing hides it, and one just past does not.
+            // Sharp edges keep the rail's blur off the ray that aims at the deck.
+            let rail = Vec3::new(0., 3., FACADE_RAIL_M - FROM_WALL_M);
+            let deck = Vec3::new(0., FACADE_DECK_M, 0.3 - FROM_WALL_M);
+            for crossing in [rail, deck] {
+                let (ray, travel) = (crossing.normalize(), crossing.length());
+                let at = |enter| HouseHit {
+                    b: 0,
+                    part: HousePart::Oriel,
+                    enter,
+                    cover: 1.,
+                };
+                assert!(same(at(travel - 0.1), ray, 0.), "{crossing}");
+                assert!(!same(at(travel + 0.1), ray, 0.), "{crossing}");
+            }
+        }
+    }
+
+    #[test]
     fn a_nearer_house_hides_the_parts_of_the_one_behind() {
         const ROUGH: f32 = 0.055;
         let house = sampled_houses()[1][0];
@@ -4514,6 +4564,8 @@ pub(crate) mod tests {
                     "tint *= mix(FACADE_FOOT_SHADE, 1.0, smoothstep(0.0, FACADE_FOOT_M, ray.y * hit.enter));",
                     "let rail_m = (FACADE_RAIL_M - local.z) / outward;",
                     "let deck_m = (FACADE_DECK_M - local.y) / max(ray.y, 1e-6);",
+                    "let rail = FACADE_RAIL_COVER * step(0.0, rail_m) * step(rail_m, hit.enter)",
+                    "let deck = step(0.0, deck_m) * step(deck_m, hit.enter)",
                     "tint = mix(mix(tint, FACADE_IRON, rail), FACADE_STONE * FACADE_FOOT_SHADE, deck);",
                     "lit *= (1.0 - rail) * (1.0 - deck);",
                     "let lamp_m = (FACADE_LAMP_M - local.z) / outward;",

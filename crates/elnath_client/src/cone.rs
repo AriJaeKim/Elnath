@@ -279,9 +279,12 @@ pub(crate) fn register(app: &mut App) {
 }
 
 /// Returns whether analytic gaslamp cones are active for the current [`Effects`] level.
+///
+/// Only the depth prepass stops a cone at a wall, so a cone needs glow and one of the
+/// effects that make `detail.rs` add that prepass.
 #[inline]
 pub(crate) const fn cones_enabled(effects: Effects) -> bool {
-    effects.glow
+    effects.glow && (effects.occlusion || effects.contact)
 }
 
 /// Pre-exposure cone intensity for a lamp's current output in lumens.
@@ -547,6 +550,27 @@ mod tests {
         assert!(!GaslampConeUniform::enable_shadows());
         assert!(cones_enabled(Effects::FULL));
         assert!(!cones_enabled(Effects::NONE));
+        for (occlusion, contact, glow, cones) in [
+            (false, false, false, false),
+            (false, false, true, false),
+            (false, true, false, false),
+            (false, true, true, true),
+            (true, false, false, false),
+            (true, false, true, true),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            let effects = Effects {
+                occlusion,
+                contact,
+                glow,
+            };
+            assert_eq!(
+                cones_enabled(effects),
+                cones,
+                "{occlusion} {contact} {glow}"
+            );
+        }
 
         let inst = GaslampConeUniform::instanced(CONE_DEFAULT_INTENSITY, 0.0);
         assert_eq!(inst.center_radius_m.truncate(), Vec3::ZERO);
