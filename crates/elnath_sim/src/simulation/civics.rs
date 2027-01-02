@@ -184,6 +184,7 @@ impl Civics {
 /// Public civics board summary for Wave 1 `N0` protocol wiring.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CivicsView {
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_NOTICES_PER_REGION>")]
     pub notices: Vec<NoticeCard>,
     pub latest_broadsheet: Option<BroadsheetIssue>,
     pub arc_phase: Option<ArcPhase>,
@@ -1118,6 +1119,31 @@ mod tests {
         Background, Building, BuildingKind, Memory, Motivation, Npc, Personality, Region,
         Settlement,
     };
+
+    #[test]
+    fn a_civics_view_with_more_notices_than_a_region_holds_is_refused() {
+        let card = NoticeCard {
+            id: 1,
+            kind: NoticeKind::TeaGathering,
+            author: NoticeAuthor::Player(0),
+            item: ItemKind::TeaLeaf,
+            quantity: 0,
+            min_quality: 0,
+            price_coins: 0,
+            region_id: RegionId {
+                seed: 1,
+                x: 0,
+                z: 0,
+            },
+            origin_biome: None,
+            posted_day: 0,
+            expiry_day: 1,
+        };
+        views::assert_list_cap(MAX_NOTICES_PER_REGION, |count| CivicsView {
+            notices: vec![card; count],
+            ..Default::default()
+        });
+    }
 
     fn tiny_hamlet(seed: u64) -> WorldBundle {
         let id = RegionId { seed, x: 0, z: 0 };
