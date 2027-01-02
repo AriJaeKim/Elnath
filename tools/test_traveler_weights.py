@@ -1,14 +1,40 @@
 """Check the traveler's elbow weights, bind pose and bent sleeve without Pillow."""
+import builtins
 from collections import defaultdict
 from hashlib import sha256
+import importlib.util
 from math import atan2, cos, degrees, dist, hypot, pi, radians, sin
+import os
 from pathlib import Path
+from shutil import copyfile
 import json
 import struct
+import sys
+from tempfile import TemporaryDirectory
+import types
 import unittest
+from unittest import mock
 
-AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        import patch_vrm_metadata as pvm
+        import validate_props as vp
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    import patch_vrm_metadata as pvm
+    import validate_props as vp
+
+TOOLS = Path(__file__).resolve().parent
+AVATARS = TOOLS.parent / "assets/avatars"
 RIGS = "traveler.vrm", "traveler-layered.vrm"
+INDEX_COMPONENT_FORMATS = {
+    5121: "<B",
+    5123: "<H",
+    5125: "<I",
+}
 
 ELBOW_START_M = .376
 ELBOW_M = .426
@@ -57,9 +83,11 @@ class Rig:
     """One VRM, with its sleeve vertices grouped into connected tubes."""
 
     def __init__(self, path):
-        raw = path.read_bytes()
-        size, = struct.unpack_from("<I", raw, 12)
-        self.doc, self.binary = json.loads(raw[20:20+size]), raw[28+size:]
+        raw = path.read_bytes() if isinstance(path, Path) else bytes(path)
+        doc, binary = vp.split_glb(raw)
+        if binary is None:
+            raise vp.Broken("GLB has no BIN chunk")
+        self.doc, self.binary = doc, binary
         self.skin = self.doc["skins"][0]
         self.names = [self.doc["nodes"][j]["name"] for j in self.skin["joints"]]
         self.forearms = {i for i, name in enumerate(self.names) if name.endswith("LowerArm")}
@@ -77,15 +105,39 @@ class Rig:
             for i, row in enumerate(rows):
                 if i not in sleeve:
                     other.update(struct.pack("<8f4H4f", *(v for column in row for v in column)))
-            corners = [i for i, in self.read(part["indices"], "<H")]
+            corners = self.read_indices(part["indices"])
             self.collect(rows, sleeve, [corners[i:i+3] for i in range(0, len(corners), 3)])
         self.other_geometry = other.hexdigest()
 
     def read(self, index, fmt):
         accessor = self.doc["accessors"][index]
         view = self.doc["bufferViews"][accessor["bufferView"]]
-        start = view["byteOffset"]
-        return struct.iter_unpack(fmt, self.binary[start:start+view["byteLength"]])
+        view_offset = view.get("byteOffset", 0)
+        acc_offset = accessor.get("byteOffset", 0)
+        count = accessor["count"]
+        byte_len = count * struct.calcsize(fmt)
+        view_len = view["byteLength"]
+        if (type(view_offset) is not int or type(acc_offset) is not int
+                or type(count) is not int or type(view_len) is not int
+                or view_offset < 0 or acc_offset < 0 or count < 0
+                or acc_offset + byte_len > view_len
+                or view_offset + view_len > len(self.binary)):
+            raise vp.Broken("accessor or bufferView exceeds BIN bounds")
+        start = view_offset + acc_offset
+        return struct.iter_unpack(fmt, self.binary[start:start+byte_len])
+
+    def read_indices(self, index):
+        accessor = self.doc["accessors"][index]
+        component_type = accessor.get("componentType")
+        fmt = INDEX_COMPONENT_FORMATS.get(component_type)
+        if fmt is None:
+            raise vp.Broken(f"unsupported index componentType: {component_type!r}")
+        if accessor.get("type") != "SCALAR":
+            raise vp.Broken("index accessor must be SCALAR")
+        corners = [i for i, in self.read(index, fmt)]
+        if len(corners) % 3 != 0:
+            raise vp.Broken("triangle index count is not a multiple of 3")
+        return corners
 
     def collect(self, rows, sleeve, faces):
         root = {i: i for i in sleeve}
@@ -265,6 +317,21 @@ class TravelerWeights(unittest.TestCase):
                 self.assertEqual(rig.skeleton(), SKELETON_SHA256)
                 self.assertEqual(rig.other_geometry, OTHER_GEOMETRY_SHA256[name])
 
+    def test_vrm_metadata_includes_all_mit_sfw_permission_flags(self):
+        safety_flags = (
+            "allowExcessivelyViolentUsage",
+            "allowExcessivelySexualUsage",
+            "allowPoliticalOrReligiousUsage",
+            "allowAntisocialOrHateUsage",
+        )
+        for name, rig in self.rigs.items():
+            with self.subTest(rig=name):
+                self.assertEqual(pvm.validate_vrm_metadata(rig.doc, require_mit=True), [])
+                meta = rig.doc["extensions"]["VRMC_vrm"]["meta"]
+                for flag in safety_flags:
+                    self.assertIn(flag, meta)
+                    self.assertIs(meta[flag], False)
+
     def test_tea_bends_leave_no_wedge(self):
         for name, rig in self.rigs.items():
             with self.subTest(rig=name):
@@ -296,6 +363,201 @@ class TravelerWeights(unittest.TestCase):
                                 for i, j in tube.edges:
                                     bind = dist(tube.points[i], tube.points[j])
                                     self.assertLessEqual(dist(points[i], points[j]), MAX_STRETCH*bind)
+
+
+def _pack_glb(doc, binary=None):
+    header = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    header += b" " * (-len(header) % 4)
+    chunks = struct.pack("<II", len(header), vp.JSON_CHUNK) + header
+    if binary is not None:
+        padded = bytes(binary) + b"\0" * (-len(binary) % 4)
+        chunks += struct.pack("<II", len(padded), vp.BIN_CHUNK) + padded
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
+
+
+def _minimal_rig_glb(*, omit_first_offset=False, index_component_type=5123, pad_index_view=0):
+    """Construct a minimal valid VRM GLB with one non-sleeve triangle for Rig container checks."""
+    data = bytearray()
+    views = []
+    accessors = []
+
+    def add_accessor(raw_bytes, component_type, count, kind, *, omit_offset=False, extra_pad=0):
+        data.extend(b"\0" * (-len(data) % 4))
+        start = len(data)
+        data.extend(raw_bytes)
+        if extra_pad:
+            data.extend(b"\0" * extra_pad)
+        view = {"buffer": 0, "byteLength": len(data) - start}
+        if not (omit_offset and start == 0):
+            view["byteOffset"] = start
+        views.append(view)
+        accessors.append({
+            "bufferView": len(views) - 1,
+            "componentType": component_type,
+            "count": count,
+            "type": kind,
+        })
+        return len(accessors) - 1
+
+    pos = add_accessor(
+        struct.pack("<9f", 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1, 0.0),
+        5126, 3, "VEC3", omit_offset=omit_first_offset,
+    )
+    nrm = add_accessor(struct.pack("<9f", 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0), 5126, 3, "VEC3")
+    uvs = add_accessor(struct.pack("<6f", 0.0, 0.0, 1.0, 0.0, 0.0, 1.0), 5126, 3, "VEC2")
+    jnt = add_accessor(struct.pack("<12H", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 5123, 3, "VEC4")
+    wgt = add_accessor(
+        struct.pack("<12f", 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+        5126, 3, "VEC4",
+    )
+    ibm = add_accessor(
+        struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1),
+        5126, 1, "MAT4",
+    )
+    idx_code = {5121: "<3B", 5123: "<3H", 5125: "<3I"}.get(index_component_type, "<3f")
+    idx_raw = struct.pack(idx_code, 0, 1, 2)
+    idx = add_accessor(idx_raw, index_component_type, 3, "SCALAR", extra_pad=pad_index_view)
+
+    doc = {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": "hips"}, {"name": "mesh", "mesh": 0, "skin": 0}],
+        "skins": [{"joints": [0], "inverseBindMatrices": ibm}],
+        "materials": [{"name": "ink"}],
+        "meshes": [{
+            "primitives": [{
+                "attributes": {
+                    "POSITION": pos,
+                    "NORMAL": nrm,
+                    "TEXCOORD_0": uvs,
+                    "JOINTS_0": jnt,
+                    "WEIGHTS_0": wgt,
+                },
+                "material": 0,
+                "indices": idx,
+            }],
+        }],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": len(data)}],
+        "extensionsUsed": ["VRMC_vrm"],
+        "extensions": {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "humanoid": {"humanBones": {"hips": {"node": 0}}},
+            },
+        },
+    }
+    return _pack_glb(doc, data)
+
+
+class ContainerAndAccessorChecks(unittest.TestCase):
+    def test_split_glb_rejects_corrupt_containers_and_missing_bin(self):
+        with self.assertRaises(vp.Broken):
+            Rig(b"not-a-glb")
+        json_only = _pack_glb({"asset": {"version": "2.0"}}, binary=None)
+        with self.assertRaises(vp.Broken):
+            Rig(json_only)
+        valid = bytearray(_minimal_rig_glb())
+        struct.pack_into("<I", valid, 8, len(valid) + 4)
+        with self.assertRaises(vp.Broken):
+            Rig(bytes(valid))
+
+    def test_omitted_buffer_view_byte_offset_defaults_to_zero(self):
+        glb = _minimal_rig_glb(omit_first_offset=True)
+        doc, _ = vp.split_glb(glb)
+        self.assertNotIn("byteOffset", doc["bufferViews"][0])
+        rig = Rig(glb)
+        self.assertEqual(len(rig.vertices), 3)
+
+    def test_index_component_types_5121_5123_5125_and_reject_invalid(self):
+        expected_digest = Rig(_minimal_rig_glb(index_component_type=5123)).other_geometry
+        for component_type, pad in ((5121, 1), (5123, 2), (5125, 0)):
+            with self.subTest(componentType=component_type):
+                rig = Rig(_minimal_rig_glb(index_component_type=component_type, pad_index_view=pad))
+                self.assertEqual(len(rig.vertices), 3)
+                self.assertEqual(rig.other_geometry, expected_digest)
+        with self.assertRaises(vp.Broken):
+            Rig(_minimal_rig_glb(index_component_type=5126))
+
+
+class GeneratorImportSafety(unittest.TestCase):
+    def _load_module_with_zero_writes(self, module_name, script_path):
+        real_open = builtins.open
+        real_path_open = Path.open
+
+        def guarded_open(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in ("w", "a", "x", "+")):
+                raise AssertionError(f"unexpected file write open({file!r}, {mode!r}) on import")
+            return real_open(file, mode, *args, **kwargs)
+
+        def guarded_path_open(path_self, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in ("w", "a", "x", "+")):
+                raise AssertionError(f"unexpected Path.open({path_self!r}, {mode!r}) on import")
+            return real_path_open(path_self, mode, *args, **kwargs)
+
+        with (
+            mock.patch.object(builtins, "open", side_effect=guarded_open),
+            mock.patch.object(Path, "open", autospec=True, side_effect=guarded_path_open),
+            mock.patch.object(Path, "mkdir", side_effect=AssertionError("unexpected Path.mkdir on import")),
+            mock.patch.object(Path, "write_bytes", side_effect=AssertionError("unexpected Path.write_bytes on import")),
+            mock.patch.object(Path, "write_text", side_effect=AssertionError("unexpected Path.write_text on import")),
+            mock.patch.object(Path, "replace", side_effect=AssertionError("unexpected Path.replace on import")),
+            mock.patch.object(os, "makedirs", side_effect=AssertionError("unexpected os.makedirs on import")),
+            mock.patch.object(os, "mkdir", side_effect=AssertionError("unexpected os.mkdir on import")),
+            mock.patch.object(os, "replace", side_effect=AssertionError("unexpected os.replace on import")),
+        ):
+            spec = importlib.util.spec_from_file_location(module_name, script_path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+    def test_importing_generators_produces_zero_disk_writes(self):
+        # Verify both in pure stdlib (PIL absent) and when a PIL package is present.
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None, "PIL.ImageDraw": None}):
+            traveler_mod = self._load_module_with_zero_writes(
+                "_test_import_generate_traveler", TOOLS / "generate_traveler.py")
+            hud_mod = self._load_module_with_zero_writes(
+                "_test_import_generate_hud_no_pil", TOOLS / "generate_hud.py")
+        self.assertTrue(callable(traveler_mod.main))
+        self.assertTrue(callable(hud_mod.main))
+
+        fake_pil = types.ModuleType("PIL")
+        fake_image = types.ModuleType("PIL.Image")
+        fake_draw = types.ModuleType("PIL.ImageDraw")
+        fake_image.new = mock.Mock(side_effect=AssertionError("Image.new called during import"))
+        fake_draw.Draw = mock.Mock(side_effect=AssertionError("ImageDraw.Draw called during import"))
+        fake_pil.Image = fake_image
+        fake_pil.ImageDraw = fake_draw
+        with mock.patch.dict(
+            sys.modules,
+            {"PIL": fake_pil, "PIL.Image": fake_image, "PIL.ImageDraw": fake_draw},
+        ):
+            hud_with_pil = self._load_module_with_zero_writes(
+                "_test_import_generate_hud_with_pil", TOOLS / "generate_hud.py")
+        self.assertTrue(callable(hud_with_pil.main))
+
+    def test_explicit_main_writes_only_to_requested_output_folder(self):
+        spec = importlib.util.spec_from_file_location(
+            "_test_run_generate_traveler", TOOLS / "generate_traveler.py")
+        traveler_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(traveler_mod)
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            textures = root / "textures"
+            textures.mkdir()
+            src_textures = TOOLS.parent / "assets/textures"
+            for name in ("face", "shift", "iris", "hair", "gloss", "coat", "ring", "cloth"):
+                copyfile(src_textures / f"{name}.png", textures / f"{name}.png")
+            avatars = root / "avatars"
+            self.assertFalse(avatars.exists())
+            traveler_mod.main(out=avatars)
+            for name in ("traveler.vrm", "traveler-layered.vrm", "traveler.vrma"):
+                self.assertEqual(
+                    sha256((avatars / name).read_bytes()).hexdigest(),
+                    sha256((AVATARS / name).read_bytes()).hexdigest(),
+                    name,
+                )
 
 
 if __name__ == "__main__":

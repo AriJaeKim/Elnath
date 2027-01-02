@@ -12,8 +12,13 @@ import unittest
 from unittest.mock import patch
 import wave
 
+_TOOLS = Path(__file__).resolve().parent
+_win_spec = importlib.util.spec_from_file_location("_win_which", _TOOLS / "_win_which.py")
+win_which = importlib.util.module_from_spec(_win_spec)
+_win_spec.loader.exec_module(win_which)
+
 _spec = importlib.util.spec_from_file_location(
-    "generate_lipsync_cues", Path(__file__).with_name("generate_lipsync_cues.py")
+    "generate_lipsync_cues", _TOOLS / "generate_lipsync_cues.py"
 )
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
@@ -28,6 +33,13 @@ def document(**fields):
 
 
 class BinaryResolution(unittest.TestCase):
+    def test_reuses_shared_win_which_helper(self):
+        self.assertFalse(hasattr(gen, "resolve_binary"))
+        self.assertEqual(
+            Path(gen.resolve_non_cwd_binary.__code__.co_filename).resolve(),
+            (_TOOLS / "_win_which.py").resolve(),
+        )
+
     def test_bare_binary_skips_working_directory(self):
         # Exercise the real platform resolver with inert, executable files.
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
@@ -40,11 +52,15 @@ class BinaryResolution(unittest.TestCase):
             previous = os.environ.get("PATH")
             try:
                 os.environ["PATH"] = os.pathsep.join(["", ".", str(cwd), "tools/..", ""])
-                self.assertIsNone(gen.resolve_binary("rhubarb"))
+                self.assertIsNone(gen.resolve_non_cwd_binary("rhubarb"))
                 os.environ["PATH"] += os.pathsep + str(trusted)
-                self.assertIsNone(gen.resolve_binary(""))
-                self.assertTrue(Path(gen.resolve_binary("rhubarb")).samefile(trusted / name))
-                self.assertTrue(Path(gen.resolve_binary(str(cwd / name))).samefile(cwd / name))
+                self.assertIsNone(gen.resolve_non_cwd_binary(""))
+                self.assertTrue(gen.resolve_non_cwd_binary("rhubarb").samefile(trusted / name))
+                self.assertTrue(gen.resolve_non_cwd_binary(str(cwd / name)).samefile(cwd / name))
+                if os.name == "nt":
+                    com_tool = trusted / "rhubarb_alt.com"
+                    com_tool.touch(mode=0o755)
+                    self.assertTrue(gen.resolve_non_cwd_binary("rhubarb_alt").samefile(com_tool))
             finally:
                 if previous is None:
                     del os.environ["PATH"]
@@ -64,7 +80,9 @@ class LipSyncCues(unittest.TestCase):
         self.out = self.root / "line.json"
         self.binary = self.root / "external tool.exe"
         self.binary.touch()
-        self.which = self.enterContext(patch.object(gen, "resolve_binary", return_value=str(self.binary)))
+        self.which = self.enterContext(
+            patch.object(gen, "resolve_non_cwd_binary", return_value=self.binary)
+        )
         self.run = self.enterContext(patch.object(gen.subprocess, "run", side_effect=self.emit))
         self.data = document()
         self.code = 0
@@ -137,9 +155,10 @@ class LipSyncCues(unittest.TestCase):
                 self.assertFalse(self.out.exists())
 
     def test_reject_batch_shims_and_audio_alias(self):
-        self.which.return_value = str(self.root / "rhubarb.CMD")
-        self.assertEqual(self.invoke()[0], 1)
-        self.which.return_value = str(self.binary)
+        for suffix in (".bat", ".BAT", ".cmd", ".CMD"):
+            self.which.return_value = self.root / f"rhubarb{suffix}"
+            self.assertEqual(self.invoke()[0], 1)
+        self.which.return_value = self.binary
         self.out.hardlink_to(self.audio)
         self.assertEqual(self.invoke()[0], 1)
         self.run.assert_not_called()
@@ -191,6 +210,22 @@ class LipSyncCues(unittest.TestCase):
         gen.validate(document(mouthCues=[zero] * gen.MAX_CUES))
         with self.assertRaises(ValueError):
             gen.validate(document(mouthCues=[zero] * (gen.MAX_CUES + 1)))
+
+    def test_duplicate_json_keys_rejected_at_every_level(self):
+        payloads = [
+            b'{"metadata":{"duration":1},"mouthCues":[{"start":0,"end":2,"value":"Z"}],"mouthCues":[]}',
+            b'{"metadata":{"duration":0.1,"duration":1},"mouthCues":[{"start":0,"end":1,"value":"A"}]}',
+            b'{"metadata":{"duration":1},"mouthCues":[{"start":0,"end":1,"value":"Z","value":"A"}]}',
+            b'{"metadata":{"duration":1},"mouthCues":[],"extra":{"k":1,"k":2}}',
+        ]
+        self.out.write_bytes(b"previous")
+        for raw in payloads:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    gen.validate(raw)
+                self.data = raw
+                self.assertEqual(self.invoke()[0], 1)
+                self.assertEqual(self.out.read_bytes(), b"previous")
 
 
 if __name__ == "__main__":

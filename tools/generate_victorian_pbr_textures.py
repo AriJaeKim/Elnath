@@ -20,9 +20,11 @@ from hashlib import sha256, shake_128
 from heapq import heapify, heappop, heappush
 from itertools import accumulate
 from math import sqrt
+import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import zlib
 
 
@@ -941,7 +943,7 @@ def build(name, *, silver_palace_detail=False, seed=0):
                 name, silver_palace_detail=silver_palace_detail, seed=seed).items()}
 
 
-def stale(sheets, folder, expected=None):
+def stale(sheets, folder, expected=None, *, check_orphans=True):
     """Compare generated sheets with a folder and list every difference."""
     errors = []
     for name, data in sheets.items():
@@ -950,11 +952,34 @@ def stale(sheets, folder, expected=None):
             errors.append(f"{name}: missing")
         elif path.read_bytes() != data:
             errors.append(f"{name}: differs from the generator")
-    present = {path.name for path in folder.glob("*")} if folder.is_dir() else set()
-    if expected is None:
-        expected = {f"{name}_{kind}.png" for name in MATERIALS for kind in MAPS} | set(sheets)
-    errors += [f"{name}: not generated" for name in sorted(present - expected)]
+    if check_orphans:
+        present = {path.name for path in folder.glob("*")} if folder.is_dir() else set()
+        if expected is None:
+            expected = set(sheets)
+        errors += [f"{name}: not generated" for name in sorted(present - expected)]
     return errors
+
+
+def write_png_atomic(path, data):
+    """Write PNG bytes to a same-directory temp file and publish via os.replace."""
+    if path.is_symlink():
+        raise OSError(f"refusing to overwrite symlink: {path}")
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(data)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main():
@@ -978,14 +1003,14 @@ def main():
         sheets.update(build(
             name, silver_palace_detail=args.silver_palace_detail, seed=args.seed))
     if args.check:
-        errors = stale(sheets, args.out)
+        errors = stale(sheets, args.out, check_orphans=not args.materials)
         for error in errors:
             print(error, file=sys.stderr)
         print(f"{len(sheets)} sheets checked, {len(errors)} problems")
         return int(bool(errors))
     args.out.mkdir(parents=True, exist_ok=True)
     for name, data in sheets.items():
-        (args.out / name).write_bytes(data)
+        write_png_atomic(args.out / name, data)
         print(f"{sha256(data).hexdigest()}  {len(data):>7}  {name}")
     return 0
 
