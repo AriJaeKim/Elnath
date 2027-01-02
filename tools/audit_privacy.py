@@ -70,14 +70,15 @@ HOSTNAME_TEST_ALLOWLIST = {
 }
 
 GENERIC_PC_PREFIX_RE = (
-    r"(?:windows|linux|macos|unix|desktop|laptop|notebook|tablet|console|mobile|"
-    r"handheld|pocket|mini|micro|gaming|graphics|client|server|host|guest|local|"
-    r"remote|target|virtual|cloud|modern|legacy|custom|generic|standard|budget|"
-    r"personal|single|multi|cross|non|per|ibm|intel|amd|apple|arm|aarch64|"
-    r"x86|x64|i386|i586|i686|"
+    r"(?:windows(?:[-_][0-9]+)?|linux|macos|mac|unix|desktop|laptop|notebook|tablet|"
+    r"console|mobile|handheld|pocket|mini|micro|gaming|game|graphics|client|server|"
+    r"host|guest|local|remote|target|virtual|cloud|modern|legacy|custom|generic|"
+    r"standard|budget|personal|single|multi|cross|non|per|ibm|intel|amd|apple|arm|"
+    r"aarch64|x86_64|x86[-_]64|x86|x64|amd64|arm64|i386|i486|i586|i686|"
     r"in|on|to|at|by|of|or|as|no|is|vs|vr|xr|ai|ui|os|io|"
     r"next|prev|cur|current|saved|start|end|base|ret|return|caller|insn|inst|"
-    r"branch|jump|fault|trap|frame|last|init|old|new|min|max|mean|avg)"
+    r"branch|jump|fault|trap|frame|last|init|old|new|min|max|mean|avg|"
+    r"low|mid|high|pc)"
 )
 
 PATTERNS: tuple[tuple[str, re.Pattern[str], set[str]], ...] = (
@@ -112,7 +113,9 @@ PATTERNS: tuple[tuple[str, re.Pattern[str], set[str]], ...] = (
         "personal-pc-hostname",
         re.compile(
             rf"(?i)(?<![-_A-Za-z0-9])(?:"
-            rf"(?!{GENERIC_PC_PREFIX_RE}[-_]pc(?![-_A-Za-z0-9]))[A-Za-z][A-Za-z0-9]{{1,30}}[-_]pc"
+            rf"(?!(?:{GENERIC_PC_PREFIX_RE}[-_])+pc(?:[-_][0-9][A-Za-z0-9]{{0,7}})?(?![-_A-Za-z0-9]))"
+            rf"(?:[A-Za-z][A-Za-z0-9]{{1,30}}|[A-Za-z][A-Za-z0-9]{{0,30}}(?:[-_][A-Za-z0-9]{{1,30}}){{1,4}})"
+            rf"[-_]pc(?:[-_][0-9][A-Za-z0-9]{{0,7}})?"
             rf"|pc[-_](?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{{2,30}}"
             rf")(?![-_A-Za-z0-9])"
         ),
@@ -187,22 +190,8 @@ def is_binary_bytes(raw: bytes) -> bool:
     head = raw[:BINARY_PROBE_BYTES]
     enc = detect_bom_encoding(head)
     if enc is not None:
-        unit = 4 if enc.startswith("utf-32") else 2
-        payload = head[unit:]
-        if len(head) < BINARY_PROBE_BYTES and len(payload) % unit != 0:
-            return True
-        aligned_len = len(payload) - (len(payload) % unit)
-        if unit == 2 and len(head) == BINARY_PROBE_BYTES and aligned_len >= 2:
-            byteorder = "little" if enc == "utf-16-le" else "big"
-            last_unit = int.from_bytes(
-                payload[aligned_len - 2 : aligned_len], byteorder
-            )
-            if 0xD800 <= last_unit <= 0xDBFF:
-                aligned_len -= 2
-        try:
-            decoded = payload[:aligned_len].decode(enc, errors="strict")
-        except UnicodeDecodeError:
-            return True
+        bom_len = 4 if enc.startswith("utf-32") else 2
+        decoded = head[bom_len:].decode(enc, errors="replace")
         return "\x00" in decoded
     return b"\x00" in head
 
@@ -430,10 +419,13 @@ def _offset_in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= offset < end for start, end in spans)
 
 
+def _normalize_rel_path(rel_path: str) -> str:
+    return rel_path.replace("\\", "/") if os.name == "nt" else rel_path
+
+
 def is_test_file_path(rel_path: str) -> bool:
     """Return True if `rel_path` is a dedicated Python or Rust test source file."""
-    posix_rel = rel_path.replace("\\", "/")
-    pure = PurePosixPath(posix_rel)
+    pure = PurePosixPath(_normalize_rel_path(rel_path))
     parts = pure.parts
     if not parts:
         return False
@@ -474,7 +466,7 @@ def _strip_line_ending(raw_line: str) -> str:
 
 def scan_text(rel_path: str, text: str) -> list[str]:
     findings: list[str] = []
-    norm_path = rel_path.replace("\\", "/")
+    norm_path = _normalize_rel_path(rel_path)
     is_rust = norm_path.endswith(".rs")
     is_dedicated_test_file = is_test_file_path(norm_path)
     skip_email = norm_path in EMAIL_EXEMPT_FILES or norm_path.startswith(
@@ -546,24 +538,45 @@ def _link_escapes_root(root_resolved: Path, link_path: Path, link_target: str) -
         return True
     try:
         resolved = link_path.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return True
     return not resolved.is_relative_to(root_resolved)
+
+
+def _split_tracked_path(
+    rel_path: str, *, is_windows: bool | None = None
+) -> tuple[str, ...] | None:
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if is_windows:
+        pure_win = PureWindowsPath(rel_path)
+        if (
+            pure_win.is_absolute()
+            or bool(pure_win.anchor)
+            or ".." in pure_win.parts
+        ):
+            return None
+        return pure_win.parts
+    pure_posix = PurePosixPath(rel_path)
+    if pure_posix.is_absolute() or ".." in pure_posix.parts:
+        return None
+    return pure_posix.parts
 
 
 def audit_repo(root: Path) -> list[str]:
     root_resolved = root.resolve()
     findings: list[str] = []
     for rel_path in tracked_files(root_resolved):
-        rel_posix = rel_path.replace("\\", "/")
-        pure = PurePosixPath(rel_posix)
-        if pure.is_absolute() or ".." in pure.parts:
+        parts = _split_tracked_path(rel_path)
+        if parts is None:
             findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
+            continue
+        if not parts:
             continue
 
         current = root_resolved
         hit_link = False
-        for part in pure.parts:
+        for part in parts:
             current = current / part
             if _is_symlink_or_reparse(current):
                 hit_link = True
@@ -572,7 +585,7 @@ def audit_repo(root: Path) -> list[str]:
                 except OSError:
                     try:
                         escapes = not current.resolve().is_relative_to(root_resolved)
-                    except OSError:
+                    except (OSError, RuntimeError):
                         escapes = True
                     if escapes:
                         findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
@@ -590,10 +603,11 @@ def audit_repo(root: Path) -> list[str]:
         if not full_path.is_file():
             continue
         try:
-            if not full_path.resolve().is_relative_to(root_resolved):
-                findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
-                continue
-        except OSError:
+            escapes = not full_path.resolve().is_relative_to(root_resolved)
+        except (OSError, RuntimeError):
+            escapes = True
+        if escapes:
+            findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
             continue
 
         text = read_text_if_not_binary(full_path)

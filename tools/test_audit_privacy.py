@@ -43,16 +43,21 @@ class AuditPrivacyTests(unittest.TestCase):
 
     def test_broadened_personal_pc_hostnames_without_technical_false_positives(self) -> None:
         leaks = (
-            "Peers: alice-pc, bob_pc, dev01-pc, pc-12345, pc_9876, PC-9A8B7C, Ariels-PC.\n"
+            "Peers: alice-pc, bob_pc, dev01-pc, pc-12345, pc_9876, PC-9A8B7C, "
+            "Alices-PC, DevHost-PC, Bobs-PC-2, mary-jones-PC, mary-jones-PC-01.\n"
         )
         hits = audit_privacy.scan_text("docs/note.md", leaks)
-        self.assertEqual(len(hits), 7, hits)
+        self.assertEqual(len(hits), 11, hits)
         self.assertTrue(all("personal-pc-hostname" in h for h in hits), hits)
+        for expected in ("Alices-PC", "DevHost-PC", "Bobs-PC-2", "mary-jones-PC", "mary-jones-PC-01"):
+            self.assertTrue(any(h.endswith(expected) for h in hits), (expected, hits))
 
         safe = (
-            "Targets: Windows-PC, graphics-pc, gaming-pc, linux-pc, desktop-pc, mini-pc,\n"
-            "x86_64-pc-windows-msvc, i686-pc-windows-gnu, personal-pc-hostname,\n"
-            "PC-only, PC-compatible, vr-pc, xr-pc, next_pc, saved_pc, frame_pc.\n"
+            "Targets: Windows-PC, Windows-11-PC, graphics-pc, gaming-pc, modern-gaming-pc,\n"
+            "low-end-pc, linux-pc, desktop-pc, mini-pc, PC-to-PC, x86_64-pc,\n"
+            "x86_64-pc-windows-msvc, i686-pc-windows-gnu, winapi-x86_64-pc-windows-gnu,\n"
+            "i686-pc-mingw32, personal-pc-hostname, multi-pc-dispatch, PC-only,\n"
+            "PC-compatible, vr-pc, xr-pc, next_pc, saved_pc, frame_pc, prev_frame_pc, next_pc_1.\n"
         )
         self.assertEqual(audit_privacy.scan_text("docs/note.md", safe), [])
 
@@ -237,13 +242,13 @@ class AuditPrivacyTests(unittest.TestCase):
             )
             tracked.append(straddle_name)
 
-            # Binary payloads starting with BOM bytes + NUL or invalid UTF-32 units must skip.
+            # Binary payloads starting with BOM bytes + decoded NUL must skip.
             for idx, payload in enumerate(
                 (
                     b"\xff\xfe\x00\x00\x00\x00\x00\x00",
+                    b"\xff\xfe\x41\x00\x00\x00",
                     b"\xfe\xff\x00\x00",
                     b"\x00\x00\xfe\xff\x00\x00\x00\x00",
-                    b"\xff\xfe\x00\x00ABCD",
                 )
             ):
                 bin_name = f"bom_bin_{idx}.bin"
@@ -262,6 +267,88 @@ class AuditPrivacyTests(unittest.TestCase):
                 )
             self.assertTrue(
                 any(h.startswith("utf16be_straddle.txt:2:") and "local-posix-home-path" in h for h in hits),
+                hits,
+            )
+
+    def test_malformed_utf16_and_utf32_bom_files_are_scanned_not_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Odd-length UTF-16LE (trailing truncated byte) containing a leaked user path.
+            odd_utf16le = root / "odd_utf16le.txt"
+            odd_utf16le.write_bytes(
+                b"\xff\xfe"
+                + "Checkout at C:/Users/alice/odd_leak\r\n".encode("utf-16-le")
+                + b"\xff"
+            )
+            # Lone high surrogate (U+D800) and lone low surrogate (U+DC00) in UTF-16LE.
+            lone_high_utf16le = root / "lone_high_utf16le.txt"
+            lone_high_utf16le.write_bytes(
+                b"\xff\xfe\x00\xd8"
+                + " path C:/Users/alice/high_surrogate\n".encode("utf-16-le")
+            )
+            lone_low_utf16le = root / "lone_low_utf16le.txt"
+            lone_low_utf16le.write_bytes(
+                b"\xff\xfe\x00\xdc"
+                + " path /home/alice/low_surrogate\n".encode("utf-16-le")
+            )
+            # Odd-length and lone-surrogate UTF-16BE containing leaked user paths.
+            odd_utf16be = root / "odd_utf16be.txt"
+            odd_utf16be.write_bytes(
+                b"\xfe\xff"
+                + "Checkout at C:/Users/alice/odd_be\n".encode("utf-16-be")
+                + b"\xff"
+            )
+            lone_utf16be = root / "lone_utf16be.txt"
+            lone_utf16be.write_bytes(
+                b"\xfe\xff\xd8\x00"
+                + " path /Users/alice/be_surrogate\n".encode("utf-16-be")
+            )
+            # Invalid UTF-32LE code unit (> U+10FFFF) followed by a leaked user path.
+            malformed_utf32le = root / "malformed_utf32le.txt"
+            malformed_utf32le.write_bytes(
+                b"\xff\xfe\x00\x00ABCD"
+                + " path C:/Users/alice/utf32_leak\n".encode("utf-32-le")
+            )
+
+            tracked = [
+                "odd_utf16le.txt",
+                "lone_high_utf16le.txt",
+                "lone_low_utf16le.txt",
+                "odd_utf16be.txt",
+                "lone_utf16be.txt",
+                "malformed_utf32le.txt",
+            ]
+            for name in tracked:
+                self.assertIsNotNone(
+                    audit_privacy.read_text_if_not_binary(root / name), name
+                )
+
+            with patch.object(audit_privacy, "tracked_files", return_value=tracked):
+                hits = audit_privacy.audit_repo(root)
+
+            self.assertEqual(len(hits), 6, hits)
+            self.assertTrue(
+                any(h.startswith("odd_utf16le.txt:1: [local-windows-user-path]") for h in hits),
+                hits,
+            )
+            self.assertTrue(
+                any(h.startswith("lone_high_utf16le.txt:1: [local-windows-user-path]") for h in hits),
+                hits,
+            )
+            self.assertTrue(
+                any(h.startswith("lone_low_utf16le.txt:1: [local-posix-home-path]") for h in hits),
+                hits,
+            )
+            self.assertTrue(
+                any(h.startswith("odd_utf16be.txt:1: [local-windows-user-path]") for h in hits),
+                hits,
+            )
+            self.assertTrue(
+                any(h.startswith("lone_utf16be.txt:1: [local-posix-home-path]") for h in hits),
+                hits,
+            )
+            self.assertTrue(
+                any(h.startswith("malformed_utf32le.txt:1: [local-windows-user-path]") for h in hits),
                 hits,
             )
 
@@ -392,6 +479,153 @@ class AuditPrivacyTests(unittest.TestCase):
             self.assertEqual(hits, [])
             self.assertEqual(read_sizes, [8192])
             self.assertLessEqual(sum(read_sizes), 8192)
+
+    def test_posix_backslash_filenames_are_preserved_and_scanned(self) -> None:
+        self.assertEqual(
+            audit_privacy._split_tracked_path("docs/back\\slash.md", is_windows=False),
+            ("docs", "back\\slash.md"),
+        )
+        self.assertIsNone(
+            audit_privacy._split_tracked_path("/etc/passwd", is_windows=False)
+        )
+        self.assertIsNone(
+            audit_privacy._split_tracked_path("docs/../outside.md", is_windows=False)
+        )
+
+        # On POSIX, a literal backslash filename must not spoof allowlisted paths.
+        with patch.object(audit_privacy.os, "name", "posix"):
+            spoof_hits = audit_privacy.scan_text(
+                "tools\\test_audit_privacy.py", "Leak: C:/Users/alice/secret\n"
+            )
+            self.assertEqual(
+                spoof_hits,
+                ["tools\\test_audit_privacy.py:1: [local-windows-user-path] C:/Users/alice"],
+            )
+
+        if os.name != "nt":
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                (root / "docs").mkdir()
+                backslash_file = root / "docs" / "back\\slash.md"
+                backslash_file.write_text("Leak: C:/Users/alice/posix_backslash\n", encoding="utf-8")
+                with patch.object(
+                    audit_privacy, "tracked_files", return_value=["docs/back\\slash.md"]
+                ):
+                    hits = audit_privacy.audit_repo(root)
+                self.assertEqual(
+                    hits,
+                    ["docs/back\\slash.md:1: [local-windows-user-path] C:/Users/alice"],
+                )
+        else:
+            # Exercise `audit_repo` POSIX component joining deterministically on Windows hosts.
+            joined_parts: list[str] = []
+
+            class FakePosixNode:
+                def __init__(self, parts: tuple[str, ...] = ()) -> None:
+                    self._parts = parts
+
+                def resolve(self) -> FakePosixNode:
+                    return self
+
+                def __truediv__(self, part: str) -> FakePosixNode:
+                    joined_parts.append(part)
+                    return FakePosixNode(self._parts + (part,))
+
+                def is_file(self) -> bool:
+                    return self._parts == ("docs", "back\\slash.md")
+
+                def is_relative_to(self, other: FakePosixNode) -> bool:
+                    return True
+
+            fake_root = FakePosixNode()
+            with patch.object(audit_privacy.os, "name", "posix"), patch.object(
+                audit_privacy, "tracked_files", return_value=["docs/back\\slash.md"]
+            ), patch.object(
+                audit_privacy, "_is_symlink_or_reparse", return_value=False
+            ), patch.object(
+                audit_privacy,
+                "read_text_if_not_binary",
+                side_effect=lambda p: "Leak: C:/Users/alice/posix_backslash\n"
+                if getattr(p, "_parts", ()) == ("docs", "back\\slash.md")
+                else None,
+            ):
+                hits = audit_privacy.audit_repo(fake_root)  # type: ignore[arg-type]
+
+            self.assertEqual(joined_parts, ["docs", "back\\slash.md"])
+            self.assertEqual(
+                hits,
+                ["docs/back\\slash.md:1: [local-windows-user-path] C:/Users/alice"],
+            )
+
+    def test_symlink_loop_runtime_error_reports_finding_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            clean = root / "clean.txt"
+            clean.write_text("Safe note\n", encoding="utf-8")
+
+            # Real self-referential symlink loop when OS privileges permit creating symlinks.
+            loop_link = root / "real_loop.txt"
+            try:
+                os.symlink("real_loop.txt", loop_link)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                with patch.object(
+                    audit_privacy, "tracked_files", return_value=["real_loop.txt"]
+                ):
+                    real_hits = audit_privacy.audit_repo(root)
+                self.assertEqual(
+                    real_hits, ["real_loop.txt:1: [symlink-escape] real_loop.txt"]
+                )
+
+            # Deterministically exercise RuntimeError across all three Path.resolve() sites.
+            real_resolve = Path.resolve
+            loop_targets = {
+                root / "link_loop.txt",
+                root / "reparse_loop.txt",
+                root / "file_loop.txt",
+            }
+            (root / "file_loop.txt").write_text("Safe note\n", encoding="utf-8")
+
+            def fake_resolve(path_self: Path, *args, **kwargs) -> Path:
+                if path_self in loop_targets:
+                    raise RuntimeError(f"Symlink loop from {path_self!r}")
+                return real_resolve(path_self, *args, **kwargs)
+
+            def fake_is_link(path_obj: Path) -> bool:
+                return path_obj in {root / "link_loop.txt", root / "reparse_loop.txt"}
+
+            def fake_readlink(path_obj: Path) -> str:
+                if Path(path_obj) == root / "link_loop.txt":
+                    return "link_loop.txt"
+                raise OSError("reparse point without readlink target")
+
+            with patch.object(
+                audit_privacy,
+                "tracked_files",
+                return_value=[
+                    "clean.txt",
+                    "link_loop.txt",
+                    "reparse_loop.txt",
+                    "file_loop.txt",
+                ],
+            ), patch.object(
+                audit_privacy, "_is_symlink_or_reparse", side_effect=fake_is_link
+            ), patch.object(
+                os, "readlink", side_effect=fake_readlink
+            ), patch.object(
+                Path, "resolve", new=fake_resolve
+            ):
+                hits = audit_privacy.audit_repo(root)
+
+            self.assertEqual(
+                hits,
+                [
+                    "link_loop.txt:1: [symlink-escape] link_loop.txt",
+                    "reparse_loop.txt:1: [symlink-escape] reparse_loop.txt",
+                    "file_loop.txt:1: [symlink-escape] file_loop.txt",
+                ],
+            )
 
     def test_real_repository_passes(self) -> None:
         self.assertEqual(audit_privacy.audit_repo(audit_privacy.ROOT), [])
