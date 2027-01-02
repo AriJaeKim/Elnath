@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -1022,6 +1023,348 @@ class MathDomainAndUniformBindingTest(unittest.TestCase):
                 self.assertEqual(report["status"], "fail", report)
                 self.assertEqual(report["error_count"], 1, report)
                 self.assertEqual(report["findings"][0]["rule"], "math-domain-hazard")
+
+    def test_inverse_sqrt_log_and_log2_require_strictly_positive_domain(self) -> None:
+        bad_src = """
+        fn helper_bad(d2: f32) -> f32 {
+            return inverseSqrt(d2);
+        }
+        fn caller_mixed(x: f32) -> f32 {
+            return helper_bad(max(x, 0.001)) + helper_bad(x);
+        }
+        fn bad(x: f32) -> f32 {
+            let a = inverseSqrt(x);
+            let b = log(x);
+            let c = log2(x);
+            let d = inverseSqrt(max(x, 0.0));
+            let e = log(saturate(x));
+            let f = log2(abs(x));
+            if x < 0.0 {
+                return 0.0;
+            }
+            let g = inverseSqrt(x);
+            return a + b + c + d + e + f + g;
+        }
+        """
+        bad_report = audit_shaders.audit_shader_source(bad_src, "bad_pos_math.wgsl", strict=True)
+        self.assertEqual(bad_report["status"], "fail", bad_report)
+        self.assertEqual(bad_report["error_count"], 8, bad_report)
+        self.assertTrue(
+            all(f["rule"] == "math-domain-hazard" for f in bad_report["findings"]),
+            bad_report,
+        )
+
+        ok_src = """
+        const EPS: f32 = 1e-5;
+        fn helper_ok(d2: f32) -> f32 {
+            return inverseSqrt(d2);
+        }
+        fn ok(x: f32, v: vec3<f32>) -> f32 {
+            let len_sq = dot(v, v);
+            let max_off = 0.5;
+            let a = inverseSqrt(max(len_sq, 1e-6));
+            let b = log(x * x + 0.25);
+            let c = log2(1.0 + len_sq / (max_off * max_off));
+            let d = log(clamp(x, 0.01, 4.0));
+            let e = helper_ok(max(len_sq, 0.001));
+            if len_sq <= EPS * EPS || x <= 0.0 {
+                return 0.0;
+            }
+            let f = inverseSqrt(len_sq) + log2(x);
+            return a + b + c + d + e + f;
+        }
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "ok_pos_math.wgsl", strict=True)
+        self.assertEqual(ok_report["status"], "pass", ok_report)
+        self.assertEqual(ok_report["findings"], [])
+
+    def test_storage_host_shareability_rejects_bool_and_ptr_allows_atomic(self) -> None:
+        bad_src = """
+        struct BadStorage {
+            flag: bool,
+        }
+        struct OuterBad {
+            nested: array<BadStorage, 2>,
+        }
+        struct BadPtr {
+            p: ptr<storage, u32>,
+        }
+        @group(0) @binding(0) var<storage, read> s0: BadStorage;
+        @group(0) @binding(1) var<storage, read> s1: OuterBad;
+        @group(0) @binding(2) var<storage, read> s2: BadPtr;
+        @group(0) @binding(3) var<storage, read> s3: array<bool>;
+        @group(0) @binding(4) var<storage, read> s4: ptr<storage, u32>;
+        """
+        bad_report = audit_shaders.audit_shader_source(bad_src, "bad_storage.wgsl", strict=True)
+        self.assertEqual(bad_report["status"], "fail", bad_report)
+        self.assertEqual(bad_report["error_count"], 5, bad_report)
+        self.assertTrue(
+            all(f["rule"] == "binding-uniform-consistency" for f in bad_report["findings"]),
+            bad_report,
+        )
+
+        ok_src = """
+        struct GoodStorage {
+            counter: atomic<u32>,
+            values: array<vec4<f32>>,
+        }
+        @group(0) @binding(0) var<storage, read_write> probes: array<atomic<u32>>;
+        @group(0) @binding(1) var<storage, read_write> buf: GoodStorage;
+        """
+        ok_report = audit_shaders.audit_shader_source(ok_src, "ok_storage.wgsl", strict=True)
+        self.assertEqual(ok_report["status"], "pass", ok_report)
+        self.assertEqual(ok_report["findings"], [])
+
+    def test_symlinks_size_cap_and_disable_abbrev(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            good = root / "good.wgsl"
+            good.write_text(
+                "fn ok(x: f32) -> f32 { return smoothstep(0.0, 1.0, x); }\n",
+                encoding="utf-8",
+            )
+            linked = root / "linked_bad.wgsl"
+            outside = root.parent / f"{root.name}_outside_bad.wgsl"
+            outside.write_text(
+                "fn bad(x: f32) -> f32 { return smoothstep(1.0, 0.0, x); }\n",
+                encoding="utf-8",
+            )
+            self.addCleanup(lambda: outside.unlink(missing_ok=True))
+
+            symlink_ok = True
+            try:
+                linked.symlink_to(outside)
+            except OSError:
+                symlink_ok = False
+
+            if symlink_ok:
+                # Directory scan skips symlinked shader files; explicit symlink path fails.
+                rep = audit_shaders.audit_paths([root], strict=True)
+                self.assertEqual(rep["status"], "pass")
+                self.assertEqual(rep["shader_count"], 1)
+                code_sym, _, err_sym = _run_cli(str(linked))
+                self.assertEqual(code_sym, 2)
+                self.assertIn("symlink", err_sym)
+
+            # Deterministic symlink test via mock for non-elevated Windows hosts.
+            fake_sym = root / "mock_sym.wgsl"
+            fake_sym.write_text(
+                "fn bad(x: f32) -> f32 { return smoothstep(1.0, 0.0, x); }\n",
+                encoding="utf-8",
+            )
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p: Path) -> bool:
+                try:
+                    return orig_is_symlink(p) or p.resolve() == fake_sym.resolve()
+                except OSError:
+                    return False
+
+            with mock.patch.object(Path, "is_symlink", fake_is_symlink):
+                rep_m = audit_shaders.audit_paths([root], strict=True)
+                self.assertEqual(rep_m["status"], "pass")
+                self.assertEqual(rep_m["shader_count"], 1)
+                code_m, _, err_m = _run_cli(str(fake_sym))
+                self.assertEqual(code_m, 2)
+                self.assertIn("symlink", err_m)
+
+            fake_sym.unlink()
+
+            # File size cap enforcement.
+            with self.assertRaises(ValueError) as cm:
+                audit_shaders.audit_paths([good], max_bytes=16)
+            self.assertIn("exceeds 16 bytes", str(cm.exception))
+
+            with mock.patch.object(audit_shaders, "MAX_SHADER_BYTES", 16):
+                code_big, _, err_big = _run_cli(str(good))
+                self.assertEqual(code_big, 2)
+                self.assertIn("shader audit failed:", err_big)
+
+            # `allow_abbrev=False` rejects abbreviated `--str` for `--strict`.
+            with self.assertRaises(SystemExit) as abbr_cm:
+                _run_cli("--str", str(good))
+            self.assertEqual(abbr_cm.exception.code, 2)
+
+    def test_early_exit_guard_bounds_do_not_survive_mutations(self) -> None:
+        bad_cases = {
+            "if_block_reassignment": """
+            fn bad(x: f32, c: bool) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                if c {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "postfix_decrement": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                y--;
+                return sqrt(y);
+            }
+            """,
+            "loop_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                loop {
+                    y = -1.0;
+                    break;
+                }
+                return sqrt(y);
+            }
+            """,
+            "bare_block_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "address_taken_call": """
+            fn clobber(p: ptr<function, f32>) {
+                *p = -1.0;
+            }
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                clobber(&y);
+                return sqrt(y);
+            }
+            """,
+            "address_taken_let_ptr": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                let p = &y;
+                *p = -1.0;
+                return sqrt(y);
+            }
+            """,
+            "for_backedge_mutation": """
+            fn bad(x: f32) -> f32 {
+                var y: f32 = x;
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                var acc: f32 = 0.0;
+                for (var i: i32 = 0; i < 2; i++) {
+                    acc += sqrt(y);
+                    y = -1.0;
+                }
+                return acc;
+            }
+            """,
+            "let_nested_if_mutation_invalid_wgsl": """
+            fn bad(x: f32, c: bool) -> f32 {
+                let y = saturate(x);
+                if c {
+                    y = -1.0;
+                }
+                return sqrt(y);
+            }
+            """,
+            "let_decrement_invalid_wgsl": """
+            fn bad(x: f32) -> f32 {
+                let y = saturate(x);
+                y--;
+                return sqrt(y);
+            }
+            """,
+            "param_loop_and_addr_mutation_invalid_wgsl": """
+            fn clobber(p: ptr<function, f32>) { *p = -1.0; }
+            fn bad(y: f32) -> f32 {
+                if y <= 0.0 {
+                    return 0.0;
+                }
+                {
+                    clobber(&y);
+                }
+                return sqrt(y);
+            }
+            """,
+        }
+        for label, src in bad_cases.items():
+            with self.subTest(case=label):
+                rep = audit_shaders.audit_shader_source(src, f"{label}.wgsl", strict=True)
+                self.assertEqual(rep["status"], "fail", rep)
+                self.assertGreaterEqual(rep["error_count"], 1, rep)
+                self.assertTrue(
+                    all(f["rule"] == "math-domain-hazard" for f in rep["findings"]),
+                    rep,
+                )
+
+    def test_wgsl_type_aliases_resolved_for_host_shareability_and_cycles(self) -> None:
+        prompt_src = """
+        alias Flag = bool;
+        @group(0) @binding(0) var<storage, read> flags: array<Flag>;
+        """
+        prompt_rep = audit_shaders.audit_shader_source(prompt_src, "alias_flag.wgsl", strict=True)
+        self.assertEqual(prompt_rep["status"], "fail", prompt_rep)
+        self.assertEqual(prompt_rep["error_count"], 1, prompt_rep)
+        self.assertEqual(prompt_rep["findings"][0]["rule"], "binding-uniform-consistency")
+        self.assertIn("bool", prompt_rep["findings"][0]["message"])
+
+        chained_bad_src = """
+        alias RawFlag = bool;
+        alias Flag2 = RawFlag;
+        alias StoragePtr = ptr<storage, u32>;
+        alias UniformCounter = atomic<u32>;
+        alias DynamicVecs = array<vec4<f32>>;
+        struct InnerBad {
+            f: Flag2,
+        }
+        alias InnerAlias = InnerBad;
+        struct OuterBad {
+            items: array<InnerAlias, 2>,
+        }
+        @group(0) @binding(0) var<storage, read> s_struct: OuterBad;
+        @group(0) @binding(1) var<storage, read> s_ptr: StoragePtr;
+        @group(0) @binding(2) var<uniform> u_atom: UniformCounter;
+        @group(0) @binding(3) var<uniform> u_dyn: DynamicVecs;
+        """
+        chained_rep = audit_shaders.audit_shader_source(
+            chained_bad_src, "alias_chained_bad.wgsl", strict=True
+        )
+        self.assertEqual(chained_rep["status"], "fail", chained_rep)
+        self.assertEqual(chained_rep["error_count"], 4, chained_rep)
+        self.assertTrue(
+            all(f["rule"] == "binding-uniform-consistency" for f in chained_rep["findings"]),
+            chained_rep,
+        )
+
+        # Cyclic aliases must terminate cleanly without hanging or missing real errors.
+        cycle_src = """
+        alias CycleA = CycleB;
+        alias CycleB = CycleA;
+        alias SelfArr = array<SelfArr, 2>;
+        alias Tex2D = texture_2d<f32>;
+        alias SafeWord = u32;
+        @group(0) @binding(0) var<storage, read> s_cycle: array<CycleA, 4>;
+        @group(0) @binding(1) var<storage, read> s_self: SelfArr;
+        @group(0) @binding(2) var tex: Tex2D;
+        @group(0) @binding(3) var<storage, read> words: array<SafeWord>;
+        """
+        cycle_rep = audit_shaders.audit_shader_source(cycle_src, "alias_cycle.wgsl", strict=True)
+        self.assertEqual(cycle_rep["status"], "pass", cycle_rep)
+        self.assertEqual(cycle_rep["findings"], [])
 
 
 if __name__ == "__main__":

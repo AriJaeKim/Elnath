@@ -2,11 +2,18 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 import audit_provenance as audit
 
@@ -181,9 +188,11 @@ class AssetTests(unittest.TestCase):
                 audit.audit_assets(self.root, [])
 
     def test_cli_asset_failure(self):
+        tools_src = Path(audit.__file__).resolve().parent
         script = self.root / "tools" / "audit_provenance.py"
         script.parent.mkdir()
-        script.write_bytes(Path(audit.__file__).read_bytes())
+        script.write_bytes((tools_src / "audit_provenance.py").read_bytes())
+        (script.parent / "_win_which.py").write_bytes((tools_src / "_win_which.py").read_bytes())
         fixture = self.root / "metadata.json"
         fixture.write_text(
             json.dumps(cargo_metadata([{"name": "ok", "license": "MIT"}])),
@@ -198,12 +207,20 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(report["status"], "fail")
         self.assertEqual(report["errors"], [f"{self.name}: missing manifest entry"])
 
-    def test_tracked_media_outside_assets(self):
-        (self.root / "art.PNG").write_bytes(b"hello")
-        self.assertEqual(self.check_records({self.name: self.record}), "")
-        audit.run(self.root, "git", "add", "art.PNG")
-        self.assertIn("art.PNG", self.check_records({self.name: self.record}))
-        self.assertEqual(self.check_records({self.name: self.record, "art.PNG": self.record}), "")
+    def test_tracked_media_outside_assets_including_expanded_extensions(self):
+        expanded = (
+            "art.PNG", "mesh.obj", "part.stl", "scan.ply", "scene.usdz", "layer.usda",
+            "crate.usdc", "icon.bmp", "map.tif", "height.tiff", "hero.avif", "app.ico",
+            "clip.webm", "cut.mov", "voice.m4a", "line.opus", "cue.aac", "ui.woff",
+            "legacy.eot",
+        )
+        records = {self.name: self.record}
+        for filename in expanded:
+            (self.root / filename).write_bytes(b"hello")
+            audit.run(self.root, "git", "add", filename)
+            self.assertIn(f"{filename}: missing manifest entry", self.check_records(records))
+            records[filename] = self.record
+            self.assertEqual(self.check_records(records), "")
 
     def test_untracked_and_ignored_assets(self):
         (self.root / ".gitignore").write_text("assets/private.png\n", encoding="utf-8")
@@ -222,11 +239,102 @@ class AssetTests(unittest.TestCase):
 
     def test_crlf_normalization_case_insensitive_suffix(self):
         records = {self.name: self.record}
-        for name in ("assets/NOTES.MD", "assets/diagram.SVG", "assets/prop.gltf", "assets/PROP2.GLTF"):
+        lf_digest = hashlib.sha256(b"line1\nline2\n").hexdigest()
+        for name in (
+            "assets/NOTES.MD",
+            "assets/diagram.SVG",
+            "assets/prop.gltf",
+            "assets/PROP2.GLTF",
+            "assets/config.json",
+            "assets/CONFIG2.JSON",
+            "assets/readme.TXT",
+            "assets/scene.ron",
+            "assets/manifest.TOML",
+        ):
             (self.root / name).write_bytes(b"line1\r\nline2\r\n")
             audit.run(self.root, "git", "add", name)
-            records[name] = dict(self.record, sha256=hashlib.sha256(b"line1\nline2\n").hexdigest())
+            records[name] = dict(self.record, sha256=lf_digest)
+        # Binary files containing CRLF byte sequences must NOT be normalized.
+        raw_bin = b"\x89PNG\r\n\x1a\npayload\r\n"
+        (self.root / "assets/raw.bin").write_bytes(raw_bin)
+        audit.run(self.root, "git", "add", "assets/raw.bin")
+        records["assets/raw.bin"] = dict(
+            self.record, sha256=hashlib.sha256(raw_bin).hexdigest()
+        )
         self.assertEqual(self.check_records(records), "")
+
+    def test_run_handles_non_utf8_git_paths_via_surrogateescape(self):
+        self.manifest.write_text(json.dumps({self.name: self.record}), encoding="utf-8")
+
+        # Non-UTF-8 non-asset path in `git ls-files -z` must not raise UnicodeDecodeError.
+        def fake_subprocess_clean(cmd, cwd=None, capture_output=True):
+            if "ls-files" in cmd and "--others" not in cmd:
+                out = (
+                    f"{audit.MANIFEST}\0{self.name}\0notes/legacy_".encode("utf-8")
+                    + b"\xff.rs\0"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=b"")
+            if "--others" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+            raise AssertionError(f"unexpected command {cmd}")
+
+        with patch.object(subprocess, "run", side_effect=fake_subprocess_clean):
+            errors = []
+            count = audit.audit_assets(self.root, errors)
+        self.assertEqual(errors, [])
+        self.assertEqual(count, 1)
+
+        # Non-UTF-8 untracked/tracked asset paths must report readable errors without crashing.
+        def fake_subprocess_bad_assets(cmd, cwd=None, capture_output=True):
+            if "ls-files" in cmd and "--others" not in cmd:
+                out = (
+                    f"{audit.MANIFEST}\0{self.name}\0assets/tracked_".encode("utf-8")
+                    + b"\xfe.png\0"
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=b"")
+            if "--others" in cmd:
+                out = b"assets/untracked_\xff.png\0"
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=b"")
+            raise AssertionError(f"unexpected command {cmd}")
+
+        with patch.object(subprocess, "run", side_effect=fake_subprocess_bad_assets):
+            errors = []
+            audit.audit_assets(self.root, errors)
+        self.assertIn("assets/untracked_\\xff.png: untracked asset under assets/", errors)
+        self.assertIn("assets/tracked_\\xfe.png: missing manifest entry", errors)
+        # Resulting errors must serialize cleanly to JSON.
+        encoded = json.dumps({"errors": errors})
+        self.assertIn("untracked_\\\\xff.png", encoded)
+
+    def test_cargo_lookup_ignores_cwd_and_root_shadow_binaries(self):
+        with tempfile.TemporaryDirectory() as cwd_dir, tempfile.TemporaryDirectory() as bin_dir:
+            cwd_path = Path(cwd_dir).resolve()
+            bin_path = Path(bin_dir).resolve()
+            ext = ".cmd" if os.name == "nt" else ""
+            shadow_cwd = cwd_path / f"cargo{ext}"
+            shadow_root = self.root / f"cargo{ext}"
+            real_cargo = bin_path / f"cargo{ext}"
+            body = "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"
+            for target in (shadow_cwd, shadow_root, real_cargo):
+                target.write_text(body, encoding="utf-8")
+                if os.name != "nt":
+                    target.chmod(target.stat().st_mode | stat.S_IXUSR)
+
+            old_cwd = Path.cwd()
+            env_path = os.pathsep.join([str(cwd_path), str(bin_path)])
+            try:
+                os.chdir(cwd_path)
+                with patch.dict(os.environ, {"PATH": env_path}):
+                    resolved = Path(audit._resolve_tool("cargo", self.root)).resolve()
+                    self.assertEqual(resolved, real_cargo.resolve())
+
+                # Only CWD/root on PATH -> refused cleanly.
+                only_bad_path = os.pathsep.join([str(cwd_path), str(self.root)])
+                with patch.dict(os.environ, {"PATH": only_bad_path}):
+                    with self.assertRaisesRegex(ValueError, "cargo"):
+                        audit._resolve_tool("cargo", self.root)
+            finally:
+                os.chdir(old_cwd)
 
     def test_unresolved_root_path_is_resolved(self):
         gen = self.root / "tools" / "gen.py"

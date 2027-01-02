@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -490,6 +491,206 @@ class SaveCompatAuditorTests(unittest.TestCase):
             )
             _, errors = auditor.audit_repo(fake_root)
         self.assertTrue(any("missing workspace dependency on ../elnath_net" in err for err in errors))
+
+    def test_strip_cfg_test_blocks_handles_raw_strings_escaped_chars_and_comments(self) -> None:
+        # 1. Raw string `r#"}"#`, `br#"}"#`, `cr#"}"#`, escaped chars `'\}'`, `'\{'`, `'\''`,
+        #    and comments inside `#[cfg(test)]` must not close the test block early.
+        early_close_src = """
+        pub const KEEP_BEFORE: u64 = 1;
+        #[cfg(test)]
+        mod tests {
+            const RAW_CLOSE: &str = r#"}"#;
+            const BRAW_CLOSE: &[u8] = br##"}"##;
+            const CRAW_CLOSE: &core::ffi::CStr = cr#"}"#;
+            const ESC_BRACE_CLOSE: char = '\\}';
+            const ESC_BRACE_OPEN: char = '\\{';
+            const ESC_QUOTE: char = '\\'';
+            // } comment brace
+            /* } nested /* } */ block comment */
+            pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0099;
+        }
+        pub const KEEP_AFTER: u64 = 2;
+        """
+        stripped_early = auditor.strip_cfg_test_blocks(early_close_src)
+        self.assertIn("KEEP_BEFORE", stripped_early)
+        self.assertIn("KEEP_AFTER", stripped_early)
+        self.assertNotIn("0x454C_4E41_5448_0099", stripped_early)
+        self.assertNotIn("PROTOCOL_ID", stripped_early)
+
+        # 2. Raw string `r#"{"#` inside `#[cfg(test)]` must not leave depth > 0 and swallow
+        #    conflicting production code after `mod tests`.
+        swallow_src = """
+        #[cfg(test)]
+        mod tests {
+            const RAW_OPEN: &str = r#"{"#;
+            const ESC_OPEN: char = '\\{';
+        }
+        pub const PROTOCOL_ID: u64 = 0x454C_4E41_5448_0099;
+        """
+        stripped_swallow = auditor.strip_cfg_test_blocks(swallow_src)
+        self.assertNotIn("RAW_OPEN", stripped_swallow)
+        self.assertIn("0x454C_4E41_5448_0099", stripped_swallow)
+
+        # 3. End-to-end `audit_repo` verification on both hazards.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            make_minimal_repo_copy(fake_root)
+            token_rs = fake_root / "crates" / "elnath_net" / "src" / "token.rs"
+            base_token = token_rs.read_text(encoding="utf-8")
+
+            token_rs.write_text(base_token + "\n" + early_close_src, encoding="utf-8")
+            _, ok_errors = auditor.audit_repo(fake_root)
+            self.assertEqual(ok_errors, [])
+
+            token_rs.write_text(base_token + "\n" + swallow_src, encoding="utf-8")
+            _, bad_errors = auditor.audit_repo(fake_root)
+            self.assertTrue(
+                any("duplicate PROTOCOL_ID" in err for err in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("conflicting protocol literal" in err for err in bad_errors),
+                bad_errors,
+            )
+
+    def test_check_repo_rejects_non_u64_static_and_suffixed_client_protocol_overrides(self) -> None:
+        bad_snippets = (
+            "const PROTOCOL_ID: u32 = 15;\n",
+            "const   PROTOCOL_ID : usize = 0x454C_4E41_5448_000F;\n",
+            "static PROTOCOL_ID: u64 = 0x454C_4E41_5448_0099;\n",
+            "const STALE_SUFFIXED: u64 = 0x454C_4E41_5448_000Eu64;\n",
+        )
+        for snippet in bad_snippets:
+            with self.subTest(snippet=snippet.strip()), tempfile.TemporaryDirectory() as tmp:
+                fake_root = Path(tmp)
+                make_minimal_repo_copy(fake_root)
+                online = fake_root / "crates" / "elnath_client" / "src" / "online.rs"
+                online.write_text(
+                    online.read_text(encoding="utf-8") + "\n" + snippet,
+                    encoding="utf-8",
+                )
+                _, errors = auditor.audit_repo(fake_root)
+                self.assertTrue(
+                    any(
+                        "conflicting PROTOCOL_ID" in err or "conflicting protocol literal" in err
+                        for err in errors
+                    ),
+                    errors,
+                )
+
+    def test_check_repo_rejects_static_and_static_mut_protocol_id(self) -> None:
+        client_static_snippets = (
+            "static PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+            "static PROTOCOL_ID: u64 = elnath_net::PROTOCOL_ID;\n",
+            "static mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_0099;\n",
+            "static mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+            "static   mut   PROTOCOL_ID: u64 = elnath_net::PROTOCOL_ID;\n",
+        )
+        for snippet in client_static_snippets:
+            with self.subTest(snippet=snippet.strip()), tempfile.TemporaryDirectory() as tmp:
+                fake_root = Path(tmp)
+                make_minimal_repo_copy(fake_root)
+                online = fake_root / "crates" / "elnath_client" / "src" / "online.rs"
+                online.write_text(
+                    online.read_text(encoding="utf-8") + "\n" + snippet,
+                    encoding="utf-8",
+                )
+                _, errors = auditor.audit_repo(fake_root)
+                self.assertTrue(
+                    any("conflicting PROTOCOL_ID" in err for err in errors),
+                    errors,
+                )
+
+        # `static mut PROTOCOL_ID` in elnath_net outside lib.rs is also rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            make_minimal_repo_copy(fake_root)
+            token_rs = fake_root / "crates" / "elnath_net" / "src" / "token.rs"
+            token_rs.write_text(
+                token_rs.read_text(encoding="utf-8")
+                + "\nstatic mut PROTOCOL_ID: u64 = 0x454C_4E41_5448_000F;\n",
+                encoding="utf-8",
+            )
+            _, errors = auditor.audit_repo(fake_root)
+            self.assertTrue(
+                any("duplicate PROTOCOL_ID" in err for err in errors),
+                errors,
+            )
+
+        # Matching u64 re-alias to elnath_net::PROTOCOL_ID remains valid.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            make_minimal_repo_copy(fake_root)
+            online = fake_root / "crates" / "elnath_client" / "src" / "online.rs"
+            online.write_text(
+                online.read_text(encoding="utf-8")
+                + "\nconst PROTOCOL_ID: u64 = elnath_net::PROTOCOL_ID;\n",
+                encoding="utf-8",
+            )
+            _, errors = auditor.audit_repo(fake_root)
+            self.assertEqual(errors, [])
+
+    def test_rejects_symlinks_in_read_text_checked_crate_walk_and_audit_save_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            make_minimal_repo_copy(root)
+            outside = root.parent / f"{root.name}_outside.json"
+            outside.write_text(json.dumps(make_valid_atlas_save()), encoding="utf-8")
+            self.addCleanup(lambda: outside.unlink(missing_ok=True))
+
+            save_link = root / "linked_save.json"
+            rs_link = root / "crates" / "elnath_net" / "src" / "linked_extra.rs"
+            symlink_supported = True
+            try:
+                save_link.symlink_to(outside)
+                rs_link.symlink_to(root / "crates" / "elnath_net" / "src" / "login.rs")
+            except OSError:
+                symlink_supported = False
+
+            if symlink_supported:
+                summary, save_errs = auditor.audit_save_file(save_link)
+                self.assertEqual(summary["status"], "fail")
+                self.assertTrue(any("symlink not allowed" in e for e in save_errs), save_errs)
+
+                _, repo_errs = auditor.audit_repo(root)
+                self.assertTrue(
+                    any("linked_extra.rs: symlink not allowed" in e for e in repo_errs),
+                    repo_errs,
+                )
+
+            # Also verify deterministic symlink rejection via Path.is_symlink mock
+            # so non-elevated Windows environments exercise every branch.
+            real_save = root / "real_save.json"
+            real_save.write_text(json.dumps(make_valid_atlas_save()), encoding="utf-8")
+            readme_path = root / "README.md"
+            extra_rs = root / "crates" / "elnath_client" / "src" / "extra_link.rs"
+            extra_rs.write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            flagged = {real_save.resolve(), readme_path.resolve(), extra_rs.resolve()}
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p: Path) -> bool:
+                try:
+                    if orig_is_symlink(p):
+                        return True
+                    return p.resolve() in flagged
+                except OSError:
+                    return False
+
+            with mock.patch.object(Path, "is_symlink", fake_is_symlink):
+                summary_m, save_errs_m = auditor.audit_save_file(real_save)
+                self.assertEqual(summary_m["status"], "fail")
+                self.assertTrue(any("symlink not allowed" in e for e in save_errs_m), save_errs_m)
+
+                read_errs: list[str] = []
+                self.assertIsNone(auditor.read_text_checked(root, "README.md", read_errs))
+                self.assertEqual(read_errs, ["README.md: symlink not allowed"])
+
+                _, repo_errs_m = auditor.audit_repo(root)
+                self.assertTrue(
+                    any("extra_link.rs: symlink not allowed" in e for e in repo_errs_m),
+                    repo_errs_m,
+                )
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ HELP_KEY_PREFIX = "help-"
 PANELS_DIR_NAME = "panels"
 
 KEY_HEADER_RE = re.compile(r"^(-?[A-Za-z][A-Za-z0-9_-]*)[ \t]*=(.*)$")
+ATTR_HEADER_RE = re.compile(r"^[ \t]+\.([A-Za-z][A-Za-z0-9_-]*)[ \t]*=(.*)$")
+MALFORMED_ATTR_RE = re.compile(r"^[ \t]+\.[^\s=]*[ \t]*=.*$")
 VAR_IDENT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 PANEL_FILE_RE = re.compile(r"^([a-z][a-z0-9_-]*)\.([A-Za-z0-9-]+)\.ftl$")
 
@@ -51,6 +53,8 @@ class LocaleFileResult:
     locale: str
     file: str
     utf8_valid: bool = True
+    has_bom: bool = False
+    utf8_decoded: bool = True
     lf_only: bool = True
     messages: dict[str, MessageEntry] = field(default_factory=dict)
     duplicate_keys: list[str] = field(default_factory=list)
@@ -210,11 +214,13 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
         raw = path.read_bytes()
     except OSError as exc:
         result.utf8_valid = False
+        result.utf8_decoded = False
         result.lf_only = False
         result.errors.append(f"{path.name}: failed to read file: {exc}")
         return result
 
     if raw.startswith(b"\xef\xbb\xbf"):
+        result.has_bom = True
         result.utf8_valid = False
         result.errors.append(f"{path.name}: unexpected UTF-8 BOM")
         raw = raw[3:]
@@ -223,6 +229,7 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         result.utf8_valid = False
+        result.utf8_decoded = False
         result.errors.append(
             f"{path.name}: invalid UTF-8 at byte {exc.start}: {exc.reason}"
         )
@@ -241,23 +248,28 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
     duplicates_seen: set[str] = set()
     empty_seen: set[str] = set()
 
+    parent_key: str | None = None
     current_key: str | None = None
+    current_is_attr = False
     current_line = 0
     current_parts: list[str] = []
 
-    def flush_current() -> None:
-        nonlocal current_key, current_line, current_parts
+    def flush_current(*, has_following_attr: bool = False) -> None:
+        nonlocal current_key, current_is_attr, current_line, current_parts
         if current_key is None:
             return
         while len(current_parts) > 1 and current_parts[-1].strip() == "":
             current_parts.pop()
         value = "\n".join(current_parts)
         if not value.strip():
-            empty_seen.add(current_key)
-            result.errors.append(
-                f"{path.name}: empty value for key '{current_key}' at line {current_line}"
-            )
-            placeholders: frozenset[str] = frozenset()
+            if not current_is_attr and has_following_attr:
+                placeholders: frozenset[str] = frozenset()
+            else:
+                empty_seen.add(current_key)
+                result.errors.append(
+                    f"{path.name}: empty value for key '{current_key}' at line {current_line}"
+                )
+                placeholders = frozenset()
         else:
             placeholders, syntax_errors = extract_placeholders(value)
             for err in syntax_errors:
@@ -281,6 +293,7 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
             )
 
         current_key = None
+        current_is_attr = False
         current_line = 0
         current_parts = []
 
@@ -291,8 +304,28 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
             continue
         if line.startswith("#"):
             flush_current()
+            parent_key = None
             continue
         if line[0] in (" ", "\t"):
+            if parent_key is None:
+                result.errors.append(
+                    f"{path.name}: line {lineno}: unexpected indented line outside a message"
+                )
+                continue
+            attr_match = ATTR_HEADER_RE.match(line)
+            if attr_match:
+                flush_current(has_following_attr=True)
+                current_key = f"{parent_key}.{attr_match.group(1)}"
+                current_is_attr = True
+                current_line = lineno
+                current_parts = [attr_match.group(2)]
+                continue
+            if MALFORMED_ATTR_RE.match(line):
+                flush_current(has_following_attr=True)
+                result.errors.append(
+                    f"{path.name}: line {lineno}: malformed attribute {line!r}"
+                )
+                continue
             if current_key is None:
                 result.errors.append(
                     f"{path.name}: line {lineno}: unexpected indented line outside a message"
@@ -305,9 +338,12 @@ def parse_ftl_file(path: Path) -> LocaleFileResult:
             continue
 
         flush_current()
+        parent_key = None
         match = KEY_HEADER_RE.match(line)
         if match:
-            current_key = match.group(1)
+            parent_key = match.group(1)
+            current_key = parent_key
+            current_is_attr = False
             current_line = lineno
             current_parts = [match.group(2)]
         else:
@@ -336,7 +372,7 @@ def _compare_with_base(
     extra_keys: list[str] = []
     placeholder_mismatches: dict[str, dict[str, list[str]]] = {}
 
-    if base is not None and base is not res and base.utf8_valid and res.utf8_valid:
+    if base is not None and base is not res and base.utf8_decoded and res.utf8_decoded:
         base_keys = set(base.messages)
         locale_keys = set(res.messages)
         missing_keys = sorted(base_keys - locale_keys)
@@ -348,6 +384,18 @@ def _compare_with_base(
             errors.append(f"{res.file}: extra key '{key}' (not in {base.file})")
 
         for key in sorted(base_keys & locale_keys):
+            base_has_val = bool(base.messages[key].value.strip())
+            res_has_val = bool(res.messages[key].value.strip())
+            if base_has_val != res_has_val:
+                if base_has_val:
+                    errors.append(
+                        f"{res.file}: empty value for key '{key}' (present in {base.file})"
+                    )
+                else:
+                    errors.append(
+                        f"{res.file}: unexpected direct value for attribute-only key '{key}' "
+                        f"(attribute-only in {base.file})"
+                    )
             expected = base.messages[key].placeholders
             actual = res.messages[key].placeholders
             if expected != actual:
@@ -375,6 +423,7 @@ def _compare_with_base(
     return {
         "file": res.file,
         "utf8_valid": res.utf8_valid,
+        "has_bom": res.has_bom,
         "lf_only": res.lf_only,
         "total_keys": res.total_keys,
         "help_key_count": res.help_key_count,
@@ -458,7 +507,24 @@ def audit_locales(
             "errors": errors,
         }
 
-    ftl_paths = sorted(locales_dir.glob("*.ftl"), key=lambda p: p.name)
+    ftl_paths: list[Path] = []
+    has_panels_dir = False
+    for entry in sorted(locales_dir.iterdir(), key=lambda p: p.name):
+        if entry.name == PANELS_DIR_NAME:
+            if entry.is_symlink() or not entry.is_dir():
+                errors.append(f"{PANELS_DIR_NAME}: must be a regular directory")
+            else:
+                has_panels_dir = True
+            continue
+        if entry.is_symlink():
+            errors.append(f"{entry.name}: must be a regular file")
+            continue
+        if entry.is_dir():
+            errors.append(f"{entry.name}: unexpected directory in locales directory")
+            continue
+        if entry.suffix.lower() == ".ftl":
+            ftl_paths.append(entry)
+
     if not ftl_paths:
         errors.append(f"no .ftl locale files found in {locales_dir}")
         return {
@@ -479,8 +545,14 @@ def audit_locales(
             errors.append(f"{path.name}: must be a regular file")
             continue
         res = parse_ftl_file(path)
-        parsed[res.locale] = res
         errors.extend(res.errors)
+        if res.locale in parsed:
+            errors.append(
+                f"{path.name}: duplicate locale '{res.locale}' "
+                f"(already defined in {parsed[res.locale].file})"
+            )
+            continue
+        parsed[res.locale] = res
 
     base = parsed.get(base_locale)
     if base is None:
@@ -492,7 +564,7 @@ def audit_locales(
     panels_dir = locales_dir / PANELS_DIR_NAME
     panels = (
         _audit_panels(panels_dir, parsed, base_locale, errors)
-        if panels_dir.is_dir()
+        if has_panels_dir
         else {}
     )
     panel_key_count = sum(
@@ -558,7 +630,7 @@ def format_human_report(report: dict[str, object]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--locales-dir",
         type=Path,

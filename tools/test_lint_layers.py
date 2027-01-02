@@ -249,6 +249,55 @@ class LayerLint(unittest.TestCase):
             self.assertEqual(refusal.exception.code, 2)
         self.run_cli.assert_not_called()
 
+    def test_gltf_explicitly_rejected_with_clear_message(self):
+        gltf_file = self.root / "layer.gltf"
+        gltf_file.write_text('{"asset":{"version":"2.0"}}', encoding="utf-8")
+        log = io.StringIO()
+        with redirect_stdout(log), redirect_stderr(log):
+            code = lint_layers.main([str(gltf_file)])
+        self.assertEqual(code, 2)
+        self.assertIn(".gltf is unsupported", log.getvalue())
+        self.run_cli.assert_not_called()
+
+        only_gltf = self.root / "only_gltf"
+        only_gltf.mkdir()
+        (only_gltf / "coat.gltf").write_text('{"asset":{"version":"2.0"}}', encoding="utf-8")
+        log2 = io.StringIO()
+        with redirect_stdout(log2), redirect_stderr(log2):
+            code2 = lint_layers.main([str(only_gltf)])
+        self.assertEqual(code2, 2)
+        self.assertIn(".gltf is unsupported", log2.getvalue())
+
+    def test_symlink_layer_rejected(self):
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == self.body):
+            self.assertEqual(self.check_cli(), 2)
+        self.assertIn("symlink", self.log.getvalue())
+        self.run_cli.assert_not_called()
+
+        sym = self.root / "link.glb"
+        try:
+            os.symlink(self.body, sym)
+        except OSError:
+            return
+        log = io.StringIO()
+        with redirect_stdout(log), redirect_stderr(log):
+            code = lint_layers.main([str(sym)])
+        self.assertEqual(code, 2)
+        self.assertIn("symlink", log.getvalue())
+        self.run_cli.assert_not_called()
+
+    def test_oversized_layer_rejected_before_sculta_runs(self):
+        with patch.object(lint_layers, "MAX_FILE_BYTES", 4):
+            self.assertEqual(self.check_cli(), 2)
+        self.assertIn("exceeds 4 byte limit", self.log.getvalue())
+        self.run_cli.assert_not_called()
+
+    def test_sculta_stdout_rejects_duplicate_json_keys_and_nan(self):
+        for payload in ('{"contacts":[],"contacts":[]}', '{"contacts":NaN}'):
+            with self.subTest(payload=payload):
+                self.run_cli.return_value = subprocess.CompletedProcess([], 0, payload)
+                self.assertEqual(self.check_cli(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

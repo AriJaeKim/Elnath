@@ -1022,6 +1022,692 @@ class CompareQaReportsTests(unittest.TestCase):
             )
             self.assertEqual(res_err.returncode, 2, res_err.stdout + res_err.stderr)
 
+    def test_holdout_seeded_and_parity_regressions_and_missing_fail_exit_1(self) -> None:
+        def make_parity_entry(name: str, geom_sha: str = DIGEST_A) -> dict:
+            return {
+                "name": name,
+                "passed": True,
+                "beauty_geometry_sha256": geom_sha,
+                "clay_geometry_sha256": geom_sha,
+                "coverage_mismatches": 0,
+                "id_mismatches": 0,
+                "depth_mismatches": 0,
+                "non_neutral_clay_pixels": 0,
+                "invalid_depth_pixels": 0,
+            }
+
+        def make_seeded(yaw: int = 17, avatar_sha: str = "0" * 64) -> dict:
+            return {
+                "yaw_deg": yaw,
+                "avatar_sha256": avatar_sha,
+                "passed": True,
+                "shot": {
+                    "yaw_deg": yaw,
+                    "path": f"seeded-yaw{yaw:+d}.png",
+                    "area_px": 50000,
+                    "width_px": 200,
+                    "median_width_px": 180,
+                    "height_px": 600,
+                    "second_island_px": 0,
+                    "crown_px": 400,
+                    "crown_patch_px": 0,
+                    "scalp": {
+                        "visible_vertices": 120,
+                        "exposed_vertices": 0,
+                        "ratio": 1.0,
+                        "passed": True,
+                    },
+                    "errors": [],
+                },
+            }
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_qa_holdout_report()
+            base["seeded"] = make_seeded()
+            base["parity"] = [make_parity_entry("yaw-60"), make_parity_entry("yaw+17")]
+            b_path = write_json(root / "hb.json", base)
+
+            # 1. Identical seeded + parity passes
+            c_same = write_json(root / "hc_same.json", copy.deepcopy(base))
+            code, out, err = run_cli(["--baseline", str(b_path), "--candidate", str(c_same), "--json"])
+            self.assertEqual(code, cqr.EXIT_PASS, f"{out} {err}")
+            payload = json.loads(out)
+            self.assertTrue(any(d["category"] == "parity" and d["status"] == "PASS" for d in payload["diffs"]))
+
+            # 2. Failed seeded (exposed scalp) fails exit 1
+            cand_seeded_fail = copy.deepcopy(base)
+            cand_seeded_fail["seeded"]["passed"] = False
+            cand_seeded_fail["seeded"]["shot"]["errors"] = ["exposed scalp"]
+            cand_seeded_fail["seeded"]["shot"]["scalp"]["passed"] = False
+            cand_seeded_fail["seeded"]["shot"]["scalp"]["exposed_vertices"] = 4
+            c_sf = write_json(root / "hc_sf.json", cand_seeded_fail)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_sf), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            self.assertTrue(any("seeded" in r["metric"] for r in json.loads(out)["regressions"]))
+
+            # 3. Forged seeded.passed=True with shot.errors fails exit 1
+            cand_seeded_err = copy.deepcopy(base)
+            cand_seeded_err["seeded"]["shot"]["errors"] = ["clipped"]
+            c_se = write_json(root / "hc_se.json", cand_seeded_err)
+            code, _, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_se)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # 4. Dropped seeded fails exit 1
+            cand_no_seeded = copy.deepcopy(base)
+            cand_no_seeded.pop("seeded")
+            c_ns = write_json(root / "hc_ns.json", cand_no_seeded)
+            code, _, _ = run_cli(["--baseline", str(b_path), "--candidate", str(c_ns)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # 5. Failed parity (id_mismatches + depth_mismatches), forged passed=True, error entry,
+            #    missing parity array, dropped pair, and extra failing pair all fail exit 1.
+            parity_fail_cases = [
+                ("parity_failed", lambda d: d["parity"][0].update({"passed": False, "id_mismatches": 9999, "depth_mismatches": 500})),
+                ("parity_forged_mismatch", lambda d: d["parity"][0].update({"passed": True, "id_mismatches": 1})),
+                ("parity_forged_hash", lambda d: d["parity"][0].update({"passed": True, "clay_geometry_sha256": DIGEST_B})),
+                ("parity_missing_count", lambda d: d["parity"][0].pop("coverage_mismatches")),
+                ("parity_error_entry", lambda d: d["parity"].__setitem__(0, {"name": "yaw-60", "passed": False, "error": "Beauty has no posed geometry"})),
+                ("parity_omitted", lambda d: d.pop("parity")),
+                ("parity_dropped_pair", lambda d: d["parity"].pop()),
+                ("parity_extra_failing", lambda d: d["parity"].append({"name": "yaw+90", "passed": False, "id_mismatches": 3})),
+            ]
+            for label, mutate in parity_fail_cases:
+                cand = copy.deepcopy(base)
+                mutate(cand)
+                cp = write_json(root / f"hc_{label}.json", cand)
+                code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(cp), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out}")
+
+            # 6. Pre-PR-#262 baseline (no seeded/parity) still catches candidate failing seeded or parity
+            legacy_base = make_qa_holdout_report()
+            lb = write_json(root / "legacy_hb.json", legacy_base)
+            cand_from_legacy = copy.deepcopy(legacy_base)
+            cand_from_legacy["seeded"] = make_seeded()
+            cand_from_legacy["seeded"]["passed"] = False
+            cand_from_legacy["seeded"]["shot"]["errors"] = ["exposed scalp"]
+            cand_from_legacy["parity"] = [{"name": "yaw-60", "passed": False, "id_mismatches": 5}]
+            cfl = write_json(root / "legacy_hc.json", cand_from_legacy)
+            code, out, _ = run_cli(["--baseline", str(lb), "--candidate", str(cfl), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            reg_cats = {r["category"] for r in json.loads(out)["regressions"]}
+            self.assertIn("parity", reg_cats)
+
+            # 7. Legitimate seeded yaw change (+17 -> +23) renames parity pair yaw+17 -> yaw+23:
+            #    PASS with WARN on seeded.yaw_deg (no false missing-parity regression), and
+            #    REGRESSION if the renamed seeded parity pair fails or is missing.
+            cand_warn = copy.deepcopy(base)
+            cand_warn["parity"][0]["beauty_geometry_sha256"] = DIGEST_B
+            cand_warn["parity"][0]["clay_geometry_sha256"] = DIGEST_B
+            cand_warn["seeded"]["yaw_deg"] = 23
+            cand_warn["seeded"]["shot"]["yaw_deg"] = 23
+            cand_warn["seeded"]["shot"]["path"] = "seeded-yaw+23.png"
+            cand_warn["parity"][1] = make_parity_entry("yaw+23", geom_sha=DIGEST_C)
+            cw = write_json(root / "hc_warn.json", cand_warn)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(cw), "--json"])
+            self.assertEqual(code, cqr.EXIT_PASS, out)
+            payload_warn = json.loads(out)
+            self.assertEqual(payload_warn["summary"]["regressions"], 0)
+            warn_metrics = {w["metric"] for w in payload_warn["warnings"]}
+            self.assertIn("seeded.yaw_deg", warn_metrics)
+            self.assertIn("parity.yaw-60.geometry_sha256", warn_metrics)
+
+            cand_renamed_fail = copy.deepcopy(cand_warn)
+            cand_renamed_fail["parity"][1]["passed"] = False
+            cand_renamed_fail["parity"][1]["id_mismatches"] = 4
+            crf = write_json(root / "hc_renamed_fail.json", cand_renamed_fail)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(crf), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            self.assertTrue(any(r["metric"] == "parity.yaw+23" for r in json.loads(out)["regressions"]))
+
+            cand_renamed_hash_fail = copy.deepcopy(cand_warn)
+            cand_renamed_hash_fail["parity"][1]["clay_geometry_sha256"] = DIGEST_B
+            crhf = write_json(root / "hc_renamed_hash_fail.json", cand_renamed_hash_fail)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(crhf), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            self.assertTrue(any(r["metric"] == "parity.yaw+23" for r in json.loads(out)["regressions"]))
+
+            cand_renamed_missing = copy.deepcopy(cand_warn)
+            cand_renamed_missing["parity"].pop()
+            crm = write_json(root / "hc_renamed_missing.json", cand_renamed_missing)
+            code, out, _ = run_cli(["--baseline", str(b_path), "--candidate", str(crm), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            self.assertTrue(any(r["metric"] == "parity.yaw+23" for r in json.loads(out)["regressions"]))
+
+    def test_holdout_pinned_thresholds_reject_relaxed_limits_and_failing_ratios(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_qa_holdout_report()
+            hb = write_json(root / "hb.json", base)
+
+            # Candidate lowers holdout thresholds 80/55 -> 1/0 and claims passed=True with 5%/1% measured
+            cand_cheat = copy.deepcopy(base)
+            cand_cheat["holdout"]["min_ratio_pct"] = 1
+            cand_cheat["holdout"]["min_mirror_dice_pct"] = 0
+            cand_cheat["holdout"]["passed"] = True
+            cand_cheat["holdout"]["pairs"][0].update(
+                {
+                    "area_ratio_pct": 5,
+                    "median_width_ratio_pct": 5,
+                    "height_ratio_pct": 5,
+                    "mirror_dice_pct": 1,
+                    "passed": True,
+                }
+            )
+            hc_cheat = write_json(root / "hc_cheat.json", cand_cheat)
+
+            code, out, _ = run_cli(["--baseline", str(hb), "--candidate", str(hc_cheat), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            reg_metrics = {r["metric"] for r in json.loads(out)["regressions"]}
+            for expected in (
+                "holdout.min_ratio_pct",
+                "holdout.min_mirror_dice_pct",
+                "holdout pair +/-45.area_ratio_pct",
+                "holdout pair +/-45.median_width_ratio_pct",
+                "holdout pair +/-45.height_ratio_pct",
+                "holdout pair +/-45.mirror_dice_pct",
+            ):
+                self.assertIn(expected, reg_metrics, f"Missing regression for {expected}")
+
+            # Even with --allow-threshold-relaxation, measured 5%/1% still fails pinned 80/55 limits
+            code, out, _ = run_cli(
+                ["--baseline", str(hb), "--candidate", str(hc_cheat), "--allow-threshold-relaxation", "--json"]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            reg_metrics = {r["metric"] for r in json.loads(out)["regressions"]}
+            self.assertIn("holdout pair +/-45.area_ratio_pct", reg_metrics)
+            self.assertIn("holdout pair +/-45.mirror_dice_pct", reg_metrics)
+
+            # Loosening thresholds alone while pairs still pass baseline limits fails by default, warns with flag
+            cand_loose = copy.deepcopy(base)
+            cand_loose["holdout"]["min_ratio_pct"] = 50
+            hc_loose = write_json(root / "hc_loose.json", cand_loose)
+            code, _, _ = run_cli(["--baseline", str(hb), "--candidate", str(hc_loose)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            code, out, _ = run_cli(
+                ["--baseline", str(hb), "--candidate", str(hc_loose), "--allow-threshold-relaxation", "--json"]
+            )
+            self.assertEqual(code, cqr.EXIT_PASS, out)
+            self.assertTrue(any(w["metric"] == "holdout.min_ratio_pct" for w in json.loads(out)["warnings"]))
+
+    def test_render_qa_parity_regressions_and_missing_fail_exit_1(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_render_qa_report()
+            base["parity"] = [
+                {
+                    "name": "face",
+                    "passed": True,
+                    "beauty_geometry_sha256": DIGEST_A,
+                    "clay_geometry_sha256": DIGEST_A,
+                    "coverage_mismatches": 0,
+                    "id_mismatches": 0,
+                    "depth_mismatches": 0,
+                    "non_neutral_clay_pixels": 0,
+                    "invalid_depth_pixels": 0,
+                }
+            ]
+            rb = write_json(root / "rb.json", base)
+
+            # Identical passes
+            rc_ok = write_json(root / "rc_ok.json", copy.deepcopy(base))
+            code, _, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc_ok)])
+            self.assertEqual(code, cqr.EXIT_PASS)
+
+            # Failed parity in render-qa fails exit 1
+            cand_bad = copy.deepcopy(base)
+            cand_bad["parity"][0]["passed"] = False
+            cand_bad["parity"][0]["id_mismatches"] = 500
+            rc_bad = write_json(root / "rc_bad.json", cand_bad)
+            code, out, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc_bad), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            self.assertTrue(any(r["metric"] == "parity.face" for r in json.loads(out)["regressions"]))
+
+            # Baseline without parity still catches candidate-only failing parity
+            legacy_rb = write_json(root / "legacy_rb.json", make_render_qa_report())
+            code, _, _ = run_cli(["--baseline", str(legacy_rb), "--candidate", str(rc_bad)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # Dropped parity fails exit 1
+            cand_drop = copy.deepcopy(base)
+            cand_drop["parity"] = []
+            rc_drop = write_json(root / "rc_drop.json", cand_drop)
+            code, _, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc_drop)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+    def test_render_qa_candidate_threshold_relaxation_cannot_bypass_gates(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_render_qa_report()
+            base["timing"][0]["p95_ms"] = 16.2
+            rb = write_json(root / "rb.json", base)
+
+            # Candidate relaxes every threshold and breaches every baseline limit with failures=[]
+            cand = copy.deepcopy(base)
+            cand["target_p95_ms"] = 9999.0
+            cand["max_scene_px"] = 999999
+            cand["min_shade_drop_pct"] = 0.0
+            cand["max_face_step"] = 999.0
+            cand["avatar_px_per_tie"] = 1
+            cand["timing"][0]["p95_ms"] = 17.5
+            cand["scenes"][0]["visible_px"] = 50
+            cand["body_shade"]["drop_pct"] = 1.0
+            cand["face_shade"][0]["max_step"] = 50.0
+            cand["failures"] = []
+            rc = write_json(root / "rc.json", cand)
+
+            code, out, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            reg_metrics = {r["metric"] for r in json.loads(out)["regressions"]}
+            for expected in (
+                "target_p95_ms",
+                "max_scene_px",
+                "min_shade_drop_pct",
+                "max_face_step",
+                "avatar_px_per_tie",
+                "Midday/Clear full (prepass) p95_ms",
+                "scene 0 prepass visible_px",
+                "body_shade.drop_pct",
+                "face_shade.max_step",
+            ):
+                self.assertIn(expected, reg_metrics, f"Missing regression for {expected}")
+
+            # Loosening a threshold alone (even with passing metrics) fails exit 1 by default
+            cand_loose_only = copy.deepcopy(base)
+            cand_loose_only["max_scene_px"] = 50
+            rc_loose = write_json(root / "rc_loose.json", cand_loose_only)
+            code, _, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc_loose)])
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # With --allow-threshold-relaxation, loosening alone warns (exit 0),
+            # while breaching baseline limits still fails (exit 1).
+            code, out, _ = run_cli(
+                ["--baseline", str(rb), "--candidate", str(rc_loose), "--allow-threshold-relaxation", "--json"]
+            )
+            self.assertEqual(code, cqr.EXIT_PASS)
+            self.assertTrue(any(w["metric"] == "max_scene_px" for w in json.loads(out)["warnings"]))
+
+            code, _, _ = run_cli(
+                ["--baseline", str(rb), "--candidate", str(rc), "--allow-threshold-relaxation"]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+    def test_duplicate_json_keys_symlinks_oversized_and_schema_version_exit_2(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rb = write_json(root / "rb.json", make_render_qa_report())
+
+            # 1. Duplicate JSON keys rejected (prevents {"failures":["bad"],"failures":[]} bypass)
+            dup = root / "dup.json"
+            dup.write_text(
+                '{"schema_version": 1, "mode": "render-qa", "failures": ["bad"], "failures": []}',
+                encoding="utf-8",
+            )
+            code, _, err = run_cli(["--baseline", str(rb), "--candidate", str(dup)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("Duplicate JSON object key", err)
+
+            # 2. Schema version mismatch and unsupported schema version rejected
+            bad_ver = make_render_qa_report()
+            bad_ver["schema_version"] = 2
+            bv = write_json(root / "bv.json", bad_ver)
+            code, _, err = run_cli(["--baseline", str(rb), "--candidate", str(bv)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("schema_version", err)
+
+            no_ver = make_render_qa_report()
+            no_ver.pop("schema_version")
+            nv = write_json(root / "nv.json", no_ver)
+            code, _, err = run_cli(["--baseline", str(rb), "--candidate", str(nv)])
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("Schema version mismatch", err)
+
+            # 3. Symlink rejection (mocked deterministically for non-privileged Windows hosts)
+            with patch.object(Path, "is_symlink", return_value=True):
+                code, _, err = run_cli(["--baseline", str(rb), "--candidate", str(rb)])
+                self.assertEqual(code, cqr.EXIT_ERROR)
+                self.assertIn("symlink", err.lower())
+
+            # 4. Bounded read enforces MAX_REPORT_BYTES without TOCTOU
+            with patch.object(cqr, "MAX_REPORT_BYTES", 64):
+                code, _, err = run_cli(["--baseline", str(rb), "--candidate", str(rb)])
+                self.assertEqual(code, cqr.EXIT_ERROR)
+                self.assertIn("byte limit", err)
+
+    def test_candidate_only_extra_failing_items_never_silently_skipped(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. qa-suite extra blank shot
+            sb = make_qa_suite_report()
+            sc = copy.deepcopy(sb)
+            sc["shots"].append(
+                {
+                    "path": "extra-blank.png",
+                    "view": "extra",
+                    "time": "Midday",
+                    "weather": "Clear",
+                    "mean_luminance": 0.0,
+                    "luminance_variance": 0.0,
+                }
+            )
+            code, _, _ = run_cli(
+                ["--baseline", str(write_json(root / "sb.json", sb)), "--candidate", str(write_json(root / "sc.json", sc))]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # 2. qa-holdout extra failing shot and extra failing pair
+            hb = make_qa_holdout_report()
+            hc_shot = copy.deepcopy(hb)
+            hc_shot["tune"]["shots"].append(
+                {"yaw_deg": 90, "path": "tune-yaw+90.png", "scalp": None, "crown_patch_px": 0, "errors": ["exposed scalp"]}
+            )
+            code, _, _ = run_cli(
+                ["--baseline", str(write_json(root / "hb.json", hb)), "--candidate", str(write_json(root / "hc_s.json", hc_shot))]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            hc_pair = copy.deepcopy(hb)
+            hc_pair["tune"]["pairs"].append({"abs_yaw_deg": 90, "passed": False})
+            code, _, _ = run_cli(
+                ["--baseline", str(root / "hb.json"), "--candidate", str(write_json(root / "hc_p.json", hc_pair))]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+            # 3. render-qa extra failing timing, holes, soft_tissue, scenes
+            rb = make_render_qa_report()
+            rb_path = write_json(root / "rb.json", rb)
+            extra_render_cases = [
+                ("timing", lambda d: d["timing"].append({"time": "Dusk", "weather": "Rain", "case": "full", "passes": "prepass", "p50_ms": 14.0, "p95_ms": 22.0})),
+                ("holes", lambda d: d["holes"].append({"body": "high", "blink": 1.0, "view": "Body", "avatar_px": 80000, "holes_px": 999, "differing_px": 0, "control_differing_px": 0})),
+                ("soft_tissue", lambda d: d["soft_tissue"].append({"view": "Body", "against": "cpu", "avatar_px": 80000, "holes_px": 4, "visible_px": 0, "moved_px": 500, "control_differing_px": 0})),
+                ("scenes", lambda d: d["scenes"].append({"heading": 1, "passes": "culled", "visible_px": 99, "control_visible_px": 0})),
+            ]
+            for label, mutate in extra_render_cases:
+                rc = copy.deepcopy(rb)
+                mutate(rc)
+                code, out, _ = run_cli(["--baseline", str(rb_path), "--candidate", str(write_json(root / f"rc_{label}.json", rc)), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out}")
+
+            # 4. motion-qa extra failing angle (exposed scalp / framing failure)
+            mb = make_motion_qa_report()
+            mc = copy.deepcopy(mb)
+            mc["angles"].append(
+                {
+                    "yaw_deg": 90,
+                    "split": "tune",
+                    "framing": {"passed": False},
+                    "scalp": {"visible_vertices": 200, "exposed_vertices": 5, "ratio": 0.95, "passed": False},
+                    "errors": ["exposed scalp"],
+                }
+            )
+            code, _, _ = run_cli(
+                ["--baseline", str(write_json(root / "mb.json", mb)), "--candidate", str(write_json(root / "mc.json", mc))]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+
+    def test_render_look_soft_tissue_pose_effect_outlines_keys_and_json_out_overwrite(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. qa-suite visible_outlines drop to 0 in zzz style fails exit 1
+            sb = make_qa_suite_report()
+            sb["scene"]["render_style"] = "zzz"
+            sb["scene"]["visible_outlines"] = 15
+            sc = copy.deepcopy(sb)
+            sc["scene"]["visible_outlines"] = 0
+            code, out, _ = run_cli(
+                ["--baseline", str(write_json(root / "sb.json", sb)), "--candidate", str(write_json(root / "sc.json", sc)), "--json"]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION)
+            self.assertTrue(any(r["metric"] == "scene.visible_outlines" for r in json.loads(out)["regressions"]))
+
+            # 2. render-qa look empty {}, look limits/metrics, soft_tissue fields, pose_effect_px
+            rb = make_render_qa_report()
+            rb["look"].update(
+                {
+                    "play": [{"time": "Midday", "weather": "Clear", "heading": 0, "clipped_pct": 0.1, "near_black_pct": 1.0}],
+                    "portraits": [{"view": "Face", "ratio": 2.4, "rejected": None}],
+                    "avatar_pan": {"frames": 9, "pixels": 5000, "sparkle_pct": 0.0},
+                }
+            )
+            rb_path = write_json(root / "rb.json", rb)
+            detail_fail_cases = [
+                ("look_empty", lambda d: d.__setitem__("look", {})),
+                ("look_sparkle", lambda d: d["look"].__setitem__("pan_sparkle_pct", 0.5)),
+                ("look_wall_foot", lambda d: d["look"].__setitem__("wall_foot_beyond_open_pct", 1.0)),
+                ("look_clipped", lambda d: d["look"]["play"][0].__setitem__("clipped_pct", 1.5)),
+                ("look_portrait_low", lambda d: d["look"]["portraits"][0].__setitem__("ratio", 1.1)),
+                ("look_avatar_pan_px", lambda d: d["look"]["avatar_pan"].__setitem__("pixels", 500)),
+                ("soft_moved_low", lambda d: d["soft_tissue"][0].__setitem__("moved_px", 50)),
+                ("soft_visible_over_budget", lambda d: d["soft_tissue"][0].__setitem__("visible_px", 81)),
+                ("soft_control_nonzero", lambda d: d["soft_tissue"][0].__setitem__("control_differing_px", 1)),
+                ("soft_avatar_omitted", lambda d: d["soft_tissue"][0].pop("avatar_px")),
+                ("pose_effect_low", lambda d: d["pose_effect_px"].__setitem__("blink", 20)),
+                ("pose_effect_drop", lambda d: d["pose_effect_px"].pop("blink")),
+            ]
+            for label, mutate in detail_fail_cases:
+                rc = copy.deepcopy(rb)
+                mutate(rc)
+                code, out, _ = run_cli(["--baseline", str(rb_path), "--candidate", str(write_json(root / f"rc_{label}.json", rc)), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out}")
+
+            # 3. Missing/null indexer keys exit 2 (never silently stringified to "None")
+            bad_timing = copy.deepcopy(rb)
+            bad_timing["timing"][0]["case"] = None
+            code, _, _ = run_cli(
+                ["--baseline", str(rb_path), "--candidate", str(write_json(root / "bad_t.json", bad_timing))]
+            )
+            self.assertEqual(code, cqr.EXIT_ERROR)
+
+            bad_hole = copy.deepcopy(rb)
+            bad_hole["holes"][0]["body"] = None
+            code, _, _ = run_cli(
+                ["--baseline", str(rb_path), "--candidate", str(write_json(root / "bad_h.json", bad_hole))]
+            )
+            self.assertEqual(code, cqr.EXIT_ERROR)
+
+            # 4. --json-out refuses overwrite by default, succeeds with --overwrite
+            out_file = root / "existing.json"
+            out_file.write_text("keep-me\n", encoding="utf-8")
+            code, _, err = run_cli(
+                ["--baseline", str(rb_path), "--candidate", str(rb_path), "--json-out", str(out_file)]
+            )
+            self.assertEqual(code, cqr.EXIT_ERROR)
+            self.assertIn("--json-out", err)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "keep-me\n")
+
+            code, _, err = run_cli(
+                ["--baseline", str(rb_path), "--candidate", str(rb_path), "--json-out", str(out_file), "--overwrite"]
+            )
+            self.assertEqual(code, cqr.EXIT_PASS, err)
+            self.assertEqual(json.loads(out_file.read_text(encoding="utf-8"))["status"], "pass")
+
+    def test_look_limits_pin_all_keys_and_check_lamp_highlight(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = make_render_qa_report()
+            base["look"].update(
+                {
+                    "limits": {
+                        "clipped_pct": 1.0,
+                        "near_black_pct": 15.0,
+                        "face_contrast": 1.5,
+                        "slide_m": 0.15,
+                        "no_light": 0.002,
+                        "base_drop_pct": 5.0,
+                        "sparkle_pct": 0.1,
+                        "badge_geometric_gap_px": 2.0,
+                        "avatar_pan_px": 2000,
+                    },
+                    "lamp_highlight": [
+                        {"time": "Midday", "weather": "Clear", "lamplight": 0.0005, "slide_m": None},
+                        {"time": "Dusk", "weather": "Rain", "lamplight": 0.08, "slide_m": 0.32},
+                    ],
+                }
+            )
+            rb = write_json(root / "rb.json", base)
+
+            # Identical passes
+            code, out, err = run_cli(["--baseline", str(rb), "--candidate", str(rb)])
+            self.assertEqual(code, cqr.EXIT_PASS, f"{out} {err}")
+
+            # Relaxing slide_m, no_light (either direction), or badge_geometric_gap_px fails exit 1
+            relax_cases = [
+                ("slide_m_lower", lambda d: d["look"]["limits"].__setitem__("slide_m", 0.05), "slide_m"),
+                ("no_light_higher", lambda d: d["look"]["limits"].__setitem__("no_light", 0.5), "no_light"),
+                ("no_light_lower", lambda d: d["look"]["limits"].__setitem__("no_light", 0.0), "no_light"),
+                (
+                    "badge_gap_lower",
+                    lambda d: d["look"]["limits"].__setitem__("badge_geometric_gap_px", 0.5),
+                    "badge_geometric_gap_px",
+                ),
+            ]
+            for label, mutate, expected_metric in relax_cases:
+                cand = copy.deepcopy(base)
+                mutate(cand)
+                rc = write_json(root / f"rc_{label}.json", cand)
+                code, out, _ = run_cli(["--baseline", str(rb), "--candidate", str(rc), "--json"])
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out}")
+                self.assertTrue(
+                    any(r["metric"] == expected_metric for r in json.loads(out)["regressions"]),
+                    f"{label}: expected {expected_metric} regression",
+                )
+                # With --allow-threshold-relaxation and passing measurements, warns and passes
+                code_w, out_w, _ = run_cli(
+                    ["--baseline", str(rb), "--candidate", str(rc), "--allow-threshold-relaxation", "--json"]
+                )
+                self.assertEqual(code_w, cqr.EXIT_PASS, f"{label} warn: {out_w}")
+                self.assertTrue(any(w["metric"] == expected_metric for w in json.loads(out_w)["warnings"]))
+
+            # Removing or failing lamp_highlight fails exit 1 (even if candidate relaxes limits + passes flag)
+            lamp_fail_cases = [
+                ("lamp_removed", lambda d: d["look"].pop("lamp_highlight")),
+                ("lamp_null", lambda d: d["look"].__setitem__("lamp_highlight", None)),
+                ("lamp_empty", lambda d: d["look"].__setitem__("lamp_highlight", [])),
+                ("lamp_drop_dusk", lambda d: d["look"]["lamp_highlight"].pop()),
+                (
+                    "lamp_noon_lit",
+                    lambda d: (
+                        d["look"]["limits"].__setitem__("no_light", 0.5),
+                        d["look"]["lamp_highlight"][0].__setitem__("lamplight", 0.05),
+                    ),
+                ),
+                (
+                    "lamp_dusk_dark",
+                    lambda d: (
+                        d["look"]["limits"].__setitem__("no_light", 0.0),
+                        d["look"]["lamp_highlight"][1].__setitem__("lamplight", 0.001),
+                    ),
+                ),
+                (
+                    "lamp_dusk_slide_low",
+                    lambda d: (
+                        d["look"]["limits"].__setitem__("slide_m", 0.01),
+                        d["look"]["lamp_highlight"][1].__setitem__("slide_m", 0.05),
+                    ),
+                ),
+                (
+                    "lamp_dusk_slide_null",
+                    lambda d: d["look"]["lamp_highlight"][1].__setitem__("slide_m", None),
+                ),
+            ]
+            for label, mutate in lamp_fail_cases:
+                cand = copy.deepcopy(base)
+                mutate(cand)
+                rc = write_json(root / f"rc_{label}.json", cand)
+                code, out, _ = run_cli(
+                    ["--baseline", str(rb), "--candidate", str(rc), "--allow-threshold-relaxation", "--json"]
+                )
+                self.assertEqual(code, cqr.EXIT_REGRESSION, f"{label}: {out}")
+
+    def test_soft_tissue_budget_allows_within_budget_and_fails_over_budget_reduction(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Healthy run: 1 -> 2 within budget 200 (avatar_px=200_000, avatar_px_per_tie=1000) PASSES
+            base_ok = make_render_qa_report()
+            base_ok["avatar_px_per_tie"] = 1000
+            base_ok["soft_tissue"][0].update(
+                {
+                    "avatar_px": 200_000,
+                    "holes_px": 0,
+                    "visible_px": 1,
+                    "differing_px": 1,
+                    "max_channel_delta": 1,
+                    "control_differing_px": 0,
+                }
+            )
+            cand_ok = copy.deepcopy(base_ok)
+            cand_ok["soft_tissue"][0].update(
+                {
+                    "visible_px": 2,
+                    "differing_px": 2,
+                    "max_channel_delta": 2,
+                }
+            )
+            code, out, err = run_cli(
+                [
+                    "--baseline",
+                    str(write_json(root / "st_ok_b.json", base_ok)),
+                    "--candidate",
+                    str(write_json(root / "st_ok_c.json", cand_ok)),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, cqr.EXIT_PASS, f"{out} {err}")
+            self.assertEqual(json.loads(out)["summary"]["regressions"], 0)
+
+            # 2. Still over budget: 900 -> 800 against budget 200 is STILL a REGRESSION
+            base_over = copy.deepcopy(base_ok)
+            base_over["soft_tissue"][0]["visible_px"] = 900
+            cand_over = copy.deepcopy(base_ok)
+            cand_over["soft_tissue"][0]["visible_px"] = 800
+            code, out, _ = run_cli(
+                [
+                    "--baseline",
+                    str(write_json(root / "st_over_b.json", base_over)),
+                    "--candidate",
+                    str(write_json(root / "st_over_c.json", cand_over)),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+            payload = json.loads(out)
+            self.assertTrue(
+                any(r["metric"] == "soft_tissue Face/prepass visible_px" for r in payload["regressions"])
+            )
+
+            # 3. Non-zero holes_px reduction 5 -> 4 is STILL a REGRESSION, while 5 -> 0 is IMPROVED
+            base_holes = copy.deepcopy(base_ok)
+            base_holes["soft_tissue"][0]["holes_px"] = 5
+            cand_holes_still = copy.deepcopy(base_ok)
+            cand_holes_still["soft_tissue"][0]["holes_px"] = 4
+            code, out, _ = run_cli(
+                [
+                    "--baseline",
+                    str(write_json(root / "st_hb.json", base_holes)),
+                    "--candidate",
+                    str(write_json(root / "st_hc.json", cand_holes_still)),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, cqr.EXIT_REGRESSION, out)
+
+            cand_holes_fixed = copy.deepcopy(base_ok)
+            cand_holes_fixed["soft_tissue"][0]["holes_px"] = 0
+            code, out, _ = run_cli(
+                [
+                    "--baseline",
+                    str(root / "st_hb.json"),
+                    "--candidate",
+                    str(write_json(root / "st_hfixed.json", cand_holes_fixed)),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, cqr.EXIT_PASS, out)
+            self.assertGreaterEqual(json.loads(out)["summary"]["improved"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

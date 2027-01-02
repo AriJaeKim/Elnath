@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,15 +20,32 @@ import validate_props as props
 sys.path.pop(0)
 
 AVATARS = Path(__file__).resolve().parents[1] / "assets/avatars"
+REAL_WHICH = shutil.which
 
 
 def glb(indices=(0, 1, 2, 2, 1, 3), vertices=4, masks=tool.SOFT_MASKS, level=0.5, edit=None,
         order=None, changes=None, images=(), motion=None):
-    """A skinned, morphed quad with soft masks and VRM data."""
+    """A skinned, morphed quad with soft masks and valid VRM 1.0 data."""
+    extra_bones = [name for name in props.REQUIRED_BONES if name != "hips"]
+    nodes = [dict(name="hips"), dict(name="body", mesh=0, skin=0)] + [
+        dict(name=name) for name in extra_bones
+    ]
+    human_bones = {"hips": {"node": 0}, **{name: {"node": i + 2} for i, name in enumerate(extra_bones)}}
     doc = dict(
         asset=dict(version="2.0", copyright="CC0-1.0"), extensionsUsed=["VRMC_vrm"],
-        extensions=dict(VRMC_vrm=dict(humanoid=dict(hips=dict(node=0)))),
-        nodes=[dict(name="hips"), dict(name="body", mesh=0, skin=0)],
+        extensions=dict(VRMC_vrm=dict(
+            specVersion="1.0",
+            meta=dict(
+                name="Test", authors=["Elnath"], licenseUrl=props.VRM_LICENSE_URL,
+                avatarPermission="everyone", commercialUsage="corporation",
+                creditNotation="unnecessary", modification="allowModificationRedistribution",
+                allowRedistribution=True, allowExcessivelyViolentUsage=False,
+                allowExcessivelySexualUsage=False, allowPoliticalOrReligiousUsage=False,
+                allowAntisocialOrHateUsage=False,
+            ),
+            humanoid=dict(humanBones=human_bones),
+        )),
+        nodes=nodes,
         skins=[dict(joints=[0])], materials=[dict(name="skin")],
         accessors=[], bufferViews=[])
     blob = bytearray()
@@ -172,11 +191,13 @@ class MeshTool(unittest.TestCase):
 
     def test_bone_transforms_hierarchy_and_scene_roots(self):
         def rig(doc):
+            root_idx = len(doc["nodes"])
+            other_idx = root_idx + 1
             doc["nodes"].extend([dict(name="root", children=[0]), dict(name="other")])
-            doc.update(scene=0, scenes=[dict(nodes=[1, 2, 3]), dict(nodes=[1])])
+            doc.update(scene=0, scenes=[dict(nodes=[1, root_idx, other_idx]), dict(nodes=[1])])
 
         def reparent(doc):
-            doc["nodes"][3]["children"] = doc["nodes"][2].pop("children")
+            doc["nodes"][-1]["children"] = doc["nodes"][-2].pop("children")
 
         for change in (
             lambda d: d["nodes"][0].update(translation=[0, 1, 0]),
@@ -335,7 +356,7 @@ class MeshTool(unittest.TestCase):
             (column(True), column(False), "mesh geometry"),
             (skin(skeleton=1), skin(skeleton=True), "skeleton True"),
             (skin(skeleton=0), skin(skeleton=False), "skeleton False"),
-            (skin(skeleton=1), skin(skeleton=2), "skeleton 2"),
+            (skin(skeleton=1), skin(skeleton=99), "skeleton 99"),
             (skin(skeleton=1), skin(skeleton=None), "skeleton None"),
             (skin(skeleton=1), skin(skeleton=0), "changed skins"),
             (skin(skeleton=1), skin(), "changed skins"),
@@ -390,11 +411,10 @@ class MeshTool(unittest.TestCase):
 
     def test_every_accessor_normalized_flag_is_a_boolean(self):
         def bind(doc):
-            """Any 16 floats will do, so reuse the vertex data."""
-            view = doc["accessors"][0]["bufferView"]
-            doc["accessors"].append(dict(bufferView=view, count=1, componentType=tool.FLOAT,
-                                         type="MAT4"))
-            doc["bufferViews"][view]["byteLength"] = 64
+            """Reuse the first 64 bytes of the BIN chunk for one MAT4 bind matrix."""
+            doc["bufferViews"].append(dict(buffer=0, byteOffset=0, byteLength=64))
+            doc["accessors"].append(dict(bufferView=len(doc["bufferViews"]) - 1, count=1,
+                                         componentType=tool.FLOAT, type="MAT4"))
             doc["skins"][0]["inverseBindMatrices"] = len(doc["accessors"]) - 1
 
         for name, find in [
@@ -561,7 +581,7 @@ class MeshTool(unittest.TestCase):
 
         def renumber_same_name_joint(doc):
             two_prims(doc)
-            doc["skins"][0]["joints"] = [2]
+            doc["skins"][0]["joints"] = [len(doc["nodes"]) - 1]
 
         for edit, words in (
             (drop_second_morph, "morph targets"),
@@ -749,6 +769,140 @@ class MeshTool(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(log):
             code_yura_enforced = tool.main(["--enforce-avatar-budget", str(yura)])
         self.assertEqual(code_yura_enforced, 1)
+
+    def test_find_binary_uses_win_which_and_ignores_cwd_shadow(self):
+        self.assertIs(tool.resolve_non_cwd_binary, props.resolve_non_cwd_binary)
+        fake_cwd = (self.root / "cwd").resolve()
+        fake_bin = (self.root / "bin").resolve()
+        fake_cwd.mkdir()
+        fake_bin.mkdir()
+        raw_path = os.pathsep.join([str(fake_cwd), str(fake_bin)])
+        exe_name = "fake_gltfpack.cmd" if sys.platform == "win32" else "fake_gltfpack"
+        cwd_exe = fake_cwd / exe_name
+        bin_exe = fake_bin / exe_name
+        for path, body in ((cwd_exe, "@echo bad\r\n" if sys.platform == "win32" else "#!/bin/sh\n"),
+                           (bin_exe, "@echo good\r\n" if sys.platform == "win32" else "#!/bin/sh\n")):
+            path.write_text(body, encoding="utf-8")
+            if sys.platform != "win32":
+                path.chmod(0o755)
+        old_cwd = Path.cwd()
+        os.chdir(fake_cwd)
+        try:
+            with patch("shutil.which", new=REAL_WHICH), patch.dict(os.environ, {"PATH": raw_path}):
+                resolved = tool.find_binary("fake_gltfpack")
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.resolve(), bin_exe.resolve())
+        finally:
+            os.chdir(old_cwd)
+
+    def test_load_enforces_max_bytes_strict_json_and_chunk_alignment(self):
+        valid = glb()
+        self.source.write_bytes(valid)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            tool.load(self.source, max_bytes=32)
+
+        # Duplicate JSON key rejected via split_glb/parse_json.
+        dup_json = b'{"asset":{"version":"2.0"},"a":1,"a":2}'
+        dup_json += b" " * (-len(dup_json) % 4)
+        dup_glb = struct.pack("<4sIIII", b"glTF", 2, 20 + len(dup_json), len(dup_json), tool.GLB_JSON) + dup_json
+        self.source.write_bytes(dup_glb)
+        with self.assertRaisesRegex(ValueError, "repeats a key"):
+            tool.load(self.source)
+
+        # Non-4-byte-aligned trailing chunk rejected.
+        bad_tail = valid[:8] + struct.pack("<I", len(valid) + 9) + valid[12:] + struct.pack("<II", 1, 0x54534554) + b"x"
+        self.source.write_bytes(bad_tail)
+        with self.assertRaisesRegex(ValueError, "multiple of 4"):
+            tool.load(self.source)
+
+    def test_values_checks_alignment_and_supports_sparse_and_implicit_zero(self):
+        # Misaligned FLOAT accessor byteOffset=2 must fail.
+        def misalign(doc):
+            doc["accessors"][0]["byteOffset"] = 2
+            doc["bufferViews"][0]["byteLength"] += 2
+        self.assertEqual(self.run_cli("--check", edit=misalign), 2)
+        self.assertIn("not aligned", self.log.getvalue())
+
+        # Implicit-zero + sparse _SOFT_BELLY accessor works in inspect() and check().
+        def make_sparse_soft(doc):
+            part = doc["meshes"][0]["primitives"][0]
+            soft_idx = part["attributes"]["_SOFT_BELLY"]
+            acc = doc["accessors"][soft_idx]
+            # Remove bufferView -> implicit zeros, then override vertex 1 to 0.75 via sparse.
+            acc.pop("bufferView")
+            idx_view = len(doc["bufferViews"])
+            val_view = idx_view + 1
+            # Append 4 bytes for sparse index (vertex 1) and 4 bytes for sparse value (0.75f).
+            # We'll patch the BIN chunk via a raw build below.
+            acc["sparse"] = {
+                "count": 1,
+                "indices": {"bufferView": idx_view, "componentType": 5121},
+                "values": {"bufferView": val_view},
+            }
+
+        raw_base = glb()
+        doc, blob = props.split_glb(raw_base)
+        buf = bytearray(blob)
+        make_sparse_soft(doc)
+        idx_off = len(buf)
+        buf.extend(struct.pack("<4B", 1, 0, 0, 0))
+        val_off = len(buf)
+        buf.extend(struct.pack("<f", 0.75))
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": idx_off, "byteLength": 1})
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": val_off, "byteLength": 4})
+        doc["buffers"][0]["byteLength"] = len(buf)
+        text = json.dumps(doc).encode()
+        text += b" " * (-len(text) % 4)
+        sparse_glb = (
+            struct.pack("<4sIIII", b"glTF", 2, 28 + len(text) + len(buf), len(text), tool.GLB_JSON)
+            + text + struct.pack("<II", len(buf), tool.GLB_BIN) + bytes(buf)
+        )
+        sparse_path = self.root / "sparse.vrm"
+        sparse_path.write_bytes(sparse_glb)
+        rep = tool.inspect(sparse_path)
+        self.assertEqual(rep["faults"], [])
+        s_doc, s_blob = tool.load(sparse_path)
+        soft_idx = s_doc["meshes"][0]["primitives"][0]["attributes"]["_SOFT_BELLY"]
+        self.assertEqual(list(tool.values(s_doc, s_blob, soft_idx, {tool.FLOAT: "f"}, 1)), [0.0, 0.75, 0.0, 0.0])
+
+    def test_is_avatar_detects_vrm_in_extensions_dict_without_extensions_used(self):
+        prop = self.root / "hidden_vrm.glb"
+        prop.write_bytes(glb(edit=lambda d: d.update(extensionsUsed=[])))
+        rep = tool.inspect(prop)
+        self.assertTrue(rep["avatar_budget"]["applicable"])
+
+    def test_optimize_runs_validate_props_and_writes_atomically(self):
+        # Packed file with an invalid VRMC_springBone fails validate_props.check_file() in optimize().
+        def bad_spring(doc):
+            doc["extensionsUsed"].append("VRMC_springBone")
+            doc["extensions"]["VRMC_springBone"] = {
+                "specVersion": "1.0",
+                "springs": [{"joints": [{"node": 0, "hitRadius": -2.0}]}],
+            }
+        self.assertEqual(self.pack(source=dict(edit=bad_spring), edit=bad_spring), 2)
+        self.assertIn("invalid file", self.log.getvalue())
+        self.assertFalse(self.output.exists())
+
+        # Hard-link failure fails closed without falling back to a direct write, and cleans up temps.
+        with patch("os.link", side_effect=OSError("no hardlink")), \
+                patch.object(Path, "open", side_effect=AssertionError("must not fall back to direct open")):
+            with self.assertRaisesRegex(OSError, "Atomic hard-link publish failed.*no hardlink"):
+                tool._write_new_atomic(self.output, b"payload")
+        self.assertFalse(self.output.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+        # FileExistsError from os.link raises ValueError and cleans up temps.
+        with patch("os.link", side_effect=FileExistsError("exists")):
+            with self.assertRaisesRegex(ValueError, "exists"):
+                tool._write_new_atomic(self.output, b"payload")
+        self.assertFalse(self.output.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+    def test_cli_disallows_abbreviated_flags(self):
+        self.source.write_bytes(glb())
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            tool.main(["--che", str(self.source)])
+        self.assertEqual(stop.exception.code, 2)
 
 
 if __name__ == "__main__":
