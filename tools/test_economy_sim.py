@@ -407,6 +407,7 @@ class CommandLine(unittest.TestCase):
         def fake_lstat(self_path):
             if self_path == junction_dir:
                 return SimpleNamespace(
+                    st_mode=stat.S_IFDIR,
                     st_file_attributes=eco._WIN_REPARSE_POINT_ATTR,
                     st_reparse_tag=mount_tag,
                 )
