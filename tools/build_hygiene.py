@@ -156,7 +156,7 @@ def open_lock(path):
 
 def lock_busy(path, handles, now, grace=LOCK_GRACE_SECONDS):
     info = path.lstat()
-    if linked(info) or not stat.S_ISREG(info.st_mode) or now - info.st_mtime < grace:
+    if linked(info) or not stat.S_ISREG(info.st_mode) or (grace > 0 and now - info.st_mtime < grace):
         return True
     try:
         handle = handles.enter_context(open_lock(path))
