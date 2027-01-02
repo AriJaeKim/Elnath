@@ -738,6 +738,25 @@ pub(crate) struct Part {
     material: &'static MeshMaterial3d<MToonMaterial>,
 }
 
+/// A named part beside a head copy. Dressing swaps its MToon material for
+/// `OriginalPaint`, so either one identifies the shared source.
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct Sibling {
+    name: &'static GltfMaterialName,
+    mesh_name: Option<&'static GltfMeshName>,
+    primitive_name: Option<&'static Name>,
+    toon: Option<&'static MeshMaterial3d<MToonMaterial>>,
+    original: Option<&'static crate::fitting::OriginalPaint>,
+    silk: Option<&'static MeshMaterial3d<Silk>>,
+    skin_shade: Option<&'static SkinShade>,
+}
+
+impl SiblingItem<'_, '_> {
+    fn shares(&self, source: &Handle<MToonMaterial>) -> bool {
+        self.original.is_some_and(|o| o.0 == *source) || self.toon.is_some_and(|m| m.0 == *source)
+    }
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Fabrics<'w, 's> {
     sources: Res<'w, Assets<MToonMaterial>>,
@@ -747,6 +766,8 @@ pub(crate) struct Fabrics<'w, 's> {
     yura: Local<'s, YuraMaps>,
     linear: ResMut<'w, LinearMaps>,
     owners: Query<'w, 's, &'static Name>,
+    children: Query<'w, 's, &'static Children>,
+    siblings: Query<'w, 's, Sibling>,
 }
 
 /// Strong handles survive separate scene spawns and split eye primitives.
@@ -1178,6 +1199,8 @@ pub(crate) fn dress(
         mut yura,
         mut linear,
         owners,
+        children,
+        siblings,
     } = fabrics;
     let mut skins = std::collections::HashMap::new();
     let mut shades = std::collections::HashMap::new();
@@ -1205,29 +1228,38 @@ pub(crate) fn dress(
         }
         // bevy_vrm1 splits mixed head/body primitives for first-person views.
         // The head sibling shares its MToon handle but loses GltfMaterialName.
+        // The body half may have been dressed in an earlier frame.
         let mut name = part.name;
         let mut mesh_name = part.mesh_name;
         let mut primitive_name = part.primitive_name;
+        let mut worn = None;
+        let mut worn_shade = None;
         if custom
             && part.head_copy
             && name.is_none()
             && let Ok(parent) = parents.get(part.entity).map(ChildOf::parent)
+            && let Some(sibling) = children
+                .get(parent)
+                .into_iter()
+                .flatten()
+                .filter_map(|&child| siblings.get(child).ok())
+                .find(|sibling| sibling.shares(&part.material.0))
         {
-            let named = parts.iter().find(|sibling| {
-                sibling.name.is_some()
-                    && sibling.material.0 == part.material.0
-                    && parents
-                        .get(sibling.entity)
-                        .is_ok_and(|p| p.parent() == parent)
-            });
-            if let Some(sibling) = named {
-                name = sibling.name;
-                mesh_name = mesh_name.or(sibling.mesh_name);
-                primitive_name = primitive_name.or(sibling.primitive_name);
+            name = Some(sibling.name);
+            commands.entity(part.entity).insert(sibling.name.clone());
+            if mesh_name.is_none()
+                && let Some(inherited) = sibling.mesh_name
+            {
+                mesh_name = Some(inherited);
+                commands.entity(part.entity).insert(inherited.clone());
             }
-            if let Some(name) = name {
-                commands.entity(part.entity).insert(name.clone());
-            }
+            primitive_name = primitive_name.or(sibling.primitive_name);
+            worn_shade = sibling.skin_shade.map(|shade| shade.0);
+            // `fit` may have recolored the body half already and will not run again.
+            worn = sibling
+                .silk
+                .and_then(|silk| materials.get(&silk.0))
+                .map(|silk| (silk.color, silk.shade, silk.highlight, silk.under));
         }
         let name = name.map_or("", |n| n.0.as_str());
         let (mut kind, mut outline) = if custom {
@@ -1261,14 +1293,16 @@ pub(crate) fn dress(
             warn!("Material {name:?} names no known surface, so it gets the default shading");
         }
         let (color, shade, highlight) = if custom {
-            let fallback = *shades.entry(root).or_insert_with(|| {
-                skin_fallback(skin_shade(parts.iter().filter_map(|p| {
-                    let shade = sources.get(&p.material.0)?.shade.color;
-                    parents
-                        .iter_ancestors(p.entity)
-                        .any(|e| e == root)
-                        .then_some((p.name?.0.as_str(), shade))
-                })))
+            let fallback = worn_shade.unwrap_or_else(|| {
+                *shades.entry(root).or_insert_with(|| {
+                    skin_fallback(skin_shade(parts.iter().filter_map(|p| {
+                        let shade = sources.get(&p.material.0)?.shade.color;
+                        parents
+                            .iter_ancestors(p.entity)
+                            .any(|e| e == root)
+                            .then_some((p.name?.0.as_str(), shade))
+                    })))
+                })
             });
             commands.entity(part.entity).insert((
                 crate::fitting::OriginalPaint(part.material.0.clone()),
@@ -1312,6 +1346,8 @@ pub(crate) fn dress(
                 }))
             })
         });
+        let under = crate::fitting::under(AnimePalette::default().skin, skin.flatten());
+        let (color, shade, highlight, under) = worn.unwrap_or((color, shade, highlight, under));
         let crease_params = crease(kind).sanitized();
         let authored_face_aux_ba = is_yura
             && kind == FACE
@@ -1333,7 +1369,7 @@ pub(crate) fn dress(
             vowels: Vec4::ZERO,
             expression: Vec4::ZERO,
             fabric: fabric(name, kind),
-            under: crate::fitting::under(AnimePalette::default().skin, skin.flatten()),
+            under,
             paint: source.base_color_texture.clone(),
             has_sweep,
             sweep,
@@ -1345,13 +1381,9 @@ pub(crate) fn dress(
             .remove::<MeshMaterial3d<MToonMaterial>>()
             .insert(MeshMaterial3d(silk));
         if matches!(kind, IRIS | SCLERA) || (!custom && matches!(kind, FACE | LASH)) {
-            let side = part
-                .mesh_name
+            let side = mesh_name
                 .and_then(|mesh| EyeSide::from_name(&mesh.0))
-                .or_else(|| {
-                    part.primitive_name
-                        .and_then(|name| EyeSide::from_name(name.as_str()))
-                })
+                .or_else(|| primitive_name.and_then(|name| EyeSide::from_name(name.as_str())))
                 .or_else(|| EyeSide::from_name(name));
             commands.entity(part.entity).insert(Portrait { root, side });
         }
@@ -2948,6 +2980,141 @@ mod tests {
             let outlined = !matches!(kind, LASH | DETAIL);
             assert_eq!(hulls, usize::from(outlined), "{case}");
         }
+    }
+
+    fn spawn_part(
+        world: &mut World,
+        parent: Entity,
+        source: &Handle<MToonMaterial>,
+        labels: impl Bundle,
+    ) -> Entity {
+        world
+            .spawn((
+                ChildOf(parent),
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(source.clone()),
+                labels,
+            ))
+            .id()
+    }
+
+    #[test]
+    fn head_copies_match_their_body_half_in_the_same_or_a_later_frame() {
+        use bevy_vrm1::prelude::VrmHeadOnly;
+        let edited = LinearRgba::rgb(0.3, 0.2, 0.1);
+        for late in [false, true] {
+            let mut app = dressing_app();
+            let world = app.world_mut();
+            let root = world.spawn(CustomAvatar).id();
+            let mut mtoon = |shade| {
+                let mut source = MToonMaterial::default();
+                source.shade.color = shade;
+                world.resource_mut::<Assets<MToonMaterial>>().add(source)
+            };
+            // The face has no shade of its own, so it borrows this skin's.
+            let authored = mtoon(LinearRgba::rgb(0.86, 0.60, 0.50));
+            let cases = [
+                ("CS.face", "Head", "Node", FACE, None),
+                ("CS.iris", "CS_Iris_L", "Node", IRIS, Some(EyeSide::Left)),
+                ("CS.iris", "Eyes", "Iris.Right", IRIS, Some(EyeSide::Right)),
+                ("CS / Lower", "Eye_L", "Node", LASH, None),
+                // Only the primitive name tells this one from a garment.
+                ("CS / Lower", "Mesh", "Eye_L", LASH, None),
+            ]
+            .map(|case| (case, mtoon(LinearRgba::WHITE)));
+            spawn_part(world, root, &authored, GltfMaterialName("CS.skin".into()));
+            let bodies = cases.clone().map(|((paint, mesh, node, ..), source)| {
+                let labels = (
+                    GltfMaterialName(paint.into()),
+                    GltfMeshName(mesh.into()),
+                    Name::new(node),
+                );
+                spawn_part(world, root, &source, labels)
+            });
+            if late {
+                app.update();
+                for body in bodies {
+                    let world = app.world_mut();
+                    assert!(world.get::<MeshMaterial3d<MToonMaterial>>(body).is_none());
+                    // A palette edit that landed before the copy arrived.
+                    let silk = world.get::<MeshMaterial3d<Silk>>(body).unwrap().0.clone();
+                    let mut silks = world.resource_mut::<Assets<Silk>>();
+                    silks.get_mut(&silk).unwrap().color = edited;
+                }
+            }
+            let world = app.world_mut();
+            let copies = cases
+                .clone()
+                .map(|(_, source)| spawn_part(world, root, &source, VrmHeadOnly));
+            app.update();
+            for (((case, _), body), copy) in cases.iter().zip(bodies).zip(copies) {
+                let (paint, mesh, _, kind, side) = *case;
+                let context = format!("{case:?}, late: {late}");
+                assert_eq!(dressed(&app, copy).kind, kind, "{context}");
+                assert_eq!(dressed(&app, copy), dressed(&app, body), "{context}");
+                assert_eq!(dressed(&app, copy).color == edited, late, "{context}");
+                let world = app.world();
+                assert_eq!(world.get::<GltfMaterialName>(copy).unwrap().0, paint);
+                assert_eq!(world.get::<GltfMeshName>(copy).unwrap().0, mesh);
+                assert!(world.get::<AmbiguousPaint>(copy).is_none(), "{context}");
+                let shade = |e| world.get::<SkinShade>(e).unwrap().0;
+                assert_eq!(shade(copy), shade(body), "{context}");
+                assert_ne!(shade(copy), skin_fallback(None), "{context}");
+                if kind == IRIS {
+                    let portrait = world.get::<Portrait>(copy).unwrap();
+                    assert_eq!(portrait.side, side, "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn late_head_copies_ignore_other_parents_and_despawned_avatars() {
+        use bevy_vrm1::prelude::VrmHeadOnly;
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let holders = |source: &Handle<MToonMaterial>| match source {
+            Handle::Strong(handle) => std::sync::Arc::strong_count(handle),
+            Handle::Uuid(..) => panic!("assets hand out strong handles"),
+        };
+        let held = holders(&source);
+        let roots = [(); 3].map(|()| world.spawn(CustomAvatar).id());
+        let bodies = [("CS.face", FACE), ("CS.iris", IRIS)];
+        for ((paint, _), root) in bodies.into_iter().zip(roots) {
+            spawn_part(world, root, &source, GltfMaterialName(paint.into()));
+        }
+        // A sibling with another source never lends its name.
+        let other = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        spawn_part(world, roots[2], &other, GltfMaterialName("CS.hair".into()));
+        app.update();
+
+        let world = app.world_mut();
+        let copies = roots.map(|root| spawn_part(world, root, &source, VrmHeadOnly));
+        app.update();
+        for ((paint, kind), copy) in bodies.into_iter().zip(copies) {
+            assert_eq!(dressed(&app, copy).kind, kind);
+            assert_eq!(app.world().get::<GltfMaterialName>(copy).unwrap().0, paint);
+        }
+        assert_eq!(dressed(&app, copies[2]).kind, 0);
+        assert!(app.world().get::<GltfMaterialName>(copies[2]).is_none());
+
+        // Nothing outlives the avatars: no handle is kept and no name comes back.
+        let world = app.world_mut();
+        for root in roots {
+            world.despawn(root);
+        }
+        assert_eq!(holders(&source), held);
+        let root = world.spawn(CustomAvatar).id();
+        let copy = spawn_part(world, root, &source, VrmHeadOnly);
+        app.update();
+        assert_eq!(dressed(&app, copy).kind, 0);
+        assert!(app.world().get::<GltfMaterialName>(copy).is_none());
     }
 
     #[test]
