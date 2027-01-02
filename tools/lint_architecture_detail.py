@@ -47,6 +47,7 @@ else:
 # Container and glTF 2.0 protocol constants.
 SUPPORTED_SUFFIXES = frozenset({".glb", ".gltf", ".vrm"})
 MAX_FILE_BYTES = _vp.MAX_FILE_BYTES
+MAX_SCENE_NODE_VISITS = 100_000
 FLOAT_COMPONENT_TYPE = _vp.FLOAT
 INDEX_COMPONENTS: dict[int, tuple[str, int]] = {
     5121: ("B", 1),  # UNSIGNED_BYTE
@@ -262,18 +263,27 @@ def _load_gltf_buffers(
 
         if "://" in uri:
             raise ContainerError(f"buffers[{i}] uses an unsupported URI scheme")
-        rel_path = Path(unquote(uri))
-        if rel_path.is_absolute():
-            raise ContainerError(f"buffers[{i}] uri must be relative, not absolute")
-        candidate = (base_dir / rel_path).resolve()
+        decoded_uri = unquote(uri)
+        if "\x00" in decoded_uri:
+            raise ContainerError(f"buffers[{i}] uri contains a NUL byte")
         try:
+            rel_path = Path(decoded_uri)
+            if rel_path.is_absolute():
+                raise ContainerError(f"buffers[{i}] uri must be relative, not absolute")
+            candidate = (base_dir / rel_path).resolve()
             candidate.relative_to(base_dir)
-        except ValueError as exc:
-            raise ContainerError(f"buffers[{i}] uri escapes the asset directory") from exc
-        if not candidate.is_file():
+            exists_file = candidate.is_file()
+        except ContainerError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise ContainerError(f"buffers[{i}] uri is invalid or escapes the asset directory") from exc
+        if not exists_file:
             raise ContainerError(f"buffers[{i}] external file not found: {uri}")
-        with candidate.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
+        try:
+            with candidate.open("rb") as handle:
+                raw = handle.read(max_bytes + 1)
+        except OSError as exc:
+            raise ContainerError(f"buffers[{i}] external file could not be read: {exc}") from exc
         if len(raw) > max_bytes:
             raise ContainerError(f"buffers[{i}] external file exceeds {max_bytes} bytes")
         if len(raw) < byte_length:
@@ -292,6 +302,9 @@ def _read_accessor(
     allowed_components: dict[int, tuple[str, int]],
     expected_type: str,
     where: str,
+    *,
+    max_bytes: int = MAX_FILE_BYTES,
+    expanded_state: list[int] | None = None,
 ) -> array:
     """Decode one glTF accessor into a native-endian Python array."""
     accessors = document.get("accessors", [])
@@ -319,8 +332,23 @@ def _read_accessor(
     code, comp_size = allowed_components[comp]
     width = _vp.WIDTHS[expected_type]
     elem_bytes = width * comp_size
+    needed_bytes = count * elem_bytes
+    has_buffer_view = "bufferView" in acc
+    has_sparse = "sparse" in acc
 
-    if "bufferView" in acc:
+    if not has_buffer_view or has_sparse:
+        if expanded_state is not None:
+            if expanded_state[0] + needed_bytes > max_bytes:
+                raise ContainerError(
+                    f"accessors[{accessor_index}] ({where}) exceeds expanded byte limit of {max_bytes} bytes"
+                )
+            expanded_state[0] += needed_bytes
+        elif needed_bytes > max_bytes:
+            raise ContainerError(
+                f"accessors[{accessor_index}] ({where}) exceeds expanded byte limit of {max_bytes} bytes"
+            )
+
+    if has_buffer_view:
         view_index = acc["bufferView"]
         if type(view_index) is not int or not (0 <= view_index < len(views)):
             raise ContainerError(f"accessors[{accessor_index}].bufferView is out of range")
@@ -350,7 +378,7 @@ def _read_accessor(
         if stride == elem_bytes:
             raw = bytes(blob[start : start + span_bytes])
         else:
-            packed = bytearray(count * elem_bytes)
+            packed = bytearray(needed_bytes)
             for idx in range(count):
                 src = start + idx * stride
                 dst = idx * elem_bytes
@@ -361,10 +389,25 @@ def _read_accessor(
         if sys.byteorder == "big":
             values.byteswap()
     else:
-        values = array(code, [0] * (count * width))
+        acc_offset = acc.get("byteOffset", 0)
+        if type(acc_offset) is not int or acc_offset != 0:
+            raise ContainerError(f"accessors[{accessor_index}] has a byteOffset without a bufferView")
+        values = array(code)
+        values.frombytes(bytes(needed_bytes))
 
-    if "sparse" in acc:
-        _apply_sparse(acc["sparse"], views, buffers, values, count, width, code, comp_size, accessor_index)
+    if has_sparse:
+        _apply_sparse(
+            acc["sparse"],
+            views,
+            buffers,
+            values,
+            count,
+            width,
+            code,
+            comp_size,
+            accessor_index,
+            has_base=has_buffer_view,
+        )
 
     return values
 
@@ -379,6 +422,8 @@ def _apply_sparse(
     value_code: str,
     value_comp_size: int,
     accessor_index: int,
+    *,
+    has_base: bool = False,
 ) -> None:
     """Apply glTF 2.0 sparse accessor overrides in place."""
     if not isinstance(sparse, dict):
@@ -427,10 +472,23 @@ def _apply_sparse(
         idx_arr.byteswap()
         val_arr.byteswap()
 
+    previous_idx = -1
     for k, target_idx in enumerate(idx_arr):
         if target_idx >= total_count:
             raise ContainerError(f"accessors[{accessor_index}].sparse index {target_idx} out of range")
+        if target_idx <= previous_idx:
+            raise ContainerError(
+                f"accessors[{accessor_index}].sparse indices must be strictly increasing "
+                f"(got {target_idx} after {previous_idx})"
+            )
+        previous_idx = target_idx
         base_dst = target_idx * width
+        if has_base and value_code == "f":
+            for w in range(width):
+                if not math.isfinite(values[base_dst + w]):
+                    raise ContainerError(
+                        f"accessors[{accessor_index}].sparse overwrites non-finite base float at index {target_idx}"
+                    )
         base_src = k * width
         for w in range(width):
             values[base_dst + w] = val_arr[base_src + w]
@@ -448,9 +506,31 @@ def _collect_mesh_instances(document: dict[str, Any]) -> list[tuple[int | None, 
     if not isinstance(scenes_raw, list):
         raise ContainerError("scenes is not an array")
 
+    parents: dict[int, int] = {}
     for i, node in enumerate(nodes_raw):
         if not isinstance(node, dict):
             raise ContainerError(f"nodes[{i}] is not an object")
+        children = node.get("children", [])
+        if not isinstance(children, list):
+            raise ContainerError(f"nodes[{i}].children is not an array")
+        for child in children:
+            if type(child) is not int or not (0 <= child < len(nodes_raw)):
+                raise ContainerError(f"nodes[{i}].children contains invalid index {child!r}")
+            if child in parents:
+                raise ContainerError(f"nodes[{child}] has multiple parents (DAG fan-out is invalid in glTF 2.0)")
+            parents[child] = i
+
+    # Detect cycles across the full node forest before scene traversal.
+    settled: set[int] = set()
+    for start_node in range(len(nodes_raw)):
+        chain: set[int] = set()
+        at: int | None = start_node
+        while at is not None and at not in settled:
+            if at in chain:
+                raise ContainerError(f"Node cycle detected at nodes[{at}]")
+            chain.add(at)
+            at = parents.get(at)
+        settled |= chain
 
     # Determine root nodes to traverse.
     roots: list[int] = []
@@ -468,28 +548,30 @@ def _collect_mesh_instances(document: dict[str, Any]) -> list[tuple[int | None, 
             scene_nodes = scene.get("nodes", [])
             if not isinstance(scene_nodes, list):
                 raise ContainerError(f"scenes[{s_idx}].nodes is not an array")
+            seen_in_scene: set[int] = set()
             for n in scene_nodes:
                 if type(n) is not int or not (0 <= n < len(nodes_raw)):
                     raise ContainerError(f"scenes[{s_idx}].nodes contains invalid index {n!r}")
+                if n in seen_in_scene:
+                    raise ContainerError(f"scenes[{s_idx}].nodes repeats nodes[{n}]")
+                if n in parents:
+                    raise ContainerError(f"scenes[{s_idx}].nodes lists non-root nodes[{n}]")
+                seen_in_scene.add(n)
                 roots.append(n)
     elif nodes_raw:
-        child_set: set[int] = set()
-        for i, node in enumerate(nodes_raw):
-            children = node.get("children", [])
-            if not isinstance(children, list):
-                raise ContainerError(f"nodes[{i}].children is not an array")
-            for c in children:
-                if type(c) is not int or not (0 <= c < len(nodes_raw)):
-                    raise ContainerError(f"nodes[{i}].children contains invalid index {c!r}")
-                child_set.add(c)
-        roots = [i for i in range(len(nodes_raw)) if i not in child_set]
+        roots = [i for i in range(len(nodes_raw)) if i not in parents]
 
     instances: list[tuple[int | None, str, int, tuple[float, ...]]] = []
     referenced_meshes: set[int] = set()
+    visited_count = 0
 
     def walk(node_idx: int, parent_mat: tuple[float, ...], active: set[int]) -> None:
+        nonlocal visited_count
         if node_idx in active:
             raise ContainerError(f"Node cycle detected at nodes[{node_idx}]")
+        visited_count += 1
+        if visited_count > MAX_SCENE_NODE_VISITS:
+            raise ContainerError(f"Scene traversal exceeds {MAX_SCENE_NODE_VISITS} node visits")
         active.add(node_idx)
         node = nodes_raw[node_idx]
         local_mat = _node_local_matrix(node, f"nodes[{node_idx}]")
@@ -506,11 +588,7 @@ def _collect_mesh_instances(document: dict[str, Any]) -> list[tuple[int | None, 
             instances.append((node_idx, label, mesh_idx, world_mat))
             referenced_meshes.add(mesh_idx)
         children = node.get("children", [])
-        if not isinstance(children, list):
-            raise ContainerError(f"nodes[{node_idx}].children is not an array")
         for child in children:
-            if type(child) is not int or not (0 <= child < len(nodes_raw)):
-                raise ContainerError(f"nodes[{node_idx}].children contains invalid index {child!r}")
             walk(child, world_mat, active)
         active.remove(node_idx)
 
@@ -583,6 +661,22 @@ def _check_materials(
         mat_name = mat.get("name")
         label = f"{where} ({mat_name})" if isinstance(mat_name, str) and mat_name else where
 
+        if "emissiveFactor" in mat:
+            emissive = mat["emissiveFactor"]
+            if not (
+                isinstance(emissive, list)
+                and len(emissive) == 3
+                and all(_vp.is_number(v) and 0.0 <= v <= 1.0 for v in emissive)
+            ):
+                findings.append(_finding(
+                    "MATERIAL_FACTOR_OUT_OF_RANGE",
+                    "error",
+                    "material",
+                    label,
+                    f"{label}.emissiveFactor is {emissive!r}; expected 3 finite numbers in [0.0, 1.0].",
+                    "Set emissiveFactor to 3 RGB values in [0.0, 1.0] in the exported glTF material.",
+                ))
+
         pbr = mat.get("pbrMetallicRoughness")
         if pbr is None:
             pbr = {}
@@ -596,6 +690,22 @@ def _check_materials(
                 "Provide a valid glTF 2.0 pbrMetallicRoughness object.",
             ))
             continue
+
+        if "baseColorFactor" in pbr:
+            base_color = pbr["baseColorFactor"]
+            if not (
+                isinstance(base_color, list)
+                and len(base_color) == 4
+                and all(_vp.is_number(v) and 0.0 <= v <= 1.0 for v in base_color)
+            ):
+                findings.append(_finding(
+                    "MATERIAL_FACTOR_OUT_OF_RANGE",
+                    "error",
+                    "material",
+                    label,
+                    f"{label}.baseColorFactor is {base_color!r}; expected 4 finite numbers in [0.0, 1.0].",
+                    "Set baseColorFactor to 4 RGBA values in [0.0, 1.0] in the exported glTF material.",
+                ))
 
         roughness = pbr.get("roughnessFactor", 1.0)
         metallic = pbr.get("metallicFactor", 1.0)
@@ -800,7 +910,36 @@ def lint_file(
         max_z = -math.inf
 
         checked_normal_accessors: set[int] = set()
+        accessor_cache: dict[tuple[int, str], array] = {}
+        expanded_state: list[int] = [0]
         lod_groups: dict[str, dict[int, tuple[int, str]]] = {}
+
+        def _read_cached_accessor(
+            accessor_index: Any,
+            allowed_components: dict[int, tuple[str, int]],
+            expected_type: str,
+            where: str,
+        ) -> array:
+            if type(accessor_index) is int:
+                cache_key = (accessor_index, expected_type)
+                cached = accessor_cache.get(cache_key)
+                if cached is not None:
+                    acc_obj = document.get("accessors", [])[accessor_index]
+                    if isinstance(acc_obj, dict) and acc_obj.get("componentType") in allowed_components:
+                        return cached
+            decoded = _read_accessor(
+                document,
+                buffers,
+                accessor_index,
+                allowed_components,
+                expected_type,
+                where,
+                max_bytes=max_bytes,
+                expanded_state=expanded_state,
+            )
+            if type(accessor_index) is int:
+                accessor_cache[(accessor_index, expected_type)] = decoded
+            return decoded
 
         deg_area_2_sq_limit = (2.0 * DEGENERATE_TRIANGLE_AREA_EPSILON_M2) ** 2
 
@@ -858,8 +997,8 @@ def lint_file(
                             "Fix the primitive material index so it points to an existing material.",
                         ))
 
-                pos_raw = _read_accessor(
-                    document, buffers, attrs["POSITION"],
+                pos_raw = _read_cached_accessor(
+                    attrs["POSITION"],
                     {FLOAT_COMPONENT_TYPE: ("f", 4)}, "VEC3", f"{where}.POSITION",
                 )
                 vert_count = len(pos_raw) // 3
@@ -907,8 +1046,8 @@ def lint_file(
                 # Check authored NORMAL vectors for finiteness and unit length.
                 if "NORMAL" in attrs:
                     norm_acc_idx = attrs["NORMAL"]
-                    norm_raw = _read_accessor(
-                        document, buffers, norm_acc_idx,
+                    norm_raw = _read_cached_accessor(
+                        norm_acc_idx,
                         {FLOAT_COMPONENT_TYPE: ("f", 4)}, "VEC3", f"{where}.NORMAL",
                     )
                     if len(norm_raw) // 3 != vert_count:
@@ -959,8 +1098,8 @@ def lint_file(
                     raise ContainerError(f"{where}.mode must be an integer, got {mode!r}")
 
                 if "indices" in prim:
-                    indices: array | range = _read_accessor(
-                        document, buffers, prim["indices"],
+                    indices: array | range = _read_cached_accessor(
+                        prim["indices"],
                         INDEX_COMPONENTS, "SCALAR", f"{where}.indices",
                     )
                 else:

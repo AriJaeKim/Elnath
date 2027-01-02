@@ -5,10 +5,12 @@ from __future__ import annotations
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_hotpaths
@@ -822,6 +824,227 @@ pub fn unsafe_option_take_chained(opt: &mut Option<File>) -> io::Result<String> 
         self.assertEqual(code_diff, 1)
         self.assertEqual(json.loads(out_diff)["baseline"]["regression_count"], 1)
         self.assertTrue(new_baseline.is_file())
+
+    def test_detects_unwrap_unchecked_unwrap_err_and_panic_macros(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "panics.rs",
+            """
+pub fn bad(a: Option<u32>, b: Result<u32, &'static str>, cond: bool) -> u32 {
+    // panic!("commented out") and a.unwrap_unchecked()
+    let _s = "todo!() unreachable!() b.unwrap_err()";
+    if cond {
+        panic!("boom");
+    }
+    if !cond {
+        todo!("later");
+    }
+    let _ = unimplemented!();
+    let _ = std::panic!("std");
+    let _ = core::unreachable!();
+    let _e = b.unwrap_err();
+    unsafe { a.unwrap_unchecked() }
+}
+
+#[cfg(test)]
+fn in_test(a: Option<u32>, b: Result<u32, ()>) {
+    let _ = unsafe { a.unwrap_unchecked() };
+    let _ = b.unwrap_err();
+    panic!("allowed in tests");
+}
+""",
+        )
+        # elnath_core is outside RUNTIME_PANIC_CRATES.
+        self.write_crate_file(
+            "elnath_core",
+            "core_panic.rs",
+            'pub fn f(a: Option<u32>) -> u32 { if a.is_none() { panic!("core"); } unsafe { a.unwrap_unchecked() } }\n',
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(
+            report["summary"]["by_rule"],
+            {
+                "hotpath.panic_macro": 5,
+                "hotpath.unwrap_err": 1,
+                "hotpath.unwrap_unchecked": 1,
+            },
+        )
+        self.assertNotIn("elnath_core", report["summary"]["by_crate"])
+
+    def test_detects_non_std_hashmap_and_hashset_crates(self) -> None:
+        self.write_crate_file(
+            "elnath_sim",
+            "maps.rs",
+            """
+use ahash::{AHashMap, AHashSet};
+use bevy::utils::HashMap as BevyMap;
+use fxhash::{FxHashMap, FxHashSet};
+use hashbrown::{HashMap as HbMap, HashSet as HbSet};
+use rustc_hash::FxHashMap as RhMap;
+
+pub fn check() -> usize {
+    let _m1: bevy::utils::HashMap<u32, u32> = Default::default();
+    let _m2: hashbrown::HashMap<u32, u32> = Default::default();
+    let _m3: ahash::AHashMap<u32, u32> = Default::default();
+    let _m4: fxhash::FxHashMap<u32, u32> = Default::default();
+    let _m5: rustc_hash::FxHashMap<u32, u32> = Default::default();
+    let s1: ahash::AHashSet<u32> = Default::default();
+    let s2: fxhash::FxHashSet<u32> = Default::default();
+    let s3: hashbrown::HashSet<u32> = Default::default();
+    s1.iter().count() + s2.iter().count() + s3.iter().count()
+}
+""",
+        )
+        # Non-deterministic crates should ignore all map variants.
+        self.write_crate_file(
+            "elnath_client",
+            "client_maps.rs",
+            """
+pub fn ok() {
+    let _m1: bevy::utils::HashMap<u32, u32> = Default::default();
+    let _m2: ahash::AHashMap<u32, u32> = Default::default();
+    let _m3: fxhash::FxHashMap<u32, u32> = Default::default();
+}
+""",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["by_rule"].get("determinism.hashmap"), 10)
+        self.assertEqual(report["summary"]["by_rule"].get("determinism.hashset_iter"), 3)
+        self.assertNotIn("elnath_client", report["summary"]["by_crate"])
+
+    def test_detects_aliased_fs_read_imports_outside_braces(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "aliased_fs.rs",
+            """
+use std::fs::read as read_file;
+use fs::read_to_string as load_text;
+use std::fs::read as _;
+use std::io;
+use std::path::Path;
+
+pub fn bad_one(p: &Path) -> io::Result<Vec<u8>> {
+    read_file(p)
+}
+
+pub fn bad_two(p: &Path) -> io::Result<String> {
+    load_text(p)
+}
+""",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["by_rule"], {"io.unbounded_fs_read": 2})
+        self.assertEqual([f["line"] for f in report["findings"]], [9, 13])
+
+    def test_rejects_unbounded_take_max_and_unrelated_take_in_expression(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "take_edge_cases.rs",
+            """
+use std::fs::File;
+use std::io::{self, BufReader, Read};
+use std::path::Path;
+
+const MAX_BYTES: u64 = 4096;
+
+pub fn bad_u64_max(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(u64::MAX).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_usize_max_bound(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut r = File::open(p)?.take(usize::MAX as u64);
+    r.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn bad_hex_max(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(0xFFFF_FFFF_FFFF_FFFF).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_unrelated_take_in_let(paths: &[&Path]) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    let mut f = File::open(paths.iter().take(1).next().ok_or_else(|| io::Error::other("none"))?)?;
+    f.read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_unrelated_take_in_chain(paths: &[&Path]) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(paths.iter().take(1).next().ok_or_else(|| io::Error::other("none"))?)?.read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_unrelated_take_sibling_arg(xs: &[u8], file: &mut File) -> io::Result<usize> {
+    let mut b = Vec::new();
+    let _ = (xs.iter().take(4).count(), file.read_to_end(&mut b)?);
+    Ok(b.len())
+}
+
+pub fn good_wrapped_and_and_then(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut f = File::open(p)?;
+    (&mut f).take(MAX_BYTES + 1).read_to_string(&mut s)?;
+    let mut r = BufReader::new(File::open(p)?.take(MAX_BYTES + 1));
+    r.read_to_string(&mut s)?;
+    File::open(p).and_then(|file| file.take((MAX_BYTES + 1) as u64).read_to_string(&mut s))?;
+    Ok(s)
+}
+""",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        io_lines = [f["line"] for f in report["findings"] if f["rule"] == "io.unbounded_fs_read"]
+        self.assertEqual(io_lines, [10, 17, 23, 30, 36, 42])
+
+    def test_discover_rust_files_skips_symlinks(self) -> None:
+        real_file = self.write_crate_file(
+            "elnath_sim",
+            "real.rs",
+            "pub fn ok() -> u32 { 1 }\n",
+        )
+        fake_link = self.write_crate_file(
+            "elnath_sim",
+            "linked.rs",
+            "pub fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        outside = self.root / "outside.rs"
+        outside.write_text("pub fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n", encoding="utf-8")
+
+        # Deterministic symlink check (runs on every OS regardless of symlink privileges).
+        orig_is_symlink = Path.is_symlink
+
+        def patched_is_symlink(p: Path) -> bool:
+            if p.name == "linked.rs":
+                return True
+            return orig_is_symlink(p)
+
+        with mock.patch.object(Path, "is_symlink", patched_is_symlink):
+            found = lint_hotpaths.discover_rust_files([], self.root)
+            self.assertEqual([p.resolve() for p in found], [real_file.resolve()])
+            found_explicit = lint_hotpaths.discover_rust_files([fake_link, real_file], self.root)
+            self.assertEqual([p.resolve() for p in found_explicit], [real_file.resolve()])
+
+        # Also exercise a real OS symlink when the host allows creating one.
+        os_link = self.root / "crates" / "elnath_sim" / "src" / "os_symlink.rs"
+        try:
+            os.symlink(outside, os_link)
+        except OSError:
+            return
+        found_os = lint_hotpaths.discover_rust_files([], self.root)
+        self.assertNotIn(os_link.resolve(), [p.resolve() for p in found_os])
+        self.assertNotIn("os_symlink.rs", [p.name for p in found_os])
 
 
 if __name__ == "__main__":

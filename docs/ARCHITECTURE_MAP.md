@@ -11,7 +11,7 @@ How to read it:
 
 - Sources are scanned with regular expressions, not compiled. Calls are resolved by name.
 - `Type::f(`, `self.f(`, `module::f(`, `alias::f(`, turbofish calls `f::<T>(`, bare `f(`, `add_plugins(Plugin)` → `Plugin::build`, and single-literal `include_bytes!(concat!(...))` macros resolve to workspace items visible through the crate dependency graph.
-- `x.f(` on any other receiver resolves only when exactly one visible workspace method is named `f` and `f` is not one of: `apply`, `as_str`, `capacity`, `clear`, `clone`, `contains`, `finish`, `first`, `get`, `insert`, `is_empty`, `is_none`, `is_some`, `iter`, `last`, `len`, `map`, `max`, `min`, `new`, `next`, `open`, `parse`, `push`, `remove`, `state`, `step`, `take`.
+- `x.f(` on any other receiver resolves only when exactly one visible workspace method is named `f` and `f` is not one of: `apply`, `as_str`, `capacity`, `clear`, `clone`, `contains`, `finish`, `first`, `get`, `insert`, `into_iter`, `is_empty`, `is_none`, `is_some`, `iter`, `last`, `len`, `map`, `max`, `min`, `new`, `next`, `open`, `parse`, `push`, `remove`, `state`, `step`, `take`.
 - Trait dispatch, dynamic closures and arbitrary macros are not followed. A missing edge is not proof that a call does not exist.
 
 ## 1. Workspace
@@ -8762,7 +8762,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::BroadsheetArchive::try_from` | private | `crates/elnath_core/src/chronicle.rs:447` | - | - |
 | `elnath_core::BroadsheetArchive::serialize` | private | `crates/elnath_core/src/chronicle.rs:455` | - | - |
 | `elnath_core::BroadsheetArchive::new` | pub | `crates/elnath_core/src/chronicle.rs:467` | - | `crates/elnath_core/src/chronicle.rs` (1), `crates/elnath_sim/src/chronicle.rs` (2), `crates/elnath_sim/tests/living_seam.rs` (1) |
-| `elnath_core::BroadsheetArchive::is_empty` | pub | `crates/elnath_core/src/chronicle.rs:471` | serde attribute at `crates/elnath_core/src/chronicle.rs:429`, serde attribute at `crates/elnath_sim/src/simulation/civics.rs:63` | - |
+| `elnath_core::BroadsheetArchive::is_empty` | pub | `crates/elnath_core/src/chronicle.rs:471` | serde attribute at `crates/elnath_sim/src/simulation/civics.rs:63` | - |
 | `elnath_core::BroadsheetArchive::len` | pub | `crates/elnath_core/src/chronicle.rs:475` | - | - |
 | `elnath_core::BroadsheetArchive::issues` | pub | `crates/elnath_core/src/chronicle.rs:479` | `elnath_sim::Civics::valid`, `elnath_sim::EditorialDesk::for_archive` | `crates/elnath_core/src/chronicle.rs` (1) |
 | `elnath_core::BroadsheetArchive::latest` | pub | `crates/elnath_core/src/chronicle.rs:483` | - | `crates/elnath_core/src/chronicle.rs` (1) |
@@ -8967,7 +8967,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_core::NoticeBoard::try_from` | private | `crates/elnath_core/src/notice.rs:296` | - | - |
 | `elnath_core::NoticeBoard::serialize` | private | `crates/elnath_core/src/notice.rs:305` | - | - |
 | `elnath_core::NoticeBoard::new` | pub | `crates/elnath_core/src/notice.rs:316` | - | `crates/elnath_core/src/notice.rs` (2), `crates/elnath_sim/tests/living_seam.rs` (1) |
-| `elnath_core::NoticeBoard::is_empty` | pub | `crates/elnath_core/src/notice.rs:320` | serde attribute at `crates/elnath_core/src/notice.rs:278`, serde attribute at `crates/elnath_sim/src/simulation/civics.rs:61` | - |
+| `elnath_core::NoticeBoard::is_empty` | pub | `crates/elnath_core/src/notice.rs:320` | serde attribute at `crates/elnath_sim/src/simulation/civics.rs:61` | - |
 | `elnath_core::NoticeBoard::len` | pub | `crates/elnath_core/src/notice.rs:324` | - | - |
 | `elnath_core::NoticeBoard::cards` | pub | `crates/elnath_core/src/notice.rs:328` | `elnath_client::Board::read`, `elnath_sim::Civics::valid`, `elnath_sim::Simulation::adopt`, `elnath_sim::apply_post_notice`, `elnath_sim::check_post_notice`, `elnath_sim::on_gift_delivered`, `elnath_sim::prune_and_refund_expired`, `elnath_sim::view_into` | `crates/elnath_core/src/notice.rs` (2), `crates/elnath_net/src/server/tests/drain_freeze.rs` (3), `crates/elnath_sim/src/simulation/civics.rs` (2), `crates/elnath_sim/tests/civics.rs` (5), `crates/elnath_sim/tests/living_seam.rs` (1) |
 | `elnath_core::NoticeBoard::prune_expired` | pub | `crates/elnath_core/src/notice.rs:333` | `elnath_core::NoticeBoard::post_inner` | `crates/elnath_core/src/notice.rs` (1) |
@@ -9550,7 +9550,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_net::Frames::exits` | pub | `crates/elnath_net/src/server.rs:145` | - | `crates/elnath_net/src/server.rs` (3), `crates/elnath_net/tests/net_perf.rs` (1) |
 | `elnath_net::Frames::subrange` | pub | `crates/elnath_net/src/server.rs:154` | - | `crates/elnath_net/src/server.rs` (1), `crates/elnath_net/src/server/tests/drain_freeze.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1) |
 | `elnath_net::Frames::deref` | private | `crates/elnath_net/src/server.rs:178` | - | - |
-| `elnath_net::into_iter` | private | `crates/elnath_net/src/server.rs:186` | - | - |
+| `elnath_net::Frames::into_iter` | private | `crates/elnath_net/src/server.rs:186` | - | - |
 | `elnath_net::replay` | pub | `crates/elnath_net/src/server.rs:192` | - | `crates/elnath_net/src/server.rs` (4), `crates/elnath_net/src/server/tests/drain_freeze.rs` (2), `crates/elnath_net/tests/bridge_state.rs` (1), `crates/elnath_net/tests/convergence.rs` (1), `crates/elnath_net/tests/persistence.rs` (1), `crates/elnath_net/tests/private_netcode_login.rs` (1), `crates/elnath_net/tests/private_news.rs` (1), `crates/elnath_net/tests/reconnect_gift.rs` (1), `crates/elnath_net/tests/seat_cleanup.rs` (1), `crates/elnath_net/tests/seat_recovery.rs` (1), `crates/elnath_net/tests/seat_tokens.rs` (1), `crates/elnath_net/tests/seeded_replay.rs` (1), `crates/elnath_net/tests/transactional_persistence.rs` (2), `crates/elnath_net/tests/udp.rs` (1), `crates/elnath_net/tests/wan_load_stress.rs` (1), `crates/elnath_net/tests/zone_prefetch.rs` (1) |
 | `elnath_net::mastery_event` | private | `crates/elnath_net/src/server.rs:281` | `elnath_net::Seat::update_owner` | `crates/elnath_net/src/server.rs` (1) |
 | `elnath_net::still` | private | `crates/elnath_net/src/server.rs:283` | `elnath_net::mastery_event` | - |
@@ -9753,7 +9753,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::RegionArcSlot::try_from` | private | `crates/elnath_sim/src/arc.rs:856` | - | - |
 | `elnath_sim::RegionArcSlot::serialize` | private | `crates/elnath_sim/src/arc.rs:864` | - | - |
 | `elnath_sim::RegionArcSlot::idle` | pub | `crates/elnath_sim/src/arc.rs:875` | - | `crates/elnath_sim/src/arc.rs` (1) |
-| `elnath_sim::RegionArcSlot::is_idle` | pub | `crates/elnath_sim/src/arc.rs:879` | serde attribute at `crates/elnath_sim/src/arc.rs:1931`, serde attribute at `crates/elnath_sim/src/arc.rs:837`, serde attribute at `crates/elnath_sim/src/simulation/civics.rs:65` | - |
+| `elnath_sim::RegionArcSlot::is_idle` | pub | `crates/elnath_sim/src/arc.rs:879` | serde attribute at `crates/elnath_sim/src/arc.rs:1931`, serde attribute at `crates/elnath_sim/src/simulation/civics.rs:65` | - |
 | `elnath_sim::RegionArcSlot::active` | pub | `crates/elnath_sim/src/arc.rs:883` | - | - |
 | `elnath_sim::RegionArcSlot::active_mut` | pub | `crates/elnath_sim/src/arc.rs:887` | `elnath_sim::apply_investigate_clue`, `elnath_sim::apply_resolve_arc`, `elnath_sim::midnight_region` | - |
 | `elnath_sim::RegionArcSlot::set_active` | pub | `crates/elnath_sim/src/arc.rs:892` | `elnath_sim::apply_investigate_clue`, `elnath_sim::midnight_region` | `crates/elnath_sim/src/arc.rs` (1), `crates/elnath_sim/tests/living_seam.rs` (1) |
@@ -10245,58 +10245,58 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::PostcardEncodeError::custom` | private | `crates/elnath_sim/src/inhabitation.rs:956` | - | - |
 | `elnath_sim::postcard_to_vec` | pub | `crates/elnath_sim/src/inhabitation.rs:963` | `elnath_sim::AgentObservation::to_postcard_vec`, `elnath_sim::postcard_serialized_len` | `crates/elnath_sim/src/inhabitation.rs` (1) |
 | `elnath_sim::postcard_serialized_len` | pub | `crates/elnath_sim/src/inhabitation.rs:970` | `elnath_sim::AgentObservation::postcard_byte_len` | - |
-| `elnath_sim::PostcardSerializer::push_varint_u64` | private | `crates/elnath_sim/src/inhabitation.rs:979` | `elnath_sim::PostcardSerializer::push_varint_usize`, `elnath_sim::PostcardSerializer::push_zigzag_i16`, `elnath_sim::PostcardSerializer::push_zigzag_i32`, `elnath_sim::PostcardSerializer::push_zigzag_i64` | - |
-| `elnath_sim::PostcardSerializer::push_varint_u128` | private | `crates/elnath_sim/src/inhabitation.rs:991` | `elnath_sim::PostcardSerializer::push_zigzag_i128` | - |
-| `elnath_sim::PostcardSerializer::push_varint_usize` | private | `crates/elnath_sim/src/inhabitation.rs:1003` | - | - |
-| `elnath_sim::PostcardSerializer::push_zigzag_i16` | private | `crates/elnath_sim/src/inhabitation.rs:1007` | - | - |
-| `elnath_sim::PostcardSerializer::push_zigzag_i32` | private | `crates/elnath_sim/src/inhabitation.rs:1012` | - | - |
-| `elnath_sim::PostcardSerializer::push_zigzag_i64` | private | `crates/elnath_sim/src/inhabitation.rs:1017` | - | - |
-| `elnath_sim::PostcardSerializer::push_zigzag_i128` | private | `crates/elnath_sim/src/inhabitation.rs:1022` | - | - |
-| `elnath_sim::mut::serialize_bool` | private | `crates/elnath_sim/src/inhabitation.rs:1039` | - | - |
-| `elnath_sim::mut::serialize_i8` | private | `crates/elnath_sim/src/inhabitation.rs:1044` | - | - |
-| `elnath_sim::mut::serialize_i16` | private | `crates/elnath_sim/src/inhabitation.rs:1049` | - | - |
-| `elnath_sim::mut::serialize_i32` | private | `crates/elnath_sim/src/inhabitation.rs:1054` | - | - |
-| `elnath_sim::mut::serialize_i64` | private | `crates/elnath_sim/src/inhabitation.rs:1059` | - | - |
-| `elnath_sim::mut::serialize_i128` | private | `crates/elnath_sim/src/inhabitation.rs:1064` | - | - |
-| `elnath_sim::mut::serialize_u8` | private | `crates/elnath_sim/src/inhabitation.rs:1069` | - | - |
-| `elnath_sim::mut::serialize_u16` | private | `crates/elnath_sim/src/inhabitation.rs:1074` | - | - |
-| `elnath_sim::mut::serialize_u32` | private | `crates/elnath_sim/src/inhabitation.rs:1079` | - | `crates/elnath_sim/src/arc.rs` (4) |
-| `elnath_sim::mut::serialize_u64` | private | `crates/elnath_sim/src/inhabitation.rs:1084` | - | - |
-| `elnath_sim::mut::serialize_u128` | private | `crates/elnath_sim/src/inhabitation.rs:1089` | - | - |
-| `elnath_sim::mut::serialize_f32` | private | `crates/elnath_sim/src/inhabitation.rs:1094` | - | - |
-| `elnath_sim::mut::serialize_f64` | private | `crates/elnath_sim/src/inhabitation.rs:1099` | - | - |
-| `elnath_sim::mut::serialize_char` | private | `crates/elnath_sim/src/inhabitation.rs:1104` | - | - |
-| `elnath_sim::mut::serialize_str` | private | `crates/elnath_sim/src/inhabitation.rs:1109` | `elnath_sim::mut::serialize_char`, `elnath_sim::serialize` | `crates/elnath_sim/src/arc.rs` (1) |
-| `elnath_sim::mut::serialize_bytes` | private | `crates/elnath_sim/src/inhabitation.rs:1113` | `elnath_sim::mut::serialize_str` | `crates/elnath_sim/src/arc.rs` (1) |
-| `elnath_sim::mut::serialize_none` | private | `crates/elnath_sim/src/inhabitation.rs:1119` | - | - |
-| `elnath_sim::mut::serialize_some` | private | `crates/elnath_sim/src/inhabitation.rs:1124` | - | - |
-| `elnath_sim::mut::serialize_unit` | private | `crates/elnath_sim/src/inhabitation.rs:1129` | - | - |
-| `elnath_sim::mut::serialize_unit_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1133` | - | - |
-| `elnath_sim::mut::serialize_unit_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1137` | - | - |
-| `elnath_sim::mut::serialize_newtype_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1147` | - | - |
-| `elnath_sim::mut::serialize_newtype_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1155` | - | - |
-| `elnath_sim::mut::serialize_seq` | private | `crates/elnath_sim/src/inhabitation.rs:1166` | `elnath_sim::EncodedResidents::serialize` | - |
-| `elnath_sim::mut::serialize_tuple` | private | `crates/elnath_sim/src/inhabitation.rs:1172` | - | - |
-| `elnath_sim::mut::serialize_tuple_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1176` | - | - |
-| `elnath_sim::mut::serialize_tuple_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1184` | - | - |
-| `elnath_sim::mut::serialize_map` | private | `crates/elnath_sim/src/inhabitation.rs:1195` | - | - |
-| `elnath_sim::mut::serialize_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1201` | `elnath_sim::Body::serialize`, `elnath_sim::Crafter::serialize`, `elnath_sim::Fighter::serialize`, `elnath_sim::OmiyageGiftTracker::serialize` | - |
-| `elnath_sim::mut::serialize_struct_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1209` | - | - |
-| `elnath_sim::mut::serialize_element` | private | `crates/elnath_sim/src/inhabitation.rs:1224` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1227` | - | - |
-| `elnath_sim::mut::serialize_element` | private | `crates/elnath_sim/src/inhabitation.rs:1235` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1238` | - | - |
-| `elnath_sim::mut::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1246` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1249` | - | - |
-| `elnath_sim::mut::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1257` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1260` | - | - |
-| `elnath_sim::mut::serialize_key` | private | `crates/elnath_sim/src/inhabitation.rs:1268` | - | - |
-| `elnath_sim::mut::serialize_value` | private | `crates/elnath_sim/src/inhabitation.rs:1271` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1274` | - | - |
-| `elnath_sim::mut::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1282` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1289` | - | - |
-| `elnath_sim::mut::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1297` | - | - |
-| `elnath_sim::mut::end` | private | `crates/elnath_sim/src/inhabitation.rs:1304` | - | - |
+| `elnath_sim::PostcardSerializer::push_varint_u64` | private | `crates/elnath_sim/src/inhabitation.rs:979` | `elnath_sim::PostcardSerializer::push_varint_usize`, `elnath_sim::PostcardSerializer::push_zigzag_i16`, `elnath_sim::PostcardSerializer::push_zigzag_i32`, `elnath_sim::PostcardSerializer::push_zigzag_i64`, `elnath_sim::PostcardSerializer::serialize_newtype_variant`, `elnath_sim::PostcardSerializer::serialize_struct_variant`, `elnath_sim::PostcardSerializer::serialize_tuple_variant`, `elnath_sim::PostcardSerializer::serialize_u16`, `elnath_sim::PostcardSerializer::serialize_u32`, `elnath_sim::PostcardSerializer::serialize_u64`, `elnath_sim::PostcardSerializer::serialize_unit_variant` | - |
+| `elnath_sim::PostcardSerializer::push_varint_u128` | private | `crates/elnath_sim/src/inhabitation.rs:991` | `elnath_sim::PostcardSerializer::push_zigzag_i128`, `elnath_sim::PostcardSerializer::serialize_u128` | - |
+| `elnath_sim::PostcardSerializer::push_varint_usize` | private | `crates/elnath_sim/src/inhabitation.rs:1003` | `elnath_sim::PostcardSerializer::serialize_bytes`, `elnath_sim::PostcardSerializer::serialize_map`, `elnath_sim::PostcardSerializer::serialize_seq` | - |
+| `elnath_sim::PostcardSerializer::push_zigzag_i16` | private | `crates/elnath_sim/src/inhabitation.rs:1007` | `elnath_sim::PostcardSerializer::serialize_i16` | - |
+| `elnath_sim::PostcardSerializer::push_zigzag_i32` | private | `crates/elnath_sim/src/inhabitation.rs:1012` | `elnath_sim::PostcardSerializer::serialize_i32` | - |
+| `elnath_sim::PostcardSerializer::push_zigzag_i64` | private | `crates/elnath_sim/src/inhabitation.rs:1017` | `elnath_sim::PostcardSerializer::serialize_i64` | - |
+| `elnath_sim::PostcardSerializer::push_zigzag_i128` | private | `crates/elnath_sim/src/inhabitation.rs:1022` | `elnath_sim::PostcardSerializer::serialize_i128` | - |
+| `elnath_sim::PostcardSerializer::serialize_bool` | private | `crates/elnath_sim/src/inhabitation.rs:1039` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_i8` | private | `crates/elnath_sim/src/inhabitation.rs:1044` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_i16` | private | `crates/elnath_sim/src/inhabitation.rs:1049` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_i32` | private | `crates/elnath_sim/src/inhabitation.rs:1054` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_i64` | private | `crates/elnath_sim/src/inhabitation.rs:1059` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_i128` | private | `crates/elnath_sim/src/inhabitation.rs:1064` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_u8` | private | `crates/elnath_sim/src/inhabitation.rs:1069` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_u16` | private | `crates/elnath_sim/src/inhabitation.rs:1074` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_u32` | private | `crates/elnath_sim/src/inhabitation.rs:1079` | - | `crates/elnath_sim/src/arc.rs` (4) |
+| `elnath_sim::PostcardSerializer::serialize_u64` | private | `crates/elnath_sim/src/inhabitation.rs:1084` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_u128` | private | `crates/elnath_sim/src/inhabitation.rs:1089` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_f32` | private | `crates/elnath_sim/src/inhabitation.rs:1094` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_f64` | private | `crates/elnath_sim/src/inhabitation.rs:1099` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_char` | private | `crates/elnath_sim/src/inhabitation.rs:1104` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_str` | private | `crates/elnath_sim/src/inhabitation.rs:1109` | `elnath_sim::PostcardSerializer::serialize_char`, `elnath_sim::serialize` | `crates/elnath_sim/src/arc.rs` (1) |
+| `elnath_sim::PostcardSerializer::serialize_bytes` | private | `crates/elnath_sim/src/inhabitation.rs:1113` | `elnath_sim::PostcardSerializer::serialize_str` | `crates/elnath_sim/src/arc.rs` (1) |
+| `elnath_sim::PostcardSerializer::serialize_none` | private | `crates/elnath_sim/src/inhabitation.rs:1119` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_some` | private | `crates/elnath_sim/src/inhabitation.rs:1124` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_unit` | private | `crates/elnath_sim/src/inhabitation.rs:1129` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_unit_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1133` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_unit_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1137` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_newtype_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1147` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_newtype_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1155` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_seq` | private | `crates/elnath_sim/src/inhabitation.rs:1166` | `elnath_sim::EncodedResidents::serialize` | - |
+| `elnath_sim::PostcardSerializer::serialize_tuple` | private | `crates/elnath_sim/src/inhabitation.rs:1172` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_tuple_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1176` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_tuple_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1184` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_map` | private | `crates/elnath_sim/src/inhabitation.rs:1195` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_struct` | private | `crates/elnath_sim/src/inhabitation.rs:1201` | `elnath_sim::Body::serialize`, `elnath_sim::Crafter::serialize`, `elnath_sim::Fighter::serialize`, `elnath_sim::OmiyageGiftTracker::serialize` | - |
+| `elnath_sim::PostcardSerializer::serialize_struct_variant` | private | `crates/elnath_sim/src/inhabitation.rs:1209` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_element` | private | `crates/elnath_sim/src/inhabitation.rs:1224` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1227` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_element` | private | `crates/elnath_sim/src/inhabitation.rs:1235` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1238` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1246` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1249` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1257` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1260` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_key` | private | `crates/elnath_sim/src/inhabitation.rs:1268` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_value` | private | `crates/elnath_sim/src/inhabitation.rs:1271` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1274` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1282` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1289` | - | - |
+| `elnath_sim::PostcardSerializer::serialize_field` | private | `crates/elnath_sim/src/inhabitation.rs:1297` | - | - |
+| `elnath_sim::PostcardSerializer::end` | private | `crates/elnath_sim/src/inhabitation.rs:1304` | - | - |
 | `elnath_sim::InputRing::default` | private | `crates/elnath_sim/src/input_ring.rs:22` | `elnath_client::Bout::new`, `elnath_sim::InputRing::clear` | `crates/elnath_sim/src/input_ring.rs` (1) |
 | `elnath_sim::InputRing::len` | pub | `crates/elnath_sim/src/input_ring.rs:33` | - | - |
 | `elnath_sim::InputRing::is_empty` | pub | `crates/elnath_sim/src/input_ring.rs:37` | - | - |
@@ -10514,7 +10514,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::WildlifeStateDelta::try_from` | private | `crates/elnath_sim/src/pve.rs:390` | - | - |
 | `elnath_sim::WildlifeStateDelta::validate` | pub | `crates/elnath_sim/src/pve.rs:406` | `elnath_sim::WildlifeStateDelta::validate_for_member` | - |
 | `elnath_sim::WildlifeStateDelta::validate_for_member` | pub | `crates/elnath_sim/src/pve.rs:463` | `elnath_sim::Simulation::wilds_creatures`, `elnath_sim::Simulation::wilds_pack`, `elnath_sim::WildlifeMember::try_from`, `elnath_sim::WildlifePack::apply_snapshot`, `elnath_sim::tick` | `crates/elnath_sim/src/pve.rs` (1) |
-| `elnath_sim::WildlifeStateDelta::is_default` | pub | `crates/elnath_sim/src/pve.rs:550` | `elnath_sim::WildlifeStateDelta::validate`, serde attribute at `crates/elnath_sim/src/pve.rs:368`, serde attribute at `crates/elnath_sim/src/pve.rs:707`, serde attribute at `crates/elnath_sim/src/pve.rs:9` | - |
+| `elnath_sim::WildlifeStateDelta::is_default` | pub | `crates/elnath_sim/src/pve.rs:550` | `elnath_sim::WildlifeStateDelta::validate`, serde attribute at `crates/elnath_sim/src/pve.rs:707` | - |
 | `elnath_sim::WildlifeStateDelta::reset_calm` | pub | `crates/elnath_sim/src/pve.rs:560` | `elnath_sim::WildlifeMember::step`, `elnath_sim::WildlifePack::apply_snapshot` | - |
 | `elnath_sim::WildlifeStateDelta::acoustic_cue` | pub | `crates/elnath_sim/src/pve.rs:572` | `elnath_client::warnings` | `crates/elnath_sim/src/pve.rs` (1) |
 | `elnath_sim::PerceptionWindow::default` | private | `crates/elnath_sim/src/pve.rs:601` | - | - |
@@ -12287,7 +12287,7 @@ elnath_worldgen::main  crates/elnath_worldgen/src/main.rs:35
 | `elnath_sim::OrderBook` | `crates/elnath_sim/src/market.rs:550` | `config: MarketConfig`, `next_order_id: OrderId`, `fee_sink_coins: u64`, `accounts: BTreeMap<MarketParticipant, MarketAccount>`, `orders: BTreeMap<OrderId, LimitOrder>`, `bids: BTreeMap<ItemKind, BTreeSet<BidKey>>`, `asks: BTreeMap<ItemKind, BTreeSet<AskKey>>`, `match_scratch: Vec<OrderId>` | `cancel_order`, `deposit_coins`, `deposit_item`, `execute`, `expire_orders`, `place_buy_order`, `place_buy_order_into`, `place_sell_order`, `place_sell_order_into`, `preallocate_scratch`, `rebuild_indices`, `set_config`, `withdraw_coins`, `withdraw_item` | `elnath_sim::OrderBookSnapshot.book`, `elnath_sim::RegionDelta.order_book`, `elnath_sim::State.order_book` |
 | `elnath_sim::PerceptionWindow` | `crates/elnath_sim/src/pve.rs:595` | `entries: [PerceivedThreat; MAX_PERCEIVED_ACTORS]`, `len: u8` | `push`, `push_nearest` | - |
 | `elnath_sim::Player` | `crates/elnath_sim/src/lib.rs:159` | `place: Place`, `offset: PositionMm`, `enrolled: bool`, `claimed: bool`, `ingredients: bool`, `seal: Option<Actor>`, `offer_until: Option<u64>`, `inspection: Inspection`, `stamp: Option<Actor>`, `abandoned_claim: Option<u64>` | `arrive` | `elnath_client::Cast.actors`, `elnath_client::Props.player`, `elnath_client::RigCaps.players`, `elnath_sim::Valley.players` |
-| `elnath_sim::PostcardSerializer` | `crates/elnath_sim/src/inhabitation.rs:974` | `out: Vec<u8>` | `push_varint_u128`, `push_varint_u64`, `push_varint_usize`, `push_zigzag_i128`, `push_zigzag_i16`, `push_zigzag_i32`, `push_zigzag_i64` | - |
+| `elnath_sim::PostcardSerializer` | `crates/elnath_sim/src/inhabitation.rs:974` | `out: Vec<u8>` | `push_varint_u128`, `push_varint_u64`, `push_varint_usize`, `push_zigzag_i128`, `push_zigzag_i16`, `push_zigzag_i32`, `push_zigzag_i64`, `serialize_element`, `serialize_element`, `serialize_field`, `serialize_field`, `serialize_field`, `serialize_field`, `serialize_key`, `serialize_value` | - |
 | `elnath_sim::PracticeDummy` | `crates/elnath_sim/src/hitbox.rs:367` | `centre: PositionMm`, `guard: Option<[i16; 2]>`, `health: u16`, `reaction: HitReaction` | `set_guard`, `step`, `take` | `elnath_client::Bout.dummy` |
 | `elnath_sim::ReceiptLog` | `crates/elnath_sim/src/inspect.rs:273` | `tick: u64`, `rows: Vec<ActionReceipt>` | `record` | `elnath_sim::PlaytestReport.receipts` |
 | `elnath_sim::RegionArcSlot` | `crates/elnath_sim/src/arc.rs:842` | `active: Option<Box<ActiveArc>>` | `active_mut`, `clear`, `set_active` | `elnath_sim::Civics.arc` |
