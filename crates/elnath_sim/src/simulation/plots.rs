@@ -99,7 +99,9 @@ pub struct PlotSiteView {
 /// Public plots board summary for Wave 1 `N0` protocol wiring.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlotsView {
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
     pub plots: Vec<(u8, TeaPlot)>,
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_REGION_PLOTS>")]
     pub owners: Vec<(u8, u16)>,
 }
 
@@ -587,6 +589,18 @@ pub(super) fn view_into(plots: &Plots, out: &mut PlotsView) {
     out.owners.clear();
     out.owners
         .extend(plots.owners.iter().map(|(&k, &v)| (k, v)));
+}
+
+#[test]
+fn a_plots_view_with_more_plots_or_owners_than_a_region_holds_is_refused() {
+    views::assert_list_cap(MAX_REGION_PLOTS, |count| PlotsView {
+        plots: vec![(0, TeaPlot::new(Cultivar::Gokou, 0)); count],
+        ..Default::default()
+    });
+    views::assert_list_cap(MAX_REGION_PLOTS, |count| PlotsView {
+        owners: vec![(0, 0); count],
+        ..Default::default()
+    });
 }
 
 #[test]

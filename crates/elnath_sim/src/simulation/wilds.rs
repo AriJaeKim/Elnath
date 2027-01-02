@@ -117,6 +117,7 @@ pub struct WildlifeView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WildsView {
     pub ecology: Option<RegionEcology>,
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_WILDS_CREATURES>")]
     pub wildlife: Vec<WildlifeView>,
     /// Taken from the region since the last midnight. Together with `ecology`
     /// it is what the flora forecast for the next one reads. A message with a
@@ -441,6 +442,23 @@ fn current_xz(
     }
 }
 
+/// Sample `i` of `samples` on the straight walk from `a` to `b`, for `i` in
+/// `0..=samples`. It lies between the two, so it always fits an `i32`.
+fn walk_sample(a: [i32; 2], b: [i32; 2], i: i128, samples: i128) -> [i32; 2] {
+    [0, 1].map(|k| {
+        let (from, to) = (i128::from(a[k]), i128::from(b[k]));
+        (from + (to - from) * i / samples) as i32
+    })
+}
+
+/// The [`HomePaths`] lattice cell holding `pos`, counted from `home`. Even the
+/// full `i32` span is under nine million cells.
+fn lattice_cell(pos: [i32; 2], home: [i32; 2]) -> [i32; 2] {
+    [0, 1].map(|k| {
+        (i64::from(pos[k]) - i64::from(home[k])).div_euclid(i64::from(PATH_CELL_MM)) as i32
+    })
+}
+
 /// Whether the straight walk from `a` to `b` stays dry, outside sanctuary and
 /// clear of walls, sampled every [`PATH_SAMPLE_MM`].
 fn open_walk(
@@ -453,7 +471,7 @@ fn open_walk(
     let samples = dist_sq_xz(a, b).isqrt() / PATH_SAMPLE_MM + 1;
     terrain.obstacles.clear(a, b)
         && (1..=samples).all(|i| {
-            let at = [0, 1].map(|k| a[k] + (i128::from(b[k] - a[k]) * i / samples) as i32);
+            let at = walk_sample(a, b, i, samples);
             !shore.submerged(at) && !sanctuary.contains(at)
         })
 }
@@ -528,12 +546,14 @@ impl HomePaths {
         shore: &Shore,
         sanctuary: &Sanctuary,
     ) -> Option<[i32; 2]> {
-        let centre = [0, 1].map(|k| (pos[k] - self.home[k]).div_euclid(PATH_CELL_MM));
+        let centre = lattice_cell(pos, self.home);
         let near = (-1..=2).flat_map(|z| (-1..=2).map(move |x| [centre[0] + x, centre[1] + z]));
         near.filter_map(|node| {
+            // Drop nodes off the lattice first: their position may not fit an `i32`.
+            let cost = self.cost(node)?;
             let at = self.at(node);
             let leg = dist_sq_xz(pos, at).isqrt();
-            Some((leg + i128::from(self.cost(node)?), at))
+            Some((leg + i128::from(cost), at))
         })
         .filter(|&(_, at)| at != pos && open_walk(pos, at, terrain, shore, sanctuary))
         .min()
@@ -1065,6 +1085,48 @@ mod tests {
                 let error = read(rates).unwrap_err().to_string();
                 assert!(error.contains("harvest pressure out of bounds"), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn a_wilds_view_with_more_wildlife_than_a_region_holds_is_refused() {
+        let creature = WildlifeView {
+            slot: 0,
+            state: WildlifeState::default(),
+            threat_level: 0,
+            target_actor: None,
+            alarm_active: false,
+        };
+        views::assert_list_cap(MAX_WILDS_CREATURES, |count| WildsView {
+            wildlife: vec![creature; count],
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn walk_and_lattice_math_survive_the_coordinate_limits() {
+        let (low, high) = ([i32::MIN, 0], [i32::MAX, 0]);
+        let samples = dist_sq_xz(low, high).isqrt() / PATH_SAMPLE_MM + 1;
+        for (a, b) in [(low, high), (high, low)] {
+            assert_eq!(walk_sample(a, b, 0, samples), a);
+            assert_eq!(walk_sample(a, b, samples, samples), b);
+            let [x, z] = walk_sample(a, b, 1, 2);
+            assert!((-1..=0).contains(&x) && z == 0, "{x}");
+        }
+        assert_eq!(lattice_cell(high, low), [8_589_934, 0]);
+        assert_eq!(lattice_cell(low, high), [-8_589_935, 0]);
+        assert_eq!(lattice_cell([499, -1], [0, 0]), [0, -1]);
+
+        // Too far from home for the lattice: no way home, and no overflow.
+        let sim = region(1);
+        let side = (2 * PATH_REACH + 1) as usize;
+        for (pos, home) in [(high, low), (low, high)] {
+            let paths = HomePaths {
+                home,
+                cost_mm: vec![0; side * side],
+            };
+            let next = paths.next(pos, &sim.terrain, &sim.shore, &sim.sanctuary);
+            assert_eq!(next, None);
         }
     }
 
