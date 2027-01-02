@@ -12,13 +12,10 @@ use crate::{
         sample,
     },
     online::Snapshot,
-    practice::permille,
+    practice::Input,
 };
 use bevy::{ecs::change_detection::Tick, prelude::*};
-use elnath_sim::{
-    PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE, PRIMITIVE_LIGHT_STRIKE, RegionIntent,
-    fighter::SpiritPhase,
-};
+use elnath_sim::fighter::SpiritPhase;
 use std::fmt::Write as _;
 
 const TRACK_PX: i32 = 341;
@@ -93,24 +90,13 @@ fn online_input(
     {
         return;
     }
-    let skill = if keys.just_pressed(KeyCode::KeyN) {
-        PRIMITIVE_HEAVY_STRIKE
-    } else if keys.just_pressed(KeyCode::KeyJ) {
-        PRIMITIVE_LIGHT_STRIKE
-    } else if keys.just_pressed(KeyCode::KeyH) {
-        PRIMITIVE_GUARD_STANCE
-    } else {
-        return;
-    };
+    let mut input = Input::default();
+    input.read(&keys);
     let Ok((motion, transform)) = player.single() else {
         return;
     };
     let facing = motion.facing.unwrap_or(transform.rotation) * Vec3::Z;
-    queued.0 = Some(RegionIntent::UseSkill {
-        skill,
-        target: None,
-        aim: permille(facing),
-    });
+    queued.0 = input.skill(facing);
 }
 
 fn spawn(mut commands: Commands) {
@@ -472,7 +458,10 @@ fn refresh(
 pub(super) mod tests {
     use super::*;
     use crate::live::RegionJournal;
-    use elnath_sim::{Atlas, MM_PER_TICK};
+    use elnath_sim::{
+        Atlas, MM_PER_TICK, PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE, PRIMITIVE_LIGHT_STRIKE,
+        RegionIntent,
+    };
 
     fn living_atlas() -> Atlas {
         let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();

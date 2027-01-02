@@ -202,7 +202,7 @@ fn the_customizer_closes_the_card_and_keeps_it_closed() {
 }
 
 #[test]
-fn connected_play_lists_every_control_but_the_solo_ones() {
+fn each_kind_of_play_lists_only_its_own_practice_or_combat_keys() {
     for locale in ["en-US", "ja-JP"] {
         let speech = Speech::new(locale);
         let mut shown = [solo(locale), connected(locale)].map(|mut app| {
@@ -213,26 +213,25 @@ fn connected_play_lists_every_control_but_the_solo_ones() {
         assert_eq!(titles[0], speech.label("help-solo"));
         assert_eq!(titles[1], speech.label("help-connected"));
         let [solo, connected] = shown;
-        let only_solo: Vec<_> = solo
-            .iter()
-            .filter(|row| !connected.contains(row))
-            .cloned()
-            .collect();
+        let missing = |from: &[String], other: &[String]| -> Vec<String> {
+            let absent = from.iter().filter(|row| !other.contains(row));
+            absent.cloned().collect()
+        };
         assert_eq!(
-            only_solo,
+            missing(&solo, &connected),
             [
                 speech.label("help-practice"),
-                "J / N".into(),
-                speech.label("help-strikes"),
-                "H".into(),
                 speech.label("help-shield"),
                 "T".into(),
                 speech.label("help-tea"),
             ]
         );
-        assert!(connected.iter().all(|row| solo.contains(row)));
+        assert_eq!(
+            missing(&connected, &solo),
+            [speech.label("help-combat"), speech.label("help-guard")]
+        );
         for key in [
-            "WASD", "SHIFT", "E", "F6", "F7", "F8", "F9", "K", "M", "--locale",
+            "WASD", "SHIFT", "E", "J / N", "H", "F6", "F7", "F8", "F9", "K", "M", "--locale",
         ] {
             assert!(connected.iter().any(|row| row == key), "{locale} {key}");
         }

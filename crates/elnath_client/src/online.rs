@@ -1229,6 +1229,151 @@ mod tests {
         assert_eq!(run(&mut app, 12).2, 1);
     }
 
+    /// Each frame: what the client submitted and the player's own action as the
+    /// server replicated it.
+    fn fight(
+        app: &mut App,
+        server: &mut App,
+        frames: usize,
+    ) -> (Vec<RegionIntent>, Vec<ActionKind>) {
+        let (mut sent, mut kinds) = (vec![], vec![]);
+        for _ in 0..frames {
+            let before = app.world().non_send::<Connection>().seq;
+            crate::live::tests::frame(app, 17);
+            server.update();
+            let link = app.world().non_send::<Connection>();
+            if link.seq != before {
+                sent.push(link.sent);
+            }
+            let snapshot = app.world().resource::<Snapshot>();
+            kinds.extend(snapshot.actions.get(&Who::Actor(0)).map(|a| a.kind));
+        }
+        (sent, kinds)
+    }
+
+    fn release(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+    }
+
+    fn skills(sent: &[RegionIntent]) -> Vec<RegionIntent> {
+        let used = |i: &&RegionIntent| matches!(i, RegionIntent::UseSkill { .. });
+        sent.iter().filter(used).copied().collect()
+    }
+
+    #[test]
+    fn connected_keys_strike_and_guard_through_the_server_once_a_press() {
+        use crate::live::tests::{connect, press};
+        use elnath_sim::{
+            PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE, PRIMITIVE_LIGHT_STRIKE, StrikeWeight,
+        };
+        for (key, skill, kind) in [
+            (
+                KeyCode::KeyJ,
+                PRIMITIVE_LIGHT_STRIKE,
+                ActionKind::Startup(StrikeWeight::Light),
+            ),
+            (
+                KeyCode::KeyN,
+                PRIMITIVE_HEAVY_STRIKE,
+                ActionKind::Startup(StrikeWeight::Heavy),
+            ),
+            (KeyCode::KeyH, PRIMITIVE_GUARD_STANCE, ActionKind::Guard),
+        ] {
+            // Standing, then along a walk that goes on afterwards.
+            for walk in [false, true] {
+                let (mut app, mut server) = connect(crate::sound::tests::clearing_atlas(), "en-US");
+                if walk {
+                    press(&mut app, KeyCode::KeyD);
+                }
+                let (sent, kinds) = fight(&mut app, &mut server, 20);
+                assert_eq!(skills(&sent), []);
+                assert!(kinds.iter().all(|kind| *kind == ActionKind::Neutral));
+                // A strike wakes the Training Spirit, which hits back. The
+                // second press waits until the player is free again.
+                for again in [false, true] {
+                    let case = format!("{key:?} walk {walk} again {again}");
+                    let world = app.world_mut();
+                    let player = world
+                        .query_filtered::<&Transform, With<Player>>()
+                        .single(world);
+                    let facing = player.unwrap().rotation * Vec3::Z;
+                    press(&mut app, key);
+                    let (sent, kinds) = fight(&mut app, &mut server, 14);
+                    let used = RegionIntent::UseSkill {
+                        skill,
+                        target: None,
+                        aim: crate::practice::permille(facing),
+                    };
+                    assert_eq!(skills(&sent), [used], "{case}");
+                    assert!(kinds.contains(&kind), "{case} {kinds:?}");
+                    release(&mut app, key);
+                    let mut later = vec![];
+                    let free = (0..300).any(|_| {
+                        let (sent, kinds) = fight(&mut app, &mut server, 1);
+                        later.extend(sent);
+                        kinds == [ActionKind::Neutral]
+                    });
+                    assert!(free, "{case}");
+                    later.extend(fight(&mut app, &mut server, 6).0);
+                    assert_eq!(skills(&later), [], "{case}");
+                    let walked = later
+                        .iter()
+                        .any(|i| matches!(i, RegionIntent::Move([x, 0, z]) if [*x, *z] != [0; 2]));
+                    assert_eq!(walked, walk, "{case}");
+                    let owner = &app.world().resource::<Snapshot>().owner;
+                    assert!(owner.rejected.is_none(), "{case} {:?}", owner.rejected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panels_studio_photo_and_the_village_send_no_strike_or_guard() {
+        use crate::live::tests::{connect, press};
+        use KeyCode::*;
+        let silent = |app: &mut App, server: &mut App| {
+            for key in [KeyJ, KeyN, KeyH] {
+                press(app, key);
+                let (sent, kinds) = fight(app, server, 6);
+                release(app, key);
+                assert_eq!(skills(&sent), [], "{key:?}");
+                assert!(kinds.iter().all(|kind| *kind == ActionKind::Neutral));
+            }
+        };
+        let (mut app, mut server) = connect(crate::sound::tests::clearing_atlas(), "en-US");
+        crate::framing::register(&mut app);
+        fight(&mut app, &mut server, 10);
+        for toggle in [KeyP, KeyK, F10] {
+            for open in [true, false] {
+                press(&mut app, toggle);
+                fight(&mut app, &mut server, 2);
+                release(&mut app, toggle);
+                let owner = app
+                    .world()
+                    .resource::<crate::live::input_owner::InputOwner>();
+                assert_eq!(owner.gameplay(), !open, "{toggle:?}");
+                if open {
+                    silent(&mut app, &mut server);
+                }
+            }
+        }
+        // Nothing pressed meanwhile was kept, and the keys work again.
+        let (sent, _) = fight(&mut app, &mut server, 10);
+        assert_eq!(skills(&sent), []);
+        press(&mut app, KeyJ);
+        let (sent, _) = fight(&mut app, &mut server, 10);
+        assert_eq!(skills(&sent).len(), 1);
+
+        let atlas = elnath_sim::Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate);
+        let mut atlas = atlas.unwrap();
+        atlas.enable_living();
+        let (mut app, mut server) = connect(atlas, "en-US");
+        fight(&mut app, &mut server, 10);
+        silent(&mut app, &mut server);
+    }
+
     #[test]
     fn only_a_dodge_that_is_sure_to_be_refused_is_held_back() {
         use elnath_core::{MAX_STAMINA, STAMINA_REGEN_DELAY_TICKS, Stamina};

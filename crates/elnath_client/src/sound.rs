@@ -1990,7 +1990,7 @@ pub(crate) mod tests {
     };
 
     /// A living region with the actor standing at the training clearing.
-    fn clearing_atlas() -> Atlas {
+    pub(crate) fn clearing_atlas() -> Atlas {
         let mut atlas = Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
         atlas.step(&[RegionIntent::Move([0; 3])]).unwrap();
         atlas.enable_living();

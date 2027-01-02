@@ -49,7 +49,7 @@ The playable desktop uses Atlas for solo play and connects to a loopback Atlas s
 - [x] Send other players' strikes, guards, dodges, flinches, staggers and contacts to connected clients (`ActorAction`, [evidence](evidence/2027-01-02-net-protocol15-foundation.md)).
 - [x] Pose the local and other players from `ZoneView::actions` in connected play ([evidence](evidence/2027-01-02-client-connected-combat-poses.md)). `ActorAction` carries no facing or dodge direction, so the dash follows the replicated facing and other players guard ahead.
 - [x] Sound strikes, guards, blocks, dodges, flinches and staggers from `ZoneView::actions` in connected play, once each and placed around the player ([evidence](evidence/2027-01-02-client-connected-combat-cues.md)). Open: a listening test on speakers and headphones, and shake or sparks for a connected block.
-- [ ] Bind strike and guard keys in connected play.
+- [x] Bind strike and guard keys in connected play: J, N and H away from the village, listed on the connected F1 card ([evidence](evidence/2027-01-02-client-connected-strike-guard-keys.md)). Open: a human playtest against the server, and a hint when the village refuses a press.
 - [ ] Playtest foot contact, the five action cues and the weather crossfade on speakers and headphones. Inspect rain under roofs, lantern placement during travel and lighting on external rigs. Check connected work cues across delayed snapshots.
 
 ### Break Mechanics Round 2
@@ -707,7 +707,7 @@ Each area requires a supported path or bounded experiment with pass/fail evidenc
 - [x] **Localization & Dialogue (`Fluent Rust` trial)**
   - [x] Valley HUD, controls, solo E and G, and connected help and private news use embedded `en-US` and ASCII romaji `ja-JP`. The server selects one reply for the helping player. The HUD and VRM vowels share the localized line. Replay and quest logic consume no localized text.
   - [x] Translate the K customizer and the remaining refusals the desktop controls can reach. Lines missing from `ja-JP` read in English.
-  - [x] Toggle a localized controls card with F1. It lists the solo-only keys in solo play only and closes for the K customizer.
+  - [x] Toggle a localized controls card with F1. It lists the solo-only and connected-only keys in their own kind of play and closes for the K customizer.
   - [ ] Playtest the F1 card for legibility and have a Japanese speaker review its `ja-JP` romaji. Decide whether the HUD should mention F1, and whether the language needs a key instead of `--locale`.
   - [ ] Add refusal messages for barter, market and expedition when the desktop client gets those controls.
   - [ ] Bundle a font with native Japanese glyphs, check pronunciation and run a human timing and layout check in both modes.
