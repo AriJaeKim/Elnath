@@ -1080,6 +1080,18 @@ pub fn bad_hex_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
     Ok(b)
 }
 
+pub fn bad_u64_max_value(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(u64::max_value()).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_spaced_max_value_comma(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(u64 :: max_value ( ),).read_to_end(&mut b)?;
+    Ok(b)
+}
+
 pub fn good_bounded_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
     let mut b = Vec::new();
     File::open(p)?.take(4096u64,).read_to_end(&mut b)?;
@@ -1091,7 +1103,7 @@ pub fn good_bounded_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
         self.assertEqual(code, 0, msg=out + err)
         report = json.loads(out)
         io_lines = [f["line"] for f in report["findings"] if f["rule"] == "io.unbounded_fs_read"]
-        self.assertEqual(io_lines, [8, 15, 21, 27])
+        self.assertEqual(io_lines, [8, 15, 21, 27, 33, 39])
 
     def test_discover_rust_files_skips_symlinked_ancestors_on_explicit_paths(self) -> None:
         real_file = self.write_crate_file(

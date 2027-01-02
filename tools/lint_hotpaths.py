@@ -97,7 +97,7 @@ TAKE_TAIL_RE = re.compile(r"\.\s*take\s*$")
 BY_REF_TAIL_RE = re.compile(r"\.\s*by_ref\s*$")
 BUFREADER_NEW_TAIL_RE = re.compile(r"\b(?:(?:std::)?io::)?BufReader::new\s*$")
 UNBOUNDED_TAKE_ARG_RE = re.compile(
-    r"\b(?:u64|usize|u128)\s*::\s*(?:MAX|max_value\s*\(\s*\))\b"
+    r"\b(?:u64|usize|u128)\s*::\s*(?:MAX\b|max_value\s*\(\s*\))"
 )
 INT_LITERAL_RE = re.compile(
     r"^(?P<digits>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)"
