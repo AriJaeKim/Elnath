@@ -13,6 +13,10 @@
   ],
   "post_checks": [
     ["python", "-I", "-B", "tools/audit_provenance.py"],
+    ["python", "-I", "-B", "tools/audit_locales.py"],
+    ["python", "-I", "-B", "tools/audit_privacy.py"],
+    ["python", "-I", "-B", "tools/audit_shaders.py", "--strict"],
+    ["python", "-I", "-B", "tools/audit_save_compat.py", "--check-repo"],
     ["python", "-I", "-B", "tools/generate_architecture_map.py", "--check"],
     ["git", "diff", "--check", "{base}..HEAD"]
   ]

@@ -59,6 +59,77 @@ fn one_seat_solo_server_solo_preserves_digest() {
     assert!(common::remove_zone_save(&path));
 }
 
+/// Ticks of a dodge from its start to the next action, 20 of them in motion.
+const DODGE_TOTAL_TICKS: u8 = 44;
+
+#[test]
+fn a_dodge_survives_solo_server_solo_at_every_phase() {
+    for (elapsed, phase) in [
+        (1, "before the evade window"),
+        (4, "entering the evade window"),
+        (15, "last evade tick next"),
+        (20, "entering recovery"),
+        (43, "last recovery tick next"),
+    ] {
+        hand_off_mid_dodge(elapsed, phase);
+    }
+}
+
+fn hand_off_mid_dodge(elapsed: u8, phase: &str) {
+    use elnath_sim::RegionIntent::{Dodge, Move};
+
+    let path = std::env::temp_dir().join(format!(
+        "elnath-dodge-{elapsed}-{}.save",
+        std::process::id()
+    ));
+    common::remove_zone_save(&path);
+    let idle = [Move([0; 3])];
+    let mut solo = load_atlas(None, 42, 1).unwrap();
+    solo.step(&[Dodge([3, 4])]).unwrap();
+    for _ in 1..elapsed {
+        solo.step(&idle).unwrap();
+    }
+    let dodge = solo.region([0, 0]).unwrap().dodge(0).unwrap();
+    assert_eq!(dodge.remaining_ticks(), DODGE_TOTAL_TICKS - elapsed);
+    assert_eq!(dodge.motion_ticks(), 20_u8.saturating_sub(elapsed));
+
+    // Solo to server: the dodge arrives as it was saved.
+    let bytes = solo.save().unwrap();
+    fs::write(&path, &bytes).unwrap();
+    ZoneSave::import_solo(&path).unwrap();
+    let (incoming, save) = load_zone(&path, 42, 1).unwrap();
+    assert_eq!(incoming.save().unwrap(), bytes, "{phase}");
+
+    // The server runs one tick of it and saves on exit.
+    let mut app = server(incoming, LOOPBACK_KEY, LOOPBACK_SEAT_KEY, None);
+    enable_zone_saves(&mut app, save);
+    let mut app = common::manual(app);
+    app.update();
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    assert_eq!(app.world().resource::<ZoneServer>().fault(), None);
+    drop(app);
+
+    // Server to solo: the rest plays out as if the server had never run.
+    let mut resumed = load_atlas(Some(&path), 42, 1).unwrap();
+    solo.step(&idle).unwrap();
+    for _ in elapsed..=DODGE_TOTAL_TICKS {
+        let (left, right) = (
+            resumed.region([0, 0]).unwrap(),
+            solo.region([0, 0]).unwrap(),
+        );
+        assert_eq!(left.dodge(0), right.dodge(0), "{phase}");
+        assert_eq!(left.stamina(0), right.stamina(0), "{phase}");
+        assert_eq!(left.actor(0), right.actor(0), "{phase}");
+        assert_eq!(resumed.digest().unwrap(), solo.digest().unwrap(), "{phase}");
+        assert_eq!(resumed.save().unwrap(), solo.save().unwrap(), "{phase}");
+        resumed.step(&idle).unwrap();
+        solo.step(&idle).unwrap();
+    }
+    assert_eq!(solo.region([0, 0]).unwrap().dodge(0), None);
+    assert!(common::remove_zone_save(&path));
+}
+
 #[test]
 fn server_checkpoints_on_ticks_and_exit_and_refuses_damaged_files() {
     let path = std::env::temp_dir().join(format!("elnath-server-{}.save", std::process::id()));

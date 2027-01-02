@@ -531,7 +531,8 @@ const STORE: (usize, &str) = (
 /// two, which hash the owner state and the stamp, and seat file schema 2 the last.
 /// The 20-tick dodges of Protocol 14 moved the players, so all four changed. The
 /// harvest pressure and plot sites of Protocol 15 changed only the two hashes that
-/// cover the owner state. The atlas file keeps its Protocol 10 format.
+/// cover the owner state. Saving the owners of named seats added 16 B for each of
+/// the four seats to the last. The atlas file keeps its Protocol 10 format.
 const ZONES: [(usize, &str); 4] = [
     (
         902,
@@ -546,8 +547,8 @@ const ZONES: [(usize, &str); 4] = [
         "a832b9b6f26562335b99cc41ff4681a9bccf77b45efa7d4eac6a859c27306b77",
     ),
     (
-        540,
-        "03947e5d1aba528ba7cb71916dd27c1a9b24ae423c530de7750c271c4671595d",
+        604,
+        "8b5bc599b782846455faf7ff1c8cf22a415a893b292be84908a0af0516168da6",
     ),
 ];
 

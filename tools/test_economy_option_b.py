@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import random
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -288,6 +289,38 @@ class TestOptionBCommandLine(unittest.TestCase):
         ):
             with self.subTest(bad):
                 self.assertEqual(self.run_cli(*bad), 2)
+
+    def test_import_does_not_leak_tools_dir_into_sys_path(self):
+        """Importing economy_option_b by file path must not leave tools/ on sys.path."""
+        script_path = Path(__file__).resolve().parent / "economy_option_b.py"
+        probe = (
+            "import importlib.util, pathlib, sys; "
+            f"p = pathlib.Path({str(script_path)!r}); "
+            "tools_dir = str(p.parent); "
+            "assert tools_dir not in sys.path, sys.path; "
+            "spec = importlib.util.spec_from_file_location('economy_option_b_probe', p); "
+            "mod = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(mod); "
+            "assert tools_dir not in sys.path, f'leaked {tools_dir} into {sys.path}'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", probe],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_cli_refuses_symlink_exports(self):
+        out_path = self.root / "linked.json"
+        with patch.object(Path, "is_symlink", return_value=True):
+            code = self.run_cli(
+                "--horizons", "30", "--scenarios", "solo", "--seeds", "42",
+                "--candidate", "cap_64_spoilage_1250bps_tax_1", "--json", out_path,
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("symlink", self.log.getvalue())
+        self.assertFalse(out_path.exists())
 
 
 if __name__ == "__main__":

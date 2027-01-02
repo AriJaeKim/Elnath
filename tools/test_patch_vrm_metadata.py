@@ -410,7 +410,7 @@ class PatchVrmMetadataTests(unittest.TestCase):
         valid_opt = {
             **base_meta,
             "version": "1.2",
-            "copyrightInformation": "(c) Elnath contributors",
+            "copyrightInformation": "(c) Elnath contributors (MIT)",
             "contactInformation": "https://example.invalid/contact",
             "thirdPartyLicenses": "None",
             "references": ["https://example.invalid/ref"],
@@ -445,6 +445,205 @@ class PatchVrmMetadataTests(unittest.TestCase):
                 code, _, _ = self.run_cli("--apply-mit", str(src), "--out", str(out))
                 self.assertEqual(code, 2)
                 self.assertFalse(out.exists())
+
+    def test_copyright_policy_override_and_unexpected_meta_keys(self):
+        base_meta = {"name": "CopyCheck", "authors": ["Elnath"], **pvm.MIT_SFW_META}
+        for bad_copy in (
+            "All rights reserved - Proprietary",
+            "(c) Elnath contributors",
+            "MIT License - All rights reserved",
+            "MIT Proprietary",
+            "Not MIT licensed",
+            "GPL-3.0-only, not MIT",
+            "CC BY-NC 4.0; MIT for code",
+            "MIT, non-commercial use only",
+            "MIT, no-derivatives",
+            "MIT / LGPL-2.1",
+            "AGPL-3.0 / MIT",
+            "CC BY-ND 4.0 + MIT",
+        ):
+            with self.subTest(bad_copy=bad_copy):
+                _, _, data = make_synthetic_vrm({**base_meta, "copyrightInformation": bad_copy})
+                src = self.root / f"copy_{abs(hash(bad_copy)) % 10000}.vrm"
+                out = self.root / f"copy_out_{abs(hash(bad_copy)) % 10000}.vrm"
+                src.write_bytes(data)
+                # Plain VRM 1.0 --check passes, but --require-mit rejects it.
+                self.assertTrue(pvm.check_vrm_file(src, require_mit=False)["valid"])
+                rep = pvm.check_vrm_file(src, require_mit=True)
+                self.assertFalse(rep["valid"])
+                self.assertTrue(any("copyrightInformation" in e for e in rep["errors"]))
+                # --apply-mit without --copyright refuses to carry contradictory copyright.
+                code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(out))
+                self.assertEqual(code, 2)
+                self.assertIn("--copyright", stderr)
+                self.assertFalse(out.exists())
+                # --apply-mit WITH MIT-compatible --copyright succeeds and replaces it.
+                ok_code, _, ok_err = self.run_cli(
+                    "--apply-mit", str(src), "--out", str(out),
+                    "--copyright", "Copyright (c) Elnath contributors. MIT License.",
+                )
+                self.assertEqual(ok_code, 0, ok_err)
+                ok_rep = pvm.check_vrm_file(out, require_mit=True)
+                self.assertTrue(ok_rep["valid"])
+                self.assertEqual(
+                    ok_rep["meta"]["copyrightInformation"],
+                    "Copyright (c) Elnath contributors. MIT License.",
+                )
+
+        # Invalid --copyright override is refused, and --copyright with --check is refused.
+        _, _, clean_data = make_synthetic_vrm(base_meta)
+        clean_src = self.root / "clean.vrm"
+        clean_out = self.root / "clean_out.vrm"
+        clean_src.write_bytes(clean_data)
+        self.assertEqual(
+            self.run_cli("--apply-mit", str(clean_src), "--out", str(clean_out), "--copyright", "All rights reserved")[0],
+            2,
+        )
+        with self.assertRaises(SystemExit) as stop:
+            self.run_cli("--check", str(clean_src), "--copyright", "MIT")
+        self.assertEqual(stop.exception.code, 2)
+
+        # Unexpected extra meta keys are rejected under --require-mit and --apply-mit.
+        _, _, extra_data = make_synthetic_vrm({**base_meta, "internalNote": "do not ship"})
+        extra_src = self.root / "extra.vrm"
+        extra_out = self.root / "extra_out.vrm"
+        extra_src.write_bytes(extra_data)
+        extra_rep = pvm.check_vrm_file(extra_src, require_mit=True)
+        self.assertFalse(extra_rep["valid"])
+        self.assertTrue(any("internalNote" in e for e in extra_rep["errors"]))
+        self.assertEqual(self.run_cli("--apply-mit", str(extra_src), "--out", str(extra_out))[0], 2)
+        self.assertFalse(extra_out.exists())
+
+    def test_is_mit_compatible_copyright_fail_closed_allowlist(self):
+        """Allowlist accepts exact MIT declarations and trusted Elnath holders, and rejects untrusted/caveated/homoglyph notices."""
+        valid_notices = (
+            "MIT",
+            "MIT License",
+            "The MIT License",
+            "The MIT License (MIT)",
+            "MIT License (MIT)",
+            "Licensed under MIT",
+            "Licensed under the MIT License",
+            "Released under MIT",
+            "Released under the MIT License",
+            "SPDX-License-Identifier: MIT",
+            pvm.DEFAULT_COPYRIGHT,
+            "Copyright (c) 2026 Elnath Contributors — MIT License",
+            "Copyright (c) Elnath contributors. MIT License.",
+            "(c) Elnath contributors (MIT)",
+            "© 2026 Elnath Contributors (MIT License)",
+            "Copyright (c) 2025-2026 Elnath Contributors; SPDX-License-Identifier: MIT",
+            "MIT License — Copyright (c) 2026 Elnath Contributors",
+            "Copyright (c) 2026 Ariel - The MIT License (MIT)",
+            "Copyright 2026 AriJaeKim, MIT License (MIT)",
+            "Copyright 2026 Elnath Project – MIT License",
+            "Copyright 2026 Elnath Authors; MIT",
+            "Copyright 2026 Yura (MIT)",
+            "Copyright 2026 Elnath / Yura — MIT License",
+        )
+        for notice in valid_notices:
+            with self.subTest(valid=notice):
+                self.assertTrue(pvm.is_mit_compatible_copyright(notice))
+
+        rejected_notices = (
+            # R3 adversarial caveat, restriction, untrusted-holder, and homoglyph cases
+            "MIT License — Copyright 2026 Alice. Resale banned.",
+            "Copyright 2026 Alice. Permission required for reuse. MIT License.",
+            "MIT; Copyright 2026 Foo resale banned",
+            "Copyright 2026 Foo prohibits resale; MIT",
+            "Copyright 2026 Foo academic use; MIT",
+            "MIT; Copyright 2026 Foo for code",
+            "MIT; Copyright 2026 Foo until 2027",
+            "MIT; Copyright 2026 Foo EULA applies",
+            "Copyright 2026 Foo revoked; MIT",
+            "Copyright 2026 Foo Nobody may use under; MIT",
+            "MIT; Copyright 2026 Foo \uff2e\uff2f\uff34 valid",  # full-width NOT
+            "MIT; Copyright 2026 Foo n\u043et valid",  # Cyrillic small o
+            # Untrusted holder even with clean MIT wording, and trusted holder with extra words or homoglyphs
+            "Copyright 2026 Alice — MIT License",
+            "MIT; Copyright 2026 Elnath resale banned",
+            "MIT License — Copyright 2026 Elnath. Resale banned.",
+            "Copyright 2026 Elnath Contributors. Permission required for reuse. MIT License.",
+            "Copyright 2026 Elnath Contributors — \u041cIT License",  # Cyrillic M
+            "Copyright 2026 \u0415lnath — MIT",  # Cyrillic E
+            # Existing negation, caveat, dual-license, control-char, and blank rejections
+            "MIT License does not apply",
+            "MIT License is not applicable",
+            "Not released under the terms of the MIT License",
+            "no longer MIT",
+            "never MIT",
+            "isn't MIT",
+            "not (MIT)",
+            'not "MIT"',
+            "MIT; commercial use is prohibited",
+            "MIT, commercial use is prohibited",
+            "MIT; no commercial use",
+            "no commercial use, MIT",
+            "MIT for scripts only",
+            "CC_BY_NC MIT",
+            "Copyright (c) 2026 Elnath Contributors — MIT License (scripts only)",
+            "Copyright (c) 2026 Elnath Contributors, all rights reserved — MIT License",
+            "Copyright (c) 2026 Non-commercial — MIT License",
+            "Copyright (c) 2026 Elnath Contributors — Not MIT License",
+            "MIT\nAll rights reserved",
+            "MIT\tLicense",
+            "MIT-0",
+            "MIT OR GPL-3.0",
+            "SPDX-License-Identifier: MIT AND Apache-2.0",
+            "",
+            "   ",
+        )
+        for notice in rejected_notices:
+            with self.subTest(rejected=notice):
+                self.assertFalse(pvm.is_mit_compatible_copyright(notice))
+
+    def test_apply_mit_refuses_broken_symlink_without_overwrite(self):
+        _, _, valid_glb = make_synthetic_vrm()
+        src = self.root / "src_sym.vrm"
+        out = self.root / "broken_link.vrm"
+        src.write_bytes(valid_glb)
+        # Always verify via mocked is_symlink (works even on Windows without SeCreateSymbolicLinkPrivilege).
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda self_p: self_p == out):
+            code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(out))
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", stderr)
+        # Also test a real broken symlink if the host OS allows creating symlinks.
+        try:
+            os.symlink(self.root / "does_not_exist.vrm", out)
+        except OSError:
+            return
+        code_real, _, stderr_real = self.run_cli("--apply-mit", str(src), "--out", str(out))
+        self.assertEqual(code_real, 2)
+        self.assertIn("already exists", stderr_real)
+        self.assertTrue(out.is_symlink())
+
+    def test_apply_mit_fails_closed_when_hard_link_fails(self):
+        """Without --overwrite, a non-FileExistsError from os.link fails closed with no fallback write."""
+        _, _, valid_glb = make_synthetic_vrm()
+        src = self.root / "src_linkfail.vrm"
+        dst = self.root / "dst_linkfail.vrm"
+        src.write_bytes(valid_glb)
+
+        with patch("os.link", side_effect=OSError("hardlink unsupported")):
+            code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+        self.assertEqual(code, 2)
+        self.assertIn("Atomic hard-link publish failed", stderr)
+        self.assertIn("hardlink unsupported", stderr)
+        self.assertFalse(dst.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+        # FileExistsError from racing os.link reports already exists and leaves no temp files.
+        with patch("os.link", side_effect=FileExistsError("exists")):
+            code_exists, _, stderr_exists = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+        self.assertEqual(code_exists, 2)
+        self.assertIn("already exists", stderr_exists)
+        self.assertFalse(dst.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+    def test_bundled_yura_passes_require_mit(self):
+        yura = Path(__file__).resolve().parents[1] / "assets" / "avatars" / "yura.vrm"
+        rep = pvm.check_vrm_file(yura, require_mit=True)
+        self.assertTrue(rep["valid"], rep["errors"])
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
 
 _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -55,6 +56,13 @@ INDEXED_ATTRIBUTES = {
 }
 INDEX_COMPONENT_TYPES = (5121, 5123, 5125)
 JOINTS_COMPONENT_TYPES = (5121, 5123)
+NON_NORMALIZED_COMPONENT_TYPES = (5125, FLOAT)
+PRIMITIVE_MODES = range(7)
+MORPH_SINGLETON_ATTRIBUTES = {
+    "POSITION": {"VEC3"},
+    "NORMAL": {"VEC3"},
+    "TANGENT": {"VEC3"},
+}
 UNIT_TOLERANCE = 1e-2
 WEIGHT_SUM_TOLERANCE = 1e-4
 # Relative to the larger of 1 and the value.
@@ -267,6 +275,34 @@ def is_number(value):
         return False
 
 
+def is_safe_relative_uri(uri):
+    """Return True if a non-data glTF external URI stays inside the asset directory."""
+    if not isinstance(uri, str) or not uri or "\x00" in uri or "?" in uri or "#" in uri:
+        return False
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return False
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
+        return False
+    decoded = unquote(parsed.path)
+    if not decoded or "\x00" in decoded:
+        return False
+    if decoded.startswith(("/", "\\")) or (len(decoded) >= 2 and decoded[1] == ":"):
+        return False
+    depth = 0
+    for segment in decoded.replace("\\", "/").split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            depth -= 1
+            if depth < 0:
+                return False
+        else:
+            depth += 1
+    return depth > 0
+
+
 class Checker:
     def __init__(self, document, binary, embedded):
         self.document = document
@@ -278,6 +314,7 @@ class Checker:
         self.layouts = {}
         self.index_max = {}
         self.expanded_bytes = 0
+        self.normalized_errors_reported = set()
 
     def error(self, text):
         self.errors.append(text)
@@ -301,7 +338,7 @@ class Checker:
 
     def run(self):
         for key in ("buffers", "bufferViews", "accessors", "nodes", "meshes", "skins", "materials",
-                    "textures", "images", "scenes", "animations"):
+                    "textures", "samplers", "images", "scenes", "animations"):
             setattr(self, key, self.rows(key))
         asset = self.document.get("asset")
         version = asset.get("version") if isinstance(asset, dict) else None
@@ -321,9 +358,11 @@ class Checker:
         self.check_nodes()
         self.check_meshes()
         self.check_skins()
+        self.check_accessor_normalized()
         self.check_materials()
         self.check_images()
         self.check_animations()
+        self.check_spring_bone_if_present()
 
     def check_buffers(self):
         for i, buffer in enumerate(self.buffers):
@@ -333,6 +372,10 @@ class Checker:
             elif "uri" in buffer:
                 if self.embedded:
                     self.error(f"buffers[{i}] points outside the file")
+                elif not isinstance(buffer["uri"], str):
+                    self.error(f"buffers[{i}].uri is not a string")
+                elif not buffer["uri"].startswith("data:") and not is_safe_relative_uri(buffer["uri"]):
+                    self.error(f"buffers[{i}].uri escapes the asset directory")
                 else:
                     self.warnings.append(f"buffers[{i}] data is external and was not read")
             elif i or self.binary is None:
@@ -452,6 +495,9 @@ class Checker:
                 or component not in COMPONENTS or not is_count(count) or not count):
             self.error(f"{where} has an invalid type, componentType or count")
             return
+        if "normalized" in accessor and type(accessor["normalized"]) is not bool:
+            self.error(f"{where}.normalized must be a boolean")
+            self.normalized_errors_reported.add(i)
         width = WIDTHS[kind]
         for key in ("min", "max"):
             bound = accessor.get(key)
@@ -665,6 +711,8 @@ class Checker:
             if name in SOFT_MASKS:
                 if (row.get("type"), component) != ("SCALAR", FLOAT) or normalized is not False:
                     self.error(f"{where}.{name} is not a float scalar")
+                    if normalized is not False:
+                        self.normalized_errors_reported.add(accessor)
                 elif any(not 0 <= x <= 1 for x, in self.attribute_rows(accessor)):
                     self.error(f"{where}.{name} must contain finite values in [0, 1]")
             elif not name.startswith("_"):
@@ -675,9 +723,13 @@ class Checker:
                 elif family in SINGLETON_ATTRIBUTES:
                     if component != FLOAT or normalized is not False:
                         self.error(f"{where}.{name} expected FLOAT ({FLOAT}) without normalization")
+                        if normalized is not False:
+                            self.normalized_errors_reported.add(accessor)
                 elif family == "JOINTS":
                     if component not in JOINTS_COMPONENT_TYPES or normalized is not False:
                         self.error(f"{where}.{name} expected 5121 or 5123 without normalization")
+                        if normalized is not False:
+                            self.normalized_errors_reported.add(accessor)
                     elif joint_limit is not None:
                         rows = self.attribute_rows(accessor)
                         if any(max(indices) >= joint_limit for indices in rows):
@@ -689,6 +741,8 @@ class Checker:
                         scale = 255 if component == 5121 else 65535
                     else:
                         self.error(f"{where}.{name} expected FLOAT or normalized unsigned byte/short")
+                        if normalized is not False:
+                            self.normalized_errors_reported.add(accessor)
                         continue
                     weights.append((self.attribute_rows(accessor), scale))
             if name == "POSITION" and not (row.get("min") and row.get("max")):
@@ -704,6 +758,9 @@ class Checker:
         if "indices" in primitive and self.index(primitive["indices"], self.accessors, f"{where}.indices"):
             idx_acc = primitive["indices"]
             idx_row = self.accessors[idx_acc]
+            if idx_row.get("normalized", False) is not False:
+                self.error(f"{where}.indices must not be normalized")
+                self.normalized_errors_reported.add(idx_acc)
             if idx_row.get("type") != "SCALAR" or idx_row.get("componentType") not in INDEX_COMPONENT_TYPES:
                 self.error(
                     f"{where}.indices has type {idx_row.get('type')!r} and componentType "
@@ -743,6 +800,8 @@ class Checker:
                                 f"{where}.indices max {idx_high[0]} is outside 0..{vertex_count - 1}"
                             )
         mode = primitive.get("mode", TRIANGLES_MODE)
+        if type(mode) is not int or mode not in PRIMITIVE_MODES:
+            self.error(f"{where}.mode is {mode!r}, expected an integer in 0..6")
         elem_count = None
         if "indices" in primitive:
             idx_acc = primitive["indices"]
@@ -754,6 +813,10 @@ class Checker:
                 elem_count = self.accessors[pos_acc].get("count")
         if is_count(elem_count):
             if mode == TRIANGLES_MODE:
+                if elem_count % 3 != 0:
+                    self.error(
+                        f"{where} has {elem_count} indices/vertices, not divisible by 3 for TRIANGLES mode"
+                    )
                 self.triangles += elem_count // 3
             elif mode in (TRIANGLE_STRIP_MODE, TRIANGLE_FAN_MODE):
                 self.triangles += max(0, elem_count - 2)
@@ -761,15 +824,41 @@ class Checker:
             self.index(primitive["material"], self.materials, f"{where}.material")
         if "material" not in primitive:
             self.warnings.append(f"{where} has no material")
-        targets = primitive.get("targets", [])
-        for target in targets if isinstance(targets, list) else [targets]:
+        if "targets" in primitive:
+            targets = primitive["targets"]
+            if not isinstance(targets, list):
+                self.error(f"{where}.targets must be an array")
+                targets = []
+        else:
+            targets = []
+        for target_index, target in enumerate(targets):
             if not isinstance(target, dict):
                 self.error(f"{where} has an invalid morph target")
                 continue
             for name, accessor in target.items():
-                if (self.index(accessor, self.accessors, f"{where} morph {name}")
-                        and str(self.accessors[accessor].get("count")) not in counts):
+                morph_where = f"{where} morph[{target_index}] {name}"
+                if not self.index(accessor, self.accessors, morph_where):
+                    continue
+                row = self.accessors[accessor]
+                if str(row.get("count")) not in counts:
                     self.error(f"{where} morph {name} has a different length")
+                component = row.get("componentType")
+                normalized = row.get("normalized", False)
+                if name in MORPH_SINGLETON_ATTRIBUTES:
+                    if str(row.get("type")) not in MORPH_SINGLETON_ATTRIBUTES[name]:
+                        self.error(f"{morph_where} has type {row.get('type')!r}, expected VEC3")
+                    if component != FLOAT or normalized is not False:
+                        self.error(f"{morph_where} expected FLOAT ({FLOAT}) without normalization")
+                        if normalized is not False:
+                            self.normalized_errors_reported.add(accessor)
+                    if name == "POSITION" and not (row.get("min") and row.get("max")):
+                        self.error(f"{morph_where} has no finite bounds")
+                elif not name.startswith("_"):
+                    allowed, family = attribute_types(name)
+                    if allowed is None or family not in ("TEXCOORD", "COLOR"):
+                        self.error(f"{morph_where} is not a valid glTF morph target attribute")
+                    elif str(row.get("type")) not in allowed:
+                        self.error(f"{morph_where} has type {row.get('type')!r}")
 
     def check_skins(self):
         for i, skin in enumerate(self.skins):
@@ -781,11 +870,32 @@ class Checker:
                 self.index(joint, self.nodes, f"skins[{i}].joints")
             if len(set(map(str, joints))) != len(joints):
                 self.error(f"skins[{i}] repeats a joint")
+            if "skeleton" in skin:
+                self.index(skin["skeleton"], self.nodes, f"skins[{i}].skeleton")
             if "inverseBindMatrices" in skin and self.index(
                     skin["inverseBindMatrices"], self.accessors, f"skins[{i}].inverseBindMatrices"):
-                binds = self.accessors[skin["inverseBindMatrices"]]
-                if binds.get("type") != "MAT4" or not is_count(binds.get("count")) or binds["count"] < len(joints):
+                ibm_acc = skin["inverseBindMatrices"]
+                binds = self.accessors[ibm_acc]
+                if binds.get("type") != "MAT4":
+                    self.error(f"skins[{i}].inverseBindMatrices has type {binds.get('type')!r}, expected MAT4")
+                elif not is_count(binds.get("count")) or binds["count"] < len(joints):
                     self.error(f"skins[{i}] has fewer bind matrices than joints")
+                if binds.get("componentType") != FLOAT or binds.get("normalized", False) is not False:
+                    self.error(
+                        f"skins[{i}].inverseBindMatrices expected FLOAT ({FLOAT}) without normalization"
+                    )
+                    if binds.get("normalized", False) is not False:
+                        self.normalized_errors_reported.add(ibm_acc)
+
+    def check_accessor_normalized(self):
+        for i, accessor in enumerate(self.accessors):
+            if i in self.normalized_errors_reported:
+                continue
+            if (accessor.get("normalized", False) is True
+                    and accessor.get("componentType") in NON_NORMALIZED_COMPONENT_TYPES):
+                self.error(
+                    f"accessors[{i}].normalized cannot be true for componentType {accessor.get('componentType')!r}"
+                )
 
     def check_materials(self):
         if not self.materials:
@@ -816,6 +926,8 @@ class Checker:
         for i, texture in enumerate(self.textures):
             if "source" in texture:
                 self.index(texture["source"], self.images, f"textures[{i}].source")
+            if "sampler" in texture:
+                self.index(texture["sampler"], self.samplers, f"textures[{i}].sampler")
         for i, image in enumerate(self.images):
             if "bufferView" in image:
                 self.index(image["bufferView"], self.bufferViews, f"images[{i}].bufferView")
@@ -825,6 +937,8 @@ class Checker:
                 self.error(f"images[{i}] has no data")
             elif self.embedded and not image["uri"].startswith("data:"):
                 self.error(f"images[{i}] points outside the file")
+            elif not self.embedded and not image["uri"].startswith("data:") and not is_safe_relative_uri(image["uri"]):
+                self.error(f"images[{i}].uri escapes the asset directory")
 
     def check_animations(self):
         for i, animation in enumerate(self.animations):
@@ -885,6 +999,122 @@ class Checker:
                            ("expressions", self.check_expressions)):
             if isinstance(vrm.get(key), dict):
                 check(vrm[key])
+
+    def check_spring_bone_if_present(self):
+        extensions = self.document.get("extensions")
+        if not isinstance(extensions, dict) or "VRMC_springBone" not in extensions:
+            return
+        self.check_spring_bone(extensions["VRMC_springBone"])
+
+    def check_spring_bone(self, section):
+        where = "VRMC_springBone"
+        if not isinstance(section, dict):
+            self.error(f"{where} must be an object")
+            return
+        if section.get("specVersion") != "1.0":
+            self.error(f"{where}.specVersion is {section.get('specVersion')!r}, expected '1.0'")
+        used = self.document.get("extensionsUsed")
+        if not isinstance(used, list) or "VRMC_springBone" not in used:
+            self.error("extensionsUsed does not list VRMC_springBone")
+
+        colliders = section.get("colliders", [])
+        if not isinstance(colliders, list):
+            self.error(f"{where}.colliders must be an array")
+            colliders = []
+        for i, collider in enumerate(colliders):
+            path = f"{where}.colliders[{i}]"
+            if not isinstance(collider, dict):
+                self.error(f"{path} must be an object")
+                continue
+            self.index(collider.get("node"), self.nodes, f"{path}.node")
+            shape = collider.get("shape")
+            if not isinstance(shape, dict):
+                self.error(f"{path}.shape must be an object")
+                continue
+            has_sphere = "sphere" in shape
+            has_capsule = "capsule" in shape
+            if has_sphere == has_capsule:
+                self.error(f"{path}.shape must define exactly one of sphere or capsule")
+                continue
+            if has_sphere:
+                sphere = shape["sphere"]
+                if not isinstance(sphere, dict):
+                    self.error(f"{path}.shape.sphere must be an object")
+                else:
+                    if "offset" in sphere:
+                        self.vrm_vector(sphere["offset"], 3, f"{path}.shape.sphere.offset")
+                    if "radius" in sphere:
+                        radius = sphere["radius"]
+                        if not is_number(radius) or radius < 0:
+                            self.error(f"{path}.shape.sphere.radius must be a non-negative finite number")
+            else:
+                capsule = shape["capsule"]
+                if not isinstance(capsule, dict):
+                    self.error(f"{path}.shape.capsule must be an object")
+                else:
+                    if "offset" in capsule:
+                        self.vrm_vector(capsule["offset"], 3, f"{path}.shape.capsule.offset")
+                    if "tail" in capsule:
+                        self.vrm_vector(capsule["tail"], 3, f"{path}.shape.capsule.tail")
+                    if "radius" in capsule:
+                        radius = capsule["radius"]
+                        if not is_number(radius) or radius < 0:
+                            self.error(f"{path}.shape.capsule.radius must be a non-negative finite number")
+
+        collider_groups = section.get("colliderGroups", [])
+        if not isinstance(collider_groups, list):
+            self.error(f"{where}.colliderGroups must be an array")
+            collider_groups = []
+        for i, group in enumerate(collider_groups):
+            path = f"{where}.colliderGroups[{i}]"
+            if not isinstance(group, dict):
+                self.error(f"{path} must be an object")
+                continue
+            members = group.get("colliders", [])
+            if not isinstance(members, list):
+                self.error(f"{path}.colliders must be an array")
+                continue
+            for member in members:
+                self.index(member, colliders, f"{path}.colliders")
+
+        springs = section.get("springs", [])
+        if not isinstance(springs, list):
+            self.error(f"{where}.springs must be an array")
+            springs = []
+        for i, spring in enumerate(springs):
+            path = f"{where}.springs[{i}]"
+            if not isinstance(spring, dict):
+                self.error(f"{path} must be an object")
+                continue
+            if "center" in spring:
+                self.index(spring["center"], self.nodes, f"{path}.center")
+            groups = spring.get("colliderGroups", [])
+            if not isinstance(groups, list):
+                self.error(f"{path}.colliderGroups must be an array")
+            else:
+                for group_index in groups:
+                    self.index(group_index, collider_groups, f"{path}.colliderGroups")
+            joints = spring.get("joints")
+            if not isinstance(joints, list) or not joints:
+                self.error(f"{path}.joints must be a non-empty array")
+                continue
+            for j, joint in enumerate(joints):
+                jpath = f"{path}.joints[{j}]"
+                if not isinstance(joint, dict):
+                    self.error(f"{jpath} must be an object")
+                    continue
+                self.index(joint.get("node"), self.nodes, f"{jpath}.node")
+                for field in ("hitRadius", "stiffness", "gravityPower"):
+                    if field in joint:
+                        val = joint[field]
+                        if not is_number(val) or val < 0:
+                            self.error(f"{jpath}.{field} must be a non-negative finite number")
+                if "dragForce" in joint:
+                    drag = joint["dragForce"]
+                    if not is_number(drag) or not 0 <= drag <= 1:
+                        self.error(f"{jpath}.dragForce must be from 0 to 1")
+                if "gravityDir" in joint:
+                    self.vrm_vector(joint["gravityDir"], 3, f"{jpath}.gravityDir")
 
     def vrm_rows(self, section, key, where):
         rows = section.get(key, [])
@@ -1070,11 +1300,17 @@ def run_validator(binary, path):
                 shutil.copyfile(path, target)
             result = subprocess.run([str(binary), "--stdout", str(target)], capture_output=True,
                                     encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS)
-        issues = json.loads(result.stdout)["issues"]
+        parsed = parse_json(result.stdout.encode("utf-8"))
+        issues = parsed["issues"]
+        if not isinstance(issues, dict):
+            raise ValueError("issues is not an object")
         counts = {"errors": issues["numErrors"], "warnings": issues["numWarnings"]}
         if not all(map(is_count, counts.values())):
             raise ValueError("invalid issue counts")
-        codes = Counter(row["code"] for row in issues.get("messages", []) if row["severity"] == 0)
+        messages = issues.get("messages", [])
+        if not isinstance(messages, list):
+            raise ValueError("messages is not an array")
+        codes = Counter(row["code"] for row in messages if isinstance(row, dict) and row.get("severity") == 0)
         if result.returncode and not counts["errors"]:
             raise ValueError(f"exit code {result.returncode} without an error in the report")
         counts["error_codes"] = dict(sorted(codes.items()))

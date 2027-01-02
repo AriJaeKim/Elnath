@@ -547,14 +547,58 @@ class RustCache(Sandbox):
         self.assertTrue(generated.exists())
         self.assertFalse(any(marker.exists() for marker in markers))
 
+    def test_split_layout_build_markers_removed_before_partial_failure_in_out(self):
+        package = self.target / "debug/build/lib/a0123456789bcdef"
+        generated = file(package / "out/generated", hours=72)
+        run_root_output = file(package / "run/root-output", hours=72)
+        run_stdout = file(package / "run/stdout", hours=72)
+        run_stderr = file(package / "run/stderr", hours=72)
+        fp_dep = file(package / "fingerprint/dep-build-script", hours=72)
+        fp_stamp = file(package / "fingerprint/invoked.timestamp", hours=72)
+        for directory in (
+            generated.parent,
+            run_root_output.parent,
+            fp_dep.parent,
+            package,
+            package.parent,
+        ):
+            age(directory)
+        original = Path.unlink
+        unlinked = []
+
+        def fail(path):
+            unlinked.append(path)
+            if path == generated:
+                raise OSError("busy split generated file")
+            original(path)
+
+        with mock.patch.object(Path, "unlink", fail):
+            result = hygiene.sweep(self.root, hygiene.parse_args(["clean-rust-cache", "--force-age-evict"]))
+        self.assertEqual(result["errors"], ["busy split generated file"])
+        self.assertTrue(generated.exists())
+        self.assertFalse(run_root_output.exists())
+        self.assertFalse(run_stdout.exists())
+        self.assertFalse(run_stderr.exists())
+        self.assertFalse((package / "run").exists())
+        self.assertFalse(fp_dep.exists())
+        self.assertFalse(fp_stamp.exists())
+        self.assertFalse((package / "fingerprint").exists())
+        self.assertEqual(unlinked[:2], [run_root_output, run_stdout])
+        for marker in (run_root_output, run_stdout, fp_dep, fp_stamp):
+            self.assertLess(unlinked.index(marker), unlinked.index(generated))
+
     def test_no_pressure_no_expiry_and_split_build_layout(self):
         build = self.target / "debug/build"
         classic = file(build / "lib-a0123456789bcdef/out/o", size=40, hours=90)
-        split = file(build / "package/0123456789abcdef/out/o", size=40, hours=72)
+        split_dir = build / "package/0123456789abcdef"
+        split = file(split_dir / "out/o", size=10, hours=72)
+        for extra in ("run/root-output", "run/stdout", "run/stderr", "fingerprint/run-build-script"):
+            file(split_dir / extra, size=10, hours=72)
+        for folder in (split_dir / "run", split_dir / "fingerprint", split_dir / "out", split_dir, split_dir.parent):
+            age(folder, 72)
+        age(classic.parent, 90)
+        age(classic.parent.parent, 90)
         hot = file(build / "package/abcdef0123456789/out/o", size=40)
-        for item in (classic, split):
-            age(item.parent, 72)
-            age(item.parent.parent, 72)
         self.assertEqual(self.sweep("clean-rust-cache")["removed_artifacts"], 0)
         report = self.sweep("clean-rust-cache", "--cache-max-gb", str(100 / hygiene.GIB))
         self.assertEqual(report["removed_artifacts"], 2)
