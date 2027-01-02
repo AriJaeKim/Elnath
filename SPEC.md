@@ -90,7 +90,7 @@ Keep AI generation **strictly outside the authoritative tick**:
 [The flooded road](./CORE_LOOP.md) is the common fixture across milestones. It tests the premise in one valley before expanding the map or measuring MMO capacity. Use semantic interaction intents from the start so desktop and XR can drive the same rules.
 
 - **M0 — Headless Deterministic Simulation & Content IR**
-  - Run the valley fixture from commission through repair and the follow-up commission using typed, versioned Content IR, a CPU-only `bevy_ecs` simulation at 30 Hz, stable IDs, snapshots and replay hashes. Use a single known seed and bounded content first.
+  - Run the valley fixture from commission through repair and the follow-up commission using typed, versioned Content IR, a CPU-only `bevy_ecs` simulation (30 Hz for the M0 flooded-road expedition fixture; 60 Hz for authoritative region simulation), stable IDs, snapshots and replay hashes. Use a single known seed and bounded content first.
   - Verify restore and duplicate commands through the same interface as the eventual clients. Run a separate real-inference smoke for the potter and apprentice. Record accepted decisions for deterministic replay.
 - **M1 — Cel-Shaded Visual Slice**
   - Play the same valley in Bevy `0.20.1` with a VRM avatar and readable route cues. Test player comprehension and the first consequential choice. Trial a reversible combat encounter after the baseline hazard works. Evaluate one desktop/XR interaction with the same commands.
@@ -101,7 +101,7 @@ Keep AI generation **strictly outside the authoritative tick**:
 
 ### Proposed Acceptance Targets
 - **Client:** 60 FPS at 1080p with representative production VRM avatars.
-- **Server:** 30 Hz authoritative simulation with p99 tick time `< 33.3 ms`.
+- **Server:** 60 Hz authoritative region simulation with p99 tick time `< 16.6 ms` (the M0 flooded-road expedition fixture runs at 30 Hz with p99 tick time `< 33.3 ms`).
 - **Determinism:** Identical replay hashes across repeated runs of the same build.
 - **Scale:** Headless density benchmarks at `100`, `500`, and `1,000` connected bots (tracking visible entities separately), recording CPU/GPU frame time, RSS, VRAM, network bytes/player, and incremental build time.
 - **Release coverage:** Every NPC archetype has a model-backed choice and dialogue path with persistent personal history. Full VR play and broader devices require hardware evidence. See the [NPC release gate](./OSS_LANDSCAPE.md#small-model-deployment-and-release-gate) and [device plan](./OSS_LANDSCAPE.md#devices-and-xr).
