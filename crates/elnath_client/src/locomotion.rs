@@ -1176,11 +1176,17 @@ impl Gait {
         self.combat.weight()
     }
 
-    /// Grade underfoot, trunk pitch out of a reversal and depth of a landing.
+    /// Grade underfoot, trunk pitch out of a reversal, depth of a landing
+    /// and arm raise of a jump.
     #[cfg(test)]
-    pub(crate) fn skill_use(&self) -> [f32; 3] {
+    pub(crate) fn skill_use(&self) -> [f32; 4] {
         let skills = &self.skills;
-        [skills.grade(), skills.brace().pitch, self.crouch]
+        [
+            skills.grade(),
+            skills.brace().pitch,
+            self.crouch,
+            skills.leap().arms,
+        ]
     }
 
     pub(crate) fn combat_tick(&mut self, action: CombatActionState) {
@@ -1191,6 +1197,15 @@ impl Gait {
     #[cfg(test)]
     pub(crate) fn combat_weights(&self) -> [f32; 4] {
         self.combat.weights
+    }
+
+    // What the grade underfoot adds to the stride. The sampler keeps its
+    // parameter tables, so a render frame between two ticks does not rebuild them.
+    fn stairs(&mut self) -> ajian_skills::Stairs {
+        let (walking, run) = self.weights();
+        let (phase, step_m) = (self.phase + self.coast, self.stride_m() * 0.5);
+        let weight = walking * (1. - self.air);
+        self.skills.stairs(phase, self.speed, run, step_m, weight)
     }
 
     // Which shoes stand on the ground this tick, for the bearing they hold.
@@ -1255,6 +1270,9 @@ impl Gait {
         };
         if airborne && !self.flying {
             self.coast_rate += self.stride_rate;
+            if velocity.y > AIRBORNE_TAKEOFF_MPS {
+                self.skills.take_off(speed, velocity.y);
+            }
         }
         self.flying = airborne;
         self.steering
@@ -1271,6 +1289,8 @@ impl Gait {
             self.skills.reverse(speed, turn);
         }
         self.skills.advance(speed, climb, upset);
+        let leaping = airborne && !(self.dodging || self.dashing);
+        self.skills.fly(leaping.then_some(velocity.y));
         let landing = velocity.y < 0. && clearance_m < -velocity.y * REACH_S;
         let tucked = f32::from(airborne && !landing);
         settle(
@@ -2436,6 +2456,7 @@ fn pose(
         rig.pins.face(pivot_quat, turning);
         // The stride is laid out ahead of the visible body, not of the actor.
         let relief = |local: Vec3| (height(pivot_quat * local) - origin) / scale;
+        let stairs = response.gait.stairs();
         let gait = &response.gait;
         // Only paving has risers, and only a stride meets one.
         let step_ahead = if paving.is_some() && gait.speed > PIVOT_STOP_MPS {
@@ -2474,9 +2495,6 @@ fn pose(
             let floor = floor + leg.lever * tilt;
             (floor, slope, roll)
         };
-        let stairs = gait
-            .skills
-            .stairs(phase, gait.speed, run, gait.stride_m() * 0.5, stride);
         let clear = stairs.lift_m.map(|lift| 0.09 + lift);
         let handover = walking * (HANDOVER_M[0] + HANDOVER_M[1] * run)
             + GESTURE_HANDOVER_M * gesture.map_or(0., |g| g.weight);
@@ -2484,6 +2502,7 @@ fn pose(
         let dash = gait.dash;
         let pivot_crouch = gait.pivot.crouch_drop_m();
         let brace = gait.skills.brace();
+        let leap = gait.skills.leap();
         let (landing_drop, landing_lean) = ajian_skills::landing(gait.crouch, phase, walking);
         let crouch = 0.003
             + landing_drop
@@ -2675,6 +2694,7 @@ fn pose(
             + landing_lean
             + stairs.pitch
             + brace.pitch
+            + leap.pitch
             + 0.24 * gait.gather
             + 0.1 * gait.craft
             + 0.12 * gait.blow.weight
@@ -2929,8 +2949,10 @@ fn pose(
         }
         apply(
             rig.head,
-            pitch(nod - lean * HEAD_LEVEL + head.pitch)
-                * turn(Vec3::Y, head.yaw)
+            // A jump aims the head itself, whatever its trunk does.
+            pitch(
+                nod - lean * HEAD_LEVEL + head.pitch + leap.look - leap.pitch * (1. - HEAD_LEVEL),
+            ) * turn(Vec3::Y, head.yaw)
                 * turn(Vec3::Z, head.roll),
             torso,
         );
@@ -2963,6 +2985,7 @@ fn pose(
                 pitch(
                     ((arm.swing - trunk.chest.pitch) * (1. - 0.5 * dash) + DASH_ARM_SWEEP * dash)
                         * (1. - blow.weight)
+                        - leap.arms * (1. - blow.weight)
                         - lift
                         - blow.lift
                         - 0.28 * gait.air,
