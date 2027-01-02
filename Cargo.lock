@@ -3973,26 +3973,25 @@ dependencies = [
 
 [[package]]
 name = "ghx_grid"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01ceeff9c16c745f0d42a686aa150ab9ee5d1873d75c6ea36ab432ec4d80305b"
+checksum = "82c2953174074e758ac8df9a55aefee9e4b5d2cf19401fe4651239f04af7bde0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ghx_proc_gen"
-version = "0.10.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa7182caaf0820b6d668bd129e833210131e864627fe84a54603c1d8f30a0489"
+checksum = "03d4f3556058634d95159f1dc63b4748b5d7efae35dfecfd53e9d3c1e1e9506a"
 dependencies = [
  "bitvec",
  "crossbeam-channel",
  "ghx_grid",
  "ndarray",
- "rand 0.8.8",
- "thiserror 1.0.69",
- "tracing",
+ "rand 0.10.5",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6041,14 +6040,16 @@ checksum = "729eb334247daa1803e0a094d0a5c55711b85571179f5ec6e53eccfdf7008958"
 
 [[package]]
 name = "ndarray"
-version = "0.15.6"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adb12d4e967ec485a5f71c6311fe28158e9d6f4bc4a447b474184d0f91a8fa32"
+checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
 dependencies = [
  "matrixmultiply",
  "num-complex",
  "num-integer",
  "num-traits",
+ "portable-atomic",
+ "portable-atomic-util",
  "rawpointer",
 ]
 
@@ -7534,8 +7535,6 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "libc",
- "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
 
@@ -7545,7 +7544,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "rand_core 0.9.5",
 ]
 
@@ -7558,16 +7557,6 @@ dependencies = [
  "chacha20 0.10.2",
  "getrandom 0.4.4",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -8545,9 +8534,9 @@ dependencies = [
 
 [[package]]
 name = "symbios-ground"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82017302689cc8d1b9889c1a6e826d75d2ef22c5cea78be913446592e3d5cdb6"
+checksum = "bca0530e79ef7acccec729a33f3e58dede7ce3d8ae490a48887a74e645de7081"
 dependencies = [
  "libm",
  "rand 0.9.5",
@@ -8557,9 +8546,9 @@ dependencies = [
 
 [[package]]
 name = "symbios-shape"
-version = "0.5.0"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80ccce769228cb1552f2f5f58ab5c08d0f9a1e8666a21138cc8f86bb864ca654"
+checksum = "b23bd116308265ad67e254b6e516b5a6d010a35bf5d3a8ad3d2630f052ef7433"
 dependencies = [
  "glam 0.33.12",
  "nom 8.0.0",
