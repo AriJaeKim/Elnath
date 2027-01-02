@@ -75,42 +75,70 @@ DELIM_RE = re.compile(r"[{}()\[\]]")
 
 # Rule regexes (run over sanitized, test-stripped code).
 UNWRAP_RE = re.compile(r"\.\s*unwrap\s*\(\s*\)")
+UNWRAP_UNCHECKED_RE = re.compile(r"\.\s*unwrap_unchecked\s*\(\s*\)")
+UNWRAP_ERR_RE = re.compile(r"\.\s*unwrap_err\s*\(\s*\)")
 EXPECT_RE = re.compile(r"\.\s*expect\s*\(")
-HASHMAP_RE = re.compile(r"\b(?:std::)?(?:collections::)?HashMap\b")
+PANIC_MACRO_RE = re.compile(
+    r"(?<![.\w])(?<!::)(?:(?:::)?(?:std|core)::)?\b(panic|todo|unimplemented|unreachable)\s*!\s*[\(\[\{]"
+)
+HASHMAP_RE = re.compile(
+    r"\b(?:(?:std::collections|collections|std|hashbrown|ahash|bevy::utils|bevy::platform::collections|bevy_utils|bevy_platform::collections)::)?HashMap\b"
+    r"|\b(?:ahash::)?AHashMap\b"
+    r"|\b(?:(?:fxhash|rustc_hash)::)?FxHashMap\b"
+)
 SYSTEM_TIME_NOW_RE = re.compile(r"\b(?:std::time::|time::)?SystemTime::now\s*\(")
 INSTANT_NOW_RE = re.compile(r"\b(?:std::time::|time::)?Instant::now\s*\(")
 FS_READ_RE = re.compile(r"\b(?:std::)?fs::read(?:_to_string)?\s*\(")
 FS_USE_IMPORT_RE = re.compile(
-    r"\buse\s+(?:std::)?fs::(?:\{([^}]+)\}|(read(?:_to_string)?)\b)"
+    r"\buse\s+(?:std::)?fs::(?:\{([^}]+)\}|(read(?:_to_string)?)\b(?:\s+as\s+([A-Za-z_]\w*))?)"
 )
 METHOD_READ_ALL_RE = re.compile(r"\.\s*(read_to_string|read_to_end)\s*\(")
-TAKE_CALL_RE = re.compile(r"\.\s*take\s*\(")
+TAKE_TAIL_RE = re.compile(r"\.\s*take\s*$")
+BY_REF_TAIL_RE = re.compile(r"\.\s*by_ref\s*$")
+BUFREADER_NEW_TAIL_RE = re.compile(r"\b(?:(?:std::)?io::)?BufReader::new\s*$")
+UNBOUNDED_TAKE_ARG_RE = re.compile(
+    r"\b(?:u64|usize|u128)\s*::\s*(?:MAX\b|max_value\s*\(\s*\))"
+)
+INT_LITERAL_RE = re.compile(
+    r"^(?P<digits>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)"
+    r"(?:_*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize))?$"
+)
+INT_CAST_TAIL_RE = re.compile(
+    r"\s+as\s+(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$"
+)
+U64_MAX = (1 << 64) - 1
 LET_BINDING_START_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b")
 FLOAT_TYPE_RE = re.compile(r"\bf(?:32|64)\b")
 STATE_TYPE_DECL_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(struct|enum)\s+([A-Za-z_]\w*)\b"
 )
+_HASHSET_TYPE_PAT = (
+    r"(?:(?:(?:std::collections|collections|std|hashbrown|ahash|bevy::utils|"
+    r"bevy::platform::collections|bevy_utils|bevy_platform::collections|fxhash|rustc_hash)::)?HashSet"
+    r"|(?:ahash::)?AHashSet"
+    r"|(?:(?:fxhash|rustc_hash)::)?FxHashSet)"
+)
 HASHSET_LOCAL_DECL_PATTERNS = (
-    re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*[^=;]*\bHashSet\b"),
+    re.compile(rf"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*[^=;]*\b{_HASHSET_TYPE_PAT}\b"),
     re.compile(
-        r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*(?:std::)?(?:collections::)?HashSet\b"
+        rf"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*{_HASHSET_TYPE_PAT}\b"
     ),
     re.compile(
-        r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*[^;]*\.collect::<[^;]*\bHashSet\b"
+        rf"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=\s*[^;]*\.collect::<[^;]*\b{_HASHSET_TYPE_PAT}\b"
     ),
     re.compile(
-        r"(?:[(,]\s*(?:mut\s+)?)([A-Za-z_]\w*)\s*:\s*(?:&\s*(?:mut\s+)?)?(?:std::)?(?:collections::)?HashSet\b"
+        rf"(?:[(,]\s*(?:mut\s+)?)([A-Za-z_]\w*)\s*:\s*(?:&\s*(?:mut\s+)?)?{_HASHSET_TYPE_PAT}\b"
     ),
 )
 HASHSET_FIELD_DECL_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*:\s*(?:std::)?(?:collections::)?HashSet\b"
+    rf"\b(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*:\s*{_HASHSET_TYPE_PAT}\b"
 )
 HASHSET_INLINE_ITER_RE = re.compile(
-    r"\b(?:std::)?(?:collections::)?HashSet(?:::<[^>]+>)?::\w+\s*\([^)]*\)"
+    rf"\b{_HASHSET_TYPE_PAT}(?:::<[^>]+>)?::\w+\s*\([^)]*\)"
     r"\s*\.\s*(?:iter|into_iter|drain)\s*\("
 )
 HASHSET_INLINE_FOR_RE = re.compile(
-    r"\bfor\b[^\{;\n]+\bin\s+(?:&\s*(?:mut\s+)?)?(?:std::)?(?:collections::)?HashSet\b"
+    rf"\bfor\b[^\{{\n;]+\bin\s+(?:&\s*(?:mut\s+)?)?{_HASHSET_TYPE_PAT}\b"
 )
 HASHSET_ITER_METHODS = (
     "iter", "into_iter", "drain", "difference", "intersection",
@@ -819,17 +847,84 @@ def _check_hashset_iteration(
     return findings
 
 
-def _has_bounded_take_call(src: str, start: int = 0, end: int | None = None) -> bool:
-    """Return True if `src[start:end]` contains a `.take(<non-empty arg>)` call."""
-    limit = len(src) if end is None else end
-    for m in TAKE_CALL_RE.finditer(src, start, limit):
-        open_paren = m.end() - 1
-        close_end = _find_matching(src, open_paren, "(", ")")
-        if close_end > limit or close_end <= open_paren + 1:
+def _find_matching_open_paren(src: str, close_pos: int) -> int | None:
+    """Return index of `(` matching `src[close_pos] == ')'`, or None."""
+    depth = 0
+    for idx in range(close_pos, -1, -1):
+        ch = src[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return None
+
+
+def _is_unbounded_take_arg(arg_text: str) -> bool:
+    """Return True if a `.take(<arg>)` limit is empty or effectively unbounded."""
+    arg = arg_text.strip()
+    if arg.endswith(","):
+        arg = arg[:-1].strip()
+    if not arg:
+        return True
+    while True:
+        if arg.startswith("(") and arg.endswith(")"):
+            open_idx = _find_matching_open_paren(arg, len(arg) - 1)
+            if open_idx == 0:
+                arg = arg[1:-1].strip()
+                continue
+        cast_m = INT_CAST_TAIL_RE.search(arg)
+        if cast_m:
+            arg = arg[: cast_m.start()].strip()
             continue
-        arg_text = src[open_paren + 1 : close_end - 1].strip()
-        if arg_text:
-            return True
+        break
+    if not arg:
+        return True
+    if UNBOUNDED_TAKE_ARG_RE.search(arg):
+        return True
+    lit_m = INT_LITERAL_RE.match(arg)
+    if lit_m:
+        digits = lit_m.group("digits").replace("_", "")
+        try:
+            if digits.startswith(("0x", "0X")):
+                val = int(digits[2:], 16)
+            elif digits.startswith(("0o", "0O")):
+                val = int(digits[2:], 8)
+            elif digits.startswith(("0b", "0B")):
+                val = int(digits[2:], 2)
+            else:
+                val = int(digits, 10)
+            if val >= U64_MAX:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _has_bounded_take_call(src: str, start: int = 0, end: int | None = None) -> bool:
+    """Return True if the tail receiver expression of `src[start:end]` is a bounded `.take(...)`."""
+    expr = (src[start:] if end is None else src[start:end]).strip()
+    while expr.endswith(")"):
+        open_idx = _find_matching_open_paren(expr, len(expr) - 1)
+        if open_idx is None:
+            return False
+        before = expr[:open_idx].rstrip()
+        inner = expr[open_idx + 1 : -1].strip()
+        if TAKE_TAIL_RE.search(before):
+            return not _is_unbounded_take_arg(inner)
+        by_ref_m = BY_REF_TAIL_RE.search(before)
+        if by_ref_m and not inner:
+            expr = before[: by_ref_m.start()].rstrip()
+            continue
+        if BUFREADER_NEW_TAIL_RE.search(before):
+            expr = inner
+            continue
+        # Grouping parentheses around a receiver expression, e.g. `(file.take(N))`
+        if not before or before[-1] in ("=", "(", "[", "{", ",", "|", "&", ";", ":"):
+            expr = inner
+            continue
+        return False
     return False
 
 
@@ -923,11 +1018,16 @@ def _check_unbounded_reads(
         api = re.sub(r"\s*\($", "", m.group(0))
         record(m.start(), api)
 
-    # 2. Bare `read(...)` / `read_to_string(...)` when explicitly imported from `std::fs`
+    # 2. Bare `read(...)` / `read_to_string(...)` (or alias) explicitly imported from `std::fs`
     imported_fs_fns: set[str] = set()
     for um in FS_USE_IMPORT_RE.finditer(code):
         if um.group(2):
-            imported_fs_fns.add(um.group(2))
+            alias = um.group(3)
+            if alias:
+                if alias != "_":
+                    imported_fs_fns.add(alias)
+            else:
+                imported_fs_fns.add(um.group(2))
         elif um.group(1):
             for entry in um.group(1).split(","):
                 item = entry.strip()
@@ -935,8 +1035,9 @@ def _check_unbounded_reads(
                     imported_fs_fns.add(item)
                 elif " as " in item:
                     orig, _, alias = item.partition(" as ")
-                    if orig.strip() in ("read", "read_to_string") and alias.strip():
-                        imported_fs_fns.add(alias.strip())
+                    alias = alias.strip()
+                    if orig.strip() in ("read", "read_to_string") and alias and alias != "_":
+                        imported_fs_fns.add(alias)
     for fn_name in sorted(imported_fs_fns):
         bare_re = re.compile(rf"(?<!\.)(?<!::)\b{re.escape(fn_name)}\s*\(")
         for m in bare_re.finditer(code):
@@ -973,7 +1074,8 @@ def _check_unbounded_reads(
             prefix = _statement_prefix(code, rm.start())
             if _has_bounded_take_call(prefix):
                 continue
-            recv_match = re.search(r"(?<![.\w])(?<!::)([A-Za-z_]\w*)\s*$", prefix)
+            recv_prefix = re.sub(r"(?:\.\s*by_ref\s*\(\s*\)\s*)+$", "", prefix.rstrip())
+            recv_match = re.search(r"(?<![.\w])(?<!::)([A-Za-z_]\w*)\s*$", recv_prefix)
             if recv_match:
                 recv_name = recv_match.group(1)
                 is_bounded = False
@@ -1032,6 +1134,34 @@ def lint_source(
                     snippet=raw_lines[line - 1].strip(),
                 )
             )
+        for m in UNWRAP_UNCHECKED_RE.finditer(code):
+            line, col = _offset_to_line_col(starts, m.start())
+            findings.append(
+                Finding(
+                    file=rel_path,
+                    crate=crate,
+                    line=line,
+                    column=col,
+                    rule="hotpath.unwrap_unchecked",
+                    severity="error",
+                    message="Non-test `.unwrap_unchecked()` in runtime module; propagate Result/Option or handle explicitly",
+                    snippet=raw_lines[line - 1].strip(),
+                )
+            )
+        for m in UNWRAP_ERR_RE.finditer(code):
+            line, col = _offset_to_line_col(starts, m.start())
+            findings.append(
+                Finding(
+                    file=rel_path,
+                    crate=crate,
+                    line=line,
+                    column=col,
+                    rule="hotpath.unwrap_err",
+                    severity="error",
+                    message="Non-test `.unwrap_err()` in runtime module; match or handle the Err variant explicitly",
+                    snippet=raw_lines[line - 1].strip(),
+                )
+            )
         for m in EXPECT_RE.finditer(code):
             line, col = _offset_to_line_col(starts, m.start())
             findings.append(
@@ -1043,6 +1173,21 @@ def lint_source(
                     rule="hotpath.expect",
                     severity="error",
                     message="Non-test `.expect(...)` in runtime module; propagate Result/Option or handle explicitly",
+                    snippet=raw_lines[line - 1].strip(),
+                )
+            )
+        for m in PANIC_MACRO_RE.finditer(code):
+            line, col = _offset_to_line_col(starts, m.start())
+            macro_name = m.group(1)
+            findings.append(
+                Finding(
+                    file=rel_path,
+                    crate=crate,
+                    line=line,
+                    column=col,
+                    rule="hotpath.panic_macro",
+                    severity="error",
+                    message=f"Non-test `{macro_name}!` in runtime module; return an explicit error instead of panicking",
                     snippet=raw_lines[line - 1].strip(),
                 )
             )
@@ -1106,22 +1251,53 @@ def lint_source(
     return findings, False, outline_tests
 
 
+def _has_symlink_component(path: Path, stop_at: Path | None = None) -> bool:
+    """Return True if `path` or any ancestor directory strictly below `stop_at` is a symlink."""
+    cur = path
+    while True:
+        if stop_at is not None and cur == stop_at:
+            return False
+        if cur.is_symlink():
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
+def _explicit_symlink_stop(abs_item: Path, root: Path) -> Path | None:
+    """Return the ancestor directory at which symlink checks stop for an explicit path."""
+    abs_root = root if root.is_absolute() else (Path.cwd() / root)
+    if abs_item == abs_root or abs_root in abs_item.parents:
+        return abs_root
+    root_ancestors = {abs_root, *abs_root.parents}
+    for parent in abs_item.parents:
+        if parent in root_ancestors:
+            return parent
+    return None
+
+
 def discover_rust_files(paths: Iterable[Path], root: Path) -> list[Path]:
-    """Collect sorted `.rs` files from default `crates/*/src` or explicit paths."""
+    """Collect sorted `.rs` files from default `crates/*/src` or explicit paths, skipping symlinks."""
     explicit = list(paths)
     collected: dict[Path, Path] = {}
     if not explicit:
         crates_dir = root / "crates"
-        if not crates_dir.is_dir():
+        if not crates_dir.is_dir() or crates_dir.is_symlink():
             raise ValueError(f"Crates directory not found: {crates_dir}")
         for crate_dir in sorted(crates_dir.iterdir()):
+            if crate_dir.is_symlink():
+                continue
             src_dir = crate_dir / "src"
-            if src_dir.is_dir():
+            if src_dir.is_dir() and not src_dir.is_symlink():
                 for rs_file in sorted(src_dir.rglob("*.rs")):
-                    if rs_file.is_file():
+                    if not _has_symlink_component(rs_file, src_dir) and rs_file.is_file():
                         collected.setdefault(rs_file.resolve(), rs_file)
     else:
         for item in explicit:
+            abs_item = item if item.is_absolute() else (Path.cwd() / item)
+            stop_at = _explicit_symlink_stop(abs_item, root)
+            if item.is_symlink() or _has_symlink_component(abs_item, stop_at):
+                continue
             if not item.exists():
                 raise ValueError(f"Path not found: {item}")
             if item.is_file():
@@ -1129,7 +1305,7 @@ def discover_rust_files(paths: Iterable[Path], root: Path) -> list[Path]:
                     collected.setdefault(item.resolve(), item)
             elif item.is_dir():
                 for rs_file in sorted(item.rglob("*.rs")):
-                    if rs_file.is_file():
+                    if not _has_symlink_component(rs_file, item) and rs_file.is_file():
                         collected.setdefault(rs_file.resolve(), rs_file)
     return sorted(collected.values(), key=lambda p: _rel_posix(p, root))
 
