@@ -273,6 +273,49 @@ class Refusals(RollupCase):
         self.assertEqual(self.git("status", "--porcelain"), "?? stray.rs")
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
 
+    def test_generator_that_stages_stray_edit_is_refused(self):
+        # Exercises regenerate() both during merge conflict resolution and during post-merge refresh.
+        for mode in ("conflict", "refresh"):
+            with self.subTest(mode=mode):
+                self.git("switch", "-q", "-C", "rollup", "main")
+                self.git("clean", "-fdq")
+                if mode == "conflict":
+                    self.branch("sa", {"src/n.txt": "a\n", "index.txt": "m.txt=one\nn.txt=a\n"})
+                    self.branch("sb", {"src/o.txt": "b\n", "index.txt": "m.txt=one\no.txt=b\n"})
+                else:
+                    self.branch("sa", {"src/n.txt": "a\n"})
+                    self.branch("sb", {"src/o.txt": "b\n"})
+                head = self.git("rev-parse", "HEAD")
+                script = (
+                    "import pathlib, subprocess; "
+                    "pathlib.Path('index.txt').write_text('m.txt=one\\nn.txt=a\\no.txt=b\\n'); "
+                    "pathlib.Path('src/m.txt').write_text('tampered\\n'); "
+                    "subprocess.run(['git', 'add', 'src/m.txt'], check=True)"
+                )
+                config = self.root.parent / f"config_{mode}.json"
+                entry = {"path": "index.txt", "command": ["python", "-c", script]}
+                config.write_text(json.dumps({"base": "main", "generated_files": [entry]}))
+                code, output = self.run_tool("--config", str(config), "sa", "sb")
+                self.assertEqual(code, 1, output)
+                self.assertIn("changed other files:\n  src/m.txt", output)
+                self.assertEqual(self.git("rev-parse", "HEAD"), head)
+                self.git("reset", "--hard", head)
+                self.git("branch", "-D", "sa", "sb")
+
+    def test_duplicate_keys_and_nonstandard_constants_in_config_rejected(self):
+        self.branch("a", {"a.rs": "a\n"})
+        dup_cfg = self.root.parent / "dup_config.json"
+        dup_cfg.write_text('{"base": "main", "base": "other"}', encoding="utf-8")
+        code, output = self.run_tool("--config", str(dup_cfg), "a")
+        self.assertEqual(code, 2, output)
+        self.assertIn("duplicate JSON key", output)
+
+        nan_cfg = self.root.parent / "nan_config.json"
+        nan_cfg.write_text('{"base": NaN}', encoding="utf-8")
+        code, output = self.run_tool("--config", str(nan_cfg), "a")
+        self.assertEqual(code, 2, output)
+        self.assertIn("non-standard JSON constant", output)
+
     def test_unknown_branch_and_stale_base_are_refused(self):
         self.branch("a", {"a.rs": "a\n"})
         self.branch("ahead", {"b.rs": "b\n"})
@@ -340,6 +383,27 @@ class PostChecks(RollupCase):
         self.assertIn("a.rs:1: trailing whitespace", output)
         self.assertIn(f"ok: git cat-file -e {self.git('rev-parse', 'main')}", output)
 
+    def test_run_configured_strips_inherited_git_hook_env_vars(self):
+        probe = (
+            "import os, sys; "
+            "leaked = [k for k in os.environ if k.startswith('GIT_')]; "
+            "sys.exit(1 if leaked else 0)"
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GIT_DIR": str(self.root.parent / "foreign.git"),
+                "GIT_WORK_TREE": str(self.root.parent / "foreign_tree"),
+                "GIT_INDEX_FILE": str(self.root.parent / "foreign_index"),
+            },
+            clear=False,
+        ):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                tool.run_configured(self.root, ["python", "-c", probe])
+                tool.run_configured(self.root, ["git", "status", "--porcelain"])
+            self.assertIn("ok: git status --porcelain", out.getvalue())
+
 
 class Units(unittest.TestCase):
     def test_ftl_keys(self):
@@ -368,6 +432,23 @@ class Units(unittest.TestCase):
         for path in [g.path for g in config.generated_files] + config.ftl_locale_files:
             self.assertTrue((ROOT / path).is_file(), path)
         self.assertEqual(tool.ftl_problems(ROOT, config.ftl_locale_files), [])
+        script_args = {
+            arg
+            for check in config.post_checks
+            for arg in check
+            if arg.startswith("tools/") and arg.endswith(".py")
+        }
+        expected_auditors = {
+            "tools/audit_provenance.py",
+            "tools/audit_locales.py",
+            "tools/audit_privacy.py",
+            "tools/audit_shaders.py",
+            "tools/audit_save_compat.py",
+            "tools/generate_architecture_map.py",
+        }
+        self.assertTrue(expected_auditors.issubset(script_args), script_args)
+        for rel in script_args:
+            self.assertTrue((ROOT / rel).is_file(), rel)
 
     def test_help_runs_isolated(self):
         result = subprocess.run(

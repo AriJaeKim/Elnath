@@ -59,7 +59,7 @@ Changing `RUSTFLAGS` rebuilds dependencies, and the variable replaces any `rustf
 
 ## Self-healing build hygiene
 
-After Cargo exits, `dev_fast.py test` and `run` schedule a low-priority cleanup, even on a failed build. Cargo's exit code is preserved. Pass `--no-hygiene` for one command or set `ELNATH_NO_BUILD_HYGIENE=1` to disable automatic triggers. A dry run starts neither Cargo nor cleanup. Direct Cargo commands have no hook.
+After Cargo exits 0, `dev_fast.py test` and `run` schedule a low-priority cleanup (pass `--hygiene-on-failure` to run cleanup after non-zero Cargo exits too). Cargo's exit code is preserved. Pass `--no-hygiene` for one command or set `ELNATH_NO_BUILD_HYGIENE=1` to disable automatic triggers. A dry run starts neither Cargo nor cleanup. Direct Cargo commands have no hook.
 
 Preview the proposed removals first. The last command below applies both sweeps.
 
@@ -72,7 +72,7 @@ python -I -B tools/build_hygiene.py self-heal --json
 
 ### Worktree removal
 
-Only registered agent checkouts qualify. The path must have an `agent-`, `t3-` or `neon-` basename, contain `neon-wt` or consecutive `.t3/worktrees` components, or sit below a normalized `--extra-roots` path. No registration pruning runs. The main and invoking checkouts, caller directory (including its resolved path), nested checkouts, Git locks, paused operations, visible process references, links and reparse points prevent removal. The protected names include `elnath-gpu-qa`, `yura-medium-firm`, the four private Documents trees and any `--protect NAME`. Use `git worktree lock` for ongoing work. A process without a visible checkout path can escape detection.
+Only registered agent checkouts qualify. The path must have an `agent-`, `t3-` or `neon-` basename, contain `neon-wt` or consecutive `.t3/worktrees` components, or sit below a normalized `--extra-roots` path. No registration pruning runs. The main and invoking checkouts, caller directory (including its resolved path), nested checkouts, Git locks, paused operations, visible process references, links and reparse points prevent removal. The protected names include `elnath-gpu-qa`, `yura-medium-firm`, the four private Documents trees and any `--protect NAME`. Use `git worktree lock` for ongoing work. A process without a visible checkout path can escape detection (on Windows, `Win32_Process` inspects `CommandLine` only rather than per-process working directories, relying on the 60-second Cargo lock grace window, held locks and NTFS directory-in-use locks).
 
 - Committed HEADs must be reachable from local `origin/main`. The tool never fetches. Checkout and Git metadata must be idle for 15 minutes (`--min-age-minutes`). Detached checkouts also need 24 hours (`--orphan-age-hours`).
 - The default keeps branches at the main tip or without commit or merge evidence in their local reflog. A fast-forward alone does not count as branch work. `--include-empty-branches` relaxes that check and admits unborn branches after the orphan grace period.
@@ -85,7 +85,7 @@ Eviction is limited to this checkout's `target/`. `--all-worktrees` adds unlocke
 
 The worker inventories artifacts before acquiring Cargo locks. During eviction it checks held locks and the artifact's parent chain on each removal. It repeats the full lock scan every five seconds between artifacts. A new lock elsewhere in the tree can go undetected until that scan. Worktree removal always repeats the full lock check after the final Git eligibility check.
 
-At or below 12 GiB (`--cache-max-gb`), age alone removes nothing unless you pass `--force-age-evict`. Above the cap the cleaner visits oldest entries first until it reaches 75% of the cap or runs out of eligible entries. It considers `incremental`, `deps`, `build` and `.fingerprint` under debug, release and dev-fast. Classic build directories and individual hex hash directories inside package directories are separate eviction units. The cleaner removes classic `output` and `root-output` markers before touching `out/` so an interrupted removal invalidates the build script result. Split-layout package containers stay in place.
+At or below 12 GiB (`--cache-max-gb`), age alone removes nothing unless you pass `--force-age-evict`. Above the cap the cleaner visits oldest entries first until it reaches 75% of the cap or runs out of eligible entries. It considers `incremental`, `deps`, `build` and `.fingerprint` under debug, release and dev-fast. Classic build directories and individual hex hash directories inside package directories are separate eviction units. The cleaner removes classic and split-layout `output` and `root-output` markers before touching `out/` so an interrupted removal invalidates the build script result. Split-layout package containers stay in place.
 
 The default protects the last ten minutes of activity. Within the 48-hour age limit (`--cache-max-age-hours`) it also keeps fingerprints and the newest ten-minute window per profile. Forced age eviction removes eligible entries past that limit even below budget. Manifests, locks and out-of-scope files can leave a cache above budget. Reported bytes use file lengths, so hard links and sparse files can change actual savings.
 

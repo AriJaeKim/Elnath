@@ -547,6 +547,26 @@ class RustCache(Sandbox):
         self.assertTrue(generated.exists())
         self.assertFalse(any(marker.exists() for marker in markers))
 
+    def test_split_layout_build_markers_removed_before_partial_failure_in_out(self):
+        package = self.target / "debug/build/lib/a0123456789bcdef"
+        generated = file(package / "out/generated", hours=72)
+        markers = [file(package / name, hours=72) for name in ("output", "root-output")]
+        age(generated.parent)
+        age(package)
+        age(package.parent)
+        original = Path.unlink
+
+        def fail(path):
+            if path == generated:
+                raise OSError("busy split generated file")
+            original(path)
+
+        with mock.patch.object(Path, "unlink", fail):
+            result = hygiene.sweep(self.root, hygiene.parse_args(["clean-rust-cache", "--force-age-evict"]))
+        self.assertEqual(result["errors"], ["busy split generated file"])
+        self.assertTrue(generated.exists())
+        self.assertFalse(any(marker.exists() for marker in markers))
+
     def test_no_pressure_no_expiry_and_split_build_layout(self):
         build = self.target / "debug/build"
         classic = file(build / "lib-a0123456789bcdef/out/o", size=40, hours=90)

@@ -253,7 +253,14 @@ def inspect_tree(path, names, snapshot, budget=None):
 
 
 def process_paths():
-    """Best-effort command-line references plus observable process working directories."""
+    """Best-effort command-line references (plus /proc/<pid>/cwd on POSIX).
+
+    On Windows, Win32_Process exposes CommandLine only — not another process's
+    PEB CurrentDirectory — so an idle process whose CWD sits inside a candidate
+    worktree without naming that path in argv is guarded instead by
+    caller_paths(), LOCK_GRACE_SECONDS (60 s), held Cargo locks, and NTFS
+    directory-in-use sharing locks during `git worktree remove`.
+    """
     if os.name == "nt":
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
@@ -474,8 +481,16 @@ def evict(path, snapshot, parents, budget):
     if not stat.S_ISDIR(snapshot[path][2]):
         path.unlink()
         return
-    if path.parent.name == "build" and re.search(r"-[0-9a-fA-F]{6,64}$", path.name):
-        # Invalidate Cargo's freshness markers before touching generated files.
+    if (
+        (path.parent.name == "build" and re.search(r"-[0-9a-fA-F]{6,64}$", path.name))
+        or (
+            path.parent.parent.name == "build"
+            and path.parent.parent.parent.name in PROFILES
+            and re.fullmatch(r"[0-9a-fA-F]{6,64}", path.name)
+        )
+    ):
+        # Invalidate Cargo's freshness markers before touching generated files
+        # in both classic (`build/<pkg>-<hash>`) and split (`build/<pkg>/<hash>`) layouts.
         for marker in (path / "output", path / "root-output"):
             if marker in snapshot:
                 evict(marker, snapshot, parents, budget)
@@ -489,6 +504,12 @@ def evict(path, snapshot, parents, budget):
 
 
 def clean_cache(root, args, report, budget, *, linked_checkout=False):
+    """Evict stale artifacts strictly inside `root / "target"`.
+
+    Any external `CARGO_TARGET_DIR` returned by `targets(root)` is checked and
+    locked via `hold_locks(roots, ...)` so concurrent shared-target builds block
+    eviction, but external target directories are never inventoried or deleted.
+    """
     target = root / "target"
     if not safe_root(target, args.names) or not target.is_dir() or guarded(target, args):
         return

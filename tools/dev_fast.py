@@ -17,15 +17,23 @@ import argparse
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
 import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))  # Also works under python -I.
-import build_hygiene  # noqa: E402
+_TOOLS_DIR = str(ROOT / "tools")
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        import build_hygiene
+        from _win_which import resolve_non_cwd_binary
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    import build_hygiene
+    from _win_which import resolve_non_cwd_binary
 
 
 SHADER_DIR = ROOT / "crates" / "elnath_client" / "src"
@@ -46,13 +54,18 @@ SHADER_NOTE = (
 )
 
 
-def detect_linkers(which=shutil.which) -> dict[str, str]:
-    """Return the known fast linkers that are on PATH."""
+def _default_which(spec: str) -> str | None:
+    resolved = resolve_non_cwd_binary(spec)
+    return str(resolved) if resolved is not None else None
+
+
+def detect_linkers(which=_default_which) -> dict[str, str]:
+    """Return the known fast linkers that are on PATH (excluding CWD)."""
     found = {}
     for name in LINKERS:
         path = which(name)
         if path:
-            found[name] = path
+            found[name] = str(path)
     return found
 
 
@@ -68,7 +81,7 @@ def linker_flags(found: dict[str, str], platform: str = sys.platform) -> str | N
     return None
 
 
-def linker_env(environ, which=shutil.which, platform: str = sys.platform) -> dict[str, str]:
+def linker_env(environ, which=_default_which, platform: str = sys.platform) -> dict[str, str]:
     """RUSTFLAGS override for a fast linker, keeping any flags the caller set."""
     flags = linker_flags(detect_linkers(which), platform)
     # CARGO_ENCODED_RUSTFLAGS wins over RUSTFLAGS, so leave that setup alone.
@@ -107,7 +120,13 @@ def format_assignment(key: str, value: str, platform: str = sys.platform) -> str
     return f"export {key}={shlex.quote(value)}"
 
 
-def execute(command: list[str], overrides: dict[str, str], dry_run: bool, no_hygiene=False) -> int:
+def execute(
+    command: list[str],
+    overrides: dict[str, str],
+    dry_run: bool,
+    no_hygiene: bool = False,
+    hygiene_on_failure: bool = False,
+) -> int:
     for key, value in overrides.items():
         print(format_assignment(key, value))
     print(subprocess.list2cmdline(command) if sys.platform == "win32" else shlex.join(command))
@@ -121,11 +140,16 @@ def execute(command: list[str], overrides: dict[str, str], dry_run: bool, no_hyg
         return 127
     except KeyboardInterrupt:
         return 130
-    if not no_hygiene and os.environ.get("ELNATH_NO_BUILD_HYGIENE") != "1":
+    should_run_hygiene = (
+        not no_hygiene
+        and os.environ.get("ELNATH_NO_BUILD_HYGIENE") != "1"
+        and (status == 0 or hygiene_on_failure)
+    )
+    if should_run_hygiene:
         try:
             build_hygiene.trigger_post_build(ROOT)
         except Exception as error:
-            # Cleanup is best effort, even after a failed Cargo command.
+            # Cleanup is best effort and never overrides Cargo's exit status.
             print(f"dev_fast: hygiene skipped: {error}", file=sys.stderr)
     return status
 
@@ -208,6 +232,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="print the command only")
     for build in (test, run):
         build.add_argument("--no-hygiene", action="store_true", help="skip post-build cleanup")
+        build.add_argument(
+            "--hygiene-on-failure",
+            action="store_true",
+            help="also schedule post-build cleanup when Cargo exits non-zero",
+        )
 
     watch = commands.add_parser("watch-shaders", help="audit shaders whenever one changes")
     watch.add_argument("--once", action="store_true", help="audit once and exit")
@@ -231,12 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "test":
         command = test_command(args.crate, args.filter, args.all_targets, extra)
         overrides = dict(DISPOSABLE_ENV) if args.disposable else {}
-        return execute(command, overrides, args.dry_run, args.no_hygiene)
+        return execute(command, overrides, args.dry_run, args.no_hygiene, args.hygiene_on_failure)
     if args.command == "run":
         if args.dynamic or args.shader_watch:
             print(SHADER_NOTE, file=sys.stderr)
         command = run_command(args.profile, args.dynamic, args.shader_watch, extra)
-        return execute(command, linker_env(os.environ), args.dry_run, args.no_hygiene)
+        return execute(command, linker_env(os.environ), args.dry_run, args.no_hygiene, args.hygiene_on_failure)
     if args.interval <= 0:
         parser.error("--interval must be positive")
     return watch_shaders(args.once, args.interval)

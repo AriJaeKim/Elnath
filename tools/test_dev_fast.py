@@ -41,6 +41,38 @@ class LinkerTests(unittest.TestCase):
             {"rust-lld": "/bin/rust-lld", "mold": "/bin/mold"},
         )
 
+    def test_default_linker_lookup_ignores_cwd_shadow_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            cwd_dir = base / "cwd"
+            real_dir = base / "real"
+            cwd_dir.mkdir()
+            real_dir.mkdir()
+            exe_name = "lld-link.cmd" if os.name == "nt" else "lld-link"
+            for folder in (cwd_dir, real_dir):
+                binary = folder / exe_name
+                binary.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+                if os.name != "nt":
+                    binary.chmod(0o755)
+
+            with (
+                mock.patch.object(Path, "cwd", return_value=cwd_dir),
+                mock.patch.dict(os.environ, {"PATH": str(cwd_dir)}, clear=False),
+            ):
+                self.assertEqual(dev_fast.detect_linkers(), {})
+
+            with (
+                mock.patch.object(Path, "cwd", return_value=cwd_dir),
+                mock.patch.dict(
+                    os.environ,
+                    {"PATH": f"{cwd_dir}{os.pathsep}{real_dir}"},
+                    clear=False,
+                ),
+            ):
+                found = dev_fast.detect_linkers()
+                self.assertIn("lld-link", found)
+                self.assertEqual(Path(found["lld-link"]).resolve().parent, real_dir)
+
     def test_flags_follow_host(self):
         both = {"lld-link": "x", "rust-lld": "y", "mold": "z"}
         self.assertEqual(dev_fast.linker_flags(both, "win32"), "-C linker=lld-link")
@@ -114,16 +146,22 @@ class CliTests(unittest.TestCase):
             invoke([command], {"ELNATH_NO_BUILD_HYGIENE": "1"})
             self.hygiene.assert_not_called()
 
-    def test_failed_cleanup_keeps_cargo_status(self):
+    def test_failed_cleanup_keeps_cargo_status_and_skips_failed_cargo_by_default(self):
         self.hygiene.side_effect = OSError("disk full")
         with mock.patch.dict(os.environ, {"ELNATH_NO_BUILD_HYGIENE": "0"}), \
                 mock.patch.object(dev_fast.subprocess, "run") as run, \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
-            for code in (0, 101):
-                run.return_value.returncode = code
-                self.assertEqual(dev_fast.main(["test"]), code)
-        self.assertEqual(self.hygiene.call_count, 2)
+            run.return_value.returncode = 0
+            self.assertEqual(dev_fast.main(["test"]), 0)
+            self.assertEqual(self.hygiene.call_count, 1)
+
+            run.return_value.returncode = 101
+            self.assertEqual(dev_fast.main(["test"]), 101)
+            self.assertEqual(self.hygiene.call_count, 1)
+
+            self.assertEqual(dev_fast.main(["test", "--hygiene-on-failure"]), 101)
+            self.assertEqual(self.hygiene.call_count, 2)
 
     def test_test_dry_run_starts_nothing(self):
         code, out, run = invoke(["test", "--filter", "silk", "--dry-run"])
