@@ -748,6 +748,8 @@ pub(crate) struct Sibling {
     toon: Option<&'static MeshMaterial3d<MToonMaterial>>,
     original: Option<&'static crate::fitting::OriginalPaint>,
     silk: Option<&'static MeshMaterial3d<Silk>>,
+    /// Regional soft tissue takes the part's `Silk` component and keeps its asset here.
+    regional: Option<&'static crate::secondary::render::Source>,
     skin_shade: Option<&'static SkinShade>,
 }
 
@@ -755,6 +757,20 @@ impl SiblingItem<'_, '_> {
     fn shares(&self, source: &Handle<MToonMaterial>) -> bool {
         self.original.is_some_and(|o| o.0 == *source) || self.toon.is_some_and(|m| m.0 == *source)
     }
+
+    /// The live paint, which palette edits write to.
+    fn paint(&self) -> Option<&Handle<Silk>> {
+        self.silk
+            .map(|silk| &silk.0)
+            .or_else(|| self.regional.map(|regional| &regional.silk))
+    }
+}
+
+/// The name of the part a first-person copy came from. `bevy_vrm1` appends its
+/// own label to the copy, and the "Head" in it says nothing about the surface.
+fn copied_name(name: &str) -> &str {
+    name.strip_suffix("VrmHeadOnly")
+        .map_or(name, |source| source.strip_suffix('/').unwrap_or(source))
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1253,14 +1269,21 @@ pub(crate) fn dress(
                 mesh_name = Some(inherited);
                 commands.entity(part.entity).insert(inherited.clone());
             }
-            primitive_name = primitive_name.or(sibling.primitive_name);
+            primitive_name = sibling.primitive_name.or(primitive_name);
             worn_shade = sibling.skin_shade.map(|shade| shade.0);
             // `fit` may have recolored the body half already and will not run again.
             worn = sibling
-                .silk
-                .and_then(|silk| materials.get(&silk.0))
+                .paint()
+                .and_then(|paint| materials.get(paint))
                 .map(|silk| (silk.color, silk.shade, silk.highlight, silk.under));
         }
+        let primitive_name = primitive_name.map(Name::as_str).map(|name| {
+            if part.head_copy {
+                copied_name(name)
+            } else {
+                name
+            }
+        });
         let name = name.map_or("", |n| n.0.as_str());
         let (mut kind, mut outline) = if custom {
             custom_surface(name)
@@ -1276,7 +1299,7 @@ pub(crate) fn dress(
                 .and_then(|parent| owners.get(parent.parent()).ok());
             let labels = [
                 mesh_name.map(|n| n.0.as_str()),
-                primitive_name.map(Name::as_str),
+                primitive_name,
                 owner.map(Name::as_str),
             ];
             if let Some(owned) = owned_surface(bare, labels.into_iter().flatten()) {
@@ -1383,7 +1406,7 @@ pub(crate) fn dress(
         if matches!(kind, IRIS | SCLERA) || (!custom && matches!(kind, FACE | LASH)) {
             let side = mesh_name
                 .and_then(|mesh| EyeSide::from_name(&mesh.0))
-                .or_else(|| primitive_name.and_then(|name| EyeSide::from_name(name.as_str())))
+                .or_else(|| primitive_name.and_then(EyeSide::from_name))
                 .or_else(|| EyeSide::from_name(name));
             commands.entity(part.entity).insert(Portrait { root, side });
         }
@@ -3067,6 +3090,107 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_loader_suffix_on_a_head_copy_is_not_eye_evidence() {
+        use bevy_vrm1::prelude::VrmHeadOnly;
+        for (name, source) in [
+            ("Coat/VrmHeadOnly", "Coat"),
+            ("Iris.Left/VrmHeadOnly", "Iris.Left"),
+            ("VrmHeadOnly", ""),
+            ("Head", "Head"),
+        ] {
+            assert_eq!(copied_name(name), source);
+        }
+        // Body primitive, the name on its copy, the surface, and whether the
+        // labels leave it ambiguous.
+        let cases = [
+            (Some("Coat"), "Coat/VrmHeadOnly", CLOTH, false),
+            (Some("Node"), "Node/VrmHeadOnly", CLOTH, true),
+            (None, "VrmHeadOnly", CLOTH, true),
+            (None, "Coat/VrmHeadOnly", CLOTH, false),
+            (Some("Eye_L"), "Eye_L/VrmHeadOnly", LASH, false),
+            (Some("Head"), "Head/VrmHeadOnly", LASH, false),
+        ];
+        for late in [false, true] {
+            for (node, label, kind, ambiguous) in cases {
+                // `named` copies carry their own labels and never ask a sibling.
+                for named in [false, true] {
+                    let context = format!("{label}, late: {late}, named: {named}");
+                    let mut app = dressing_app();
+                    let world = app.world_mut();
+                    let root = world.spawn(CustomAvatar).id();
+                    let source = world
+                        .resource_mut::<Assets<MToonMaterial>>()
+                        .add(MToonMaterial::default());
+                    let paint = || {
+                        (
+                            GltfMaterialName("CS / Lower".into()),
+                            GltfMeshName("Mesh".into()),
+                        )
+                    };
+                    let body = spawn_part(world, root, &source, paint());
+                    if let Some(node) = node {
+                        world.entity_mut(body).insert(Name::new(node));
+                    }
+                    if late {
+                        app.update();
+                    }
+                    let world = app.world_mut();
+                    let copy = spawn_part(world, root, &source, (VrmHeadOnly, Name::new(label)));
+                    if named {
+                        world.entity_mut(copy).insert(paint());
+                    }
+                    app.update();
+                    assert_eq!(dressed(&app, copy).kind, kind, "{context}");
+                    let flagged = |e| app.world().get::<AmbiguousPaint>(e).is_some();
+                    assert_eq!(flagged(copy), ambiguous, "{context}");
+                    // The body half has no name to read in the fourth case.
+                    if !named && node.is_some() {
+                        assert_eq!(dressed(&app, copy), dressed(&app, body), "{context}");
+                        assert_eq!(flagged(copy), flagged(body), "{context}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn late_head_copies_take_edited_paint_from_a_regional_body_half() {
+        use crate::secondary::render::Source;
+        use bevy_vrm1::prelude::VrmHeadOnly;
+        let mut app = dressing_app();
+        let world = app.world_mut();
+        let root = world.spawn(CustomAvatar).id();
+        let source = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial::default());
+        let body = spawn_part(world, root, &source, GltfMaterialName("CS.skin".into()));
+        app.update();
+
+        // What `render::attach` does to the part, then a palette edit.
+        let world = app.world_mut();
+        let silk = world.get::<MeshMaterial3d<Silk>>(body).unwrap().0.clone();
+        world
+            .entity_mut(body)
+            .remove::<MeshMaterial3d<Silk>>()
+            .insert(Source::worn(silk.clone()));
+        let edited = [0.1, 0.2, 0.3].map(|v| LinearRgba::rgb(v, v * 0.5, v * 0.25));
+        let under = Vec4::new(0.4, 0.3, 0.2, 0.5);
+        {
+            let mut silks = world.resource_mut::<Assets<Silk>>();
+            let mut paint = silks.get_mut(&silk).unwrap();
+            [paint.color, paint.shade, paint.highlight] = edited;
+            paint.under = under;
+        }
+        let copy = spawn_part(world, root, &source, VrmHeadOnly);
+        app.update();
+        let paint = dressed(&app, copy);
+        assert_eq!([paint.color, paint.shade, paint.highlight], edited);
+        assert_eq!(paint.under, under);
+        let handle = &app.world().get::<MeshMaterial3d<Silk>>(copy).unwrap().0;
+        assert_ne!(*handle, silk, "the copy owns its material");
     }
 
     #[test]

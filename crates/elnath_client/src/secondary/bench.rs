@@ -74,13 +74,57 @@ pub(super) struct Rig {
     pub joints: Vec<Entity>,
 }
 
+/// The glTF JSON of a shipped avatar.
+pub(super) fn read_json(file: &str) -> serde_json::Value {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/avatars");
+    let bytes = std::fs::read(std::path::Path::new(folder).join(file)).unwrap();
+    // A GLB opens with a 12-byte header, then the JSON chunk length and kind.
+    let end = 20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&bytes[20..end]).unwrap()
+}
+
+/// Every node of the file at rest under `root`, in file order.
+pub(super) fn spawn_nodes(
+    world: &mut World,
+    root: Entity,
+    json: &serde_json::Value,
+) -> Vec<Entity> {
+    let nodes = json["nodes"].as_array().unwrap();
+    let entities: Vec<_> = nodes
+        .iter()
+        .map(|node| {
+            let v = |key: &str| {
+                serde_json::from_value::<Vec<f32>>(node[key].clone()).unwrap_or_default()
+            };
+            let rest = Transform {
+                translation: v("translation")
+                    .try_into()
+                    .map_or(Vec3::ZERO, Vec3::from_array),
+                rotation: v("rotation")
+                    .try_into()
+                    .map_or(Quat::IDENTITY, Quat::from_array),
+                scale: v("scale").try_into().map_or(Vec3::ONE, Vec3::from_array),
+            };
+            world.spawn((rest, RestTransform(rest))).id()
+        })
+        .collect();
+    for (node, &entity) in nodes.iter().zip(&entities) {
+        for child in node["children"].as_array().into_iter().flatten() {
+            let child = entities[child.as_u64().unwrap() as usize];
+            world.entity_mut(child).insert(ChildOf(entity));
+        }
+    }
+    for &entity in &entities {
+        if !world.entity(entity).contains::<ChildOf>() {
+            world.entity_mut(entity).insert(ChildOf(root));
+        }
+    }
+    entities
+}
+
 impl Rig {
     pub fn yura() -> Self {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/avatars/yura.vrm");
-        let bytes = std::fs::read(path).unwrap();
-        // A GLB opens with a 12-byte header, then the JSON chunk length and kind.
-        let end = 20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let json: serde_json::Value = serde_json::from_slice(&bytes[20..end]).unwrap();
+        let json = read_json("yura.vrm");
         let springs: Springs =
             serde_json::from_value(json["extensions"]["VRMC_springBone"].clone()).unwrap();
 
@@ -114,40 +158,11 @@ impl Rig {
             s.set_executor(SingleThreadedExecutor::new());
         });
 
-        let nodes = json["nodes"].as_array().unwrap();
         let world = app.world_mut();
         let root = world
             .spawn((Response::default(), Transform::default()))
             .id();
-        let entities: Vec<_> = nodes
-            .iter()
-            .map(|node| {
-                let v = |key: &str| {
-                    serde_json::from_value::<Vec<f32>>(node[key].clone()).unwrap_or_default()
-                };
-                let rest = Transform {
-                    translation: v("translation")
-                        .try_into()
-                        .map_or(Vec3::ZERO, Vec3::from_array),
-                    rotation: v("rotation")
-                        .try_into()
-                        .map_or(Quat::IDENTITY, Quat::from_array),
-                    scale: v("scale").try_into().map_or(Vec3::ONE, Vec3::from_array),
-                };
-                world.spawn((rest, RestTransform(rest))).id()
-            })
-            .collect();
-        for (node, &entity) in nodes.iter().zip(&entities) {
-            for child in node["children"].as_array().into_iter().flatten() {
-                let child = entities[child.as_u64().unwrap() as usize];
-                world.entity_mut(child).insert(ChildOf(entity));
-            }
-        }
-        for &entity in &entities {
-            if !world.entity(entity).contains::<ChildOf>() {
-                world.entity_mut(entity).insert(ChildOf(root));
-            }
-        }
+        let entities = spawn_nodes(world, root, &json);
 
         let mut rig = Self {
             app,

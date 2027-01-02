@@ -253,11 +253,18 @@ type CustomFace = (
     Option<&'static EffectiveExpressionWeights>,
 );
 
+type ShippedRig = Or<(With<silk::Aster>, With<crate::avatar::ShippedId>)>;
+
+type Chest = (
+    &'static bevy_vrm1::prelude::ChestBoneEntity,
+    &'static crate::secondary::Response,
+);
+
 #[derive(bevy::ecs::system::SystemParam)]
 struct AvatarStatus<'w, 's> {
     fitted: Query<'w, 's, (&'static crate::fitting::Fitted, &'static Transform), With<VrmHandle>>,
     actors: Actors<'w, 's>,
-    chests: Query<'w, 's, &'static bevy_vrm1::prelude::ChestBoneEntity, With<silk::Aster>>,
+    chests: Query<'w, 's, Chest, ShippedRig>,
     bones: Query<'w, 's, &'static Transform>,
     waiting: Query<'w, 's, (), With<crate::avatar::Waiting>>,
     models: Query<'w, 's, (Has<Initialized>, Has<LookAt>), With<VrmHandle>>,
@@ -467,18 +474,17 @@ fn capture(
         }
         info!("Fitted {ready} avatar profiles");
         // An individual rig may be crossing its neutral pose at readback.
-        let scales = chests
+        let breathing = chests.iter().filter(|(_, r)| r.breathing()).count();
+        let stable = chests
             .iter()
-            .filter_map(|c| bones.get(c.0).ok())
-            .map(|bone| bone.scale);
-        let stable = scales
-            .clone()
-            .filter(|s| s.is_finite() && s.abs_diff_eq(Vec3::ONE, 0.04))
+            .filter_map(|(chest, _)| bones.get(chest.0).ok())
+            .filter(|bone| bone.scale == Vec3::ONE && bone.rotation.is_normalized())
             .count();
-        let breathing = scales.filter(|s| *s != Vec3::ONE).count();
-        info!("Secondary motion on {breathing} bundled chests, {stable} bounded");
-        if stable != bundled.iter().count() || (stable > 0 && breathing == 0) {
-            error!("Missing or unstable chest deformation");
+        let shipped = chests.iter().count();
+        info!("Breathing on {breathing} of {shipped} shipped chests, {stable} unscaled");
+        if stable != shipped || shipped < bundled.iter().count() || (shipped > 0 && breathing == 0)
+        {
+            error!("Missing, scaled or still chests");
             exit.write(AppExit::error());
             return;
         }

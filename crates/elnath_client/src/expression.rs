@@ -10,6 +10,7 @@ pub struct Reply {
     pub happy: bool,
 }
 
+const BLINK: &str = "blink";
 /// F6 steps through these, then back to neutral.
 const PREVIEWS: [&str; 5] = ["happy", "relaxed", "surprised", "angry", "sad"];
 const PREVIEW_EASE_S: f32 = 0.16;
@@ -281,7 +282,8 @@ pub struct Performance {
     /// Own LCG stream, so a gaze jump that loses its roll cannot move the idle
     /// blink schedule.
     saccade_seed: u32,
-    // Reuse released override names without masking authored idle tracks.
+    // Every name this writes, allocated once. Releasing an override returns its
+    // name here, so authored idle tracks stay unmasked without a new `String`.
     blink_key: String,
     vowel_keys: [String; viseme::NAMES.len()],
     preview_keys: [String; PREVIEWS.len()],
@@ -316,15 +318,26 @@ pub struct Performance {
     view: [f32; VIEW_NAMES.len()],
 }
 
+/// An empty override map with room for every name a [`Performance`] writes, so
+/// the first blink or vowel does not grow it. Twice the names, because a custom
+/// rig removes and inserts them, and a map over half full grows to drop its
+/// tombstones.
+pub(crate) fn override_slots() -> ExpressionOverrides {
+    const NAMES: usize = 1 + viseme::NAMES.len() + PREVIEWS.len() + VIEW_NAMES.len();
+    let mut weights = ExpressionOverrides::default();
+    weights.0.reserve(2 * NAMES);
+    weights
+}
+
 impl Performance {
     pub(crate) fn seeded(seed: u32) -> Self {
         let mut face = Self {
             seed,
             saccade_seed: seed ^ SACCADE_STREAM,
-            blink_key: "blink".to_owned(),
-            vowel_keys: default(),
-            preview_keys: default(),
-            view_keys: default(),
+            blink_key: BLINK.to_owned(),
+            vowel_keys: viseme::NAMES.map(str::to_owned),
+            preview_keys: PREVIEWS.map(str::to_owned),
+            view_keys: VIEW_NAMES.map(str::to_owned),
             view_owned: default(),
             blink_s: 0.,
             speech_s: 0.,
@@ -489,7 +502,7 @@ impl Performance {
                 face.vowels[i],
             );
         }
-        set(&mut self.blink_key, "blink", asked.blink, face.blink);
+        set(&mut self.blink_key, BLINK, asked.blink, face.blink);
         for (i, name) in PREVIEWS.into_iter().enumerate() {
             set(
                 &mut self.preview_keys[i],
@@ -1531,6 +1544,37 @@ pub(crate) mod tests {
         };
         for custom in [false, true] {
             assert_eq!(trace(custom), trace(custom));
+        }
+    }
+
+    #[test]
+    fn a_custom_rig_allocates_nothing_from_its_first_blink_and_vowel() {
+        let settings = view_settings(&VIEW_NAMES);
+        for custom in [true, false] {
+            let mut face = Performance::seeded(37);
+            let mut weights = override_slots();
+            let [mut blinks, mut vowels, mut releases] = [0; 3];
+            // No warm-up. Count from frame one over 60 s.
+            let used = crate::heap::allocs(|| {
+                let mut held = false;
+                for i in 0..3600 {
+                    face.eye = Some(seen((i % 90) as f32 - 45., -20.));
+                    face.gaze = Some(seen(if i % 80 < 40 { -35. } else { 35. }, -20.));
+                    face.preview = (i % 400 < 200).then_some(i / 400 % PREVIEWS.len());
+                    let audio = (i % 60 < 15).then_some(viseme::VoiceFrame::Cued([0.15; 5]));
+                    face.advance(1. / 60., audio, &mut weights, Some(&settings), custom);
+                    let on = |name| weights.0.get(name).is_some_and(|weight| *weight > 0.);
+                    blinks += usize::from(on(BLINK));
+                    vowels += usize::from(on(viseme::NAMES[0]));
+                    let keyed = weights.0.contains_key(BLINK);
+                    releases += usize::from(held && !keyed);
+                    held = keyed;
+                }
+            });
+            assert_eq!(used, 0, "custom: {custom}");
+            assert!(blinks > 0 && vowels > 0);
+            // Only a custom rig hands its names back between blinks.
+            assert_eq!(releases > 5, custom, "{releases} releases");
         }
     }
 

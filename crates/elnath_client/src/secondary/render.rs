@@ -104,6 +104,17 @@ pub(crate) struct Source {
     standard: Option<Handle<StandardMaterial>>,
 }
 
+#[cfg(test)]
+impl Source {
+    pub(crate) fn worn(silk: Handle<Silk>) -> Self {
+        Self {
+            silk,
+            original: None,
+            standard: None,
+        }
+    }
+}
+
 type Surfaces<'w, 's> = Query<
     'w,
     's,
@@ -833,7 +844,7 @@ impl Skin {
         } else if controlled {
             0.
         } else {
-            (response.chest_scale(now as f32 * 1.65).z - 1.) * 0.12
+            response.cage_breath_m()
         };
         let contacts = metrics.is_none() || crate::motion_qa::contacts_enabled();
         let clip = if metrics.is_some() { frame } else { 0 };
@@ -2132,14 +2143,18 @@ mod tests {
     }
 
     #[test]
-    fn unhealthy_solver_returns_breathing_to_the_legacy_chest() {
-        use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform};
+    fn a_solver_failure_neither_scales_the_chest_nor_skips_a_breath() {
+        use bevy_vrm1::prelude::{ChestBoneEntity, RestGlobalTransform, RestTransform};
         let (mut app, owner, part, _) = scene();
-        app.init_resource::<Time>()
-            .add_systems(Update, (animate, super::super::breathe).chain());
+        app.init_resource::<Time>().add_systems(Update, animate);
+        super::super::register_breathing(&mut app);
         let chest = app
             .world_mut()
-            .spawn((RestTransform(Transform::default()), Transform::default()))
+            .spawn((
+                RestTransform(Transform::default()),
+                RestGlobalTransform::default(),
+                Transform::default(),
+            ))
             .id();
         app.world_mut().entity_mut(owner).insert((
             silk::Aster,
@@ -2152,19 +2167,19 @@ mod tests {
         install_binding(app.world_mut(), owner, binding(owner, part)).unwrap();
         app.update();
         assert!(app.world().get::<Skin>(owner).unwrap().healthy);
-        assert_eq!(
-            app.world().get::<Transform>(chest).unwrap().scale,
-            Vec3::ONE
-        );
+        let solved = *app.world().get::<Transform>(chest).unwrap();
+        assert_eq!(solved.scale, Vec3::ONE);
+        assert_ne!(solved.rotation, Quat::IDENTITY);
         app.world_mut()
             .entity_mut(owner)
             .insert(GlobalTransform::from_scale(Vec3::ZERO));
+        // The clock stands still, so the breath must too.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::ZERO);
         app.update();
         assert!(!app.world().get::<Skin>(owner).unwrap().healthy);
-        assert_ne!(
-            app.world().get::<Transform>(chest).unwrap().scale,
-            Vec3::ONE
-        );
+        assert_eq!(*app.world().get::<Transform>(chest).unwrap(), solved);
     }
 
     #[test]

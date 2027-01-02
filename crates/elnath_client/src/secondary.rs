@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod bench;
 pub(crate) mod bind;
+mod breath;
 pub(crate) mod ccd;
 mod clock;
 mod cloth;
@@ -13,11 +14,11 @@ pub(crate) mod render;
 pub(crate) mod soft_tissue;
 pub(crate) mod spring;
 mod threadfit;
-use crate::{atmosphere::EnvironmentWind, live, online::Snapshot, silk::Aster};
+use crate::{atmosphere::EnvironmentWind, live, online::Snapshot};
 use bevy::{app::AnimationSystems, ecs::reflect::ReflectComponent, math::Affine3A, prelude::*};
-use bevy_vrm1::prelude::{
-    ChestBoneEntity, RestTransform, SpringJointProps, SpringRoot, VrmSystemSets,
-};
+use bevy_vrm1::prelude::{RestTransform, SpringJointProps, SpringRoot, VrmSystemSets};
+#[cfg(test)]
+pub(crate) use breath::register_alone as register_breathing;
 use elnath_sim::{ActionKind, ActorAction, DODGE_TICKS, combat::CombatActionState};
 
 pub(crate) const STEP_S: f32 = 1. / elnath_core::TICKS_PER_SECOND as f32;
@@ -62,10 +63,12 @@ pub fn register(app: &mut App) {
     }
     app.register_required_components::<SpringRoot, LocalSleep>();
     app.init_resource::<Borrowed>()
+        .init_resource::<crate::locomotion::ClipPose>()
         .add_systems(
             PostUpdate,
-            breathe
+            breath::breathe
                 .after(AnimationSystems)
+                .after(crate::locomotion::Posed)
                 .before(TransformSystems::Propagate),
         )
         .add_systems(
@@ -127,6 +130,7 @@ pub(crate) struct Response {
     velocity: Vec3,
     offset: Vec3,
     rate: Vec3,
+    breath: breath::Breath,
 }
 
 impl Response {
@@ -145,7 +149,10 @@ impl Response {
         work: Option<elnath_sim::Task>,
     ) {
         if !velocity.is_finite() || !forward.is_finite() || velocity.abs().max_element() > 25. {
-            *self = Self::default();
+            *self = Self {
+                breath: self.breath,
+                ..default()
+            };
             return;
         }
         let forward = forward.normalize_or_zero();
@@ -188,15 +195,10 @@ impl Response {
         (self.offset * 16. - self.velocity * 0.055).clamp_length_max(MAX_WIND_MPS)
     }
 
-    fn chest_scale(&self, phase: f32) -> Vec3 {
-        let breath = phase.sin() * 0.006;
+    /// How far a breath and a landing push the regional chest cages, in metres.
+    fn cage_breath_m(&self) -> f32 {
         let compression = (-self.offset.y * 0.85).clamp(-0.012, 0.025);
-        let width = 1. + compression * 0.5;
-        Vec3::new(
-            width + breath * 0.5,
-            1. - compression + breath,
-            width + breath * 1.6,
-        )
+        (compression * 0.5 + self.breath.swell() * 0.0096) * 0.12
     }
 }
 
@@ -275,6 +277,7 @@ pub(crate) fn replicated(
         if snapshot.tick < tick || ticks > clock::MAX_PACKET_GAP_TICKS {
             *response = Response {
                 last_packet: response.last_packet,
+                breath: response.breath,
                 ..default()
             };
         } else {
@@ -302,37 +305,6 @@ pub(crate) fn replicated(
                 let ground_y = ground_height(&valley, paving.as_deref(), at.xz());
                 response.sample(velocity, pose.rotation * Vec3::Z, at.y - ground_y, work);
             }
-        }
-    }
-}
-
-type AnimatedChest<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Response,
-        &'static ChestBoneEntity,
-        Option<&'static crate::avatar::Timing>,
-        Option<&'static render::Skin>,
-    ),
-    With<Aster>,
->;
-
-// Only Aster guarantees the chest axes and a rotation-only clip.
-pub(super) fn breathe(
-    time: Res<Time>,
-    rigs: AnimatedChest,
-    mut bones: Query<(&RestTransform, &mut Transform)>,
-) {
-    for (response, chest, timing, skin) in &rigs {
-        if let Ok((rest, mut bone)) = bones.get_mut(chest.0) {
-            if skin.is_some_and(|s| s.healthy) {
-                bone.scale = rest.0.scale;
-                continue;
-            }
-            let phase = time.elapsed_secs_wrapped() * 1.65
-                + timing.copied().unwrap_or_default().phase_rad();
-            bone.scale = rest.0.scale * response.chest_scale(phase);
         }
     }
 }
@@ -671,15 +643,14 @@ mod tests {
         }
         let before = r.offset.y;
         r.step(Vec3::ZERO, Vec3::Z);
-        assert!(r.offset.y < before && r.chest_scale(0.).y < 0.995);
+        assert!(r.offset.y < before && r.slump_rad() > 0.005);
         r.step(Vec3::ZERO, Vec3::X);
         assert!(r.wind().z < -0.02);
         for _ in 0..120 {
             r.step(Vec3::ZERO, Vec3::X);
         }
         assert!(r.wind().length() < 1e-6 && r.rate.length() < 1e-6);
-        assert!(r.chest_scale(0.).abs_diff_eq(Vec3::ONE, 1e-6));
-        assert!(r.chest_scale(1.).z > 1.);
+        assert!(r.slump_rad().abs() < 1e-6 && r.cage_breath_m().abs() < 1e-6);
     }
 
     #[test]
@@ -690,7 +661,7 @@ mod tests {
             r.step(Vec3::splat(24. * sign), Vec3::Z * sign);
             assert!(r.wind().length() <= MAX_WIND_MPS + 1e-6);
             assert!(r.offset.length() <= MAX_OFFSET_M + 1e-6);
-            assert!(r.chest_scale(i as f32).abs_diff_eq(Vec3::ONE, 0.04));
+            assert!(r.slump_rad().abs() <= 0.03 && r.cage_breath_m().abs() < 0.003);
         }
         for bad in [f32::MAX, f32::INFINITY, f32::NAN] {
             r.step(Vec3::splat(bad), Vec3::Z);

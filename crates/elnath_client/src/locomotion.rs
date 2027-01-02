@@ -912,11 +912,16 @@ pub fn register(app: &mut App) {
         .add_systems(PostUpdate, restore_clip.before(AnimationSystems))
         .add_systems(
             PostUpdate,
-            pose.after(AnimationSystems)
+            pose.in_set(Posed)
+                .after(AnimationSystems)
                 .after(restore_clip)
                 .before(TransformSystems::Propagate),
         );
 }
+
+/// The gait has posed every body. Turns on top of it run after this.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Posed;
 
 pub(crate) fn react(
     mut cues: MessageReader<Reply>,
@@ -1445,6 +1450,23 @@ impl Gait {
 
     fn weights(&self) -> (f32, f32) {
         (smooth(self.speed / WALK_MPS), run_share(self.speed))
+    }
+
+    /// How hard the body works, from 0 at rest to 1 at a run or a dodge.
+    pub(crate) fn effort(&self) -> f32 {
+        const WALK: f32 = 0.15;
+        const FIGHT: f32 = 0.6;
+        const WORK: f32 = 0.4;
+        let (walk, run) = self.weights();
+        let effort = (WALK * walk + (1. - WALK) * run)
+            .max(f32::from(self.dodging))
+            .max(FIGHT * self.combat.weight())
+            .max(WORK * self.gather.max(self.craft));
+        if effort.is_finite() {
+            effort.clamp(0., 1.)
+        } else {
+            0.
+        }
     }
 }
 
@@ -2042,10 +2064,10 @@ fn bind(
 // Restore before sampling the next clip, including joints without animation
 // tracks. Never feed last frame's procedural contribution back into a blend.
 #[derive(Resource, Default)]
-struct ClipPose(Vec<(Entity, Quat, Vec3)>);
+pub(crate) struct ClipPose(Vec<(Entity, Quat, Vec3)>);
 
 impl ClipPose {
-    fn repose(
+    pub(crate) fn repose(
         &mut self,
         bones: &mut Query<&mut Transform>,
         id: Entity,
@@ -2058,7 +2080,7 @@ impl ClipPose {
     }
 }
 
-fn restore_clip(mut saved: ResMut<ClipPose>, mut bones: Query<&mut Transform>) {
+pub(crate) fn restore_clip(mut saved: ResMut<ClipPose>, mut bones: Query<&mut Transform>) {
     // Newest first, so a joint posed twice ends on its sampled value.
     for (id, rotation, translation) in saved.0.drain(..).rev() {
         if let Ok(mut bone) = bones.get_mut(id) {
