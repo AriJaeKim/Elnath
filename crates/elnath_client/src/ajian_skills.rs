@@ -1,20 +1,27 @@
-//! Stair, reversal and crouch shaping from the analytical skills of
+//! Stair, reversal, jump and crouch shaping from the analytical skills of
 //! `ajian-motion` (MIT, see NOTICE), ported there from Ajian Motion 6.5.0.
 //!
 //! The samplers return whole poses for their own rig. Elnath takes only what its
-//! solver does not already decide: trunk lean and roll, pelvis drop and the height
-//! of a swinging foot. Support, reach and the ground under each sole stay with
+//! solver does not already decide: trunk lean and roll, pelvis drop, the height of
+//! a swinging foot, and the gaze and arm raise of a jump. Support, reach and the ground under each sole stay with
 //! `pose`, so a planted foot never sees any of this. Nothing here allocates, reads
-//! the simulation or writes to it.
+//! the simulation or writes to it. The `_held` samplers keep what depends only on
+//! the parameters, and return the same bits as the plain ones.
 //!
 //! `+X` is the character's own left and side 0. The samplers call `+X` the right,
 //! so their right foot is side 0 here. A negative roll leans into a left turn.
 
 use super::{STEP_S, lerp, settle, smooth};
-use ajian_motion::skills::{
-    recovery::{sample_crouch_move, sample_reversal},
-    stairs::{StairParams, sample_stair_phase},
+use ajian_motion::{
+    Held,
+    skills::{
+        jump::{JumpKind, JumpMemo, JumpParams, JumpSample, flight_duration_s, sample_jump_held},
+        recovery::{ReversalMemo, sample_crouch_move_held, sample_reversal_held},
+        stairs::{StairMemo, StairParams, sample_stair_phase_held},
+    },
+    types::JointId,
 };
+use bevy::math::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
 // Climb and travel share this rate, so their ratio is the true grade from the
@@ -41,6 +48,32 @@ const MAX_TURN_RAD: f32 = PI - 0.01;
 // A landing bends the legs 135 mm. The sampler's full crouch drops its pelvis
 // from 0.910 to 0.583 m.
 const LANDING_LEVEL: f32 = 0.135 / (0.910 - 0.583);
+
+// Below the sampler's slowest running jump, a jump is its standing spring.
+const STRIDE_JUMP_MPS: f32 = 2.05;
+const GRAVITY_MPS2: f32 = 9.81;
+// The sampled arms fling up to 105 degrees. `pose` already raises them a little.
+const JUMP_ARM_SHARE: f32 = 0.3;
+const JUMP_RATE: f32 = 20.;
+// Slower, so that arms coming down do not outrun the stride that resumes.
+const JUMP_RELEASE_RATE: f32 = 14.;
+
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    params: JumpParams,
+    takeoff_mps: f32,
+    // Share of the flight behind, from 0 to 1. It never runs back.
+    flown: f32,
+}
+
+/// What a jump adds to the airborne pose, in radians. `look` is the pitch of the
+/// head in the world, and `arms` raises both arms forward.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Leap {
+    pub pitch: f32,
+    pub look: f32,
+    pub arms: f32,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Reversal {
@@ -76,6 +109,14 @@ pub(super) struct Skills {
     // Drop, pitch and roll, eased so that a second reversal cannot pop.
     brace: [f32; 3],
     brace_rate: [f32; 3],
+    jump: Option<Jump>,
+    // Trunk pitch, gaze and arm raise, eased in and out like the brace.
+    leap: [f32; 3],
+    leap_rate: [f32; 3],
+    reversal_memo: Held<ReversalMemo>,
+    jump_memo: Held<JumpMemo>,
+    // The flight of stairs, and the same stride on the level.
+    stair_memos: [Held<StairMemo>; 2],
 }
 
 impl Skills {
@@ -102,7 +143,8 @@ impl Skills {
         if let Some(turn) = &mut self.reversal {
             turn.elapsed_s += STEP_S;
             let u = turn.elapsed_s / RECOVERY_S;
-            let sample = sample_reversal(turn.speed_mps, turn.yaw_rad, u);
+            let sample =
+                sample_reversal_held(turn.speed_mps, turn.yaw_rad, u, &mut self.reversal_memo);
             goal = [
                 -sample.pelvis_offset.y,
                 sample.trunk_pitch_rad,
@@ -130,6 +172,66 @@ impl Skills {
         });
     }
 
+    /// The actor left the ground at `rise_mps`. Walking off an edge is no jump.
+    pub fn take_off(&mut self, speed_mps: f32, rise_mps: f32) {
+        if !(speed_mps.is_finite() && rise_mps.is_finite() && rise_mps > 0.) {
+            return;
+        }
+        let kind = if speed_mps < STRIDE_JUMP_MPS {
+            JumpKind::Spring
+        } else {
+            JumpKind::Stride
+        };
+        self.jump = Some(Jump {
+            // The sampler keeps the height to its own range, below Elnath's.
+            params: JumpParams {
+                kind,
+                height_m: rise_mps * rise_mps / (2. * GRAVITY_MPS2),
+                speed_mps,
+                ..JumpParams::default()
+            },
+            takeoff_mps: rise_mps,
+            flown: 0.,
+        });
+    }
+
+    /// One fixed tick of a jump. `rise_mps` is the vertical speed of an airborne
+    /// actor, or `None` once it lands, dodges or dashes.
+    pub fn fly(&mut self, rise_mps: Option<f32>) {
+        let mut goal = [0.; 3];
+        match (&mut self.jump, rise_mps) {
+            (Some(jump), Some(rise_mps)) => {
+                // The speed of a ballistic flight falls evenly from takeoff to its
+                // mirror image, so it tells the share flown at any height.
+                if rise_mps.is_finite() {
+                    let flown = (0.5 * (1. - rise_mps / jump.takeoff_mps)).clamp(0., 1.);
+                    jump.flown = jump.flown.max(flown);
+                }
+                let t_s = jump.flown * flight_duration_s(&jump.params);
+                let sample = sample_jump_held(&jump.params, t_s, &mut self.jump_memo);
+                let (look, arms) = gaze_and_arms(&sample);
+                goal = [sample.trunk_pitch_rad, look, JUMP_ARM_SHARE * arms];
+            }
+            _ => self.jump = None,
+        }
+        let omega = if self.jump.is_some() {
+            JUMP_RATE
+        } else {
+            JUMP_RELEASE_RATE
+        };
+        for ((x, rate), goal) in self.leap.iter_mut().zip(&mut self.leap_rate).zip(goal) {
+            settle(x, rate, goal, omega);
+            if self.jump.is_none() && x.abs() < 1e-6 && rate.abs() < 1e-4 {
+                (*x, *rate) = (0., 0.);
+            }
+        }
+    }
+
+    pub fn leap(&self) -> Leap {
+        let [pitch, look, arms] = self.leap;
+        Leap { pitch, look, arms }
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -150,7 +252,14 @@ impl Skills {
 
     /// The stair shaping at a stride `phase` in radians. `weight` fades it with
     /// the stride.
-    pub fn stairs(&self, phase: f32, speed_mps: f32, run: f32, step_m: f32, weight: f32) -> Stairs {
+    pub fn stairs(
+        &mut self,
+        phase: f32,
+        speed_mps: f32,
+        run: f32,
+        step_m: f32,
+        weight: f32,
+    ) -> Stairs {
         let grade = self.grade();
         let [from, to] = STAIR_GRADES;
         let weight = weight * smooth((grade.abs() - from) / (to - from));
@@ -160,7 +269,9 @@ impl Skills {
         let tread_m = step_m.clamp(TREAD_M[0], TREAD_M[1]);
         // The left foot of the sampler is side 1, mid-stance at three quarters.
         let p = phase / TAU - 0.75;
-        let [flight, level] = [grade * tread_m, 0.].map(|rise_m| {
+        let [flight_memo, level_memo] = &mut self.stair_memos;
+        let rises = [(grade * tread_m, flight_memo), (0., level_memo)];
+        let [flight, level] = rises.map(|(rise_m, memo)| {
             let params = StairParams {
                 tread_m,
                 rise_m: rise_m.clamp(-RISE_M, RISE_M),
@@ -168,7 +279,7 @@ impl Skills {
                 run_blend: run,
                 ..StairParams::default()
             };
-            sample_stair_phase(&params, p)
+            sample_stair_phase_held(&params, p, memo)
         });
         // The gait has its own level lean and lift. Add what the steps add.
         Stairs {
@@ -182,6 +293,25 @@ impl Skills {
     }
 }
 
+// World pitch of the head, and how far the upper arms are raised forward.
+fn gaze_and_arms(sample: &JumpSample) -> (f32, f32) {
+    let turn = |joints: &[JointId]| {
+        joints.iter().fold(Quat::IDENTITY, |turn, &joint| {
+            turn * Quat::from_array(sample.pose.rot(joint).to_array())
+        })
+    };
+    let chest = turn(&[
+        JointId::Hips,
+        JointId::Spine,
+        JointId::Chest,
+        JointId::UpperChest,
+    ]);
+    let ahead = chest * turn(&[JointId::Neck, JointId::Head]) * Vec3::Z;
+    // Both arms rise alike, and hang along -Y at rest.
+    let arm = chest * turn(&[JointId::RightShoulder, JointId::RightUpperArm]) * Vec3::NEG_Y;
+    ((-ahead.y).atan2(ahead.z), arm.z.atan2(-arm.y))
+}
+
 /// Pelvis drop in metres and trunk pitch in radians of a landing `crouch`, which
 /// runs from 0 to 1. `walking` is the weight of the stride whose `phase`, in
 /// radians, it follows: a stand may move its phase at once.
@@ -189,8 +319,10 @@ pub(super) fn landing(crouch: f32, phase: f32, walking: f32) -> (f32, f32) {
     if crouch <= 0. {
         return (0., 0.);
     }
-    let at = |p: f32| {
-        let sample = sample_crouch_move(LANDING_LEVEL * crouch, p);
+    // Both samples share one crouch, which is new on every tick of a landing.
+    let mut memo = Held::new();
+    let mut at = |p: f32| {
+        let sample = sample_crouch_move_held(LANDING_LEVEL * crouch, p, &mut memo);
         (-sample.pelvis_offset.y, sample.trunk_pitch_rad)
     };
     let (still, moving) = (at(0.), at(phase / TAU - 0.25));
@@ -204,6 +336,11 @@ pub(super) fn landing(crouch: f32, phase: f32, walking: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::locomotion::{Gait, RUN_MPS, WALK_MPS};
+    use ajian_motion::skills::{
+        jump::sample_jump,
+        recovery::{sample_crouch_move, sample_reversal},
+        stairs::sample_stair_phase,
+    };
     use bevy::prelude::default;
 
     fn unit(pose: &ajian_motion::types::Pose) -> bool {
@@ -252,7 +389,7 @@ mod tests {
             let run = gait.weights().1;
             let step = gait.stride_m() * 0.5;
             for (grade, leans) in [(0.25, 1.), (-0.25, -1.)] {
-                let skills = climbing(speed, grade);
+                let mut skills = climbing(speed, grade);
                 assert!((skills.grade() - grade).abs() < 1e-4);
                 let mut most = [0_f32; 2];
                 for i in 0..128 {
@@ -271,7 +408,7 @@ mod tests {
                 assert!((most[0] - most[1]).abs() < 1e-3, "{most:?}");
             }
             // A level stride, a stand and one curb.
-            let level = climbing(speed, 0.);
+            let mut level = climbing(speed, 0.);
             assert_eq!(level.stairs(1., speed, run, step, 1.), Stairs::default());
             assert_eq!(
                 climbing(speed, 0.25).stairs(1., speed, run, step, 0.),
@@ -333,5 +470,120 @@ mod tests {
             assert!((drop - 0.135).abs() < 0.005, "{drop}");
             assert!((0.18..0.26).contains(&pitch), "{pitch}");
         }
+    }
+
+    // Every tick of a level jump, from the one that leaves the ground.
+    fn flight(takeoff_mps: f32) -> impl Iterator<Item = f32> {
+        (0..)
+            .map(move |tick| takeoff_mps - GRAVITY_MPS2 * STEP_S * tick as f32)
+            .take_while(move |rise| *rise > -takeoff_mps)
+    }
+
+    #[test]
+    fn held_samples_match_the_plain_ones_bit_for_bit() {
+        for grade in [0.25, -0.25] {
+            let mut skills = climbing(WALK_MPS, grade);
+            for i in 0..64 {
+                let phase = TAU * i as f32 / 64.;
+                let held = skills.stairs(phase, WALK_MPS, 0., 0.35, 1.);
+                let fresh = climbing(WALK_MPS, grade).stairs(phase, WALK_MPS, 0., 0.35, 1.);
+                assert_eq!(held, fresh);
+            }
+            assert!(skills.stair_memos.iter().all(|memo| memo.hits() == 63));
+        }
+        let mut reversal = Held::new();
+        let mut jump = Held::new();
+        for (kind, speed_mps) in [(JumpKind::Spring, 0.), (JumpKind::Stride, RUN_MPS)] {
+            let params = JumpParams {
+                kind,
+                speed_mps,
+                ..JumpParams::default()
+            };
+            for i in 0..=64 {
+                let u = i as f32 / 64.;
+                assert_eq!(
+                    sample_jump_held(&params, u, &mut jump),
+                    sample_jump(&params, u)
+                );
+                assert_eq!(
+                    sample_reversal_held(speed_mps, 2., u, &mut reversal).pose,
+                    sample_reversal(speed_mps, 2., u).pose
+                );
+            }
+        }
+        assert_eq!((jump.misses(), reversal.misses()), (2, 2));
+    }
+
+    #[test]
+    fn a_jump_opens_the_trunk_flings_the_arms_and_lets_go() {
+        for speed in [0., WALK_MPS, STRIDE_JUMP_MPS, RUN_MPS] {
+            let mut skills = Skills::default();
+            skills.take_off(speed, 4.5);
+            assert_eq!(skills.leap(), Leap::default(), "no step at takeoff");
+            let (mut last, mut rates) = (Leap::default(), [0_f32; 3]);
+            let (mut most, mut ticks) = (Leap::default(), 0);
+            let (mut up, mut down) = (0_f32, 0_f32);
+            let rises = flight(4.5).map(Some).chain(std::iter::repeat(None));
+            for rise in rises {
+                skills.fly(rise);
+                let leap = skills.leap();
+                assert!(
+                    (-0.01..JUMP_ARM_SHARE * 2.2).contains(&leap.arms),
+                    "{leap:?}"
+                );
+                let now = [
+                    leap.pitch - last.pitch,
+                    leap.look - last.look,
+                    leap.arms - last.arms,
+                ]
+                .map(|x| x / STEP_S);
+                for (now, before) in now.iter().zip(rates) {
+                    assert!((now - before).abs() < 3.5, "{speed} {now} {before}");
+                }
+                (last, rates) = (leap, now);
+                most.arms = most.arms.max(leap.arms);
+                up = up.min(leap.look);
+                down = down.max(leap.look);
+                if rise.is_none() {
+                    ticks += 1;
+                    assert!(skills.jump.is_none() && ticks < 100);
+                    if leap == Leap::default() {
+                        break;
+                    }
+                }
+            }
+            assert!(most.arms > 0.4, "{most:?}");
+            assert!(up < -0.1 && down > 0.05, "looks up, then at the ground");
+            assert_eq!(skills.jump_memo.misses(), 1);
+        }
+    }
+
+    #[test]
+    fn a_fall_or_a_bad_speed_is_no_jump() {
+        let mut skills = Skills::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            skills.take_off(WALK_MPS, bad);
+            skills.take_off(bad, 4.5);
+        }
+        skills.take_off(WALK_MPS, 0.);
+        skills.take_off(WALK_MPS, -2.);
+        skills.fly(Some(-1.));
+        assert!(skills.jump.is_none());
+        assert_eq!(skills.leap(), Leap::default());
+        // A bad tick holds the flight where it was.
+        skills.take_off(WALK_MPS, 4.5);
+        skills.fly(Some(0.));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            skills.fly(Some(bad));
+            assert_eq!(skills.jump.unwrap().flown, 0.5);
+        }
+        // Falling past the takeoff height holds the end of the flight.
+        skills.fly(Some(-40.));
+        assert_eq!(skills.jump.unwrap().flown, 1.);
+        let Leap { pitch, look, arms } = skills.leap();
+        assert!([pitch, look, arms].iter().all(|x| x.is_finite()));
+        skills.reset();
+        assert_eq!(skills.leap(), Leap::default());
+        assert!(skills.jump.is_none() && !skills.jump_memo.is_populated());
     }
 }
