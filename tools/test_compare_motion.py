@@ -215,6 +215,51 @@ class CompareMotionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "symlink"):
                     cm.load_report(on_dir)
 
+    def test_malformed_regional_and_deep_json_exit_2_without_traceback(self) -> None:
+        script = Path(__file__).resolve().parent / "compare_motion.py"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            off_dir = write_motion_dir(root / "off", make_capture(False))
+
+            # "regional": null and "regional": [] must fail cleanly (ValueError / exit 2, no AttributeError)
+            for label, bad_regional in (("regional_null", None), ("regional_list", [])):
+                bad_on = make_capture(True)
+                bad_on["regional"] = bad_regional
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(ValueError, "regional"):
+                        cm.compare(bad_on, make_capture(False))
+                    bad_dir = write_motion_dir(root / label, bad_on)
+                    res = subprocess.run(
+                        [sys.executable, "-I", "-B", str(script), str(bad_dir), str(off_dir)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertIn("Error:", res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+                    self.assertNotIn("AttributeError", res.stderr)
+
+            # Deeply nested JSON (RecursionError) must fail cleanly (ValueError / exit 2, no traceback)
+            deep_dir = root / "deep"
+            deep_dir.mkdir()
+            (deep_dir / "motion_report.json").write_text(
+                '{"a":' * 1500 + "{}" + "}" * 1500, encoding="utf-8"
+            )
+            res_deep = subprocess.run(
+                [sys.executable, "-I", "-B", str(script), str(deep_dir), str(off_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_deep.returncode, 2, res_deep.stderr)
+            self.assertIn("Error:", res_deep.stderr)
+            self.assertNotIn("Traceback", res_deep.stderr)
+
+            with patch("compare_motion.json.loads", side_effect=RecursionError("max depth")):
+                with self.assertRaisesRegex(ValueError, "malformed JSON"):
+                    cm.load_report(off_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

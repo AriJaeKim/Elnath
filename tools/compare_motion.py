@@ -89,17 +89,21 @@ def load_report(folder: Path) -> dict[str, Any]:
         raw_bytes = fh.read(MAX_REPORT_BYTES + 1)
     if len(raw_bytes) > MAX_REPORT_BYTES:
         raise ValueError(f"report exceeds {MAX_REPORT_BYTES} byte limit: {path}")
-    data = json.loads(
-        raw_bytes.decode("utf-8"),
-        parse_constant=_reject_json_constant,
-        object_pairs_hook=_reject_duplicate_keys,
-    )
+    try:
+        data = json.loads(
+            raw_bytes.decode("utf-8"),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_duplicate_keys,
+        )
+    except RecursionError as exc:
+        raise ValueError(f"malformed JSON in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"expected top-level JSON object in {path}")
     return data
 
 
 def check_contacts(regional: dict[str, Any], enabled: bool) -> None:
+    require(isinstance(regional, dict), "expected regional object")
     # Metrics::record adds six u32 projection counts once per sampled tick.
     totals = [0] * CONTACT_PAIRS
     traces = regional["traces"]
@@ -152,13 +156,21 @@ def compare(on: dict[str, Any], off: dict[str, Any]) -> dict[int, dict[str, floa
         require(on[key] == off[key], f"{key} mismatch")
     for key in ("build_sha", "avatar_sha256", "atlas_digest"):
         nonempty_str(on[key], f"{key} mismatch")
-    table_digest = nonempty_str(on["regional"].get("table_sha256"), "sidecar mismatch")
-    require(table_digest == off["regional"].get("table_sha256"), "sidecar mismatch")
-    digest = nonempty_str(on["regional"].get("manifest_sha256"), "manifest mismatch")
-    require(digest == off["regional"].get("manifest_sha256"), "manifest mismatch")
+    on_reg = on.get("regional")
+    off_reg = off.get("regional")
+    require(
+        isinstance(on_reg, dict) and isinstance(off_reg, dict),
+        "missing or invalid regional section",
+    )
+    table_digest = nonempty_str(on_reg.get("table_sha256"), "sidecar mismatch")
+    require(table_digest == off_reg.get("table_sha256"), "sidecar mismatch")
+    digest = nonempty_str(on_reg.get("manifest_sha256"), "manifest mismatch")
+    require(digest == off_reg.get("manifest_sha256"), "manifest mismatch")
     for i, (a, b) in enumerate(zip(on["samples"], off["samples"], strict=True)):
         require(
-            type(a["tick"]) is int
+            isinstance(a, dict)
+            and isinstance(b, dict)
+            and type(a["tick"]) is int
             and type(b["tick"]) is int
             and a["tick"] == b["tick"] == i + FIRST_TICK
             and isinstance(a["replay_digest"], str)
@@ -166,25 +178,26 @@ def compare(on: dict[str, Any], off: dict[str, Any]) -> dict[int, dict[str, floa
             and a["replay_digest"] == b["replay_digest"],
             f"replay mismatch at {i}",
         )
-    check_contacts(on["regional"], True)
-    check_contacts(off["regional"], False)
-    finite_nonneg(on["regional"].get("minimum_body_gpu_gap_mm"), "unresolved surface contact")
+    check_contacts(on_reg, True)
+    check_contacts(off_reg, False)
+    finite_nonneg(on_reg.get("minimum_body_gpu_gap_mm"), "unresolved surface contact")
     require(
-        type(on["regional"].get("unverified_sweeps")) is int
-        and on["regional"]["unverified_sweeps"] == 0,
+        type(on_reg.get("unverified_sweeps")) is int
+        and on_reg["unverified_sweeps"] == 0,
         "unresolved surface contact",
     )
-    require((on["regional"]["cloth"] is None) == (off["regional"]["cloth"] is None), "cloth mismatch")
+    require((on_reg["cloth"] is None) == (off_reg["cloth"] is None), "cloth mismatch")
     result: dict[int, dict[str, float]] = {}
     for tick in range(FIRST_TICK, LAST_TICK_EXCLUSIVE):
-        a, b = (r["regional"]["traces"][str(tick)] for r in (on, off))
+        a, b = (r["traces"][str(tick)] for r in (on_reg, off_reg))
+        require(isinstance(a, dict) and isinstance(b, dict), f"invalid trace at {tick}")
         require(
             a["anchors"] == b["anchors"]
             and a["rotations"] == b["rotations"]
             and a["flex_mm"] == b["flex_mm"],
             f"pose mismatch at {tick}",
         )
-        if on["regional"]["cloth"] is not None:
+        if on_reg["cloth"] is not None:
             a_gap = finite_nonneg(
                 a.get("cloth_body_gap_mm"),
                 f"cloth penetration or missing measurement at {tick}",
@@ -220,18 +233,18 @@ def compare(on: dict[str, Any], off: dict[str, Any]) -> dict[int, dict[str, floa
                 f"indentation or opposite patch at {tick}",
             )
             result[tick] = dict(indent_mm=depth, opposite_mm=opposite)
-    for run in (on, off):
-        cloth = run["regional"]["cloth"]
+    for reg in (on_reg, off_reg):
+        cloth = reg["cloth"]
         if cloth is not None:
             require(isinstance(cloth, dict), "invalid minimum cloth clearance")
             minimum = finite_nonneg(
                 cloth.get("min_cloth_body_gap_mm"), "invalid minimum cloth clearance"
             )
             min_trace_gap = min(
-                float(t["cloth_body_gap_mm"]) for t in run["regional"]["traces"].values()
+                float(t["cloth_body_gap_mm"]) for t in reg["traces"].values()
             )
             require(minimum <= min_trace_gap, "invalid minimum cloth clearance")
-    require(on["regional"]["cloth"] == off["regional"]["cloth"], "cloth mismatch")
+    require(on_reg["cloth"] == off_reg["cloth"], "cloth mismatch")
     return result
 
 
@@ -244,7 +257,15 @@ def main(argv: list[str] | None = None) -> int:
         on_report = load_report(args.on)
         off_report = load_report(args.off)
         summary = compare(on_report, off_report)
-    except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        RecursionError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(summary, indent=2))

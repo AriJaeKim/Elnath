@@ -46,9 +46,18 @@ MIN_SOFT_MOVED_PX = 100
 DEFAULT_LOOK_MAX_CLIPPED_PCT = 1.0
 DEFAULT_LOOK_MAX_NEAR_BLACK_PCT = 15.0
 DEFAULT_LOOK_MIN_FACE_CONTRAST = 1.5
+DEFAULT_LOOK_MIN_SLIDE_M = 0.15
+DEFAULT_LOOK_NO_LIGHT = 0.002
 DEFAULT_LOOK_MIN_BASE_DROP_PCT = 5.0
 DEFAULT_LOOK_MAX_SPARKLE_PCT = 0.1
+DEFAULT_LOOK_MIN_BADGE_GAP_PX = 2.0
 DEFAULT_LOOK_MIN_AVATAR_PAN_PX = 2000
+
+DEFAULT_HOLDOUT_MIN_RATIO_PCT: dict[str, int] = {
+    "tune": 75,
+    "holdout": 80,
+}
+DEFAULT_HOLDOUT_MIN_MIRROR_DICE_PCT = 55
 
 MAX_SPRING_LENGTH_ERROR_MM = 0.5
 MIN_SHOT_LUMINANCE = 1.0
@@ -827,6 +836,7 @@ def _compare_parity(
     cand_val: Any,
     *,
     same_avatar: bool | None = None,
+    seeded_pair_names: tuple[str, str] | None = None,
 ) -> None:
     """Compare PR #262 Beauty/Clay zero-pixel geometry parity arrays."""
     if base_val is None and cand_val is None:
@@ -864,21 +874,46 @@ def _compare_parity(
     )
 
     parity_issues = 0
-    for name in sorted(set(b_by_name) | set(c_by_name)):
-        metric = f"parity.{name}"
-        if name not in c_by_name:
+    remaining_b = dict(b_by_name)
+    remaining_c = dict(c_by_name)
+    ordered_pairs: list[tuple[str, dict[str, Any] | None, dict[str, Any], bool]] = []
+
+    # When holdout.rs renames the seeded parity pair because seeded.yaw_deg changed
+    # (e.g. yaw+17 -> yaw+23), pair baseline's seeded entry with candidate's seeded entry.
+    if seeded_pair_names is not None:
+        b_sname, c_sname = seeded_pair_names
+        if b_sname != c_sname and b_sname in remaining_b:
+            if c_sname in remaining_c and b_sname not in remaining_c and c_sname not in remaining_b:
+                ordered_pairs.append((c_sname, remaining_b.pop(b_sname), remaining_c.pop(c_sname), True))
+            elif c_sname not in remaining_c:
+                parity_issues += 1
+                _record_missing(
+                    diffs,
+                    report,
+                    "parity",
+                    f"parity.{c_sname}",
+                    baseline=b_sname,
+                    candidate="missing",
+                    reason=f"Candidate missing seeded parity pair {c_sname} (baseline {b_sname})",
+                )
+                if b_sname not in remaining_c:
+                    remaining_b.pop(b_sname)
+
+    for name in sorted(set(remaining_b) | set(remaining_c)):
+        if name not in remaining_c:
             parity_issues += 1
             _record_missing(
                 diffs,
                 report,
                 "parity",
-                metric,
+                f"parity.{name}",
                 reason=f"Candidate missing parity pair {name}",
             )
             continue
+        ordered_pairs.append((name, remaining_b.get(name), remaining_c[name], False))
 
-        ce = c_by_name[name]
-        be = b_by_name.get(name)
+    for name, be, ce, is_renamed_seeded in ordered_pairs:
+        metric = f"parity.{name}"
         b_passed = (
             _as_bool(be.get("passed"), f"baseline.{report}.parity[{name}].passed")
             if be is not None
@@ -982,7 +1017,7 @@ def _compare_parity(
                 )
             )
 
-        if be is not None and c_beauty is not None:
+        if not is_renamed_seeded and be is not None and c_beauty is not None:
             b_beauty_raw = be.get("beauty_geometry_sha256")
             if b_beauty_raw is not None:
                 b_beauty = _as_nonempty_str(
@@ -1070,7 +1105,7 @@ def compare_qa_holdout(
     thresholds: Thresholds,
 ) -> list[MetricDiff]:
     """Compare `--qa-holdout` (`qa_report.json` with mode `qa-holdout`) reports."""
-    del thresholds
+    allow_relax = thresholds.allow_threshold_relaxation
     report = "qa-holdout"
     diffs: list[MetricDiff] = []
 
@@ -1102,6 +1137,34 @@ def compare_qa_holdout(
         c_split = _as_dict(cand[split_name], f"candidate.{split_name}")
         _compare_verdict(
             diffs, report, "quality", f"{split_name}.passed", b_split.get("passed"), c_split.get("passed")
+        )
+        min_ratio_pct = int(
+            _resolve_lower_threshold(
+                diffs,
+                report,
+                b_split,
+                c_split,
+                "min_ratio_pct",
+                DEFAULT_HOLDOUT_MIN_RATIO_PCT[split_name],
+                is_int=True,
+                unit="%",
+                allow_relaxation=allow_relax,
+                metric=f"{split_name}.min_ratio_pct",
+            )
+        )
+        min_mirror_dice_pct = int(
+            _resolve_lower_threshold(
+                diffs,
+                report,
+                b_split,
+                c_split,
+                "min_mirror_dice_pct",
+                DEFAULT_HOLDOUT_MIN_MIRROR_DICE_PCT,
+                is_int=True,
+                unit="%",
+                allow_relaxation=allow_relax,
+                metric=f"{split_name}.min_mirror_dice_pct",
+            )
         )
 
         b_shots = _index_dicts(
@@ -1174,6 +1237,12 @@ def compare_qa_holdout(
             f"candidate.{split_name}.pairs",
             lambda p, _: _as_int(p.get("abs_yaw_deg"), f"candidate.{split_name}.pairs[].abs_yaw_deg"),
         )
+        pair_limits = (
+            ("area_ratio_pct", min_ratio_pct),
+            ("median_width_ratio_pct", min_ratio_pct),
+            ("height_ratio_pct", min_ratio_pct),
+            ("mirror_dice_pct", min_mirror_dice_pct),
+        )
         for abs_yaw in sorted(set(b_pairs) | set(c_pairs)):
             label = f"{split_name} pair +/-{abs_yaw}"
             if abs_yaw not in c_pairs:
@@ -1181,11 +1250,13 @@ def compare_qa_holdout(
                     diffs, report, "quality", label, reason=f"Candidate missing symmetry pair {label}"
                 )
                 continue
-            c_pair_pass = _as_bool(c_pairs[abs_yaw].get("passed"), f"candidate.{label}.passed")
+            c_pair = c_pairs[abs_yaw]
+            b_pair = b_pairs.get(abs_yaw)
+            c_pair_pass = _as_bool(c_pair.get("passed"), f"candidate.{label}.passed")
             if not c_pair_pass:
                 b_disp = (
-                    str(_as_bool(b_pairs[abs_yaw].get("passed"), f"baseline.{label}.passed")).lower()
-                    if abs_yaw in b_pairs
+                    str(_as_bool(b_pair.get("passed"), f"baseline.{label}.passed")).lower()
+                    if b_pair is not None
                     else "missing"
                 )
                 diffs.append(
@@ -1200,11 +1271,42 @@ def compare_qa_holdout(
                         reason=f"{label} symmetry check failed in candidate",
                     )
                 )
+            for field, limit in pair_limits:
+                b_raw = b_pair.get(field) if b_pair is not None else None
+                b_val = _as_int(b_raw, f"baseline.{label}.{field}") if b_raw is not None else None
+                c_raw = c_pair.get(field)
+                if c_raw is None:
+                    if b_val is not None or c_pair_pass:
+                        _record_missing(
+                            diffs,
+                            report,
+                            "quality",
+                            f"{label}.{field}",
+                            baseline=f"{b_val}%" if b_val is not None else "present",
+                            candidate="missing" if field not in c_pair else "null",
+                            reason=f"Candidate missing {label}.{field}",
+                        )
+                    continue
+                c_val = _as_int(c_raw, f"candidate.{label}.{field}")
+                if c_val < limit:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="quality",
+                            metric=f"{label}.{field}",
+                            baseline=f"{b_val}%" if b_val is not None else "missing",
+                            candidate=f"{c_val}%",
+                            delta=f"{c_val - b_val:+d}pp" if b_val is not None else "FAIL",
+                            status="REGRESSION",
+                            reason=f"{label}.{field} {c_val}% < minimum {limit}%",
+                        )
+                    )
 
     # PR #262 seeded angle section.
     b_seeded = base.get("seeded")
     c_seeded = cand.get("seeded")
     same_avatar: bool | None = None
+    seeded_pair_names: tuple[str, str] | None = None
     if b_seeded is not None or c_seeded is not None:
         if b_seeded is not None and c_seeded is None:
             _as_dict(b_seeded, "baseline.seeded")
@@ -1242,6 +1344,7 @@ def compare_qa_holdout(
             c_sd = _as_dict(c_seeded, "candidate.seeded")
             b_yaw = _as_int(b_sd.get("yaw_deg"), "baseline.seeded.yaw_deg")
             c_yaw = _as_int(c_sd.get("yaw_deg"), "candidate.seeded.yaw_deg")
+            seeded_pair_names = (f"yaw{b_yaw:+d}", f"yaw{c_yaw:+d}")
             b_avatar = _as_nonempty_str(b_sd.get("avatar_sha256"), "baseline.seeded.avatar_sha256")
             c_avatar = _as_nonempty_str(c_sd.get("avatar_sha256"), "candidate.seeded.avatar_sha256")
             same_avatar = b_avatar == c_avatar
@@ -1343,6 +1446,7 @@ def compare_qa_holdout(
         base.get("parity"),
         cand.get("parity"),
         same_avatar=same_avatar,
+        seeded_pair_names=seeded_pair_names,
     )
 
     return diffs
@@ -1376,25 +1480,27 @@ def _resolve_upper_threshold(
     is_int: bool = False,
     unit: str = "",
     allow_relaxation: bool = False,
+    metric: str | None = None,
 ) -> float:
     """Resolve an upper-bound threshold from baseline/default; flag candidate relaxation."""
     parser = _as_int if is_int else _as_number
+    metric_name = metric or key
     b_raw = base.get(key)
     c_raw = cand.get(key)
-    b_val = float(parser(b_raw, f"baseline.{key}")) if b_raw is not None else float(default)
+    b_val = float(parser(b_raw, f"baseline.{metric_name}")) if b_raw is not None else float(default)
     if b_raw is not None and c_raw is None:
         _record_missing(
             diffs,
             report,
             "threshold",
-            key,
+            metric_name,
             baseline=f"{int(b_val)} {unit}".strip() if is_int else _fmt_float(b_val, unit),
             candidate="missing" if key not in cand else "null",
-            reason=f"Candidate omitted threshold {key}",
+            reason=f"Candidate omitted threshold {metric_name}",
         )
         return b_val
     if c_raw is not None:
-        c_val = float(parser(c_raw, f"candidate.{key}"))
+        c_val = float(parser(c_raw, f"candidate.{metric_name}"))
         if c_val > b_val + (0.0 if is_int else FLOAT_EPS):
             b_disp = f"{int(b_val)} {unit}".strip() if is_int else _fmt_float(b_val, unit)
             c_disp = f"{int(c_val)} {unit}".strip() if is_int else _fmt_float(c_val, unit)
@@ -1402,12 +1508,12 @@ def _resolve_upper_threshold(
                 MetricDiff(
                     report=report,
                     category="threshold",
-                    metric=key,
+                    metric=metric_name,
                     baseline=b_disp,
                     candidate=c_disp,
                     delta="LOOSENED",
                     status="WARN" if allow_relaxation else "REGRESSION",
-                    reason=f"Candidate loosened {key} ({b_disp} -> {c_disp})",
+                    reason=f"Candidate loosened {metric_name} ({b_disp} -> {c_disp})",
                 )
             )
             return b_val
@@ -1426,25 +1532,27 @@ def _resolve_lower_threshold(
     is_int: bool = False,
     unit: str = "",
     allow_relaxation: bool = False,
+    metric: str | None = None,
 ) -> float:
     """Resolve a lower-bound threshold from baseline/default; flag candidate relaxation."""
     parser = _as_int if is_int else _as_number
+    metric_name = metric or key
     b_raw = base.get(key)
     c_raw = cand.get(key)
-    b_val = float(parser(b_raw, f"baseline.{key}")) if b_raw is not None else float(default)
+    b_val = float(parser(b_raw, f"baseline.{metric_name}")) if b_raw is not None else float(default)
     if b_raw is not None and c_raw is None:
         _record_missing(
             diffs,
             report,
             "threshold",
-            key,
+            metric_name,
             baseline=f"{int(b_val)} {unit}".strip() if is_int else _fmt_float(b_val, unit),
             candidate="missing" if key not in cand else "null",
-            reason=f"Candidate omitted threshold {key}",
+            reason=f"Candidate omitted threshold {metric_name}",
         )
         return b_val
     if c_raw is not None:
-        c_val = float(parser(c_raw, f"candidate.{key}"))
+        c_val = float(parser(c_raw, f"candidate.{metric_name}"))
         if c_val < b_val - (0.0 if is_int else FLOAT_EPS):
             b_disp = f"{int(b_val)} {unit}".strip() if is_int else _fmt_float(b_val, unit)
             c_disp = f"{int(c_val)} {unit}".strip() if is_int else _fmt_float(c_val, unit)
@@ -1452,16 +1560,65 @@ def _resolve_lower_threshold(
                 MetricDiff(
                     report=report,
                     category="threshold",
-                    metric=key,
+                    metric=metric_name,
                     baseline=b_disp,
                     candidate=c_disp,
                     delta="LOOSENED",
                     status="WARN" if allow_relaxation else "REGRESSION",
-                    reason=f"Candidate loosened {key} ({b_disp} -> {c_disp})",
+                    reason=f"Candidate loosened {metric_name} ({b_disp} -> {c_disp})",
                 )
             )
             return b_val
         return max(b_val, c_val)
+    return b_val
+
+
+def _resolve_pinned_threshold(
+    diffs: list[MetricDiff],
+    report: str,
+    base: dict[str, Any],
+    cand: dict[str, Any],
+    key: str,
+    default: float,
+    *,
+    unit: str = "",
+    allow_relaxation: bool = False,
+    metric: str | None = None,
+) -> float:
+    """Resolve a two-sided threshold (upper for one case, lower for another) pinned to baseline/default."""
+    metric_name = metric or key
+    b_raw = base.get(key)
+    c_raw = cand.get(key)
+    b_val = float(_as_number(b_raw, f"baseline.{metric_name}")) if b_raw is not None else float(default)
+    if b_raw is not None and c_raw is None:
+        _record_missing(
+            diffs,
+            report,
+            "threshold",
+            metric_name,
+            baseline=_fmt_float(b_val, unit),
+            candidate="missing" if key not in cand else "null",
+            reason=f"Candidate omitted threshold {metric_name}",
+        )
+        return b_val
+    if c_raw is not None:
+        c_val = float(_as_number(c_raw, f"candidate.{metric_name}"))
+        if abs(c_val - b_val) > FLOAT_EPS:
+            b_disp = _fmt_float(b_val, unit)
+            c_disp = _fmt_float(c_val, unit)
+            diffs.append(
+                MetricDiff(
+                    report=report,
+                    category="threshold",
+                    metric=metric_name,
+                    baseline=b_disp,
+                    candidate=c_disp,
+                    delta="LOOSENED",
+                    status="WARN" if allow_relaxation else "REGRESSION",
+                    reason=f"Candidate changed pinned threshold {metric_name} ({b_disp} -> {c_disp})",
+                )
+            )
+            return b_val
     return b_val
 
 
@@ -1538,6 +1695,14 @@ def _compare_render_look(
         diffs, report, b_limits, c_limits, "face_contrast", DEFAULT_LOOK_MIN_FACE_CONTRAST,
         allow_relaxation=allow_relaxation,
     )
+    min_slide_m = _resolve_lower_threshold(
+        diffs, report, b_limits, c_limits, "slide_m", DEFAULT_LOOK_MIN_SLIDE_M,
+        unit="m", allow_relaxation=allow_relaxation,
+    )
+    no_light = _resolve_pinned_threshold(
+        diffs, report, b_limits, c_limits, "no_light", DEFAULT_LOOK_NO_LIGHT,
+        allow_relaxation=allow_relaxation,
+    )
     min_base_drop_pct = _resolve_lower_threshold(
         diffs, report, b_limits, c_limits, "base_drop_pct", DEFAULT_LOOK_MIN_BASE_DROP_PCT,
         unit="%", allow_relaxation=allow_relaxation,
@@ -1545,6 +1710,10 @@ def _compare_render_look(
     max_sparkle_pct = _resolve_upper_threshold(
         diffs, report, b_limits, c_limits, "sparkle_pct", DEFAULT_LOOK_MAX_SPARKLE_PCT,
         unit="%", allow_relaxation=allow_relaxation,
+    )
+    _resolve_lower_threshold(
+        diffs, report, b_limits, c_limits, "badge_geometric_gap_px", DEFAULT_LOOK_MIN_BADGE_GAP_PX,
+        unit="px", allow_relaxation=allow_relaxation,
     )
     min_avatar_pan_px = int(
         _resolve_lower_threshold(
@@ -1789,6 +1958,129 @@ def _compare_render_look(
                 )
             else:
                 _as_number(c_apan["sparkle_pct"], "candidate.look.avatar_pan.sparkle_pct")
+
+    # look.lamp_highlight checks against pinned slide_m and no_light
+    b_gleam_raw = b_look.get("lamp_highlight")
+    c_gleam_raw = c_look.get("lamp_highlight")
+    if b_gleam_raw is not None or c_gleam_raw is not None:
+        b_gleams = _index_dicts(
+            _as_list(b_gleam_raw or [], "baseline.look.lamp_highlight"),
+            "baseline.look.lamp_highlight",
+            lambda e, _: (
+                _as_nonempty_str(e.get("time"), "baseline.look.lamp_highlight[].time"),
+                _as_nonempty_str(e.get("weather"), "baseline.look.lamp_highlight[].weather"),
+            ),
+        )
+        if b_gleam_raw is not None and c_gleam_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "quality",
+                "look.lamp_highlight",
+                baseline=f"{len(b_gleams)} cases",
+                candidate="missing" if "lamp_highlight" not in c_look else "null",
+                reason="Candidate missing look.lamp_highlight measurements",
+            )
+            c_gleams: dict[Any, dict[str, Any]] = {}
+        else:
+            c_gleams = _index_dicts(
+                _as_list(c_gleam_raw or [], "candidate.look.lamp_highlight"),
+                "candidate.look.lamp_highlight",
+                lambda e, _: (
+                    _as_nonempty_str(e.get("time"), "candidate.look.lamp_highlight[].time"),
+                    _as_nonempty_str(e.get("weather"), "candidate.look.lamp_highlight[].weather"),
+                ),
+            )
+        for key in sorted(set(b_gleams) | set(c_gleams)):
+            time_s, weather_s = key
+            label = f"look.lamp_highlight {time_s}/{weather_s}"
+            if key not in c_gleams:
+                _record_missing(diffs, report, "quality", label, reason=f"Candidate missing {label}")
+                continue
+            ce = c_gleams[key]
+            be = b_gleams.get(key)
+            if ce.get("lamplight") is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "quality",
+                    f"{label}.lamplight",
+                    baseline=str(be.get("lamplight")) if be is not None else "expected",
+                    candidate="missing" if "lamplight" not in ce else "null",
+                    reason=f"Candidate missing {label}.lamplight",
+                )
+                continue
+            c_light = _as_number(ce["lamplight"], f"candidate.{label}.lamplight")
+            b_light = (
+                _as_number(be["lamplight"], f"baseline.{label}.lamplight")
+                if be is not None and be.get("lamplight") is not None
+                else None
+            )
+            c_slide_raw = ce.get("slide_m")
+            c_slide = (
+                _as_number(c_slide_raw, f"candidate.{label}.slide_m")
+                if c_slide_raw is not None
+                else None
+            )
+            b_slide = (
+                _as_number(be["slide_m"], f"baseline.{label}.slide_m")
+                if be is not None and be.get("slide_m") is not None
+                else None
+            )
+            if time_s == "Midday":
+                if c_light > no_light:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="quality",
+                            metric=f"{label}.lamplight",
+                            baseline=f"{b_light:.4f}" if b_light is not None else "missing",
+                            candidate=f"{c_light:.4f}",
+                            delta=f"{c_light - b_light:+.4f}" if b_light is not None else "FAIL",
+                            status="REGRESSION",
+                            reason=f"{label}.lamplight {c_light:.4f} > no_light limit {no_light:.4f}",
+                        )
+                    )
+            else:
+                if c_light <= no_light:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="quality",
+                            metric=f"{label}.lamplight",
+                            baseline=f"{b_light:.4f}" if b_light is not None else "missing",
+                            candidate=f"{c_light:.4f}",
+                            delta=f"{c_light - b_light:+.4f}" if b_light is not None else "FAIL",
+                            status="REGRESSION",
+                            reason=f"{label}.lamplight {c_light:.4f} <= no_light limit {no_light:.4f}",
+                        )
+                    )
+                if c_slide is None:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="quality",
+                            metric=f"{label}.slide_m",
+                            baseline=_fmt_float(b_slide, "m") if b_slide is not None else "present",
+                            candidate="null",
+                            delta="FAIL",
+                            status="REGRESSION",
+                            reason=f"{label}.slide_m is null (expected >= {min_slide_m:.3f} m)",
+                        )
+                    )
+                elif c_slide < min_slide_m:
+                    diffs.append(
+                        MetricDiff(
+                            report=report,
+                            category="quality",
+                            metric=f"{label}.slide_m",
+                            baseline=_fmt_float(b_slide, "m") if b_slide is not None else "missing",
+                            candidate=_fmt_float(c_slide, "m"),
+                            delta=f"{c_slide - b_slide:+.3f} m" if b_slide is not None else "FAIL",
+                            status="REGRESSION",
+                            reason=f"{label}.slide_m {c_slide:.3f} m < minimum {min_slide_m:.3f} m",
+                        )
+                    )
 
 
 def compare_render_qa(
@@ -2268,24 +2560,29 @@ def compare_render_qa(
                     )
             continue
 
-        # Matched soft_tissue entry: compare holes_px, visible_px, differing_px,
-        # max_channel_delta, control_differing_px, and moved_px.
-        for field, unit in (
-            ("holes_px", "px"),
-            ("visible_px", "px"),
-            ("differing_px", "px"),
-            ("max_channel_delta", ""),
-            ("control_differing_px", "px"),
-        ):
+        # Matched soft_tissue entry: match Rust's soft_failure budget gate.
+        # Hard zero gates: holes_px and control_differing_px.
+        for field, unit in (("holes_px", "px"), ("control_differing_px", "px")):
             b_val_raw = be.get(field)
             c_val_raw = ce.get(field)
             metric_name = label if field == "holes_px" else f"{label} {field}"
             if b_val_raw is None:
                 if c_val_raw is not None:
                     c_val = _as_int(c_val_raw, f"candidate.{label}.{field}")
-                    if field in ("holes_px", "control_differing_px") and c_val > 0:
-                        _compare_int_lower_is_better(
-                            diffs, report, "prepass_holes", metric_name, 0, c_val, unit=unit
+                    if c_val < 0:
+                        raise ReportError(f"Negative count for candidate.{label}.{field}: {c_val}")
+                    if c_val > 0:
+                        diffs.append(
+                            MetricDiff(
+                                report=report,
+                                category="prepass_holes",
+                                metric=metric_name,
+                                baseline="missing",
+                                candidate=f"{c_val} {unit}".strip(),
+                                delta="FAIL",
+                                status="REGRESSION",
+                                reason=f"{metric_name} is {c_val} (must be 0)",
+                            )
                         )
                 continue
             b_val = _as_int(b_val_raw, f"baseline.{label}.{field}")
@@ -2301,21 +2598,130 @@ def compare_render_qa(
                 )
                 continue
             c_val = _as_int(c_val_raw, f"candidate.{label}.{field}")
-            if b_val != c_val:
-                _compare_int_lower_is_better(
-                    diffs, report, "prepass_holes", metric_name, b_val, c_val, unit=unit
-                )
-            elif field == "visible_px" and ce.get("avatar_px") is not None:
-                c_av = _as_int(ce["avatar_px"], f"candidate.{label}.avatar_px")
-                if c_val * avatar_px_per_tie > c_av:
-                    diffs.append(
-                        MetricDiff(
-                            report=report, category="prepass_holes", metric=f"{label} visible_px",
-                            baseline=f"{b_val} px", candidate=f"{c_val} px", delta="FAIL",
-                            status="REGRESSION",
-                            reason=f"{label} visible_px {c_val} exceeded tie budget for {c_av} avatar px",
-                        )
+            if c_val < 0:
+                raise ReportError(f"Negative count for candidate.{label}.{field}: {c_val}")
+            if c_val > 0:
+                delta_str = f"{c_val - b_val:+d}" if c_val != b_val else "FAIL"
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="prepass_holes",
+                        metric=metric_name,
+                        baseline=f"{b_val} {unit}".strip(),
+                        candidate=f"{c_val} {unit}".strip(),
+                        delta=delta_str,
+                        status="REGRESSION",
+                        reason=f"{metric_name} is {c_val} (must be 0)",
                     )
+                )
+            elif b_val > 0:
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="prepass_holes",
+                        metric=metric_name,
+                        baseline=f"{b_val} {unit}".strip(),
+                        candidate=f"{c_val} {unit}".strip(),
+                        delta=f"{c_val - b_val:+d}",
+                        status="IMPROVED",
+                    )
+                )
+
+        # Avatar pixel count and visible_px tie budget (always checked regardless of delta).
+        b_av_raw = be.get("avatar_px")
+        c_av_raw = ce.get("avatar_px")
+        c_av: int | None = None
+        if b_av_raw is not None:
+            b_av = _as_int(b_av_raw, f"baseline.{label}.avatar_px")
+            if c_av_raw is None:
+                _record_missing(
+                    diffs,
+                    report,
+                    "prepass_holes",
+                    f"{label} avatar_px",
+                    baseline=f"{b_av} px",
+                    candidate="missing" if "avatar_px" not in ce else "null",
+                    reason=f"Candidate missing {label} avatar_px",
+                )
+            else:
+                c_av = _as_int(c_av_raw, f"candidate.{label}.avatar_px")
+                if c_av < 0:
+                    raise ReportError(f"Negative count for candidate.{label}.avatar_px: {c_av}")
+        elif c_av_raw is not None:
+            c_av = _as_int(c_av_raw, f"candidate.{label}.avatar_px")
+            if c_av < 0:
+                raise ReportError(f"Negative count for candidate.{label}.avatar_px: {c_av}")
+
+        b_vis_raw = be.get("visible_px")
+        c_vis_raw = ce.get("visible_px")
+        b_vis = _as_int(b_vis_raw, f"baseline.{label}.visible_px") if b_vis_raw is not None else None
+        if b_vis is not None and c_vis_raw is None:
+            _record_missing(
+                diffs,
+                report,
+                "prepass_holes",
+                f"{label} visible_px",
+                baseline=f"{b_vis} px",
+                candidate="missing" if "visible_px" not in ce else "null",
+                reason=f"Candidate missing {label} visible_px",
+            )
+        elif c_vis_raw is not None:
+            c_vis = _as_int(c_vis_raw, f"candidate.{label}.visible_px")
+            if c_vis < 0:
+                raise ReportError(f"Negative count for candidate.{label}.visible_px: {c_vis}")
+            if c_av is not None and c_vis * avatar_px_per_tie > c_av:
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="prepass_holes",
+                        metric=f"{label} visible_px",
+                        baseline=f"{b_vis} px" if b_vis is not None else "missing",
+                        candidate=f"{c_vis} px",
+                        delta=f"{c_vis - b_vis:+d} px" if b_vis is not None else "FAIL",
+                        status="REGRESSION",
+                        reason=(
+                            f"{label} visible_px {c_vis} exceeded tie budget for {c_av} avatar px"
+                        ),
+                    )
+                )
+            elif b_vis is not None and c_vis < b_vis:
+                diffs.append(
+                    MetricDiff(
+                        report=report,
+                        category="prepass_holes",
+                        metric=f"{label} visible_px",
+                        baseline=f"{b_vis} px",
+                        candidate=f"{c_vis} px",
+                        delta=f"{c_vis - b_vis:+d} px",
+                        status="IMPROVED",
+                    )
+                )
+
+        # Diagnostic fields (differing_px, max_channel_delta): require presence/valid int
+        # when baseline recorded them, but do not fail healthy runs within budget.
+        for field, unit in (("differing_px", "px"), ("max_channel_delta", "")):
+            b_val_raw = be.get(field)
+            c_val_raw = ce.get(field)
+            if b_val_raw is not None:
+                b_val = _as_int(b_val_raw, f"baseline.{label}.{field}")
+                if c_val_raw is None:
+                    _record_missing(
+                        diffs,
+                        report,
+                        "prepass_holes",
+                        f"{label} {field}",
+                        baseline=f"{b_val} {unit}".strip(),
+                        candidate="missing" if field not in ce else "null",
+                        reason=f"Candidate missing {label} {field}",
+                    )
+                    continue
+                c_val = _as_int(c_val_raw, f"candidate.{label}.{field}")
+                if c_val < 0:
+                    raise ReportError(f"Negative count for candidate.{label}.{field}: {c_val}")
+            elif c_val_raw is not None:
+                c_val = _as_int(c_val_raw, f"candidate.{label}.{field}")
+                if c_val < 0:
+                    raise ReportError(f"Negative count for candidate.{label}.{field}: {c_val}")
 
         b_moved_raw = be.get("moved_px")
         c_moved_raw = ce.get("moved_px")
@@ -3846,7 +4252,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-threshold-relaxation",
         action="store_true",
-        help="Downgrade candidate report threshold relaxations from REGRESSION to WARN",
+        help=(
+            "Downgrade candidate threshold-relaxation notices from REGRESSION to WARN "
+            "(measurements are still evaluated against baseline/default limits)"
+        ),
     )
     parser.add_argument(
         "--json",
