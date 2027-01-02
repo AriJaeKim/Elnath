@@ -468,6 +468,18 @@ def cache_inventory(target, names):
     return total, entries
 
 
+def is_build_unit(path):
+    return (
+        path.parent.name == "build"
+        and path.parent.parent.name in PROFILES
+        and bool(re.search(r"-[0-9a-fA-F]{6,64}$", path.name))
+    ) or (
+        path.parent.parent.name == "build"
+        and path.parent.parent.parent.name in PROFILES
+        and bool(re.fullmatch(r"[0-9a-fA-F]{6,64}", path.name))
+    )
+
+
 def evict(path, snapshot, parents, budget):
     # Refuse replacements and never recurse into an unrecorded child.
     budget.check()
@@ -481,17 +493,15 @@ def evict(path, snapshot, parents, budget):
     if not stat.S_ISDIR(snapshot[path][2]):
         path.unlink()
         return
-    if (
-        (path.parent.name == "build" and re.search(r"-[0-9a-fA-F]{6,64}$", path.name))
-        or (
-            path.parent.parent.name == "build"
-            and path.parent.parent.parent.name in PROFILES
-            and re.fullmatch(r"[0-9a-fA-F]{6,64}", path.name)
-        )
-    ):
+    if is_build_unit(path):
         # Invalidate Cargo's freshness markers before touching generated files
-        # in both classic (`build/<pkg>-<hash>`) and split (`build/<pkg>/<hash>`) layouts.
-        for marker in (path / "output", path / "root-output"):
+        # in both classic (`build/<pkg>-<hash>`) and Cargo 1.101+ split
+        # (`build/<pkg>/<hash>`) layouts.
+        for marker in (path / "output", path / "root-output", path / "run", path / "fingerprint"):
+            if marker in snapshot:
+                evict(marker, snapshot, parents, budget)
+    elif path.name == "run" and is_build_unit(path.parent):
+        for marker in (path / "root-output", path / "stdout"):
             if marker in snapshot:
                 evict(marker, snapshot, parents, budget)
     for child in path.iterdir():

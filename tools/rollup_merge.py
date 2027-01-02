@@ -236,7 +236,8 @@ class Repo:
         self.env = env
 
     def try_git(self, *args: str) -> subprocess.CompletedProcess:
-        return run_process(["git", *args], self.root, self.env)
+        env = clean_git_env() if self.env is None else self.env
+        return run_process(["git", *args], self.root, env)
 
     def git(self, *args: str) -> str:
         result = self.try_git(*args)
@@ -267,7 +268,7 @@ class Repo:
 def open_repo(start: Path) -> Repo:
     if not start.is_dir():
         raise UsageError(f"{start} is not a directory")
-    result = run_process(["git", "rev-parse", "--show-toplevel"], start)
+    result = run_process(["git", "rev-parse", "--show-toplevel"], start, env=clean_git_env())
     if result.returncode:
         raise UsageError(f"{start} is not in a Git working tree")
     return Repo(Path(result.stdout.rstrip("\n")))
@@ -328,9 +329,8 @@ def dry_run(repo: Repo, config: Config, branches: list[Branch]) -> int:
     """Trial-merge in a throwaway object store. No ref, index or file changes."""
     objects = Path(repo.root, repo.git("rev-parse", "--git-path", "objects").rstrip("\n")).resolve()
     with tempfile.TemporaryDirectory(prefix="rollup-dry-run-") as temporary:
-        env = dict(os.environ)
-        inherited = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(filter(None, [str(objects), inherited]))
+        env = clean_git_env()
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(objects)
         env["GIT_OBJECT_DIRECTORY"] = str(Path(temporary, "objects"))
         env["GIT_INDEX_FILE"] = str(Path(temporary, "index"))
         for role in ("AUTHOR", "COMMITTER"):

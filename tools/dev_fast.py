@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import platform as platform_mod
+import re
 import shlex
 import subprocess
 import sys
@@ -69,12 +71,25 @@ def detect_linkers(which=_default_which) -> dict[str, str]:
     return found
 
 
+def windows_linker_var(environ, machine: str | None = None) -> str | None:
+    """Return Cargo's target-specific linker variable for this Windows MSVC target."""
+    target = environ.get("CARGO_BUILD_TARGET", "").strip()
+    if not target:
+        arch = (machine or platform_mod.machine()).lower()
+        cpu = "aarch64" if arch in ("arm64", "aarch64") else "x86_64"
+        target = f"{cpu}-pc-windows-msvc"
+    elif "windows-msvc" not in target.lower():
+        return None
+    sanitized = re.sub(r"[^A-Za-z0-9]", "_", target).upper()
+    return f"CARGO_TARGET_{sanitized}_LINKER"
+
+
 def linker_flags(found: dict[str, str], platform: str = sys.platform) -> str | None:
     """Return the rustc flags for the best usable linker on this host."""
     if platform == "win32":
         for name in ("lld-link", "rust-lld"):
             if name in found:
-                return f"-C linker={name}"
+                return f"-C linker={found[name]}"
     elif platform.startswith("linux") and "mold" in found:
         # rust-lld is left alone: flags would not improve on the toolchain default.
         return "-C link-arg=-fuse-ld=mold"
@@ -82,13 +97,28 @@ def linker_flags(found: dict[str, str], platform: str = sys.platform) -> str | N
 
 
 def linker_env(environ, which=_default_which, platform: str = sys.platform) -> dict[str, str]:
-    """RUSTFLAGS override for a fast linker, keeping any flags the caller set."""
-    flags = linker_flags(detect_linkers(which), platform)
+    """Cargo environment override for a fast linker, keeping caller settings."""
+    found = detect_linkers(which)
     # CARGO_ENCODED_RUSTFLAGS wins over RUSTFLAGS, so leave that setup alone.
-    if not flags or environ.get("CARGO_ENCODED_RUSTFLAGS"):
+    if environ.get("CARGO_ENCODED_RUSTFLAGS"):
         return {}
     current = environ.get("RUSTFLAGS", "").strip()
     if "linker=" in current or "fuse-ld=" in current:
+        return {}
+    if platform == "win32":
+        key = windows_linker_var(environ)
+        if not key or environ.get(key, "").strip():
+            return {}
+        target_rustflags_key = key.removesuffix("_LINKER") + "_RUSTFLAGS"
+        target_rustflags = environ.get(target_rustflags_key, "")
+        if "linker=" in target_rustflags or "fuse-ld=" in target_rustflags:
+            return {}
+        for name in ("lld-link", "rust-lld"):
+            if path := found.get(name):
+                return {key: path}
+        return {}
+    flags = linker_flags(found, platform)
+    if not flags:
         return {}
     return {"RUSTFLAGS": f"{current} {flags}".strip()}
 

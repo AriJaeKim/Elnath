@@ -49,7 +49,7 @@ The `dev-fast` feature and the `dev-fast` profile are separate: the profile is t
 
 ### Fast linker
 
-`run` adds a linker to `RUSTFLAGS` only when it is on `PATH`: `lld-link` or `rust-lld` on Windows, `mold` on Linux. It keeps flags you already set, and changes nothing when `RUSTFLAGS` already picks a linker or `CARGO_ENCODED_RUSTFLAGS` is set. See what it would use:
+`run` configures a fast linker only when it is on `PATH` (excluding the current directory): on Windows it sets `CARGO_TARGET_<TRIPLE>_LINKER` to the resolved path of `lld-link` or `rust-lld` (supporting paths with spaces without replacing `RUSTFLAGS`), and on Linux it adds `-C link-arg=-fuse-ld=mold` to `RUSTFLAGS`. It keeps flags you already set, and changes nothing when `CARGO_TARGET_<TRIPLE>_LINKER`, a linker in `RUSTFLAGS`, or `CARGO_ENCODED_RUSTFLAGS` is already set. See what it would use:
 
 ```sh
 python -I -B tools/dev_fast.py env
@@ -85,7 +85,7 @@ Eviction is limited to this checkout's `target/`. `--all-worktrees` adds unlocke
 
 The worker inventories artifacts before acquiring Cargo locks. During eviction it checks held locks and the artifact's parent chain on each removal. It repeats the full lock scan every five seconds between artifacts. A new lock elsewhere in the tree can go undetected until that scan. Worktree removal always repeats the full lock check after the final Git eligibility check.
 
-At or below 12 GiB (`--cache-max-gb`), age alone removes nothing unless you pass `--force-age-evict`. Above the cap the cleaner visits oldest entries first until it reaches 75% of the cap or runs out of eligible entries. It considers `incremental`, `deps`, `build` and `.fingerprint` under debug, release and dev-fast. Classic build directories and individual hex hash directories inside package directories are separate eviction units. The cleaner removes classic and split-layout `output` and `root-output` markers before touching `out/` so an interrupted removal invalidates the build script result. Split-layout package containers stay in place.
+At or below 12 GiB (`--cache-max-gb`), age alone removes nothing unless you pass `--force-age-evict`. Above the cap the cleaner visits oldest entries first until it reaches 75% of the cap or runs out of eligible entries. It considers `incremental`, `deps`, `build` and `.fingerprint` under debug, release and dev-fast. Classic build directories and individual hex hash directories inside package directories are separate eviction units. The cleaner removes classic `output` and `root-output` markers and Cargo 1.101+ split-layout `run/root-output`, `run/stdout` and `fingerprint/` state before touching `out/` so an interrupted removal invalidates the build script result. Split-layout package containers stay in place.
 
 The default protects the last ten minutes of activity. Within the 48-hour age limit (`--cache-max-age-hours`) it also keeps fingerprints and the newest ten-minute window per profile. Forced age eviction removes eligible entries past that limit even below budget. Manifests, locks and out-of-scope files can leave a cache above budget. Reported bytes use file lengths, so hard links and sparse files can change actual savings.
 

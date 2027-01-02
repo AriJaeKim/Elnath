@@ -166,6 +166,41 @@ def _is_reparse_or_symlink(path: Path) -> bool:
     return False
 
 
+def _has_extended_or_unc_prefix(path: Path) -> bool:
+    """Return True if path uses Windows extended/device (\\\\?\\, \\\\.\\) or UNC syntax."""
+    raw = str(path)
+    if raw.startswith(("\\\\", "\\??\\", "//")):
+        return True
+    if os.name == "nt" and os.path.abspath(path).startswith("\\\\"):
+        return True
+    return False
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def _nearest_existing_ancestor(path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.exists():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _is_within_existing_dir(candidate: Path, existing_dir: Path) -> bool:
+    """Return True if candidate's nearest existing ancestor is inside existing_dir."""
+    nearest = _nearest_existing_ancestor(candidate)
+    if nearest is None:
+        return False
+    return any(_same_file(anc, existing_dir) for anc in (nearest, *nearest.parents))
+
+
 def _assert_no_reparse_in_tree(root: Path, label: str) -> None:
     """Refuse trees containing symlinks or Windows junctions/reparse points."""
     if _is_reparse_or_symlink(root):
@@ -565,14 +600,28 @@ def package_playtest(
 ) -> dict[str, object]:
     """Validate inputs, stage files, write checksums and zip, verify, and emit manifest."""
     clean_tag = validate_tag(tag)
+    if _has_extended_or_unc_prefix(repo_root):
+        raise PackagingError(
+            f"repository root must not use extended-length, device, or UNC path syntax: {repo_root}"
+        )
+    if _has_extended_or_unc_prefix(out_dir):
+        raise PackagingError(
+            f"--out-dir must not use extended-length, device, or UNC path syntax: {out_dir}"
+        )
     if _is_reparse_or_symlink(repo_root):
         raise PackagingError(f"repository root must not be a symlink or reparse point: {repo_root}")
+    if not repo_root.exists() or not repo_root.is_dir():
+        raise PackagingError(f"repository root is not a regular directory: {repo_root}")
 
     repo_abs = Path(os.path.abspath(repo_root))
     out_abs = Path(os.path.abspath(out_dir))
-    repo_ancestors = {repo_abs, *repo_abs.parents}
+    repo_existing_ancestors = [p for p in (repo_abs, *repo_abs.parents) if p.exists()]
     for component in (out_abs, *out_abs.parents):
-        if component in repo_ancestors:
+        if (
+            not _is_reparse_or_symlink(component)
+            and component.exists()
+            and any(_same_file(component, anc) for anc in repo_existing_ancestors)
+        ):
             break
         if _is_reparse_or_symlink(component):
             raise PackagingError(
@@ -584,7 +633,7 @@ def package_playtest(
     repo_resolved = repo_root.resolve()
     out_resolved = out_dir.resolve()
 
-    if out_resolved.is_relative_to(repo_resolved):
+    if _is_within_existing_dir(out_abs, repo_root) or out_resolved.is_relative_to(repo_resolved):
         raise PackagingError(
             f"--out-dir must live outside the repository root ({repo_resolved}): {out_dir}"
         )
@@ -601,11 +650,17 @@ def package_playtest(
             f"stage directory must not be a symlink or reparse point: {stage_dir}"
         )
     stage_resolved = stage_dir.resolve()
-    if repo_resolved.is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(repo_abs, stage_dir)) or (
+        repo_resolved.is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overlap repository root: {stage_dir}")
-    if client_path.resolve().is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(client_path, stage_dir)) or (
+        client_path.resolve().is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overwrite client binary: {stage_dir}")
-    if server_path.resolve().is_relative_to(stage_resolved):
+    if (stage_dir.exists() and _is_within_existing_dir(server_path, stage_dir)) or (
+        server_path.resolve().is_relative_to(stage_resolved)
+    ):
         raise PackagingError(f"stage directory would overwrite server binary: {stage_dir}")
 
     zip_path = out_dir / f"{archive_stem}.zip"
@@ -621,6 +676,16 @@ def package_playtest(
             raise PackagingError(
                 f"output artifact path is not a regular file: {target}"
             )
+
+    for role, bin_path in (("client", client_path), ("server", server_path)):
+        bin_resolved = bin_path.resolve()
+        for artifact in (stage_dir, zip_path, outer_sums_path, manifest_path):
+            if (artifact.exists() and _same_file(bin_path, artifact)) or (
+                bin_resolved == artifact.resolve()
+            ):
+                raise PackagingError(
+                    f"{role} binary must not coincide with output artifact: {artifact}"
+                )
 
     if stage_dir.exists():
         if not force_clean:

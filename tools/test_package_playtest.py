@@ -529,6 +529,94 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
                 out_dir=out_dir3,
             )
 
+    def test_extended_length_unc_and_samefile_out_dir_spellings_rejected(self):
+        repo, client_bin, server_bin, _ = self.make_workspace()
+        bad_spellings = [
+            Path("\\\\?\\" + str(repo / "out_inside")),
+            Path("//?/" + repo.as_posix().lstrip("/") + "/out_inside"),
+            Path(r"\\localhost\share\elnath_out"),
+            Path("//localhost/share/elnath_out"),
+            Path(r"\\.\C:\elnath_out"),
+        ]
+        if os.name == "nt":
+            flipped_case = str(repo / "docs" / "nested_out").swapcase()
+            bad_spellings.append(Path(flipped_case))
+
+        for bad_out in bad_spellings:
+            with self.subTest(bad_out=str(bad_out)):
+                with self.assertRaisesRegex(packager.PackagingError, "--out-dir"):
+                    packager.package_playtest(
+                        tag="v0.2.0-playtest.1",
+                        client_bin=client_bin,
+                        server_bin=server_bin,
+                        repo_root=repo,
+                        out_dir=bad_out,
+                        force_clean=True,
+                    )
+
+        # Also verify nearest-existing-ancestor containment directly via _is_within_existing_dir.
+        self.assertTrue(packager._is_within_existing_dir(repo / "new_a" / "new_b", repo))
+        self.assertFalse(packager._is_within_existing_dir(repo.parent / "sibling_out", repo))
+
+    def test_input_binary_coinciding_with_output_artifact_rejected_before_force_clean(self):
+        repo, client_bin, server_bin, out_dir = self.make_workspace()
+        tag = "v0.2.0-playtest.overlap"
+        packager.package_playtest(
+            tag=tag,
+            client_bin=client_bin,
+            server_bin=server_bin,
+            repo_root=repo,
+            out_dir=out_dir,
+        )
+        stem = f"elnath-{tag}-windows-x86_64"
+        artifacts = (
+            out_dir / f"{stem}.zip",
+            out_dir / "SHA256SUMS.txt",
+            out_dir / "release_manifest.json",
+        )
+        before_bytes = {artifact: artifact.read_bytes() for artifact in artifacts}
+
+        for artifact in artifacts:
+            with self.subTest(role="client", artifact=artifact.name):
+                with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+                    packager.package_playtest(
+                        tag=tag,
+                        client_bin=artifact,
+                        server_bin=server_bin,
+                        repo_root=repo,
+                        out_dir=out_dir,
+                        force_clean=True,
+                    )
+                self.assertTrue(artifact.is_file())
+                self.assertEqual(artifact.read_bytes(), before_bytes[artifact])
+
+            with self.subTest(role="server", artifact=artifact.name):
+                with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+                    packager.package_playtest(
+                        tag=tag,
+                        client_bin=client_bin,
+                        server_bin=artifact,
+                        repo_root=repo,
+                        out_dir=out_dir,
+                        force_clean=True,
+                    )
+                self.assertTrue(artifact.is_file())
+                self.assertEqual(artifact.read_bytes(), before_bytes[artifact])
+
+        # Also check hardlinked input binary coinciding with an output artifact.
+        linked_zip = out_dir.parent / "hardlinked_client.exe"
+        os.link(out_dir / f"{stem}.zip", linked_zip)
+        with self.assertRaisesRegex(packager.PackagingError, "coincide with output artifact"):
+            packager.package_playtest(
+                tag=tag,
+                client_bin=linked_zip,
+                server_bin=server_bin,
+                repo_root=repo,
+                out_dir=out_dir,
+                force_clean=True,
+            )
+        self.assertEqual((out_dir / f"{stem}.zip").read_bytes(), before_bytes[out_dir / f"{stem}.zip"])
+
     def test_existing_stage_dir_requires_force_clean(self):
         repo, client_bin, server_bin, out_dir = self.make_workspace()
         tag = "v0.2.0-playtest.clean"
@@ -571,7 +659,7 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
         precious = external / "important.txt"
         precious.write_text("do not delete", encoding="utf-8")
 
-        # 1. --out-dir itself is a junction/symlink.
+        # 1. --out-dir itself is a junction/symlink (including one pointing to a repo ancestor).
         linked_out = _dir_link(out_dir.parent / "linked_out", external)
         with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
             packager.package_playtest(
@@ -583,6 +671,20 @@ class ValidationErrorTests(SyntheticRepoMixin, unittest.TestCase):
                 force_clean=True,
             )
         self.assertTrue(precious.is_file())
+
+        linked_ancestor = _dir_link(out_dir.parent / "linked_ancestor", repo.parent)
+        try:
+            with self.assertRaisesRegex(packager.PackagingError, "symlink or reparse"):
+                packager.package_playtest(
+                    tag="v0.2.0-playtest.link1b",
+                    client_bin=client_bin,
+                    server_bin=server_bin,
+                    repo_root=repo,
+                    out_dir=linked_ancestor,
+                    force_clean=True,
+                )
+        finally:
+            linked_ancestor.rmdir() if os.name == "nt" else linked_ancestor.unlink()
 
         # 2. stage_dir itself is a junction/symlink (even with force_clean=True).
         out_dir.mkdir(parents=True, exist_ok=True)

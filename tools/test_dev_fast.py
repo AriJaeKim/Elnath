@@ -74,23 +74,72 @@ class LinkerTests(unittest.TestCase):
                 self.assertEqual(Path(found["lld-link"]).resolve().parent, real_dir)
 
     def test_flags_follow_host(self):
-        both = {"lld-link": "x", "rust-lld": "y", "mold": "z"}
-        self.assertEqual(dev_fast.linker_flags(both, "win32"), "-C linker=lld-link")
-        self.assertEqual(dev_fast.linker_flags({"rust-lld": "y"}, "win32"), "-C linker=rust-lld")
+        both = {
+            "lld-link": "C:/LLVM/bin/lld-link.exe",
+            "rust-lld": "C:/Rust/bin/rust-lld.exe",
+            "mold": "/usr/bin/mold",
+        }
+        self.assertEqual(dev_fast.linker_flags(both, "win32"), "-C linker=C:/LLVM/bin/lld-link.exe")
+        self.assertEqual(
+            dev_fast.linker_flags({"rust-lld": "C:/Rust/bin/rust-lld.exe"}, "win32"),
+            "-C linker=C:/Rust/bin/rust-lld.exe",
+        )
         self.assertEqual(dev_fast.linker_flags(both, "linux"), "-C link-arg=-fuse-ld=mold")
         self.assertIsNone(dev_fast.linker_flags({"rust-lld": "y"}, "linux"))
         self.assertIsNone(dev_fast.linker_flags(both, "darwin"))
         self.assertIsNone(dev_fast.linker_flags({}, "win32"))
 
-    def test_env_keeps_caller_flags(self):
-        which = which_only("lld-link")
+    def test_env_keeps_caller_flags_and_uses_resolved_windows_path(self):
+        spaced_path = r"C:\Program Files\LLVM\bin\lld-link.exe"
+        which_win = lambda name: spaced_path if name == "lld-link" else None
+        win_var = dev_fast.windows_linker_var({})
         self.assertEqual(
-            dev_fast.linker_env({"RUSTFLAGS": "-D warnings"}, which, "win32"),
-            {"RUSTFLAGS": "-D warnings -C linker=lld-link"},
+            dev_fast.linker_env({"RUSTFLAGS": "-D warnings"}, which_win, "win32"),
+            {win_var: spaced_path},
         )
-        for environ in ({"RUSTFLAGS": "-C linker=other"}, {"CARGO_ENCODED_RUSTFLAGS": "-g"}):
-            self.assertEqual(dev_fast.linker_env(environ, which, "win32"), {})
+        for environ in (
+            {"RUSTFLAGS": "-C linker=other"},
+            {"CARGO_ENCODED_RUSTFLAGS": "-g"},
+            {win_var: "custom-lld.exe"},
+        ):
+            self.assertEqual(dev_fast.linker_env(environ, which_win, "win32"), {})
         self.assertEqual(dev_fast.linker_env({}, which_only(), "win32"), {})
+
+        which_linux = which_only("mold")
+        self.assertEqual(
+            dev_fast.linker_env({"RUSTFLAGS": "-D warnings"}, which_linux, "linux"),
+            {"RUSTFLAGS": "-D warnings -C link-arg=-fuse-ld=mold"},
+        )
+
+    def test_windows_linker_env_resolves_non_cwd_executable_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            cwd_dir = base / "cwd"
+            real_dir = base / "Program Files" / "LLVM"
+            cwd_dir.mkdir()
+            real_dir.mkdir(parents=True)
+            exe_name = "lld-link.cmd" if os.name == "nt" else "lld-link"
+            for folder in (cwd_dir, real_dir):
+                binary = folder / exe_name
+                binary.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+                if os.name != "nt":
+                    binary.chmod(0o755)
+
+            with (
+                mock.patch.object(Path, "cwd", return_value=cwd_dir),
+                mock.patch.dict(
+                    os.environ,
+                    {"PATH": f"{cwd_dir}{os.pathsep}{real_dir}"},
+                    clear=False,
+                ),
+            ):
+                win_var = dev_fast.windows_linker_var({})
+                overrides = dev_fast.linker_env({}, platform="win32")
+                self.assertIn(win_var, overrides)
+                resolved_path = Path(overrides[win_var]).resolve()
+                self.assertEqual(resolved_path, (real_dir / exe_name).resolve())
+                flags = dev_fast.linker_flags(dev_fast.detect_linkers(), "win32")
+                self.assertEqual(flags, f"-C linker={overrides[win_var]}")
 
 
 class CommandTests(unittest.TestCase):
@@ -185,12 +234,14 @@ class CliTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_run_dry_run_with_linker_and_client_args(self):
+        win_var = dev_fast.windows_linker_var({})
         code, out, run = invoke(
             ["run", "--dynamic", "--dry-run", "--", "--render-style", "zzz", "--dry-run"],
             linkers=("lld-link",),
         )
         self.assertEqual(code, 0)
-        self.assertIn("linker=lld-link", out)
+        self.assertIn(win_var, out)
+        self.assertIn("/bin/lld-link", out)
         self.assertIn("--features dev-fast -- --render-style zzz --dry-run", out)
         run.assert_not_called()
 
@@ -203,9 +254,12 @@ class CliTests(unittest.TestCase):
         self.assertIn("reload in the open window", dev_fast.SHADER_NOTE)
 
     def test_run_without_linker_sets_no_flags(self):
+        win_var = dev_fast.windows_linker_var({})
         _, out, run = invoke(["run", "--profile", "dev"])
         self.assertNotIn("RUSTFLAGS", out)
+        self.assertNotIn(win_var, out)
         self.assertNotIn("RUSTFLAGS", run.call_args.kwargs["env"])
+        self.assertNotIn(win_var, run.call_args.kwargs["env"])
         self.assertIn("dev", run.call_args.args[0])
 
     def test_cargo_exit_code_and_missing_cargo(self):
@@ -218,12 +272,14 @@ class CliTests(unittest.TestCase):
             self.assertEqual(dev_fast.main(["test"]), 127)
 
     def test_env_reports_without_mutating(self):
+        win_var = dev_fast.windows_linker_var({})
         before = dict(os.environ)
         code, out, run = invoke(["env"], linkers=("lld-link",))
         self.assertEqual(code, 0)
         self.assertIn("lld-link: /bin/lld-link", out)
         self.assertIn("mold: not on PATH", out)
-        self.assertIn("linker=lld-link", out)
+        self.assertIn(win_var, out)
+        self.assertIn("/bin/lld-link", out)
         run.assert_not_called()
         self.assertEqual(dict(os.environ), before)
 

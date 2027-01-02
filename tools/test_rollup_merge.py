@@ -55,6 +55,7 @@ class RollupCase(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "commit.gpgSign", "false")
         self.git("config", "core.autocrlf", "false")
         self.configure(generated_files=[GENERATED])
         self.write("gen.py", GENERATOR)
@@ -403,6 +404,63 @@ class PostChecks(RollupCase):
                 tool.run_configured(self.root, ["python", "-c", probe])
                 tool.run_configured(self.root, ["git", "status", "--porcelain"])
             self.assertIn("ok: git status --porcelain", out.getvalue())
+
+    def test_polluted_git_index_and_repo_env_vars_ignored_across_dry_run_merge_and_regenerate(self):
+        tips = self.generated_pair()
+        foreign_index = self.root.parent / "polluted.index"
+        foreign_bytes = (self.root / ".git" / "index").read_bytes()
+        foreign_index.write_bytes(foreign_bytes)
+        polluted_env = {
+            "GIT_INDEX_FILE": str(foreign_index),
+            "GIT_DIR": str(self.root.parent / "foreign.git"),
+            "GIT_WORK_TREE": str(self.root.parent / "foreign_tree"),
+        }
+
+        with mock.patch.dict(os.environ, polluted_env, clear=False):
+            dry_code, dry_out = self.run_tool("--dry-run", "a", "b")
+            self.assertEqual(dry_code, 0, dry_out)
+            self.assertIn("would regenerate index.txt", dry_out)
+            self.assertEqual(foreign_index.read_bytes(), foreign_bytes)
+
+            merge_code, merge_out = self.run_tool("a", "b")
+            self.assertEqual(merge_code, 0, merge_out)
+            self.assertEqual(foreign_index.read_bytes(), foreign_bytes)
+
+        self.assertEqual((self.root / "index.txt").read_text(), "m.txt=one\nn.txt=a\no.txt=b\n")
+        self.assert_clean()
+        self.assert_merged(*tips)
+
+        # Even when ONLY GIT_INDEX_FILE is polluted, regenerate() and child git
+        # commands must inspect the exact same repository index and catch stray staging.
+        self.git("switch", "-q", "-C", "rollup", "main")
+        self.branch("sa", {"src/n.txt": "a\n", "index.txt": "m.txt=one\nn.txt=a\n"})
+        self.branch("sb", {"src/o.txt": "b\n", "index.txt": "m.txt=one\no.txt=b\n"})
+        start_head = self.git("rev-parse", "HEAD")
+        foreign_index.write_bytes((self.root / ".git" / "index").read_bytes())
+        expected_foreign = foreign_index.read_bytes()
+        stray_script = (
+            "import pathlib, subprocess; "
+            "pathlib.Path('index.txt').write_text('m.txt=one\\nn.txt=a\\no.txt=b\\n'); "
+            "pathlib.Path('src/m.txt').write_text('tampered\\n'); "
+            "subprocess.run(['git', 'add', 'src/m.txt'], check=True)"
+        )
+        cfg_path = self.root.parent / "polluted_index_cfg.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "base": "main",
+                    "generated_files": [{"path": "index.txt", "command": ["python", "-c", stray_script]}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(foreign_index)}, clear=False):
+            bad_code, bad_out = self.run_tool("--config", str(cfg_path), "sa", "sb")
+        self.assertEqual(bad_code, 1, bad_out)
+        self.assertIn("changed other files:\n  src/m.txt", bad_out)
+        self.assertEqual(foreign_index.read_bytes(), expected_foreign)
+        self.assertEqual(self.git("rev-parse", "HEAD"), start_head)
+        self.git("reset", "--hard", start_head)
 
 
 class Units(unittest.TestCase):
