@@ -23,7 +23,7 @@ use bevy_vrm1::prelude::{
 use elnath_core::AnimePalette;
 
 use crate::{
-    avatar::ShippedId,
+    avatar::{ShippedId, SrgbFaceShift},
     secondary::soft_tissue,
     shaders::{self, SILK},
 };
@@ -843,7 +843,7 @@ fn resolve_pending_sweeps(
             if let Some(mut material) = materials.get_mut(&silk.0)
                 && material.kind == wait.kind
             {
-                // Only unshipped faces and custom irises wait, so no aux channels.
+                // Only external faces and custom irises wait, so no aux channels.
                 material.has_sweep = sweep_flags(true, false);
                 material.sweep = Some(sweep);
             }
@@ -1153,7 +1153,11 @@ pub(crate) fn skin_tint<'a>(
 type Outfits<'w, 's> = Query<
     'w,
     's,
-    (Has<CustomAvatar>, Option<&'static ShippedId>),
+    (
+        Has<CustomAvatar>,
+        Option<&'static ShippedId>,
+        Has<SrgbFaceShift>,
+    ),
     Or<(With<Aster>, With<CustomAvatar>)>,
 >;
 
@@ -1186,12 +1190,10 @@ pub(crate) fn dress(
         }
     }
     for part in &parts {
-        let Some((root, custom, shipped)) = parents.iter_ancestors(part.entity).find_map(|e| {
-            roots
-                .get(e)
-                .ok()
-                .map(|(custom, shipped)| (e, custom, shipped))
-        }) else {
+        let Some((root, (custom, shipped, srgb_face))) = parents
+            .iter_ancestors(part.entity)
+            .find_map(|e| Some((e, roots.get(e).ok()?)))
+        else {
             continue;
         };
         let Some(source) = sources.get(&part.material.0) else {
@@ -1281,9 +1283,9 @@ pub(crate) fn dress(
         let custom_mode = if is_yura { CUSTOM_YURA } else { custom.into() };
         let sweep = if is_yura && source.shading_shift_texture.is_none() {
             yura.get(&mut images, kind)
-        } else if custom && (kind == IRIS || (kind == FACE && shipped.is_none())) {
-            // The shipped rigs' generators encode face maps as sRGB, so those
-            // already sample as linear fields. External face maps are raw data.
+        } else if custom && (kind == IRIS || (kind == FACE && !srgb_face)) {
+            // Our own generators encode face maps as sRGB, so those already
+            // sample as linear fields. External face maps are raw data.
             source.shading_shift_texture.as_ref().and_then(|handle| {
                 let map = linear.linear_data_map(&mut images, handle);
                 if map.is_none() {
@@ -2463,6 +2465,62 @@ mod tests {
         for face in shipped {
             assert_eq!(dressed(&app, face).sweep.as_ref(), Some(&map));
         }
+    }
+
+    #[test]
+    fn the_bare_traveler_file_keeps_its_srgb_face_map_and_a_copy_does_not() {
+        use crate::avatar::{DressingRoom, Shipped, register_from};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy_vrm1::prelude::{VrmHandle, VrmaAsset};
+        use std::path::Path;
+
+        let public = Path::new("../../assets/avatars");
+        let bare = public.join("traveler.vrm");
+        let dir = std::env::temp_dir().join(format!("elnath-face-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("traveler.vrm");
+        std::fs::copy(&bare, &copy).unwrap();
+        for (file, keeps_srgb) in [(&bare, true), (&copy, false)] {
+            let mut app = dressing_app();
+            register_from(&mut app, public, Some(file), None);
+            app.add_plugins((
+                bevy::app::TaskPoolPlugin::default(),
+                bevy::asset::AssetPlugin::default(),
+            ))
+            .init_asset::<bevy::gltf::Gltf>()
+            .init_asset::<VrmaAsset>()
+            .init_asset::<Mesh>();
+            let world = app.world_mut();
+            let actor = world.spawn_empty().id();
+            let primitives =
+                crate::fallback::Avatars::new(&mut Assets::default(), &mut Assets::default());
+            world
+                .run_system_once(move |mut commands: Commands, room: DressingRoom| {
+                    room.dress(&mut commands, actor, actor, None, &primitives);
+                })
+                .unwrap();
+            let root = world
+                .query_filtered::<Entity, With<VrmHandle>>()
+                .single(world)
+                .unwrap();
+            // Either way the rig stays local, so reports keep its nodes private.
+            assert!(world.get::<ShippedId>(root).is_none());
+            assert!(world.get::<Shipped>(root).is_none());
+            let map = world.resource_mut::<Assets<Image>>().add(srgb_map());
+            let face = spawn_mapped(&mut app, root, "face", &map);
+            let iris = spawn_mapped(&mut app, root, "iris", &map);
+            app.update();
+            assert_eq!(dressed(&app, face).kind, FACE);
+            if keeps_srgb {
+                assert_eq!(dressed(&app, face).has_sweep, SWEEP_PRESENT);
+                assert_eq!(dressed(&app, face).sweep.as_ref(), Some(&map));
+            } else {
+                assert_linear_copy(&app, face, &map);
+            }
+            // Only the face is exempt.
+            assert_linear_copy(&app, iris, &map);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
