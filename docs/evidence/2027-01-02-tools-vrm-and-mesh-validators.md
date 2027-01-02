@@ -1,7 +1,7 @@
 # VRM, mesh, layer, and secondary-motion validator hardening
 
 - Date: 2027-01-02 JST
-- Tested commit: `855b310f795fe132c76239a1289d69ea226664a5`
+- Tested commit: `1277fd715c1e1395cdf4789e46437731569e9ab2`
 - Base: `origin/main` at `f24ef6efda4d0a5d35248211dffbb90ede511673`
 - Host: Windows 11, CPU only, Python 3 (standard library only; no Cargo run)
 
@@ -11,9 +11,9 @@
 |---|---:|---:|---|
 | `python -I -B -m unittest discover -s tools -p "test_validate_props.py"` | 42 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_optimize_meshes.py"` | 42 | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "test_patch_vrm_metadata.py"` | 12 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_patch_vrm_metadata.py"` | 13 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_lint_layers.py"` | 23 | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "test_secondary.py"` | 15 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_secondary.py"` | 16 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_lint_architecture_detail.py"` | 12 | 0 | 0 |
 | `python -I -B tools/validate_props.py assets/avatars/traveler-layered.vrm` | pass (exit 0, 0 errors, 1 pre-existing T-14 permission warning) | 0 | glTF-Validator not installed |
 | `python -I -B tools/validate_props.py --require-soft-masks --warnings-as-errors assets/avatars/yura.vrm` | pass (exit 0, 0 errors, 0 warnings) | 0 | glTF-Validator not installed |
@@ -28,9 +28,9 @@
 
 - `tools/lint_architecture_detail.py` (imports `validate_props` helpers `MAX_FILE_BYTES`, `FLOAT`, `UNIT_TOLERANCE`, `WIDTHS`, `is_number`, `is_count`, `parse_json`, `split_glb`, `Broken`, `show`): exercised via `test_lint_architecture_detail.py` (12 passed, 0 failed).
 - `tools/optimize_meshes.py` (imports `_win_which.resolve_non_cwd_binary` and `validate_props` `split_glb`, `check_file`, `MAX_FILE_BYTES`, budget helpers): exercised via `test_optimize_meshes.py` (42 passed, 0 failed) and real-avatar `--check` on all three bundled `.vrm` files.
-- `tools/patch_vrm_metadata.py` (imports `validate_props`): exercised via `test_patch_vrm_metadata.py` (12 passed, 0 failed) and `--check assets/avatars/yura.vrm --require-mit`.
+- `tools/patch_vrm_metadata.py` (imports `validate_props`): exercised via `test_patch_vrm_metadata.py` (13 passed, 0 failed) and `--check assets/avatars/yura.vrm --require-mit`.
 - `tools/lint_layers.py` (imports `_win_which.resolve_non_cwd_binary` and `validate_props.MAX_FILE_BYTES`/`parse_json`): exercised via `test_lint_layers.py` (23 passed, 0 failed).
-- `tools/export_secondary.py` (imports `validate_props.split_glb`/`MAX_FILE_BYTES`/`COMPONENTS`/`is_count`): exercised via `test_secondary.py` (15 passed, 0 failed); `index_sha256` canonical little-endian `u32` widening for `5121`/`5123` index buffers was cross-checked statically against `crates/elnath_client/src/secondary/bind.rs` (`reader.read_indices()?.into_u32()`).
+- `tools/export_secondary.py` (imports `validate_props.split_glb`/`MAX_FILE_BYTES`/`COMPONENTS`/`is_count`): exercised via `test_secondary.py` (16 passed, 0 failed); `index_sha256` canonical little-endian `u32` widening for `5121`/`5123` index buffers was cross-checked statically against `crates/elnath_client/src/secondary/bind.rs` (`reader.read_indices()?.into_u32()`).
 
 ## Limitations
 
