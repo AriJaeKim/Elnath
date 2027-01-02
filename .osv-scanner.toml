@@ -11,6 +11,9 @@
 # in Cargo.lock. These 11 advisories on 3 packages were the only results.
 # The 221 packages added with elnath_net were queried the same day and returned
 # one more advisory, on chrono.
+# Re-verified 2027-01-02 (12 transitive exceptions, earliest expiry 2027-03-01T00:00:00Z;
+# fast-checks in .github/workflows/ci.yml enforces schema/expiry and warns <=21 days out
+# to prompt an upstream rstar -> parry3d -> rapier3d / bevy_rapier3d upgrade check).
 
 # heapless 0.8.0: unsound APIs, fixed in 0.9.4.
 # Path: elnath_sim -> bevy_rapier3d 0.37.0 -> rapier3d 0.36.1 -> parry3d 0.31.1

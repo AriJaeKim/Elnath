@@ -18,6 +18,7 @@ env:
   CARGO_INCREMENTAL: "0"
   # Toolchain the gates were last verified on locally. MSRV in Cargo.toml is 1.97.1.
   # Keep in sync with RUST_TOOLCHAIN in .github/workflows/codeql.yml.
+  # Workspace crate coverage is enforced in `fast-checks` against Cargo.toml.
   RUST_TOOLCHAIN: "1.100.1"
   HEADLESS_CRATES: -p elnath_core -p elnath_sim -p elnath_worldgen -p elnath_net
 
@@ -55,10 +56,10 @@ jobs:
              git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$paths" && [[ -s "$paths" ]]; then
             while IFS= read -r -d '' path; do
               case "$path" in
-                crates/elnath_core/*|crates/elnath_sim/*|crates/elnath_worldgen/*|crates/elnath_net/*|Cargo.toml)
-                  rust=true; docs=true ;;
                 crates/elnath_client/*)
                   client=true; docs=true ;;
+                crates/*|Cargo.toml)
+                  rust=true; docs=true ;;
                 Cargo.lock|.osv-scanner.toml)
                   rust=true; lockfile=true; docs=true ;;
                 assets/locales/*)
@@ -93,7 +94,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -102,6 +103,206 @@ jobs:
         run: python3 -I -B tools/generate_architecture_map.py --check
       - name: Audit tracked files for leaked personal data
         run: python3 -I -B tools/audit_privacy.py
+      - name: Audit asset provenance, forbidden files, credentials, and workflow drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import datetime
+          import importlib.util
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import tomllib
+
+          root = pathlib.Path.cwd().resolve()
+          errors: list[str] = []
+
+          def load_tool(module_name: str, rel_path: str):
+              spec = importlib.util.spec_from_file_location(module_name, root / rel_path)
+              if spec is None or spec.loader is None:
+                  raise RuntimeError(f"unable to load {rel_path}")
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              return mod
+
+          # 1. Offline asset & tracked-media provenance across the entire repo (including docs/*).
+          provenance_mod = load_tool("audit_provenance", "tools/audit_provenance.py")
+          asset_errors: list[str] = []
+          audited_assets = provenance_mod.audit_assets(root, asset_errors)
+          for err in asset_errors:
+              errors.append(f"provenance: {err}")
+
+          # 2. Forbidden/private filenames and high-confidence credential patterns across all tracked files.
+          packager_mod = load_tool("package_playtest", "tools/package_playtest.py")
+          extra_forbidden_exact = {".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+          allowed_env_templates = {".env.example", ".env.sample", ".env.template"}
+          extra_forbidden_suffixes = (".pem", ".key", ".p12", ".pfx", ".journal")
+          credential_rules = (
+              ("github-credential", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255})\b")),
+              ("aws-access-key-id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+              ("slack-credential", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{20,255}\b")),
+              ("private-key-block", re.compile(r"-{5}BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-{5}")),
+              ("api-credential", re.compile(r"\b(?:sk-(?:proj|ant)-[A-Za-z0-9_-]{20,255}|AIza[0-9A-Za-z_-]{35})\b")),
+          )
+
+          MAX_TEXT_SCAN_BYTES = 32 * 1024 * 1024
+
+          def decode_tracked_text(path: pathlib.Path, rel_label: str) -> str | None:
+              with path.open("rb") as fh:
+                  head = fh.read(8192)
+                  if not head:
+                      return ""
+                  bom_encoding = None
+                  if head.startswith(b"\xff\xfe\x00\x00"):
+                      bom_encoding = "utf-32-le"
+                  elif head.startswith(b"\x00\x00\xfe\xff"):
+                      bom_encoding = "utf-32-be"
+                  elif head.startswith(b"\xff\xfe"):
+                      bom_encoding = "utf-16-le"
+                  elif head.startswith(b"\xfe\xff"):
+                      bom_encoding = "utf-16-be"
+                  if bom_encoding is not None:
+                      width = 4 if "32" in bom_encoding else 2
+                      probe = head[: len(head) - (len(head) % width)].decode(bom_encoding, errors="replace")
+                      if "\x00" in probe:
+                          return None
+                      rest = fh.read(MAX_TEXT_SCAN_BYTES + 1)
+                      if len(head) + len(rest) > MAX_TEXT_SCAN_BYTES:
+                          errors.append(f"{rel_label}: tracked text file exceeds {MAX_TEXT_SCAN_BYTES} byte scan cap")
+                          return None
+                      return (head + rest).decode(bom_encoding, errors="replace")
+                  if b"\x00" in head:
+                      return None
+                  rest = fh.read(MAX_TEXT_SCAN_BYTES + 1)
+                  if len(head) + len(rest) > MAX_TEXT_SCAN_BYTES:
+                      errors.append(f"{rel_label}: tracked text file exceeds {MAX_TEXT_SCAN_BYTES} byte scan cap")
+                      return None
+              return (head + rest).decode("utf-8", errors="replace")
+
+          proc = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True)
+          tracked = [p for p in proc.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
+          for rel in tracked:
+              reason = packager_mod.is_forbidden_filename(rel)
+              if reason is not None:
+                  errors.append(f"{rel}: {reason}")
+                  continue
+              name_lower = pathlib.PurePosixPath(rel.replace("\\", "/")).name.lower()
+              if (
+                  name_lower in extra_forbidden_exact
+                  or (name_lower.startswith(".env.") and name_lower not in allowed_env_templates)
+                  or name_lower.endswith(extra_forbidden_suffixes)
+              ):
+                  errors.append(f"{rel}: forbidden private or credential filename {name_lower!r}")
+                  continue
+              full = root / rel
+              if full.is_symlink():
+                  try:
+                      if not full.resolve().is_relative_to(root):
+                          errors.append(f"{rel}: tracked symlink escapes repository root")
+                  except OSError as exc:
+                      errors.append(f"{rel}: broken or unreadable tracked symlink ({exc})")
+                  continue
+              if not full.is_file():
+                  continue
+              text = decode_tracked_text(full, rel)
+              if text is None:
+                  continue
+              for line_no, line in enumerate(text.splitlines(), start=1):
+                  for rule_id, pattern in credential_rules:
+                      if pattern.search(line):
+                          errors.append(f"{rel}:{line_no}: [{rule_id}] matched credential pattern")
+
+          # 3. Workspace crate coverage across ci.yml and codeql.yml.
+          cargo_doc = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+          raw_members = cargo_doc.get("workspace", {}).get("members", [])
+          expanded_members: set[str] = set()
+          for pattern_entry in raw_members:
+              if any(ch in pattern_entry for ch in "*?["):
+                  for hit in sorted(root.glob(f"{pattern_entry}/Cargo.toml")):
+                      expanded_members.add(hit.parent.relative_to(root).as_posix())
+              else:
+                  expanded_members.add(pattern_entry)
+          for disk_manifest in sorted((root / "crates").glob("*/Cargo.toml")):
+              disk_member = disk_manifest.parent.relative_to(root).as_posix()
+              if disk_member not in expanded_members:
+                  errors.append(f"crates directory {disk_member} has Cargo.toml but is not in workspace.members")
+          members = sorted(expanded_members)
+          ci_text = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+          codeql_text = (root / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
+          headless_match = re.search(r"^\s*HEADLESS_CRATES:\s*(.+)$", ci_text, re.MULTILINE)
+          headless_flags = headless_match.group(1) if headless_match else ""
+          for member in members:
+              member_toml = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
+              pkg_name = member_toml["package"]["name"]
+              if member != "crates/elnath_client" and not re.search(rf"(?:^|\s)-p\s+{re.escape(pkg_name)}(?:\s|$)", headless_flags):
+                  errors.append(f"Cargo.toml member {member} ({pkg_name}) missing from ci.yml HEADLESS_CRATES")
+              if not re.search(rf"^\s*-\s+{re.escape(member)}\s*$", codeql_text, re.MULTILINE):
+                  errors.append(f"Cargo.toml member {member} missing from codeql.yml config.paths")
+
+          # 4. .osv-scanner.toml schema and expiry watch.
+          osv_doc = tomllib.loads((root / ".osv-scanner.toml").read_text(encoding="utf-8"))
+          unexpected_osv_keys = set(osv_doc.keys()) - {"IgnoredVulns"}
+          if unexpected_osv_keys:
+              errors.append(f".osv-scanner.toml: unexpected top-level keys {sorted(unexpected_osv_keys)}")
+          osv_rows = osv_doc.get("IgnoredVulns", [])
+          if not isinstance(osv_rows, list):
+              errors.append(".osv-scanner.toml: IgnoredVulns must be an array of tables")
+              osv_rows = []
+          now_utc = datetime.datetime.now(datetime.timezone.utc)
+          advisory_re = re.compile(r"^(?:RUSTSEC-\d{4}-\d{4,}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})$")
+          for idx, row in enumerate(osv_rows):
+              vuln_id = row.get("id")
+              until = row.get("ignoreUntil")
+              reason_txt = row.get("reason")
+              if not isinstance(vuln_id, str) or not advisory_re.fullmatch(vuln_id):
+                  errors.append(f".osv-scanner.toml[{idx}]: invalid advisory id {vuln_id!r}")
+              if not isinstance(reason_txt, str) or not reason_txt.strip():
+                  errors.append(f".osv-scanner.toml[{idx}]: missing reason for {vuln_id!r}")
+              if isinstance(until, datetime.date) and not isinstance(until, datetime.datetime):
+                  until = datetime.datetime(until.year, until.month, until.day, tzinfo=datetime.timezone.utc)
+              if not isinstance(until, datetime.datetime):
+                  errors.append(f".osv-scanner.toml[{idx}]: missing ignoreUntil timestamp for {vuln_id!r}")
+                  continue
+              if until.tzinfo is None:
+                  until = until.replace(tzinfo=datetime.timezone.utc)
+              remaining_days = (until - now_utc).total_seconds() / 86400.0
+              if remaining_days <= 0:
+                  errors.append(f".osv-scanner.toml: {vuln_id} ignoreUntil expired at {until.isoformat()}")
+              elif remaining_days <= 21:
+                  print(f"::warning file=.osv-scanner.toml::{vuln_id} ignoreUntil expires in {int(remaining_days)} day(s) ({until.date().isoformat()})")
+
+          if errors:
+              for item in errors:
+                  print(item, file=sys.stderr)
+              print(f"fast-checks hygiene audit FAILED ({len(errors)} error(s)).", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"fast-checks hygiene audit OK: {audited_assets} assets, {len(tracked)} tracked files, "
+              f"{len(members)} workspace crates, {len(osv_rows)} OSV exceptions."
+          )
+          PY
+      - name: Audit save schemas and PROTOCOL_ID consistency
+        run: python3 -I -B tools/audit_save_compat.py --check-repo
+      - name: Audit Fluent locale parity
+        run: python3 -I -B tools/audit_locales.py
+      - name: Audit WGSL and WESL shaders
+        run: python3 -I -B tools/audit_shaders.py --strict
+      - name: Audit economy conservation ledger
+        run: python3 -I -B tools/economy_audit.py
+      # Note: `tools/patch_vrm_metadata.py --check <vrm> --require-mit` across all bundled
+      # avatars is gated on Slice T4 (T-14) adding the four VRM 1.0 safety permission keys
+      # to `assets/avatars/traveler.vrm` and `assets/avatars/traveler-layered.vrm`.
+      - name: Lint Rust runtime hot paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f tools/hotpaths_baseline.json ]]; then
+            python3 -I -B tools/lint_hotpaths.py --baseline tools/hotpaths_baseline.json
+          else
+            python3 -I -B tools/lint_hotpaths.py
+          fi
 
   python-tools:
     name: Python tool tests
@@ -130,10 +331,43 @@ jobs:
             exit 1
           fi
 
+  python-tools-windows:
+    name: Python tool tests (Windows)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.python == 'true') }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Standard-library tool tests (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B -c "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.executable, sys.version)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests = Get-ChildItem -Path tools -Filter "test_*.py" -File | Sort-Object Name
+          $ran = 0
+          foreach ($test in $tests) {
+            # The texture rebuild requires Pillow 12.2.
+            if ($test.Name -eq "test_textures.py") { continue }
+            python -I -B -m unittest discover -s tools -p $test.Name
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $ran++
+          }
+          if ($ran -eq 0) {
+            Write-Error "No standard-library tool tests were discovered under tools/test_*.py"
+            exit 1
+          }
+
   rust-fmt-and-provenance:
     name: rustfmt and provenance audit
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.assets == 'true' || needs.changes.outputs.lockfile == 'true' || needs.changes.outputs.python == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.client == 'true' || needs.changes.outputs.assets == 'true' || needs.changes.outputs.lockfile == 'true' || needs.changes.outputs.python == 'true' || needs.changes.outputs.docs == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -148,7 +382,7 @@ jobs:
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-on-failure: true
+          cache-on-failure: false
           cache-targets: false
           shared-key: cargo-registry-${{ env.RUST_TOOLCHAIN }}
       # Metadata includes all targets and the desktop client. No build is needed.
@@ -177,11 +411,11 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
           cargo --version
       - name: Install LLVM linker
-        run: sudo apt-get update && sudo apt-get install -y lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-on-failure: true
+          cache-on-failure: false
           shared-key: headless-${{ env.RUST_TOOLCHAIN }}
       # Building elnath_client needs GPU, windowing and audio system libraries.
       - name: cargo clippy
