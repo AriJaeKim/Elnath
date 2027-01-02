@@ -179,6 +179,18 @@ impl BlowKind {
             (_, ActionKind::Startup(weight), ActionKind::Recovery) if steps == 2 => {
                 Some(Self::Strike(weight))
             }
+            // The blow that wins a fight also ends the strike, so the windup can
+            // be followed by rest. Only a contact tells it from a broken-off one.
+            (
+                ActionContact::LandedLight,
+                ActionKind::Startup(_),
+                ActionKind::Neutral | ActionKind::Recovery,
+            ) if steps != 0 => Some(Self::Strike(StrikeWeight::Light)),
+            (
+                ActionContact::LandedHeavy,
+                ActionKind::Startup(_),
+                ActionKind::Neutral | ActionKind::Recovery,
+            ) if steps != 0 => Some(Self::Strike(StrikeWeight::Heavy)),
             (_, _, ActionKind::Guard) if steps != 0 => Some(Self::Raise),
             _ => None,
         }
@@ -451,6 +463,64 @@ mod tests {
             kinds(&written(&mut app)),
             [BlowKind::Strike(StrikeWeight::Heavy)]
         );
+    }
+
+    #[test]
+    fn a_winning_strike_is_heard_once_whether_or_not_it_was_seen_active() {
+        use ActionKind::*;
+        for (weight, landed) in [
+            (StrikeWeight::Light, ActionContact::LandedLight),
+            (StrikeWeight::Heavy, ActionContact::LandedHeavy),
+        ] {
+            for who in [OWN, OTHER] {
+                for end in [Neutral, Recovery] {
+                    // The snapshot goes from the windup to the end of the
+                    // strike. The steps between are one or two.
+                    for steps in [1, 2] {
+                        let mut app = connected();
+                        assert!(show(&mut app, who, Startup(weight)).is_empty());
+                        act(&mut app, who, |action| {
+                            action.kind = end;
+                            action.seq += steps;
+                            action.contact = landed;
+                            action.contacts += 1;
+                        });
+                        let blows = written(&mut app);
+                        assert_eq!(kinds(&blows), [BlowKind::Strike(weight)], "{end:?} {steps}");
+                        assert!(written(&mut app).is_empty());
+                    }
+
+                    // Seen active, it has been heard. The contact comes with
+                    // the end of the strike or a snapshot before it.
+                    for late in [true, false] {
+                        let mut app = connected();
+                        show(&mut app, who, Startup(weight));
+                        let blows = show(&mut app, who, Active(weight));
+                        assert_eq!(kinds(&blows), [BlowKind::Strike(weight)]);
+                        let land = |action: &mut ActorAction| {
+                            action.contact = landed;
+                            action.contacts += 1;
+                        };
+                        if !late {
+                            act(&mut app, who, land);
+                            assert!(written(&mut app).is_empty());
+                        }
+                        act(&mut app, who, |action| {
+                            action.kind = end;
+                            action.seq += 1;
+                            if late {
+                                land(action);
+                            }
+                        });
+                        assert!(written(&mut app).is_empty(), "{end:?} {late}");
+                    }
+                }
+            }
+        }
+        // A windup broken off without a contact was no strike.
+        let mut app = connected();
+        show(&mut app, OTHER, Startup(StrikeWeight::Heavy));
+        assert!(show(&mut app, OTHER, Neutral).is_empty());
     }
 
     #[test]

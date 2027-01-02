@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 from math import sqrt
+import os
 from pathlib import Path
+from shutil import copyfile
 import struct
 import sys
 from tempfile import TemporaryDirectory
@@ -232,6 +234,94 @@ class Generator(unittest.TestCase):
         self.assertEqual(errors, ["cobble_albedo.png: differs from the generator",
                                   "cobble_orm.png: missing", "extra.png: not generated"])
 
+    def test_partial_check_compares_selected_sheets_and_full_check_detects_orphans(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for mat in ("cobble", "brick"):
+                for kind in sheets.MAPS:
+                    copyfile(sheets.OUT / f"{mat}_{kind}.png", root / f"{mat}_{kind}.png")
+            (root / "wrought_iron_brass_albedo.png").write_bytes(b"optional-trim")
+            (root / "notes.png").write_bytes(b"unrelated")
+
+            # Explicit material selection checks only the named sheets.
+            for selected, expected_count in ((["cobble"], 3), (["cobble", "brick"], 6)):
+                out, err = StringIO(), StringIO()
+                argv = ["generate", "--check", *selected, "--out", str(root)]
+                with mock.patch("sys.argv", argv), redirect_stdout(out), redirect_stderr(err):
+                    status = sheets.main()
+                self.assertEqual((status, err.getvalue()), (0, ""))
+                self.assertIn(f"{expected_count} sheets checked, 0 problems", out.getvalue())
+
+            # Drift in a selected sheet is still caught under partial --check.
+            (root / "cobble_albedo.png").write_bytes(b"tampered")
+            out_bad, err_bad = StringIO(), StringIO()
+            argv_bad = ["generate", "--check", "cobble", "--out", str(root)]
+            with mock.patch("sys.argv", argv_bad), redirect_stdout(out_bad), redirect_stderr(err_bad):
+                status_bad = sheets.main()
+            self.assertEqual(status_bad, 1)
+            self.assertIn("cobble_albedo.png: differs from the generator", err_bad.getvalue())
+
+            # Full default --check still reports unrequested orphans.
+            for src in sheets.OUT.glob("*.png"):
+                copyfile(src, root / src.name)
+            out_full, err_full = StringIO(), StringIO()
+            argv_full = ["generate", "--check", "--out", str(root)]
+            with mock.patch("sys.argv", argv_full), redirect_stdout(out_full), redirect_stderr(err_full):
+                status_full = sheets.main()
+            self.assertEqual(status_full, 1)
+            self.assertIn("notes.png: not generated", err_full.getvalue())
+            self.assertIn("wrought_iron_brass_albedo.png: not generated", err_full.getvalue())
+
+            # Explicit --check cobble against that mixed directory still succeeds cleanly.
+            out_part, err_part = StringIO(), StringIO()
+            argv_part = ["generate", "--check", "cobble", "--out", str(root)]
+            with mock.patch("sys.argv", argv_part), redirect_stdout(out_part), redirect_stderr(err_part):
+                status_part = sheets.main()
+            self.assertEqual((status_part, err_part.getvalue()), (0, ""))
+
+    def test_atomic_write_replaces_via_temp_and_cleans_up_on_error(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            calls = []
+            real_replace = os.replace
+
+            def record_replace(src, dst):
+                src_path, dst_path = Path(src), Path(dst)
+                self.assertEqual(src_path.parent, root)
+                self.assertEqual(dst_path.parent, root)
+                self.assertTrue(src_path.name.endswith(".tmp"))
+                calls.append((src_path.name, dst_path.name))
+                return real_replace(src, dst)
+
+            out, err = StringIO(), StringIO()
+            argv = ["generate", "cobble", "--out", str(root)]
+            with (
+                mock.patch("sys.argv", argv),
+                mock.patch.object(sheets.os, "replace", side_effect=record_replace),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                status = sheets.main()
+            self.assertEqual((status, err.getvalue()), (0, ""))
+            self.assertEqual(len(calls), 3)
+            self.assertEqual([p.name for p in root.glob("*.tmp")], [])
+
+            target = root / "cobble_albedo.png"
+            target.write_bytes(b"previous")
+            with (
+                mock.patch.object(sheets.os, "replace", side_effect=PermissionError("locked")),
+                self.assertRaises(PermissionError),
+            ):
+                sheets.write_png_atomic(target, b"replacement")
+            self.assertEqual(target.read_bytes(), b"previous")
+            self.assertEqual([p.name for p in root.glob("*.tmp")], [])
+
+            with (
+                mock.patch.object(Path, "is_symlink", return_value=True),
+                self.assertRaises(OSError),
+            ):
+                sheets.write_png_atomic(target, b"replacement")
+
     def test_deflate_survives_skewed_and_constant_input(self):
         # Fibonacci counts force codes past the 15-bit limit before rescaling.
         skewed, a, b = bytearray(), 1, 1
@@ -361,6 +451,15 @@ class WroughtIronBrass(unittest.TestCase):
                 status_chk = sheets.main()
             self.assertEqual((status_chk, err_chk.getvalue()), (0, ""))
             self.assertIn("3 sheets checked, 0 problems", out_chk.getvalue())
+
+            for kind in sheets.MAPS:
+                copyfile(sheets.OUT / f"cobble_{kind}.png", out_dir / f"cobble_{kind}.png")
+            out_mix, err_mix = StringIO(), StringIO()
+            argv_mix = ["generate", "--check", "wrought_iron_brass", "--out", str(out_dir)]
+            with mock.patch("sys.argv", argv_mix), redirect_stdout(out_mix), redirect_stderr(err_mix):
+                status_mix = sheets.main()
+            self.assertEqual((status_mix, err_mix.getvalue()), (0, ""))
+            self.assertIn("3 sheets checked, 0 problems", out_mix.getvalue())
 
 
 class SilverPalaceDetail(unittest.TestCase):

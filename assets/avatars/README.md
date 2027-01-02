@@ -7,15 +7,15 @@ The [MIT license](../../LICENSE) covers the source, avatars and animation, inclu
 
 ## Aster
 
-The metadata of the two traveler VRMs, revisions 1.4 and 1.5, links the standard VRM license page and identifies MIT as the additional license.
+The metadata of the two traveler VRMs, revisions 1.4 and 1.5, links the standard VRM license page, identifies MIT as the additional license, and sets all eight VRM 1.0 permission and SFW safety flags explicitly.
 
 [Generator](../../tools/generate_traveler.py) authored for this project with AI assistance. Rebuild from the workspace root with `python -I -B tools/generate_traveler.py`. Rebuild the [paint sheets](../textures/README.md) first when changing textures. The meshes, palette, skeleton and motion keys are original. No external models, textures, motion capture or downloads are used.
 
 | File | Content | SHA-256 |
 |---|---|---|
 | yura.vrm | Default player rig. VRM 1.0 skinned humanoid in fixed clothing, with expression morphs, 23 springs and 20 colliders | `0d3faa5c92b9d94343b98925779ac026b4d4bb2f9c892f5c4c76ccada086c7ea` |
-| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `8868731252662f6acfc691f8e5124ac4bcce4c6fa346c2cfa8abcfb6e2fcb7af` |
-| traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `53bfeb47c3a883ff67792f8200dd18850c3b2da36d03df6bfc3e9e924c0c6d3f` |
+| traveler.vrm | VRM 1.0 skinned humanoid, MToon materials, gaze bones, spring ribbon and ponytail | `695a877c3271ad5b484b8b87bb6755a8e72fe4f18b1cd8abd41c26e718f5d3f1` |
+| traveler-layered.vrm | Resident, online player and fallback rig with removable jacket, scarf and headgear, using the same painted sheets | `28cac25e6476004c9d2778b0a97754f1206ca22a8823a998f2321a6fdda192d0` |
 | traveler.vrma | VRMA 1.0 looping idle pose | `bc9691792df2e71f5259c39d9bab76460a5b332bc13126f137bf0ae81e4c54af` |
 
 Aster wears a split courier jacket, high-tops, a utility belt and the original scarf colors. The generator rounds the face and hair profiles by subdivision. The eyes share the portrait scale with the head. The WESL shader assumes translation-only inverse binds and a forward axis of +Z. Each vertex follows one joint, except in the sleeves from 50 mm before the elbow to 50 mm past it. There the weight moves smoothly from the upper arm to the lower arm, with one shared value for every layer at the same distance along the arm. The back ribbon and ponytail have separate springs. The jacket follows the skeleton. The desktop client adds chest expansion and landing compression and feeds movement into the two spring chains. These effects live outside the clip. The client animates blinking in the vertex shader. Other viewers get the idle clip and gaze bones without expression morphs.

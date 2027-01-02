@@ -813,6 +813,20 @@ class PostBuild(Sandbox):
         self.assertFalse((self.target / ".build_hygiene_state.json").exists())
         self.assertIn("no child", (self.target / ".build_hygiene.log").read_text())
 
+    def test_lock_busy_grace_zero_tolerates_future_mtime_clock_skew(self):
+        lock = file(self.target / ".build_hygiene.lock")
+        now = time.time()
+        future = now + 1.0
+        os.utime(lock, (future, future))
+        self.assertGreater(lock.lstat().st_mtime, now)
+        with mock.patch.object(time, "time", return_value=now):
+            with ExitStack() as handles:
+                self.assertFalse(hygiene.lock_busy(lock, handles, time.time(), grace=0))
+                with ExitStack() as other:
+                    self.assertTrue(hygiene.lock_busy(lock, other, time.time(), grace=0))
+            with ExitStack() as handles:
+                self.assertTrue(hygiene.lock_busy(lock, handles, time.time(), grace=60))
+
     def test_watch_interval_and_dry_run(self):
         with (mock.patch.object(hygiene, "ROOT", self.root),
               mock.patch.object(time, "sleep", side_effect=KeyboardInterrupt) as sleep,
