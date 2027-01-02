@@ -1,7 +1,7 @@
 # Privacy and provenance auditor hardening
 
 - Date: 2027-01-02 JST
-- Tested commit: `b0d81251ea276d56ef3155bffbc81b6e4f48e4ed`
+- Tested commit: `726a98b94e2f83b45825e769420f2fb734e2ddf0`
 - Base: `origin/main` at `f24ef6efda4d0a5d35248211dffbb90ede511673`
 - Host: Windows 11 x86_64, Python 3 (pure Python and docs only; no Cargo build, GPU or Blender run)
 
@@ -9,25 +9,25 @@
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -I -B -m unittest discover -s tools -p "test_audit_privacy.py"` | 15 | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "test_provenance_audit.py"` | 26 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_audit_privacy.py" -v` | 18 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_provenance_audit.py" -v` | 26 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_architecture_map.py"` | 12 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_rollup_merge.py"` | 22 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_package_playtest.py"` | 19 | 0 | 0 |
 | `python -I -B tools/audit_privacy.py` | pass (exit 0; 0 findings) | 0 | 0 |
-| `python -I -B tools/audit_provenance.py` | pass (exit 0; 899 crates, 62 assets, 39 SPDX) | 0 | 0 |
 | `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0; current) | 0 | 0 |
 | `git diff --check f24ef6efda4d0a5d35248211dffbb90ede511673..HEAD` | pass (exit 0) | 0 | 0 |
+| `python -I -B tools/audit_provenance.py` | skipped at `726a98b9` (invokes `cargo metadata`; passed 899 crates, 62 assets, 39 SPDX at `b0d81251` with `audit_provenance.py`, `Cargo.lock` and `assets/` unchanged) | 0 | 1 |
 
 ## Summary of verified changes
 
 - **`tools/audit_privacy.py` (`tools/test_audit_privacy.py`):**
-  - Added `detect_bom_encoding()` covering UTF-16LE, UTF-16BE, UTF-32LE and UTF-32BE BOMs (plus UTF-8 BOM stripping), probing the 8 KiB prefix with strict multi-byte decoding (handling UTF-16 surrogate pairs straddling byte 8,192) before checking for decoded `NUL` characters so UTF-16BE and UTF-32LE/BE text files are audited while binary files with leading BOM bytes still skip.
-  - Hardened `audit_repo()` and `read_text_if_not_binary()` to refuse opening or traversing symlinks and Windows reparse points, scanning stored symlink link targets for privacy patterns and reporting `[symlink-escape]` whenever a tracked link resolves outside the repository root.
+  - Added `detect_bom_encoding()` covering UTF-16LE, UTF-16BE, UTF-32LE and UTF-32BE BOMs (plus UTF-8 BOM stripping), decoding the 8 KiB prefix with `errors="replace"` before checking for decoded `NUL` characters so valid, odd-length, lone-surrogate and malformed UTF-16LE/BE and UTF-32LE/BE text files (as well as surrogate pairs straddling byte 8,192) are scanned while binary files with leading BOM bytes and decoded `NUL` units still skip.
+  - Hardened `audit_repo()` and `read_text_if_not_binary()` to refuse opening or traversing symlinks and Windows reparse points, catching `(OSError, RuntimeError)` around `Path.resolve()` so symlink loops report `[symlink-escape]` cleanly without crashing, scanning stored symlink link targets for privacy patterns, and preserving literal backslashes in POSIX `git ls-files` paths so backslash-named files on Linux/CI are neither skipped nor able to spoof allowlists.
   - Removed the blanket `assets/` prefix from `EMAIL_EXEMPT_PREFIXES` so all text files under `assets/` (`.ftl`, `.json`, `.md`, `.svg`, `.gltf`) are scanned for personal email addresses.
   - Moved synthetic test domains (`evil.com`, `db.hunter.example`, `leak.example`) out of global `ALLOWED_EMAIL_DOMAINS` into `TEST_ONLY_EMAIL_DOMAINS`, allowed only inside dedicated `.py`/`.rs` test files or Rust `#[cfg(test)]` / `#[test]` character spans computed via `lint_hotpaths.sanitize_rust`.
   - Scoped the `crates/elnath_client/src/introspect.rs` path exemption (`PATH_CFG_TEST_ALLOWLIST`) strictly to its `#[cfg(test)]` / `#[test]` character spans so production code and comments in `introspect.rs` stay audited.
-  - Broadened `personal-pc-hostname` to catch `<name>[-_]pc` and `pc[-_]<digits/alnum>` forms while excluding generic platform/hardware/code tokens (`Windows-PC`, `graphics-pc`, Rust target triples, program-counter snake_case identifiers).
+  - Broadened `personal-pc-hostname` to catch single- and multi-segment `<name>[-_]pc` forms (including optional digit-led instance suffixes `<name>[-_]pc[-_]<digits>`) and `pc[-_]<digits/alnum>` forms using strictly synthetic test fixtures while excluding generic platform/hardware/target-triple/code tokens.
   - Resolved `git` via `tools/_win_which.py` and set `allow_abbrev=False` on CLI argument parsing.
 - **`tools/audit_provenance.py` (`tools/test_provenance_audit.py`):**
   - Decoded `git` subprocess output in `run()` with `errors="surrogateescape"` while safely escaping non-UTF-8 asset paths for error reporting and preserving strict UTF-8 validation on `cargo metadata` JSON.
@@ -41,11 +41,11 @@
 
 - **Domain Tool Alignment:** Pure Python standard-library updates to the locked canonical `tools/audit_privacy.py` and `tools/audit_provenance.py` gates, reusing `tools/_win_which.py` and `tools/lint_hotpaths.py` (`sanitize_rust`). Zero new dependencies.
 - **Performance Pass:** Runtime Rust tick and 1080p GPU frame budgets are N/A (pure Python and docs slice; zero Rust/shader/asset changes; simulation replay parity unaffected; runtime CPU/GPU measurements `unknown` because no game binary ran). In `audit_privacy.py`, binary files still read at most `8,192` bytes, and `rust_cfg_test_spans()` runs lazily only on `.rs` files that hit `PATH_CFG_TEST_ALLOWLIST` or `TEST_ONLY_EMAIL_DOMAINS`.
-- **Good Coding Practices Pass:** Reuses `tools/_win_which.py` and `lint_hotpaths.sanitize_rust` without leaking `tools/` onto `sys.path`, uses named constants (`BINARY_PROBE_BYTES`), refuses symlink/reparse traversal, sets `allow_abbrev=False`, passes 41 targeted auditor tests plus 53 caller/index tests, passes both live repo audits, passes `generate_architecture_map.py --check`, and passes `git diff --check`.
+- **Good Coding Practices Pass:** Reuses `tools/_win_which.py` and `lint_hotpaths.sanitize_rust` without leaking `tools/` onto `sys.path`, uses named constants (`BINARY_PROBE_BYTES`), refuses symlink/reparse traversal (including symlink loops), preserves POSIX literal-backslash filenames, sets `allow_abbrev=False`, passes 44 targeted auditor tests plus 53 caller/index tests, passes live `audit_privacy.py`, passes `generate_architecture_map.py --check`, and passes `git diff --check`.
 
 ## Callers checked
 
-- `.github/workflows/ci.yml`: calls `python3 -I -B tools/audit_privacy.py` in `fast-checks`, `python3 -I -B tools/audit_provenance.py` in `rust-fmt-and-provenance`, `python3 -I -B tools/generate_architecture_map.py --check` in `fast-checks`, and `unittest` discovery on `test_audit_privacy.py` and `test_provenance_audit.py` in `python-tools` — all exercised directly above.
+- `.github/workflows/ci.yml`: calls `python3 -I -B tools/audit_privacy.py` in `fast-checks`, `python3 -I -B tools/audit_provenance.py` in `rust-fmt-and-provenance`, `python3 -I -B tools/generate_architecture_map.py --check` in `fast-checks`, and `unittest` discovery on `test_audit_privacy.py` and `test_provenance_audit.py` in `python-tools` — pure-Python checks exercised directly above (`audit_provenance.py` CLI verified at `b0d81251` and `test_provenance_audit.py` re-verified at `726a98b9`).
 - `tools/rollup_merge.py`: calls `tools/audit_provenance.py` and `tools/generate_architecture_map.py --check` in `post_checks` — exercised via `test_rollup_merge.py` (22 passed).
 - `tools/package_playtest.py`: shares asset provenance manifest invariants — exercised via `test_package_playtest.py` (19 passed).
 
