@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location(
     "npc_llm_replay", Path(__file__).with_name("npc_llm_replay.py")
@@ -609,6 +610,114 @@ class CliTests(unittest.TestCase):
             )
             self.assertEqual(code, 1)
             self.assertIn("ERROR:", err)
+
+    def test_loads_strict_json_rejects_nan_and_infinity(self):
+        for bad_token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=bad_token):
+                with self.assertRaises(harness.NonFiniteJsonError):
+                    harness.loads_strict_json(f'{{"tick": {bad_token}}}')
+
+                ctx = sample_context()
+                raw_line = (
+                    f'{{"schema_version":1,"tick":{bad_token},"resident_id":"r1",'
+                    f'"context_hash":"{harness.compute_context_hash(ctx)}",'
+                    '"reply":{"line":"Hi","mood":"calm","expression_hint":"relaxed"},'
+                    '"source":"local_llm"}\n'
+                )
+                rep = harness.validate_tape_text(raw_line)
+                self.assertFalse(rep["ok"])
+                self.assertTrue(
+                    any("non-finite JSON constant" in e for e in rep["errors"]),
+                    rep["errors"],
+                )
+
+    def test_read_utf8_raw_enforces_max_tape_file_bytes_and_rejects_symlinks(self):
+        self.assertEqual(
+            harness.MAX_TAPE_FILE_BYTES,
+            harness.MAX_TAPE_RECORDS * harness.MAX_TAPE_LINE_BYTES,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ctx = sample_context()
+            tape_path = root / "tape.jsonl"
+            content = to_jsonl([sample_record(ctx, tick=60)])
+            raw_bytes = content.encode("utf-8")
+            tape_path.write_bytes(raw_bytes)
+            exact_len = len(raw_bytes)
+
+            self.assertEqual(
+                harness.read_utf8_raw(tape_path, max_bytes=exact_len),
+                content,
+            )
+            with self.assertRaises(ValueError) as cm:
+                harness.read_utf8_raw(tape_path, max_bytes=exact_len - 1)
+            self.assertIn("tape file exceeds", str(cm.exception))
+
+            with mock.patch.object(harness, "MAX_TAPE_FILE_BYTES", exact_len - 1):
+                code_big, _, err_big = self._invoke(["--validate", str(tape_path)])
+                self.assertEqual(code_big, 1)
+                self.assertIn("tape file exceeds", err_big)
+
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p: Path) -> bool:
+                try:
+                    return orig_is_symlink(p) or p.resolve() == tape_path.resolve()
+                except OSError:
+                    return False
+
+            with mock.patch.object(Path, "is_symlink", fake_is_symlink):
+                code, _, err = self._invoke(["--validate", str(tape_path)])
+                self.assertEqual(code, 1)
+                self.assertIn("symlink file refused", err)
+
+    def test_replay_offline_rejects_duplicate_tick_and_resident_entries(self):
+        ctx = sample_context()
+        rec_first = sample_record(
+            ctx,
+            tick=60,
+            reply={
+                "line": "First recorded line.",
+                "mood": "calm",
+                "expression_hint": "relaxed",
+            },
+        )
+        rec_second = sample_record(
+            ctx,
+            tick=60,
+            reply={
+                "line": "Conflicting duplicate line.",
+                "mood": "warm",
+                "expression_hint": "happy",
+            },
+        )
+        replayed, errors = harness.replay_offline(
+            [rec_first, rec_second],
+            [{"tick": 60, "context": ctx}],
+        )
+        self.assertEqual(replayed, [])
+        self.assertTrue(
+            any("duplicate (tick=60" in e for e in errors),
+            errors,
+        )
+
+    def test_cli_rejects_ignored_flag_combinations_and_abbreviations(self):
+        invalid_argvs = (
+            ["--self-check", "--contexts", "ctx.jsonl"],
+            ["--self-check", "--compare", "other.jsonl"],
+            ["--self-check", "--model", "custom"],
+            ["--probe-loopback", "http://127.0.0.1:8080/v1/chat/completions", "--contexts", "ctx.jsonl"],
+            ["--probe-loopback", "http://127.0.0.1:8080/v1/chat/completions", "--compare", "other.jsonl"],
+            ["--validate", "tape.jsonl", "--timeout-ms", "200"],
+            ["--validate", "tape.jsonl", "--max-bytes", "1024"],
+            ["--validate", "tape.jsonl", "--model", "custom"],
+            ["--self"],
+        )
+        for argv in invalid_argvs:
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit) as cm:
+                    self._invoke(argv)
+                self.assertEqual(cm.exception.code, 2)
 
 
 if __name__ == "__main__":

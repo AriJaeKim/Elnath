@@ -49,6 +49,7 @@ MAX_PROPOSAL_TARGET_BYTES = 128
 MAX_RESIDENT_ID_CHARS = 64
 MAX_TAPE_RECORDS = 10_000
 MAX_TAPE_LINE_BYTES = 8_192
+MAX_TAPE_FILE_BYTES = MAX_TAPE_RECORDS * MAX_TAPE_LINE_BYTES
 U64_MAX = (1 << 64) - 1
 
 VALID_MOODS = frozenset({"calm", "warm", "guarded", "weary", "curious", "concerned"})
@@ -141,6 +142,10 @@ class DuplicateKeyError(ValueError):
     """Raised when a JSON object contains duplicate keys."""
 
 
+class NonFiniteJsonError(ValueError):
+    """Raised when JSON contains NaN, Infinity, or -Infinity."""
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
@@ -150,8 +155,16 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise NonFiniteJsonError(f"non-finite JSON constant {token!r} is forbidden")
+
+
 def loads_strict_json(raw: str) -> Any:
-    return json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+    return json.loads(
+        raw,
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_json_constant,
+    )
 
 
 def is_forbidden_char(ch: str) -> bool:
@@ -458,7 +471,7 @@ def parse_jsonl_strict(tape_text: str) -> tuple[list[dict[str, Any]], list[str]]
             break
         try:
             parsed = loads_strict_json(trimmed)
-        except (json.JSONDecodeError, DuplicateKeyError) as exc:
+        except (json.JSONDecodeError, DuplicateKeyError, NonFiniteJsonError) as exc:
             errors.append(f"line {idx}: invalid JSON ({exc})")
             continue
         if not isinstance(parsed, dict):
@@ -473,12 +486,34 @@ def replay_offline(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Zero-network deterministic replay of context turns against recorded rows."""
     index: dict[tuple[int, str], dict[str, Any]] = {}
-    for rec in records:
-        key = (rec["tick"], rec["resident_id"])
+    duplicate_keys: set[tuple[int, str]] = set()
+    errors: list[str] = []
+    for rec_idx, rec in enumerate(records, start=1):
+        if not isinstance(rec, dict):
+            errors.append(f"record {rec_idx}: record must be a JSON object")
+            continue
+        tick = rec.get("tick")
+        resident_id = rec.get("resident_id")
+        if (
+            not is_u64(tick)
+            or not isinstance(resident_id, str)
+            or not resident_id
+            or len(resident_id) > MAX_RESIDENT_ID_CHARS
+            or has_forbidden_chars(resident_id)
+        ):
+            errors.append(f"record {rec_idx}: invalid (tick, resident_id) key")
+            continue
+        key = (tick, resident_id)
+        if key in index or key in duplicate_keys:
+            errors.append(
+                f"record {rec_idx}: duplicate (tick={tick}, resident_id={resident_id!r})"
+            )
+            duplicate_keys.add(key)
+            index.pop(key, None)
+            continue
         index[key] = rec
 
     replayed: list[dict[str, Any]] = []
-    errors: list[str] = []
     for i, entry in enumerate(contexts, start=1):
         if not isinstance(entry, dict) or "tick" not in entry or "context" not in entry:
             errors.append(f"context[{i}]: expected object with 'tick' and 'context'")
@@ -493,6 +528,8 @@ def replay_offline(
             errors.extend(f"context[{i}]: {e}" for e in ctx_errors)
             continue
         resident_id = ctx["resident_id"]
+        if (tick, resident_id) in duplicate_keys:
+            continue
         expected_hash = compute_context_hash(ctx)
         rec = index.get((tick, resident_id))
         if rec is None:
@@ -1015,9 +1052,20 @@ def run_self_check() -> dict[str, Any]:
     return report
 
 
-def read_utf8_raw(path: Path) -> str:
-    """Read UTF-8 bytes without universal newline translation (matches Rust fs::read_to_string)."""
-    return path.read_bytes().decode("utf-8")
+def read_utf8_raw(path: Path, *, max_bytes: int | None = None) -> str:
+    """Read bounded UTF-8 bytes without universal newline translation (matches Rust take(MAX_TAPE_FILE_BYTES + 1))."""
+    limit = MAX_TAPE_FILE_BYTES if max_bytes is None else max_bytes
+    if limit <= 0:
+        raise ValueError("max_bytes must be positive")
+    if path.is_symlink():
+        raise ValueError(f"symlink file refused: {path}")
+    if not path.is_file():
+        raise FileNotFoundError(f"missing or non-regular file: {path}")
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"tape file exceeds {limit} bytes: {path}")
+    return raw.decode("utf-8")
 
 
 def _load_contexts_file(path: Path) -> list[dict[str, Any]]:
@@ -1045,7 +1093,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Validate Elnath local-LLM NPC DecisionTape JSONL files offline "
             "and optionally probe a local loopback llama-server."
-        )
+        ),
+        allow_abbrev=False,
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
@@ -1081,20 +1130,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        default=DEFAULT_MODEL_NAME,
-        help="Model name used with --probe-loopback.",
+        default=None,
+        help=f"Model name used with --probe-loopback (default: {DEFAULT_MODEL_NAME}).",
     )
     parser.add_argument(
         "--timeout-ms",
         type=int,
-        default=DEFAULT_TIMEOUT_MS,
-        help="Timeout in milliseconds for --probe-loopback.",
+        default=None,
+        help=f"Timeout in milliseconds for --probe-loopback (default: {DEFAULT_TIMEOUT_MS}).",
     )
     parser.add_argument(
         "--max-bytes",
         type=int,
-        default=DEFAULT_MAX_RESPONSE_BYTES,
-        help="Response byte cap for --probe-loopback.",
+        default=None,
+        help=f"Response byte cap for --probe-loopback (default: {DEFAULT_MAX_RESPONSE_BYTES}).",
     )
     parser.add_argument(
         "--json",
@@ -1107,6 +1156,19 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.validate is None:
+        if args.contexts is not None:
+            parser.error("--contexts is only valid with --validate")
+        if args.compare is not None:
+            parser.error("--compare is only valid with --validate")
+    if args.probe_loopback is None:
+        if args.model is not None:
+            parser.error("--model is only valid with --probe-loopback")
+        if args.timeout_ms is not None:
+            parser.error("--timeout-ms is only valid with --probe-loopback")
+        if args.max_bytes is not None:
+            parser.error("--max-bytes is only valid with --probe-loopback")
 
     if args.self_check:
         report = run_self_check()
@@ -1130,9 +1192,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = probe_loopback_server(
                 args.probe_loopback,
-                model=args.model,
-                timeout_ms=args.timeout_ms,
-                max_response_bytes=args.max_bytes,
+                model=args.model if args.model is not None else DEFAULT_MODEL_NAME,
+                timeout_ms=(
+                    args.timeout_ms if args.timeout_ms is not None else DEFAULT_TIMEOUT_MS
+                ),
+                max_response_bytes=(
+                    args.max_bytes
+                    if args.max_bytes is not None
+                    else DEFAULT_MAX_RESPONSE_BYTES
+                ),
             )
         except LoopbackPolicyError as exc:
             print(f"REFUSED: {exc}", file=sys.stderr)

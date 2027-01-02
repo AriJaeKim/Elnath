@@ -2,6 +2,8 @@
 """Audit Elnath save JSON invariants and PROTOCOL_ID/schema consistency.
 
 Pure Python standard library only. Does not build Rust or modify repository files.
+Note: pure stdlib checks BLAKE3 digests for 64-character lowercase hex format only
+(cryptographic digest verification runs in the Rust workspace crates).
 
     python -I -B tools/audit_save_compat.py --check-repo
     python -I -B tools/audit_save_compat.py --save-json path/to/valley.save
@@ -18,6 +20,18 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+_added_tools_dir = _TOOLS_DIR not in sys.path
+if _added_tools_dir:
+    sys.path.insert(0, _TOOLS_DIR)
+try:
+    import lint_hotpaths as _rust_lex
+finally:
+    if _added_tools_dir:
+        try:
+            sys.path.remove(_TOOLS_DIR)
+        except ValueError:
+            pass
 
 # Bounded file size cap matching crates/elnath_sim/src/session.rs (4 MiB).
 MAX_SAVE_BYTES = 4 * 1024 * 1024
@@ -26,7 +40,10 @@ BLAKE3_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # ASCII "ELNATH" in the high 48 bits of PROTOCOL_ID.
 PROTOCOL_MAGIC_PREFIX = 0x454C_4E41_5448
-PROTOCOL_LITERAL_RE = re.compile(r"\b0x454[Cc]_?4[Ee]41_?5448_?[0-9A-Fa-f]{4}\b")
+PROTOCOL_LITERAL_RE = re.compile(
+    r"\b0x454[Cc]_?4[Ee]41_?5448_?[0-9A-Fa-f]{4}(?:_?[iu](?:8|16|32|64|128|size))?\b"
+)
+_INT_TYPE_SUFFIX_RE = re.compile(r"(?:_?[iu](?:8|16|32|64|128|size))$")
 
 # Integer bounds matching Rust wire/save types.
 I16_MIN = -(1 << 15)
@@ -134,118 +151,180 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _parse_protocol_literal(literal: str) -> int:
+    stem = _INT_TYPE_SUFFIX_RE.sub("", literal.strip()).replace("_", "")
+    return int(stem, 16)
+
+
 def strip_rust_comments(source: str) -> str:
-    """Strip Rust // and nested /* */ comments while preserving string/char literals."""
-    out: list[str] = []
+    """Blank Rust // and nested /* */ comments while preserving string/char literals."""
     n = len(source)
-    i = 0
-    while i < n:
-        ch = source[i]
-        if source.startswith("//", i):
-            j = source.find("\n", i)
-            i = n if j < 0 else j
-        elif source.startswith("/*", i):
+    parts: list[str] = []
+    pos = 0
+    while pos < n:
+        match = _rust_lex.SANITIZE_LEAD_RE.search(source, pos)
+        if not match:
+            parts.append(source[pos:])
+            break
+        start = match.start()
+        tok = match.group(0)
+        if tok == "//":
+            parts.append(source[pos:start])
+            end = source.find("\n", match.end())
+            end = n if end < 0 else end
+            parts.append(" " * (end - start))
+            pos = end
+        elif tok == "/*":
+            parts.append(source[pos:start])
             depth = 1
-            j = i + 2
-            while j < n and depth > 0:
-                if source.startswith("/*", j):
+            cur = match.end()
+            while cur < n and depth > 0:
+                if source[cur] == "/" and cur + 1 < n and source[cur + 1] == "*":
                     depth += 1
-                    j += 2
-                elif source.startswith("*/", j):
+                    cur += 2
+                elif source[cur] == "*" and cur + 1 < n and source[cur + 1] == "/":
                     depth -= 1
-                    j += 2
+                    cur += 2
                 else:
-                    if source[j] == "\n":
-                        out.append("\n")
-                    j += 1
-            i = j
-        elif ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
-            raw_match = re.compile(r'r(#*)"').match(source, i)
-            if not raw_match:
-                out.append(ch)
-                i += 1
-                continue
-            close = '"' + raw_match.group(1)
-            j = source.find(close, raw_match.end())
-            end = n if j < 0 else j + len(close)
-            out.append(source[i:end])
-            i = end
-        elif ch == '"':
-            j = i + 1
-            while j < n and source[j] != '"':
-                j += 2 if source[j] == "\\" else 1
-            end = min(j + 1, n)
-            out.append(source[i:end])
-            i = end
-        elif ch == "'":
-            if i + 1 < n and source[i + 1] == "\\":
-                j = source.find("'", i + 3)
-                end = n if j < 0 else j + 1
-                out.append(source[i:end])
-                i = end
-            elif i + 2 < n and source[i + 2] == "'":
-                out.append(source[i : i + 3])
-                i += 3
+                    cur += 1
+            parts.append(_rust_lex._blank_segment(source[start:cur]))
+            pos = cur
+        elif tok == '"':
+            cur = match.end()
+            while cur < n and source[cur] != '"':
+                cur += 2 if source[cur] == "\\" else 1
+            end = min(cur + 1, n)
+            parts.append(source[pos:end])
+            pos = end
+        elif tok == "'":
+            end_char = _rust_lex._scan_char_literal(source, start)
+            if end_char is None:
+                parts.append(source[pos : match.end()])
+                pos = match.end()
             else:
-                out.append(ch)
-                i += 1
+                parts.append(source[pos:end_char])
+                pos = end_char
         else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+            # Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+            close = '"' + (match.group(1) or "")
+            close_pos = source.find(close, match.end())
+            end = n if close_pos < 0 else close_pos + len(close)
+            parts.append(source[pos:end])
+            pos = end
+    return "".join(parts)
 
 
 def strip_cfg_test_blocks(source: str) -> str:
-    """Remove #[cfg(test)] mod ... { ... } blocks from comment-stripped Rust code."""
-    pattern = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub\s+)?mod\s+\w+\s*\{")
-    out: list[str] = []
+    """Remove #[cfg(test)] / #![cfg(test)] / #[test] blocks without desyncing on strings or chars."""
+    sanitized = _rust_lex.sanitize_rust(source)
+    comment_stripped = strip_rust_comments(source)
+    n = len(sanitized)
+    out = list(comment_stripped)
+    work = list(sanitized)
+
+    inner_matches = list(_rust_lex.INNER_CFG_TEST_RE.finditer(sanitized))
+    if inner_matches:
+        inline_mod_braces = {
+            m.end() - 1: m.group(1)
+            for m in _rust_lex.INLINE_MOD_HEADER_RE.finditer(sanitized)
+        }
+        brace_stack: list[tuple[int, str | None]] = []
+        paren_depth = 0
+        bracket_depth = 0
+        delim_iter = _rust_lex.DELIM_RE.finditer(sanitized)
+        next_delim = next(delim_iter, None)
+
+        for m in inner_matches:
+            target = m.start()
+            while next_delim is not None and next_delim.start() < target:
+                ch = next_delim.group(0)
+                pos_d = next_delim.start()
+                if ch == "{":
+                    brace_stack.append((pos_d, inline_mod_braces.get(pos_d)))
+                elif ch == "}":
+                    if brace_stack:
+                        brace_stack.pop()
+                elif ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    if paren_depth > 0:
+                        paren_depth -= 1
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]":
+                    if bracket_depth > 0:
+                        bracket_depth -= 1
+                next_delim = next(delim_iter, None)
+
+            if not brace_stack and paren_depth == 0 and bracket_depth == 0:
+                return "".join("\n" if c == "\n" else " " for c in source)
+
+            if brace_stack and paren_depth == 0 and bracket_depth == 0:
+                open_pos, _ = brace_stack[-1]
+                close_end = _rust_lex._find_matching(sanitized, open_pos, "{", "}")
+                inner_end = (
+                    close_end - 1
+                    if close_end > open_pos + 1 and sanitized[close_end - 1] == "}"
+                    else close_end
+                )
+                _rust_lex._blank_span(out, open_pos + 1, inner_end)
+                _rust_lex._blank_span(work, open_pos + 1, inner_end)
+
+    work_src = "".join(work)
     pos = 0
-    n = len(source)
-    for match in pattern.finditer(source):
-        if match.start() < pos:
-            continue
-        out.append(source[pos : match.start()])
-        depth = 0
-        k = match.end() - 1
-        while k < n:
-            ch = source[k]
-            if ch == '"':
-                k += 1
-                while k < n and source[k] != '"':
-                    k += 2 if source[k] == "\\" else 1
-                k += 1
-                continue
-            if ch == "'" and k + 2 < n and source[k + 2] == "'":
-                k += 3
-                continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    k += 1
-                    break
-            k += 1
-        pos = k
-    out.append(source[pos:])
+    while pos < n:
+        m = _rust_lex.OUTER_TEST_ATTR_RE.search(work_src, pos)
+        if not m:
+            break
+        item_end = _rust_lex._scan_attributed_item_end(work_src, m.end())
+        _rust_lex._blank_span(out, m.start(), item_end)
+        pos = item_end
     return "".join(out)
+
+
+def _sanitize_production_rust(
+    source: str, file_path: Path | None = None
+) -> tuple[str, set[Path]]:
+    """Return comment/literal-sanitized and test-stripped Rust code plus test submodule paths."""
+    sanitized = _rust_lex.sanitize_rust(source)
+    stripped, _, outline_test_files = _rust_lex.strip_cfg_test(source, sanitized, file_path)
+    return stripped, outline_test_files
+
+
+def _clean_int_token(token: str) -> str:
+    s = token.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        outer_matches = True
+        for idx, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    outer_matches = False
+                    break
+        if not outer_matches or depth != 0:
+            break
+        s = s[1:-1].strip()
+    return _INT_TYPE_SUFFIX_RE.sub("", s).replace("_", "")
 
 
 def parse_rust_int_expr(expr: str) -> int:
     """Parse a bounded Rust integer constant expression (literal, *, or <<)."""
-    cleaned = expr.strip().replace("_", "")
+    cleaned = _clean_int_token(expr)
     if re.fullmatch(r"0[xX][0-9A-Fa-f]+|\d+", cleaned):
         return int(cleaned, 0)
     if "*" in cleaned:
         product = 1
         for part in cleaned.split("*"):
-            token = part.strip()
+            token = _clean_int_token(part)
             if not re.fullmatch(r"0[xX][0-9A-Fa-f]+|\d+", token):
                 raise ValueError(f"unsupported integer expression {expr!r}")
             product *= int(token, 0)
         return product
     if "<<" in cleaned:
-        parts = [p.strip() for p in cleaned.split("<<")]
+        parts = [_clean_int_token(p) for p in cleaned.split("<<")]
         if len(parts) != 2 or not all(re.fullmatch(r"0[xX][0-9A-Fa-f]+|\d+", p) for p in parts):
             raise ValueError(f"unsupported shift expression {expr!r}")
         return int(parts[0], 0) << int(parts[1], 0)
@@ -253,10 +332,10 @@ def parse_rust_int_expr(expr: str) -> int:
 
 
 def extract_rust_const(text: str, name: str, rust_type: str) -> int | None:
-    """Extract a single Rust const integer value from comment-stripped source."""
-    clean = strip_rust_comments(text)
+    """Extract a single Rust const integer value from sanitized production source."""
+    clean, _ = _sanitize_production_rust(text)
     pattern = re.compile(
-        rf"\b(?:pub(?:\([^)]*\))?\s+)?const\s+{re.escape(name)}\s*:\s*{re.escape(rust_type)}\s*=\s*([^;]+);"
+        rf"\b(?:pub(?:\s*\([^)]*\))?\s+)?const\s+{re.escape(name)}\s*:\s*{re.escape(rust_type)}\s*=\s*([^;]+);"
     )
     matches = pattern.findall(clean)
     if len(matches) != 1:
@@ -264,8 +343,69 @@ def extract_rust_const(text: str, name: str, rust_type: str) -> int | None:
     return parse_rust_int_expr(matches[0])
 
 
+def _has_symlink_within(root: Path, target: Path) -> bool:
+    """Return True if `target` or any ancestor strictly inside `root` is a symlink or escapes `root`."""
+    if target.is_symlink():
+        return True
+    try:
+        rel_parts = target.relative_to(root).parts
+    except ValueError:
+        return True
+    cur = root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    try:
+        if not target.resolve().is_relative_to(root.resolve()):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _collect_rs_files_checked(root: Path, src_dir: Path, errors: list[str]) -> list[Path]:
+    """Recursively collect regular `.rs` files under `src_dir`, recording an error on any symlink."""
+    if _has_symlink_within(root, src_dir):
+        try:
+            rel_dir = src_dir.relative_to(root).as_posix()
+        except ValueError:
+            rel_dir = src_dir.as_posix()
+        errors.append(f"{rel_dir}: symlink not allowed")
+        return []
+    if not src_dir.is_dir():
+        return []
+
+    found: list[Path] = []
+    stack = [src_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            rel_cur = current.relative_to(root).as_posix()
+            errors.append(f"{rel_cur}: unreadable directory ({exc})")
+            continue
+        dirs: list[Path] = []
+        for entry in entries:
+            rel = entry.relative_to(root).as_posix()
+            if entry.is_symlink():
+                errors.append(f"{rel}: symlink not allowed")
+                continue
+            if entry.is_dir():
+                dirs.append(entry)
+            elif entry.is_file() and entry.suffix == ".rs":
+                found.append(entry)
+        for sub in reversed(dirs):
+            stack.append(sub)
+    return found
+
+
 def read_text_checked(root: Path, rel_path: str, errors: list[str]) -> str | None:
     path = root / rel_path
+    if _has_symlink_within(root, path):
+        errors.append(f"{rel_path}: symlink not allowed")
+        return None
     if not path.is_file():
         errors.append(f"{rel_path}: missing required file")
         return None
@@ -320,7 +460,7 @@ def extract_repo_schemas(root: Path, errors: list[str]) -> dict[str, int | None]
     # Verify Atlas struct Save declares the required fields.
     atlas_text = cache.get("crates/elnath_sim/src/atlas.rs")
     if atlas_text is not None:
-        clean_atlas = strip_rust_comments(atlas_text)
+        clean_atlas, _ = _sanitize_production_rust(atlas_text)
         save_match = re.search(r"struct\s+Save[^{]*\{([^}]*)\}", clean_atlas, re.S)
         if not save_match:
             errors.append("crates/elnath_sim/src/atlas.rs: missing struct Save definition")
@@ -377,33 +517,49 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
 
     # 2. Check elnath_net consumers and forbid conflicting production protocol literals.
     if protocol_id is not None:
+        net_outline_tests: set[Path] = set()
+        if net_lib_text is not None:
+            _, discovered = _sanitize_production_rust(net_lib_text, root / net_lib_rel)
+            net_outline_tests.update(discovered)
+
         for consumer_rel in NET_PROTOCOL_CONSUMERS:
             consumer_text = read_text_checked(root, consumer_rel, errors)
             if consumer_text is None:
                 continue
-            clean = strip_cfg_test_blocks(strip_rust_comments(consumer_text))
+            clean, discovered = _sanitize_production_rust(consumer_text, root / consumer_rel)
+            net_outline_tests.update(discovered)
             if not re.search(r"\bPROTOCOL_ID\b", clean):
                 errors.append(f"{consumer_rel}: does not reference PROTOCOL_ID")
             for literal in PROTOCOL_LITERAL_RE.findall(clean):
-                if int(literal.replace("_", ""), 16) != protocol_id:
+                if _parse_protocol_literal(literal) != protocol_id:
                     errors.append(
                         f"{consumer_rel}: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
                     )
 
         net_src_dir = root / "crates" / "elnath_net" / "src"
-        if net_src_dir.is_dir():
-            for rs_file in sorted(net_src_dir.rglob("*.rs")):
-                rel = rs_file.relative_to(root).as_posix()
-                if rel == net_lib_rel:
-                    continue
-                clean = strip_cfg_test_blocks(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
-                if re.search(r"\bconst\s+PROTOCOL_ID\b", clean):
-                    errors.append(f"{rel}: duplicate PROTOCOL_ID definition outside {net_lib_rel}")
-                for literal in PROTOCOL_LITERAL_RE.findall(clean):
-                    if int(literal.replace("_", ""), 16) != protocol_id:
-                        errors.append(
-                            f"{rel}: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
-                        )
+        net_rs_files = _collect_rs_files_checked(root, net_src_dir, errors)
+        net_cleaned: list[tuple[Path, str, str]] = []
+        for rs_file in net_rs_files:
+            rel = rs_file.relative_to(root).as_posix()
+            if rel == net_lib_rel:
+                continue
+            raw_text = read_text_checked(root, rel, errors)
+            if raw_text is None:
+                continue
+            clean, discovered = _sanitize_production_rust(raw_text, rs_file)
+            net_outline_tests.update(discovered)
+            net_cleaned.append((rs_file, rel, clean))
+
+        for rs_file, rel, clean in net_cleaned:
+            if rs_file.resolve() in net_outline_tests:
+                continue
+            if re.search(r"\b(?:const|static)\s+PROTOCOL_ID\b", clean):
+                errors.append(f"{rel}: duplicate PROTOCOL_ID definition outside {net_lib_rel}")
+            for literal in PROTOCOL_LITERAL_RE.findall(clean):
+                if _parse_protocol_literal(literal) != protocol_id:
+                    errors.append(
+                        f"{rel}: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
+                    )
 
     # 3. Check elnath_client shares elnath_net::PROTOCOL_ID with zero conflicting overrides.
     client_cargo_rel = "crates/elnath_client/Cargo.toml"
@@ -417,19 +573,44 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
     client_online_rel = "crates/elnath_client/src/online.rs"
     client_online = read_text_checked(root, client_online_rel, errors)
     if client_online is not None:
-        clean_online = strip_rust_comments(client_online)
+        clean_online, _ = _sanitize_production_rust(client_online, root / client_online_rel)
         if not re.search(r"\belnath_net\b", clean_online):
             errors.append(f"{client_online_rel}: does not import elnath_net protocol client")
 
     client_src_dir = root / "crates" / "elnath_client" / "src"
-    if client_src_dir.is_dir() and protocol_id is not None:
-        for rs_file in sorted(client_src_dir.rglob("*.rs")):
+    if protocol_id is not None:
+        client_rs_files = _collect_rs_files_checked(root, client_src_dir, errors)
+        client_outline_tests: set[Path] = set()
+        client_cleaned: list[tuple[Path, str, str]] = []
+        for rs_file in client_rs_files:
             rel = rs_file.relative_to(root).as_posix()
-            clean = strip_rust_comments(rs_file.read_text(encoding="utf-8"))
-            const_match = re.search(r"\bconst\s+PROTOCOL_ID\s*:\s*u64\s*=\s*([^;]+);", clean)
-            if const_match:
+            raw_text = read_text_checked(root, rel, errors)
+            if raw_text is None:
+                continue
+            clean, discovered = _sanitize_production_rust(raw_text, rs_file)
+            client_outline_tests.update(discovered)
+            client_cleaned.append((rs_file, rel, clean))
+
+        for rs_file, rel, clean in client_cleaned:
+            if rs_file.resolve() in client_outline_tests:
+                continue
+            for decl_match in re.finditer(
+                r"\b(?:const|static)\s+PROTOCOL_ID\b(?:\s*:\s*([^=;]+))?(?:\s*=\s*([^;]+))?;",
+                clean,
+            ):
+                raw_type = decl_match.group(1) or ""
+                raw_expr = (decl_match.group(2) or "").strip()
+                norm_type = "".join(raw_type.split())
+                norm_expr = "".join(raw_expr.split())
+                if norm_type != "u64":
+                    errors.append(
+                        f"{rel}: conflicting PROTOCOL_ID definition (type {norm_type or '<missing>'}, expected u64 = 0x{protocol_id:016X})"
+                    )
+                    continue
+                if norm_expr in ("elnath_net::PROTOCOL_ID", "::elnath_net::PROTOCOL_ID"):
+                    continue
                 try:
-                    val = parse_rust_int_expr(const_match.group(1))
+                    val = parse_rust_int_expr(raw_expr)
                 except ValueError:
                     val = -1
                 if val != protocol_id:
@@ -437,7 +618,7 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
                         f"{rel}: conflicting PROTOCOL_ID definition (expected 0x{protocol_id:016X})"
                     )
             for literal in PROTOCOL_LITERAL_RE.findall(clean):
-                if int(literal.replace("_", ""), 16) != protocol_id:
+                if _parse_protocol_literal(literal) != protocol_id:
                     errors.append(
                         f"{rel}: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
                     )
@@ -468,7 +649,7 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
                 f"README.md: mentions protocol {max(all_readme_protos)} newer than PROTOCOL_ID version {protocol_version}"
             )
         for literal in PROTOCOL_LITERAL_RE.findall(readme_text):
-            if int(literal.replace("_", ""), 16) != protocol_id:
+            if _parse_protocol_literal(literal) != protocol_id:
                 errors.append(
                     f"README.md: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
                 )
@@ -513,7 +694,7 @@ def audit_repo(root: Path) -> tuple[dict[str, object], list[str]]:
             )
 
         for literal in PROTOCOL_LITERAL_RE.findall(systems_text):
-            if int(literal.replace("_", ""), 16) != protocol_id:
+            if _parse_protocol_literal(literal) != protocol_id:
                 errors.append(
                     f"docs/SYSTEMS.md: conflicting protocol literal {literal} (expected 0x{protocol_id:016X})"
                 )
@@ -1219,6 +1400,10 @@ def audit_save_file(
         "status": "fail",
     }
 
+    if path.is_symlink():
+        errors.append(f"{path}: symlink not allowed")
+        return summary, errors
+
     if not path.exists() or not path.is_file():
         errors.append(f"{path}: missing or non-regular file")
         return summary, errors
@@ -1268,7 +1453,8 @@ def audit_save_file(
 def resolve_live_schemas(root: Path) -> dict[str, int]:
     """Read schema constants from root if available, falling back to DEFAULT_SCHEMAS."""
     live = dict(DEFAULT_SCHEMAS)
-    if (root / "crates" / "elnath_sim" / "src" / "atlas.rs").is_file():
+    atlas_rs = root / "crates" / "elnath_sim" / "src" / "atlas.rs"
+    if not _has_symlink_within(root, atlas_rs) and atlas_rs.is_file():
         probe_errors: list[str] = []
         extracted = extract_repo_schemas(root, probe_errors)
         for key in DEFAULT_SCHEMAS:
@@ -1279,7 +1465,7 @@ def resolve_live_schemas(root: Path) -> dict[str, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--check-repo",
         action="store_true",
