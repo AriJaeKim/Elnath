@@ -23,7 +23,7 @@ use bevy_vrm1::prelude::{
 use elnath_core::AnimePalette;
 
 use crate::{
-    avatar::ShippedId,
+    avatar::{ShippedId, SrgbFaceShift},
     secondary::soft_tissue,
     shaders::{self, SILK},
 };
@@ -37,10 +37,20 @@ pub fn register(app: &mut App) {
     {
         error!("failed to insert default soft-tissue buffer: {err}");
     }
-    app.add_plugins(MaterialPlugin::<Silk>::default())
+    app.init_resource::<LinearMaps>()
+        .add_plugins(MaterialPlugin::<Silk>::default())
         // SpawnScene runs after Update. Replace the imported material before
         // first extraction, as the VRM outline pass caches entity IDs.
         .add_systems(PostUpdate, dress.before(TransformSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            (
+                forget_linear_maps.before(dress),
+                resolve_pending_sweeps
+                    .after(dress)
+                    .run_if(any_with_component::<PendingLinearSweep>),
+            ),
+        )
         .add_systems(
             PostUpdate,
             paint_expression
@@ -735,6 +745,7 @@ pub(crate) struct Fabrics<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
     yura: Local<'s, YuraMaps>,
+    linear: ResMut<'w, LinearMaps>,
     owners: Query<'w, 's, &'static Name>,
 }
 
@@ -768,17 +779,84 @@ impl YuraMaps {
     }
 }
 
-// glTF doesn't classify MToon extension textures as data. Reinterpret the
-// original bytes before filtering, leaving shared color textures untouched.
-fn linear_hdmf(images: &mut Assets<Image>, handle: &Handle<Image>) -> Option<Handle<Image>> {
-    let image = images.get(handle)?;
-    let format = image.texture_descriptor.format;
-    if !format.is_srgb() {
-        return Some(handle.clone());
+/// Linear copies of imported sRGB data maps, keyed by source image and shared by
+/// every avatar. An entry lasts as long as its source image.
+#[derive(Resource, Default)]
+pub(crate) struct LinearMaps(std::collections::HashMap<AssetId<Image>, Handle<Image>>);
+
+impl LinearMaps {
+    // glTF doesn't classify MToon extension textures as data. Reinterpret the
+    // original bytes before filtering, leaving shared color textures untouched.
+    // Returns None until the source image has loaded.
+    fn linear_data_map(
+        &mut self,
+        images: &mut Assets<Image>,
+        source: &Handle<Image>,
+    ) -> Option<Handle<Image>> {
+        if let Some(linear) = self.0.get(&source.id()) {
+            return Some(linear.clone());
+        }
+        let image = images.get(source)?;
+        let format = image.texture_descriptor.format;
+        // Not cached: a strong handle to the source here would never let it unload.
+        if !format.is_srgb() {
+            return Some(source.clone());
+        }
+        let mut linear = image.clone();
+        linear.texture_descriptor.format = format.remove_srgb_suffix();
+        let linear = images.add(linear);
+        self.0.insert(source.id(), linear.clone());
+        Some(linear)
     }
-    let mut linear = image.clone();
-    linear.texture_descriptor.format = format.remove_srgb_suffix();
-    Some(images.add(linear))
+}
+
+/// A dressed part whose data map was still decoding. It shades as unmapped until
+/// `resolve_pending_sweeps` fills in the map.
+#[derive(Component)]
+struct PendingLinearSweep {
+    source: Handle<Image>,
+    kind: u32,
+}
+
+/// Drops the linear copy of an image that has unloaded.
+fn forget_linear_maps(
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut linear: ResMut<LinearMaps>,
+) {
+    for event in events.read() {
+        if let AssetEvent::Removed { id } = event {
+            linear.0.remove(id);
+        }
+    }
+}
+
+fn resolve_pending_sweeps(
+    mut commands: Commands,
+    pending: Query<(Entity, &PendingLinearSweep, &MeshMaterial3d<Silk>)>,
+    server: Option<Res<AssetServer>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<Silk>>,
+    mut linear: ResMut<LinearMaps>,
+) {
+    for (entity, wait, silk) in &pending {
+        if let Some(sweep) = linear.linear_data_map(&mut images, &wait.source) {
+            if let Some(mut material) = materials.get_mut(&silk.0)
+                && material.kind == wait.kind
+            {
+                // Only external faces and custom irises wait, so no aux channels.
+                material.has_sweep = sweep_flags(true, false);
+                material.sweep = Some(sweep);
+            }
+        } else if let Some(bevy::asset::LoadState::Failed(err)) = server
+            .as_ref()
+            .and_then(|server| server.get_load_state(wait.source.id()))
+        {
+            warn!("A face or iris map failed to load, so the part stays unmapped: {err}");
+        } else {
+            continue;
+        }
+        commands.entity(entity).remove::<PendingLinearSweep>();
+    }
 }
 
 /// One vocabulary for the shader, fitting and Studio. Return the canonical
@@ -1075,7 +1153,11 @@ pub(crate) fn skin_tint<'a>(
 type Outfits<'w, 's> = Query<
     'w,
     's,
-    (Has<CustomAvatar>, Option<&'static ShippedId>),
+    (
+        Has<CustomAvatar>,
+        Option<&'static ShippedId>,
+        Has<SrgbFaceShift>,
+    ),
     Or<(With<Aster>, With<CustomAvatar>)>,
 >;
 
@@ -1094,10 +1176,9 @@ pub(crate) fn dress(
         mut images,
         mut meshes,
         mut yura,
+        mut linear,
         owners,
     } = fabrics;
-    // Split primitives and both eyes can share one imported sheet.
-    let mut eye_maps = std::collections::HashMap::new();
     let mut skins = std::collections::HashMap::new();
     let mut shades = std::collections::HashMap::new();
     // Update existing outfits only while the hour or weather changes. Streamed
@@ -1109,12 +1190,10 @@ pub(crate) fn dress(
         }
     }
     for part in &parts {
-        let Some((root, custom, shipped)) = parents.iter_ancestors(part.entity).find_map(|e| {
-            roots
-                .get(e)
-                .ok()
-                .map(|(custom, shipped)| (e, custom, shipped))
-        }) else {
+        let Some((root, (custom, shipped, srgb_face))) = parents
+            .iter_ancestors(part.entity)
+            .find_map(|e| Some((e, roots.get(e).ok()?)))
+        else {
             continue;
         };
         let Some(source) = sources.get(&part.material.0) else {
@@ -1204,12 +1283,18 @@ pub(crate) fn dress(
         let custom_mode = if is_yura { CUSTOM_YURA } else { custom.into() };
         let sweep = if is_yura && source.shading_shift_texture.is_none() {
             yura.get(&mut images, kind)
-        } else if custom && kind == IRIS {
+        } else if custom && (kind == IRIS || (kind == FACE && !srgb_face)) {
+            // Our own generators encode face maps as sRGB, so those already
+            // sample as linear fields. External face maps are raw data.
             source.shading_shift_texture.as_ref().and_then(|handle| {
-                eye_maps
-                    .entry(handle.id())
-                    .or_insert_with(|| linear_hdmf(&mut images, handle))
-                    .clone()
+                let map = linear.linear_data_map(&mut images, handle);
+                if map.is_none() {
+                    commands.entity(part.entity).insert(PendingLinearSweep {
+                        source: handle.clone(),
+                        kind,
+                    });
+                }
+                map
             })
         } else {
             source.shading_shift_texture.clone()
@@ -1442,9 +1527,17 @@ mod tests {
         app.init_resource::<Assets<MToonMaterial>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Silk>>()
+            .init_resource::<LinearMaps>()
             .init_resource::<crate::scenery::RimLight>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_systems(PostUpdate, dress);
+            .add_systems(
+                PostUpdate,
+                (
+                    dress,
+                    resolve_pending_sweeps.run_if(any_with_component::<PendingLinearSweep>),
+                )
+                    .chain(),
+            );
         controls(&mut app);
         app
     }
@@ -2289,19 +2382,278 @@ mod tests {
     }
 
     #[test]
-    fn linear_hdmf_reuses_data_images_and_skips_missing_maps() {
+    fn linear_data_map_reuses_data_images_and_skips_missing_maps() {
         let mut images = Assets::<Image>::default();
+        let mut maps = LinearMaps::default();
         let mut image = Image::default();
         image.texture_descriptor.format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
         let handle = images.add(image);
-        assert_eq!(linear_hdmf(&mut images, &handle), Some(handle));
-        assert_eq!(linear_hdmf(&mut images, &Handle::default()), None);
+        assert_eq!(
+            maps.linear_data_map(&mut images, &handle),
+            Some(handle.clone())
+        );
+        assert_eq!(maps.linear_data_map(&mut images, &Handle::default()), None);
+        // Neither case may pin its source.
+        assert!(maps.0.is_empty());
+    }
+
+    fn srgb_map() -> Image {
+        let mut map = Image::default();
+        map.texture_descriptor.format =
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb;
+        map.data = Some(vec![42, 128, 230, 255]);
+        map
+    }
+
+    fn spawn_mapped(app: &mut App, root: Entity, name: &str, map: &Handle<Image>) -> Entity {
+        let world = app.world_mut();
+        let handle = world
+            .resource_mut::<Assets<MToonMaterial>>()
+            .add(MToonMaterial {
+                shading_shift_texture: Some(map.clone()),
+                ..default()
+            });
+        world
+            .spawn((
+                ChildOf(root),
+                GltfMaterialName(name.into()),
+                Mesh3d::default(),
+                SkinnedMesh::default(),
+                MeshMaterial3d(handle),
+            ))
+            .id()
+    }
+
+    fn assert_linear_copy(app: &App, part: Entity, source: &Handle<Image>) -> Handle<Image> {
+        use bevy::render::render_resource::TextureFormat;
+        let silk = dressed(app, part);
+        assert_eq!(silk.has_sweep, SWEEP_PRESENT);
+        let sweep = silk.sweep.clone().unwrap();
+        assert_ne!(&sweep, source);
+        let images = app.world().resource::<Assets<Image>>();
+        let (copy, original) = (images.get(&sweep).unwrap(), images.get(source).unwrap());
+        assert_eq!(copy.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            original.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(copy.data, original.data);
+        assert_eq!(original.data, srgb_map().data);
+        sweep
+    }
+
+    #[test]
+    fn external_face_maps_load_linear_and_shipped_ones_keep_their_srgb_encoding() {
+        let mut app = dressing_app();
+        let map = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(srgb_map());
+        let external = app.world_mut().spawn(CustomAvatar).id();
+        let face = spawn_mapped(&mut app, external, "CS.face", &map);
+        // `generate_textures.py` and `generate_yura_face_maps.py` encode as sRGB.
+        let shipped: Vec<_> = crate::avatar::SHIPPED_AVATARS
+            .iter()
+            .map(|avatar| {
+                let root = app.world_mut().spawn((CustomAvatar, avatar.id)).id();
+                spawn_mapped(&mut app, root, "face", &map)
+            })
+            .collect();
+        app.update();
+        assert_eq!(dressed(&app, face).kind, FACE);
+        assert_linear_copy(&app, face, &map);
+        for face in shipped {
+            assert_eq!(dressed(&app, face).sweep.as_ref(), Some(&map));
+        }
+    }
+
+    #[test]
+    fn the_bare_traveler_file_keeps_its_srgb_face_map_and_a_copy_does_not() {
+        use crate::avatar::{DressingRoom, Shipped, register_from};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy_vrm1::prelude::{VrmHandle, VrmaAsset};
+        use std::path::Path;
+
+        let public = Path::new("../../assets/avatars");
+        let bare = public.join("traveler.vrm");
+        let dir = std::env::temp_dir().join(format!("elnath-face-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("traveler.vrm");
+        std::fs::copy(&bare, &copy).unwrap();
+        for (file, keeps_srgb) in [(&bare, true), (&copy, false)] {
+            let mut app = dressing_app();
+            register_from(&mut app, public, Some(file), None);
+            app.add_plugins((
+                bevy::app::TaskPoolPlugin::default(),
+                bevy::asset::AssetPlugin::default(),
+            ))
+            .init_asset::<bevy::gltf::Gltf>()
+            .init_asset::<VrmaAsset>()
+            .init_asset::<Mesh>();
+            let world = app.world_mut();
+            let actor = world.spawn_empty().id();
+            let primitives =
+                crate::fallback::Avatars::new(&mut Assets::default(), &mut Assets::default());
+            world
+                .run_system_once(move |mut commands: Commands, room: DressingRoom| {
+                    room.dress(&mut commands, actor, actor, None, &primitives);
+                })
+                .unwrap();
+            let root = world
+                .query_filtered::<Entity, With<VrmHandle>>()
+                .single(world)
+                .unwrap();
+            // Either way the rig stays local, so reports keep its nodes private.
+            assert!(world.get::<ShippedId>(root).is_none());
+            assert!(world.get::<Shipped>(root).is_none());
+            let map = world.resource_mut::<Assets<Image>>().add(srgb_map());
+            let face = spawn_mapped(&mut app, root, "face", &map);
+            let iris = spawn_mapped(&mut app, root, "iris", &map);
+            app.update();
+            assert_eq!(dressed(&app, face).kind, FACE);
+            if keeps_srgb {
+                assert_eq!(dressed(&app, face).has_sweep, SWEEP_PRESENT);
+                assert_eq!(dressed(&app, face).sweep.as_ref(), Some(&map));
+            } else {
+                assert_linear_copy(&app, face, &map);
+            }
+            // Only the face is exempt.
+            assert_linear_copy(&app, iris, &map);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn maps_still_decoding_at_dress_time_are_filled_in_once_loaded() {
+        for (name, kind) in [("iris", IRIS), ("face", FACE)] {
+            let mut app = dressing_app();
+            let map = app.world().resource::<Assets<Image>>().reserve_handle();
+            let root = app.world_mut().spawn(CustomAvatar).id();
+            let part = spawn_mapped(&mut app, root, name, &map);
+            for _ in 0..2 {
+                app.update();
+                let wait = app.world().get::<PendingLinearSweep>(part).unwrap();
+                assert_eq!((&wait.source, wait.kind), (&map, kind));
+                assert_eq!(dressed(&app, part).kind, kind);
+                assert_eq!(dressed(&app, part).has_sweep, 0);
+                assert!(dressed(&app, part).sweep.is_none());
+            }
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .insert(&map, srgb_map())
+                .unwrap();
+            app.update();
+            assert!(app.world().get::<PendingLinearSweep>(part).is_none());
+            assert_linear_copy(&app, part, &map);
+        }
+    }
+
+    #[test]
+    fn avatars_sharing_a_map_share_one_linear_copy_across_frames() {
+        let mut app = dressing_app();
+        let map = app.world().resource::<Assets<Image>>().reserve_handle();
+        let spawn = |app: &mut App, name: &str| {
+            let root = app.world_mut().spawn(CustomAvatar).id();
+            spawn_mapped(app, root, name, &map)
+        };
+        // Two parts wait for the decode. Two more arrive on later frames.
+        let mut parts = vec![spawn(&mut app, "iris"), spawn(&mut app, "face")];
+        app.update();
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&map, srgb_map())
+            .unwrap();
+        app.update();
+        for name in ["iris", "face"] {
+            parts.push(spawn(&mut app, name));
+            app.update();
+        }
+        let copies: Vec<_> = parts
+            .iter()
+            .map(|part| assert_linear_copy(&app, *part, &map).id())
+            .collect();
+        assert!(copies.iter().all(|id| *id == copies[0]));
+        // The source and its one copy.
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+    }
+
+    #[test]
+    fn unloading_a_source_map_evicts_its_linear_copy() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Image>()
+        .init_resource::<LinearMaps>()
+        .add_systems(PostUpdate, forget_linear_maps);
+        let [gone, kept] = [(); 2].map(|()| {
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(srgb_map())
+        });
+        app.world_mut()
+            .resource_scope(|world, mut maps: Mut<LinearMaps>| {
+                let mut images = world.resource_mut::<Assets<Image>>();
+                for source in [&gone, &kept] {
+                    maps.linear_data_map(&mut images, source).unwrap();
+                }
+            });
+        app.update();
+        assert_eq!(app.world().resource::<LinearMaps>().0.len(), 2);
+        // The cache holds no handle to the source, so dropping it unloads both.
+        let id = gone.id();
+        drop(gone);
+        for _ in 0..3 {
+            app.update();
+        }
+        let maps = &app.world().resource::<LinearMaps>().0;
+        assert!(!maps.contains_key(&id));
+        assert!(maps.contains_key(&kept.id()));
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+    }
+
+    #[test]
+    fn a_map_that_fails_to_load_stops_waiting_and_stays_unmapped() {
+        let mut app = dressing_app();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Image>();
+        let map = app
+            .world()
+            .resource::<AssetServer>()
+            .load::<Image>("no-such-folder/no-such-map.png");
+        let root = app.world_mut().spawn(CustomAvatar).id();
+        let part = spawn_mapped(&mut app, root, "iris", &map);
+        app.update();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.world().get::<PendingLinearSweep>(part).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "still waiting on a failed load"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        assert!(
+            app.world()
+                .resource::<AssetServer>()
+                .load_state(&map)
+                .is_failed()
+        );
+        assert_eq!(dressed(&app, part).has_sweep, 0);
+        assert!(dressed(&app, part).sweep.is_none());
     }
 
     #[test]
     fn custom_faces_forward_optional_sweep_and_material_width_to_silk() {
         let mut app = dressing_app();
-        let cases = [(Some(Handle::<Image>::default()), 0.00035), (None, 0.0008)];
+        let mut map = Image::default();
+        map.texture_descriptor.format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
+        let map = app.world_mut().resource_mut::<Assets<Image>>().add(map);
+        let cases = [(Some(map), 0.00035), (None, 0.0008)];
         let parts = cases.clone().map(|(texture, width)| {
             let world = app.world_mut();
             let root = world.spawn(CustomAvatar).id();

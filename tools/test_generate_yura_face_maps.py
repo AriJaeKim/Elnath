@@ -215,7 +215,7 @@ class TestYuraFaceMaps(unittest.TestCase):
     def test_png_header_chunks_and_crc_validity(self) -> None:
         self.assertEqual((self.face_w, self.face_h, self.face_c), (TEST_SIZE_PX, TEST_SIZE_PX, 4))
         self.assertEqual((self.iris_w, self.iris_h, self.iris_c), (TEST_SIZE_PX, TEST_SIZE_PX, 3))
-        # Face SDF is sampled in sRGB; Iris HDMF is linear data (silk.rs::linear_hdmf).
+        # Face SDF is sampled in sRGB; Iris HDMF is linear data (silk.rs::LinearMaps::linear_data_map).
         self.assertIn("sRGB", self.face_chunks)
         self.assertNotIn("sRGB", self.iris_chunks)
         self.assertEqual(self.face_chunks[0], "IHDR")

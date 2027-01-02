@@ -4,17 +4,22 @@ on:
   push:
     branches: [main]
   branch_protection_rule:
+  workflow_dispatch:
   schedule:
     - cron: '47 4 * * 0'
 
 permissions:
   contents: read
 
+concurrency:
+  group: scorecard-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scorecard:
     # Publishing signs public results with OIDC. Schedule events run on the
-    # default branch without a repository payload; push/branch_protection_rule
-    # guard visibility and default branch directly.
+    # default branch without a repository payload; push, branch_protection_rule
+    # and workflow_dispatch guard visibility and default branch directly.
     if: github.event_name == 'schedule' || (github.event.repository.visibility == 'public' && github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
