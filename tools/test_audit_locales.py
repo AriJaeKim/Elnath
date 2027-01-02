@@ -19,8 +19,8 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass", report["errors"])
         self.assertEqual(report["errors"], [])
         self.assertEqual(report["base_locale"], "en-US")
-        self.assertEqual(report["total_keys"], 283)
-        self.assertEqual(report["help_key_count"], 47)
+        self.assertEqual(report["total_keys"], 285)
+        self.assertEqual(report["help_key_count"], 49)
 
         locales = report["locales"]
         self.assertIn("en-US", locales)
@@ -29,8 +29,8 @@ class RealRepositoryLocalesTests(unittest.TestCase):
             info = locales[locale]
             self.assertTrue(info["utf8_valid"])
             self.assertTrue(info["lf_only"])
-            self.assertEqual(info["total_keys"], 283)
-            self.assertEqual(info["help_key_count"], 47)
+            self.assertEqual(info["total_keys"], 285)
+            self.assertEqual(info["help_key_count"], 49)
             self.assertEqual(info["duplicate_keys"], [])
             self.assertEqual(info["empty_keys"], [])
             self.assertEqual(info["missing_keys"], [])
@@ -68,7 +68,7 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertEqual(human.stderr, "")
         self.assertIn("Fluent locale parity audit: PASS", human.stdout)
-        self.assertIn("283 keys, 47 help-* card keys", human.stdout)
+        self.assertIn("285 keys, 49 help-* card keys", human.stdout)
         self.assertIn("Panels checked: 8 (253 keys per locale)", human.stdout)
         self.assertIn("Errors: 0", human.stdout)
 
@@ -81,8 +81,8 @@ class RealRepositoryLocalesTests(unittest.TestCase):
         self.assertEqual(as_json.stderr, "")
         payload = json.loads(as_json.stdout)
         self.assertEqual(payload["status"], "pass")
-        self.assertEqual(payload["total_keys"], 283)
-        self.assertEqual(payload["help_key_count"], 47)
+        self.assertEqual(payload["total_keys"], 285)
+        self.assertEqual(payload["help_key_count"], 49)
         self.assertEqual(payload["errors"], [])
 
 
