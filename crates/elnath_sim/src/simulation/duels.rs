@@ -95,7 +95,9 @@ impl Duels {
 /// Public duel board summary for Wave 1 `N0` protocol wiring.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuelsView {
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_DUEL_OFFERS>")]
     pub offers: Vec<DuelOfferRecord>,
+    #[serde(deserialize_with = "elnath_core::bounded::<_, _, MAX_ACTIVE_DUELS>")]
     pub active: Vec<ActiveDuel>,
 }
 
@@ -142,4 +144,28 @@ pub(super) fn apply_toggle_pvp(_crafter: &mut Crafter, _enabled: bool) {}
 pub(super) fn view_into(duels: &Duels, out: &mut DuelsView) {
     out.offers.clone_from(&duels.offers);
     out.active.clone_from(&duels.active);
+}
+
+#[test]
+fn a_duels_view_with_more_offers_or_duels_than_a_region_holds_is_refused() {
+    let offer = DuelOfferRecord {
+        duel_id: 1,
+        challenger: 0,
+        opponent: 1,
+        expires_tick: 1,
+    };
+    let duel = ActiveDuel {
+        duel_id: 1,
+        challenger: 0,
+        opponent: 1,
+        started_tick: 0,
+    };
+    views::assert_list_cap(MAX_DUEL_OFFERS, |count| DuelsView {
+        offers: vec![offer; count],
+        ..Default::default()
+    });
+    views::assert_list_cap(MAX_ACTIVE_DUELS, |count| DuelsView {
+        active: vec![duel; count],
+        ..Default::default()
+    });
 }

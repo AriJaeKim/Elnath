@@ -19,9 +19,9 @@ impl Simulation {
             .0
             .into_iter()
             .zip(target.0)
-            .map(|(a, b)| (i64::from(a) - i64::from(b)).pow(2))
-            .sum::<i64>();
-        if distance_sq > INTERACTION_REACH_MM.pow(2) {
+            .map(|(a, b)| u128::from(a.abs_diff(b)).pow(2))
+            .sum::<u128>();
+        if distance_sq > u128::from(INTERACTION_REACH_MM.unsigned_abs()).pow(2) {
             return Err("Outside interaction range");
         }
         Ok(())
@@ -209,5 +209,44 @@ impl Simulation {
             } => civics::check_post_notice(self, slot, kind, wanted, quantity, min_quality)?,
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reach_is_measured_without_overflow_at_the_coordinate_limits() {
+        const FAR: Result<(), &str> = Err("Outside interaction range");
+        let region = elnath_core::RegionId {
+            seed: 1,
+            x: 0,
+            z: 0,
+        };
+        let bundle = elnath_worldgen::generate(region).unwrap();
+        let mut actor = Simulation::new(&bundle, 1).unwrap().state.actors[0];
+        let mut check = |from, to| {
+            actor.position = PositionMm(from);
+            Simulation::check_distance(&actor, PositionMm(to))
+        };
+        let (low, high) = (i32::MIN, i32::MAX);
+        for (a, b) in [
+            ([low, 0, 0], [high, 0, 0]),
+            ([0, low, 0], [0, high, 0]),
+            ([0, 0, low], [0, 0, high]),
+            ([low; 3], [high; 3]),
+            // Each square fits in an `i64`, but their sum does not.
+            ([0; 3], [1_800_000_000; 3]),
+        ] {
+            assert_eq!(check(a, b), FAR, "{a:?} to {b:?}");
+            assert_eq!(check(b, a), FAR, "{b:?} to {a:?}");
+        }
+        // The reach itself has not moved, wherever it is measured.
+        let reach = INTERACTION_REACH_MM as i32;
+        for x in [low, 0, high - reach - 1] {
+            assert_eq!(check([x, 0, 0], [x + reach, 0, 0]), Ok(()));
+            assert_eq!(check([x, 0, 0], [x + reach + 1, 0, 0]), FAR);
+        }
     }
 }
