@@ -1,7 +1,7 @@
 # Privacy and provenance auditor hardening
 
 - Date: 2027-01-02 JST
-- Tested commit: `726a98b94e2f83b45825e769420f2fb734e2ddf0`
+- Tested commit: `c24e4fc6c4c5dcd9e1892dd400f59622d8b76cc2`
 - Base: `origin/main` at `f24ef6efda4d0a5d35248211dffbb90ede511673`
 - Host: Windows 11 x86_64, Python 3 (pure Python and docs only; no Cargo build, GPU or Blender run)
 
@@ -9,7 +9,7 @@
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -I -B -m unittest discover -s tools -p "test_audit_privacy.py" -v` | 18 | 0 | 0 |
+| `python -I -B -m unittest discover -s tools -p "test_audit_privacy.py" -v` | 20 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_provenance_audit.py" -v` | 26 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_architecture_map.py"` | 12 | 0 | 0 |
 | `python -I -B -m unittest discover -s tools -p "test_rollup_merge.py"` | 22 | 0 | 0 |
@@ -23,11 +23,11 @@
 
 - **`tools/audit_privacy.py` (`tools/test_audit_privacy.py`):**
   - Added `detect_bom_encoding()` covering UTF-16LE, UTF-16BE, UTF-32LE and UTF-32BE BOMs (plus UTF-8 BOM stripping), decoding the 8 KiB prefix with `errors="replace"` before checking for decoded `NUL` characters so valid, odd-length, lone-surrogate and malformed UTF-16LE/BE and UTF-32LE/BE text files (as well as surrogate pairs straddling byte 8,192) are scanned while binary files with leading BOM bytes and decoded `NUL` units still skip.
-  - Hardened `audit_repo()` and `read_text_if_not_binary()` to refuse opening or traversing symlinks and Windows reparse points, catching `(OSError, RuntimeError)` around `Path.resolve()` so symlink loops report `[symlink-escape]` cleanly without crashing, scanning stored symlink link targets for privacy patterns, and preserving literal backslashes in POSIX `git ls-files` paths so backslash-named files on Linux/CI are neither skipped nor able to spoof allowlists.
+  - Hardened `audit_repo()` and `read_text_if_not_binary()` to refuse opening or traversing symlinks and Windows reparse points, resolving via `_resolve_within_root()` (`Path.resolve(strict=True)` with `FileNotFoundError` non-strict fallback and `_is_symlink_or_reparse(resolved)` loop guard) so symlink loops on Python <=3.12 and Python 3.13+ report `[symlink-escape]` cleanly without crashing, scanning stored symlink link targets for privacy patterns, and preserving literal backslashes in POSIX `git ls-files` paths so backslash-named files on Linux/CI are neither skipped nor able to spoof allowlists.
   - Removed the blanket `assets/` prefix from `EMAIL_EXEMPT_PREFIXES` so all text files under `assets/` (`.ftl`, `.json`, `.md`, `.svg`, `.gltf`) are scanned for personal email addresses.
   - Moved synthetic test domains (`evil.com`, `db.hunter.example`, `leak.example`) out of global `ALLOWED_EMAIL_DOMAINS` into `TEST_ONLY_EMAIL_DOMAINS`, allowed only inside dedicated `.py`/`.rs` test files or Rust `#[cfg(test)]` / `#[test]` character spans computed via `lint_hotpaths.sanitize_rust`.
   - Scoped the `crates/elnath_client/src/introspect.rs` path exemption (`PATH_CFG_TEST_ALLOWLIST`) strictly to its `#[cfg(test)]` / `#[test]` character spans so production code and comments in `introspect.rs` stay audited.
-  - Broadened `personal-pc-hostname` to catch single- and multi-segment `<name>[-_]pc` forms (including optional digit-led instance suffixes `<name>[-_]pc[-_]<digits>`) and `pc[-_]<digits/alnum>` forms using strictly synthetic test fixtures while excluding generic platform/hardware/target-triple/code tokens.
+  - Broadened `personal-pc-hostname` to catch single- and multi-segment `<name>[-_]pc` forms (including optional digit-led instance suffixes `<name>[-_]pc[-_]<digits>`) and `pc[-_]<digits/alnum>` forms using strictly synthetic test fixtures while excluding generic platform/hardware/target-triple/code tokens without ambiguous overlapping alternatives (`x86[-_]64` only, eliminating exponential backtracking on repeated prefixes).
   - Resolved `git` via `tools/_win_which.py` and set `allow_abbrev=False` on CLI argument parsing.
 - **`tools/audit_provenance.py` (`tools/test_provenance_audit.py`):**
   - Decoded `git` subprocess output in `run()` with `errors="surrogateescape"` while safely escaping non-UTF-8 asset paths for error reporting and preserving strict UTF-8 validation on `cargo metadata` JSON.
