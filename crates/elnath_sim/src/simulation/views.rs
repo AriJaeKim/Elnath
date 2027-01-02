@@ -64,3 +64,23 @@ impl Simulation {
         duels::view_into(&living.duels, &mut out.duels);
     }
 }
+
+/// Check that `view(count)` decodes from postcard and JSON with `cap` entries
+/// in its list, and is refused with one more.
+#[cfg(test)]
+pub(super) fn assert_list_cap<V>(cap: usize, view: impl Fn(usize) -> V)
+where
+    V: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    use crate::arc::postcard_wire::{from_bytes, to_allocvec};
+    let (full, over) = (view(cap), view(cap + 1));
+    assert_eq!(from_bytes::<V>(&to_allocvec(&full).unwrap()).unwrap(), full);
+    let json = serde_json::to_string(&full).unwrap();
+    assert_eq!(serde_json::from_str::<V>(&json).unwrap(), full);
+
+    let postcard = from_bytes::<V>(&to_allocvec(&over).unwrap()).unwrap_err();
+    let json = serde_json::from_str::<V>(&serde_json::to_string(&over).unwrap()).unwrap_err();
+    for error in [postcard.to_string(), json.to_string()] {
+        assert!(error.contains(&format!("at most {cap} entries")), "{error}");
+    }
+}
