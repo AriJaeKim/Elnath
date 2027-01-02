@@ -277,10 +277,13 @@ def is_number(value):
 
 def is_safe_relative_uri(uri):
     """Return True if a non-data glTF external URI stays inside the asset directory."""
-    if not isinstance(uri, str) or not uri or "\x00" in uri:
+    if not isinstance(uri, str) or not uri or "\x00" in uri or "?" in uri or "#" in uri:
         return False
-    parsed = urlsplit(uri)
-    if parsed.scheme or parsed.netloc:
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return False
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
         return False
     decoded = unquote(parsed.path)
     if not decoded or "\x00" in decoded:

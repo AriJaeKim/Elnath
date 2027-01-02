@@ -357,6 +357,71 @@ class Secondary(unittest.TestCase):
             self.assertFalse(fresh_json.exists())
             self.assertEqual(list(Path(folder).glob("*.tmp")), [])
 
+    def test_save_surfaces_bin_rollback_failure_when_json_replace_fails(self):
+        import os as real_os
+        with tempfile.TemporaryDirectory() as folder:
+            avatar = Path(folder) / "avatar.vrm"
+            bin_path = avatar.with_suffix(".secondary.bin")
+            json_path = avatar.with_suffix(".secondary.json")
+            exporter["save"](avatar, {"version": 1, "table_sha256": hashlib.sha256(b"old-bin").hexdigest()}, b"old-bin")
+            old_json = json_path.read_bytes()
+
+            real_replace = real_os.replace
+            replace_count = 0
+
+            def fail_json_and_rollback(src, dst):
+                nonlocal replace_count
+                replace_count += 1
+                if Path(dst) == json_path:
+                    raise OSError("simulated json replace failure")
+                if Path(dst) == bin_path and replace_count > 1:
+                    raise OSError("simulated bin rollback failure")
+                return real_replace(src, dst)
+
+            new_manifest = {"version": 1, "table_sha256": hashlib.sha256(b"new-bin").hexdigest()}
+            with mock.patch("os.replace", side_effect=fail_json_and_rollback):
+                with self.assertRaises(OSError) as ctx:
+                    exporter["save"](avatar, new_manifest, b"new-bin")
+            msg = str(ctx.exception)
+            self.assertIn("simulated json replace failure", msg)
+            self.assertIn("simulated bin rollback failure", msg)
+            self.assertIn("mismatched", msg)
+            self.assertIsInstance(ctx.exception.__cause__, OSError)
+            self.assertIn("simulated json replace failure", str(ctx.exception.__cause__))
+            # Sidecars are indeed mismatched, and no temp files are left behind.
+            self.assertEqual(bin_path.read_bytes(), b"new-bin")
+            self.assertEqual(json_path.read_bytes(), old_json)
+            self.assertEqual(list(Path(folder).glob("*.tmp")), [])
+
+            # Fresh save: json replace fails and unlinking the newly placed .secondary.bin also fails.
+            fresh_avatar = Path(folder) / "fresh_fail.vrm"
+            fresh_bin = fresh_avatar.with_suffix(".secondary.bin")
+            fresh_json = fresh_avatar.with_suffix(".secondary.json")
+            real_unlink = Path.unlink
+
+            def fail_fresh_json(src, dst):
+                if Path(dst) == fresh_json:
+                    raise OSError("simulated fresh json failure")
+                return real_replace(src, dst)
+
+            def fail_fresh_bin_unlink(self_p, *args, **kwargs):
+                if self_p == fresh_bin:
+                    raise OSError("simulated fresh bin unlink failure")
+                return real_unlink(self_p, *args, **kwargs)
+
+            with mock.patch("os.replace", side_effect=fail_fresh_json), \
+                    mock.patch.object(Path, "unlink", autospec=True, side_effect=fail_fresh_bin_unlink):
+                with self.assertRaises(OSError) as fresh_ctx:
+                    exporter["save"](fresh_avatar, new_manifest, b"new-bin")
+            fresh_msg = str(fresh_ctx.exception)
+            self.assertIn("simulated fresh json failure", fresh_msg)
+            self.assertIn("simulated fresh bin unlink failure", fresh_msg)
+            self.assertIn("mismatched", fresh_msg)
+            self.assertIsInstance(fresh_ctx.exception.__cause__, OSError)
+            self.assertTrue(fresh_bin.exists())
+            self.assertFalse(fresh_json.exists())
+            self.assertEqual(list(Path(folder).glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

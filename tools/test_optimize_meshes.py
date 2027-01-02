@@ -883,10 +883,17 @@ class MeshTool(unittest.TestCase):
         self.assertIn("invalid file", self.log.getvalue())
         self.assertFalse(self.output.exists())
 
-        # Simulated failure during os.link cleans up temp files and leaves no partial output.
+        # Hard-link failure fails closed without falling back to a direct write, and cleans up temps.
         with patch("os.link", side_effect=OSError("no hardlink")), \
-                patch.object(Path, "open", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
+                patch.object(Path, "open", side_effect=AssertionError("must not fall back to direct open")):
+            with self.assertRaisesRegex(OSError, "Atomic hard-link publish failed.*no hardlink"):
+                tool._write_new_atomic(self.output, b"payload")
+        self.assertFalse(self.output.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+        # FileExistsError from os.link raises ValueError and cleans up temps.
+        with patch("os.link", side_effect=FileExistsError("exists")):
+            with self.assertRaisesRegex(ValueError, "exists"):
                 tool._write_new_atomic(self.output, b"payload")
         self.assertFalse(self.output.exists())
         self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])

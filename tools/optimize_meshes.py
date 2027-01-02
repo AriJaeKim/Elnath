@@ -545,12 +545,11 @@ def _write_new_atomic(output, payload):
             os.link(tmp_path, output)
         except FileExistsError as exc:
             raise ValueError(f"{output} exists") from exc
-        except OSError:
-            require(not (output.exists() or output.is_symlink()), f"{output} exists")
-            with output.open("xb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise OSError(
+                f"Atomic hard-link publish failed for {output} "
+                f"(refusing non-atomic fallback write): {exc}"
+            ) from exc
     finally:
         if tmp_path is not None:
             try:

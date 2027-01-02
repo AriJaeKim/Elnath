@@ -1124,13 +1124,18 @@ class ValidateProps(unittest.TestCase):
         tex_doc["textures"][0]["sampler"] = 1
         self.assert_error(self.check((tex_doc, tex_bin)), "textures[0].sampler")
 
-        # External .gltf image and buffer URI path traversal checks.
+        # External .gltf image and buffer URI path traversal, malformed IPv6, and ?/# checks.
         for bad_uri in ("../secret.png", "%2e%2e/secret.png", "a/../../secret.png",
-                        "/etc/passwd", "C:\\secret.png", "file:///etc/passwd", "http://example.com/a.png"):
-            with self.subTest(bad_uri=bad_uri):
+                        "/etc/passwd", "C:\\secret.png", "file:///etc/passwd", "http://example.com/a.png",
+                        "//[", "a#/../../../x.bin", "a?/../../../x.bin", "a#", "a?"):
+            with self.subTest(bad_image_uri=bad_uri):
                 gltf_doc, _ = model()
                 gltf_doc["buffers"][0]["uri"] = "prop.bin"
                 gltf_doc["images"] = [{"uri": bad_uri}]
+                self.assert_error(self.check(json.dumps(gltf_doc).encode(), "prop.gltf"), "escapes the asset directory")
+            with self.subTest(bad_buffer_uri=bad_uri):
+                gltf_doc, _ = model()
+                gltf_doc["buffers"][0]["uri"] = bad_uri
                 self.assert_error(self.check(json.dumps(gltf_doc).encode(), "prop.gltf"), "escapes the asset directory")
 
         safe_gltf, _ = model()

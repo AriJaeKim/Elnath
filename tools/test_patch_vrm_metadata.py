@@ -453,6 +453,14 @@ class PatchVrmMetadataTests(unittest.TestCase):
             "(c) Elnath contributors",
             "MIT License - All rights reserved",
             "MIT Proprietary",
+            "Not MIT licensed",
+            "GPL-3.0-only, not MIT",
+            "CC BY-NC 4.0; MIT for code",
+            "MIT, non-commercial use only",
+            "MIT, no-derivatives",
+            "MIT / LGPL-2.1",
+            "AGPL-3.0 / MIT",
+            "CC BY-ND 4.0 + MIT",
         ):
             with self.subTest(bad_copy=bad_copy):
                 _, _, data = make_synthetic_vrm({**base_meta, "copyrightInformation": bad_copy})
@@ -525,6 +533,29 @@ class PatchVrmMetadataTests(unittest.TestCase):
         self.assertEqual(code_real, 2)
         self.assertIn("already exists", stderr_real)
         self.assertTrue(out.is_symlink())
+
+    def test_apply_mit_fails_closed_when_hard_link_fails(self):
+        """Without --overwrite, a non-FileExistsError from os.link fails closed with no fallback write."""
+        _, _, valid_glb = make_synthetic_vrm()
+        src = self.root / "src_linkfail.vrm"
+        dst = self.root / "dst_linkfail.vrm"
+        src.write_bytes(valid_glb)
+
+        with patch("os.link", side_effect=OSError("hardlink unsupported")):
+            code, _, stderr = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+        self.assertEqual(code, 2)
+        self.assertIn("Atomic hard-link publish failed", stderr)
+        self.assertIn("hardlink unsupported", stderr)
+        self.assertFalse(dst.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
+
+        # FileExistsError from racing os.link reports already exists and leaves no temp files.
+        with patch("os.link", side_effect=FileExistsError("exists")):
+            code_exists, _, stderr_exists = self.run_cli("--apply-mit", str(src), "--out", str(dst))
+        self.assertEqual(code_exists, 2)
+        self.assertIn("already exists", stderr_exists)
+        self.assertFalse(dst.exists())
+        self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
 
     def test_bundled_yura_passes_require_mit(self):
         yura = Path(__file__).resolve().parents[1] / "assets" / "avatars" / "yura.vrm"

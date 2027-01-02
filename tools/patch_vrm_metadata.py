@@ -92,12 +92,47 @@ ALLOWED_META_KEYS = (
     | frozenset({"references", "thumbnailImage", "extensions", "extras"})
 )
 _MIT_TOKEN_RE = re.compile(r"\bMIT\b", re.IGNORECASE)
-_CONTRADICTORY_COPYRIGHT_RE = re.compile(r"\b(all\s+rights\s+reserved|proprietary)\b", re.IGNORECASE)
+_NEGATED_MIT_RE = re.compile(
+    r"(?:"
+    r"\b(?:not|no|non|without|except|excluding|unlike)"
+    r"(?:[\s,-]+(?:a|an|the|under|licensed|covered|released|distributed|available|in|for|by|as|strictly|truly|actually|really)){0,4}"
+    r"[\s,-]+MIT\b"
+    r"|\bMIT\b[\s,-]+(?:is\s+not|does\s+not\s+apply|not\s+(?:applicable|allowed|permitted|valid|used|licensed))"
+    r")",
+    re.IGNORECASE,
+)
+_CONTRADICTORY_COPYRIGHT_RE = re.compile(
+    r"\b(?:"
+    r"all\s+rights\s+reserved"
+    r"|proprietary"
+    r"|non[\s-]?commercial(?:\s+use(?:\s+only)?)?"
+    r"|no[\s-]?derivatives?"
+    r"|no[\s-]?redistribution"
+    r"|share[\s-]?alike"
+    r"|personal\s+use\s+only"
+    r"|internal\s+use\s+only"
+    r"|evaluation\s+only"
+    r"|commercial\s+(?:use\s+)?(?:prohibited|forbidden|restricted|not\s+(?:allowed|permitted))"
+    r"|redistribution\s+(?:is\s+)?(?:prohibited|forbidden|not\s+(?:allowed|permitted))"
+    r"|not\s+for\s+(?:commercial|resale|redistribution)"
+    r"|[AL]?GPL(?:[\s-]?v?\d(?:\.\d)?)?(?:[\s-]?(?:only|or[\s-]?later))?"
+    r"|(?:GNU\s+)?(?:Lesser\s+|Affero\s+)?General\s+Public\s+License"
+    r"|CC[\s-]?(?:BY[\s-]?)?(?:NC|ND|SA)(?:[\s-]?(?:NC|ND|SA))*"
+    r"|MPL(?:[\s-]?v?\d(?:\.\d)?)?"
+    r"|SSPL(?:[\s-]?v?\d(?:\.\d)?)?"
+    r"|MIT\s+(?:for\s+code|code\s+only)"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 def is_mit_compatible_copyright(text: str) -> bool:
-    """Return True if copyrightInformation explicitly references MIT without restrictive terms."""
-    return bool(_MIT_TOKEN_RE.search(text)) and not _CONTRADICTORY_COPYRIGHT_RE.search(text)
+    """Return True if copyrightInformation explicitly references MIT without negation or restrictive terms."""
+    return (
+        bool(_MIT_TOKEN_RE.search(text))
+        and not _NEGATED_MIT_RE.search(text)
+        and not _CONTRADICTORY_COPYRIGHT_RE.search(text)
+    )
 
 
 class PatchError(vp.Broken):
@@ -435,16 +470,15 @@ def _write_atomic(out: Path, payload: bytes, *, overwrite: bool) -> None:
         else:
             try:
                 os.link(tmp_path, out)
-            except FileExistsError:
-                raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
-            except OSError:
-                if out.is_symlink():
-                    raise PatchError(f"Output file already exists (pass --overwrite to replace): {out}")
-                # Fallback on filesystems without hard-link support: atomic exclusive create.
-                with out.open("xb") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
+            except FileExistsError as exc:
+                raise PatchError(
+                    f"Output file already exists (pass --overwrite to replace): {out}"
+                ) from exc
+            except OSError as exc:
+                raise PatchError(
+                    f"Atomic hard-link publish failed for {out} "
+                    f"(refusing non-atomic fallback write; pass --overwrite to use atomic replace): {exc}"
+                ) from exc
     finally:
         if tmp_path is not None:
             try:

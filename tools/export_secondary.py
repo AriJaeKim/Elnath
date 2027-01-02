@@ -253,19 +253,26 @@ def save(avatar, manifest, table):
         try:
             os.replace(json_tmp, json_path)
             json_tmp = None
-        except BaseException:
+        except BaseException as replace_exc:
+            rollback_exc = None
             if old_bin is None:
                 try:
                     bin_path.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    rollback_exc = exc
             else:
                 try:
                     rollback_tmp = _write_temp(bin_path.parent, bin_path.name, old_bin)
                     os.replace(rollback_tmp, bin_path)
                     rollback_tmp = None
-                except OSError:
-                    pass
+                except OSError as exc:
+                    rollback_exc = exc
+            if rollback_exc is not None:
+                err_cls = OSError if isinstance(replace_exc, OSError) else RuntimeError
+                raise err_cls(
+                    f"Failed to replace {json_path.name} ({replace_exc}) and failed to roll back "
+                    f"{bin_path.name} ({rollback_exc}); sidecar files may be mismatched"
+                ) from replace_exc
             raise
     finally:
         for leftover in (bin_tmp, json_tmp, rollback_tmp):
