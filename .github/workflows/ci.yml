@@ -291,9 +291,15 @@ jobs:
         run: python3 -I -B tools/audit_shaders.py --strict
       - name: Audit economy conservation ledger
         run: python3 -I -B tools/economy_audit.py
-      # Note: `tools/patch_vrm_metadata.py --check <vrm> --require-mit` across all bundled
-      # avatars is gated on Slice T4 (T-14) adding the four VRM 1.0 safety permission keys
-      # to `assets/avatars/traveler.vrm` and `assets/avatars/traveler-layered.vrm`.
+      - name: Check bundled avatar licenses and safety permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          avatars=(assets/avatars/*.vrm)
+          for avatar in "${avatars[@]}"; do
+            python3 -I -B tools/patch_vrm_metadata.py --check "$avatar" --require-mit
+          done
       - name: Lint Rust runtime hot paths
         shell: bash
         run: |
