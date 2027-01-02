@@ -524,7 +524,7 @@ class AuditPrivacyTests(unittest.TestCase):
                 def __init__(self, parts: tuple[str, ...] = ()) -> None:
                     self._parts = parts
 
-                def resolve(self) -> FakePosixNode:
+                def resolve(self, strict: bool = False) -> FakePosixNode:
                     return self
 
                 def __truediv__(self, part: str) -> FakePosixNode:
@@ -626,6 +626,63 @@ class AuditPrivacyTests(unittest.TestCase):
                     "file_loop.txt:1: [symlink-escape] file_loop.txt",
                 ],
             )
+
+    def test_symlink_loop_py313_non_strict_resolve_caught(self) -> None:
+        import errno
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            eloop_link = root / "eloop_link.txt"
+            unresolved_link = root / "unresolved_link.txt"
+            real_resolve = Path.resolve
+
+            def fake_resolve(path_self: Path, strict: bool = False) -> Path:
+                if path_self == eloop_link:
+                    if strict:
+                        raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+                    return path_self
+                if path_self == unresolved_link:
+                    return path_self
+                return real_resolve(path_self, strict=strict)
+
+            def fake_is_link(path_obj: Path) -> bool:
+                return path_obj in {eloop_link, unresolved_link}
+
+            def fake_readlink(path_obj: Path) -> str:
+                return Path(path_obj).name
+
+            with patch.object(
+                audit_privacy,
+                "tracked_files",
+                return_value=["eloop_link.txt", "unresolved_link.txt"],
+            ), patch.object(
+                audit_privacy, "_is_symlink_or_reparse", side_effect=fake_is_link
+            ), patch.object(
+                os, "readlink", side_effect=fake_readlink
+            ), patch.object(
+                Path, "resolve", new=fake_resolve
+            ):
+                hits = audit_privacy.audit_repo(root)
+
+            self.assertEqual(
+                hits,
+                [
+                    "eloop_link.txt:1: [symlink-escape] eloop_link.txt",
+                    "unresolved_link.txt:1: [symlink-escape] unresolved_link.txt",
+                ],
+            )
+
+    def test_hostname_regex_no_catastrophic_backtracking(self) -> None:
+        import time
+
+        prefix = "x86_64-" * 200
+        start = time.monotonic()
+        hits_pc = audit_privacy.scan_text("docs/perf.md", f"{prefix}pc\n")
+        hits_miss = audit_privacy.scan_text("docs/perf.md", f"{prefix}host\n")
+        elapsed = time.monotonic() - start
+        self.assertEqual(hits_pc, [])
+        self.assertEqual(hits_miss, [])
+        self.assertLess(elapsed, 0.5)
 
     def test_real_repository_passes(self) -> None:
         self.assertEqual(audit_privacy.audit_repo(audit_privacy.ROOT), [])

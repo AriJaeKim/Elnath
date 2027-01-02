@@ -74,7 +74,7 @@ GENERIC_PC_PREFIX_RE = (
     r"console|mobile|handheld|pocket|mini|micro|gaming|game|graphics|client|server|"
     r"host|guest|local|remote|target|virtual|cloud|modern|legacy|custom|generic|"
     r"standard|budget|personal|single|multi|cross|non|per|ibm|intel|amd|apple|arm|"
-    r"aarch64|x86_64|x86[-_]64|x86|x64|amd64|arm64|i386|i486|i586|i686|"
+    r"aarch64|x86[-_]64|x86|x64|amd64|arm64|i386|i486|i586|i686|"
     r"in|on|to|at|by|of|or|as|no|is|vs|vr|xr|ai|ui|os|io|"
     r"next|prev|cur|current|saved|start|end|base|ret|return|caller|insn|inst|"
     r"branch|jump|fault|trap|frame|last|init|old|new|min|max|mean|avg|"
@@ -526,6 +526,23 @@ def tracked_files(root: Path) -> list[str]:
     return [p for p in proc.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
+def _resolve_within_root(root_resolved: Path, path: Path) -> bool:
+    """Return True iff `path` resolves cleanly within `root_resolved` without a symlink loop."""
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError:
+        try:
+            resolved = path.resolve(strict=False)
+        except (OSError, RuntimeError):
+            return False
+    except (OSError, RuntimeError):
+        return False
+    else:
+        if _is_symlink_or_reparse(resolved):
+            return False
+    return resolved.is_relative_to(root_resolved)
+
+
 def _link_escapes_root(root_resolved: Path, link_path: Path, link_target: str) -> bool:
     if (
         link_target.startswith(("/", "\\"))
@@ -536,11 +553,7 @@ def _link_escapes_root(root_resolved: Path, link_path: Path, link_target: str) -
     lexical = Path(os.path.abspath(link_path.parent / link_target))
     if not lexical.is_relative_to(root_resolved):
         return True
-    try:
-        resolved = link_path.resolve()
-    except (OSError, RuntimeError):
-        return True
-    return not resolved.is_relative_to(root_resolved)
+    return not _resolve_within_root(root_resolved, link_path)
 
 
 def _split_tracked_path(
@@ -583,11 +596,7 @@ def audit_repo(root: Path) -> list[str]:
                 try:
                     link_target = os.readlink(current)
                 except OSError:
-                    try:
-                        escapes = not current.resolve().is_relative_to(root_resolved)
-                    except (OSError, RuntimeError):
-                        escapes = True
-                    if escapes:
+                    if not _resolve_within_root(root_resolved, current):
                         findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
                 else:
                     findings.extend(scan_text(rel_path, link_target))
@@ -602,11 +611,7 @@ def audit_repo(root: Path) -> list[str]:
         full_path = current
         if not full_path.is_file():
             continue
-        try:
-            escapes = not full_path.resolve().is_relative_to(root_resolved)
-        except (OSError, RuntimeError):
-            escapes = True
-        if escapes:
+        if not _resolve_within_root(root_resolved, full_path):
             findings.append(f"{rel_path}:1: [symlink-escape] {rel_path}")
             continue
 
