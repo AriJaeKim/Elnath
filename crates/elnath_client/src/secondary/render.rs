@@ -1502,6 +1502,7 @@ mod tests {
             .init_resource::<Wardrobe>()
             .init_resource::<crate::scenery::RimLight>()
             .init_resource::<silk::RenderStyleMode>()
+            .init_resource::<silk::LinearMaps>()
             .insert_resource(crate::Valley {
                 id: crate::REGION,
                 ground: bevy_symbios_ground::HeightMap::new(2, 2, 1.),
