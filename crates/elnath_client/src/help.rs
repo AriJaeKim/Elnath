@@ -131,17 +131,25 @@ impl Cap {
     }
 }
 
+/// The kind of play whose card lists a group.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Always,
+    Solo,
+    Connected,
+}
+
 struct Group {
     title: &'static str,
-    solo_only: bool,
+    shown: Shown,
     /// Each cap and the message beside it.
     rows: &'static [(Cap, &'static str)],
 }
 
-const GROUPS: [Group; 4] = [
+const GROUPS: [Group; 5] = [
     Group {
         title: "help-movement",
-        solo_only: false,
+        shown: Shown::Always,
         rows: &[
             (Cap::Control(PromptControl::Move), "help-walk"),
             (Cap::Control(PromptControl::Jump), "help-jump"),
@@ -152,7 +160,7 @@ const GROUPS: [Group; 4] = [
     },
     Group {
         title: "help-village",
-        solo_only: false,
+        shown: Shown::Always,
         rows: &[
             (Cap::Control(PromptControl::Interact), "help-greet"),
             (Cap::Control(PromptControl::Gather), "help-gather"),
@@ -164,7 +172,7 @@ const GROUPS: [Group; 4] = [
     },
     Group {
         title: "help-practice",
-        solo_only: true,
+        shown: Shown::Solo,
         rows: &[
             (
                 Cap::Pair(HotbarAction::LightStrike, HotbarAction::HeavyStrike),
@@ -175,8 +183,19 @@ const GROUPS: [Group; 4] = [
         ],
     },
     Group {
+        title: "help-combat",
+        shown: Shown::Connected,
+        rows: &[
+            (
+                Cap::Pair(HotbarAction::LightStrike, HotbarAction::HeavyStrike),
+                "help-strikes",
+            ),
+            (Cap::Action(HotbarAction::ToggleShield), "help-guard"),
+        ],
+    },
+    Group {
         title: "help-visuals",
-        solo_only: false,
+        shown: Shown::Always,
         rows: &[
             (Cap::Key("F6"), "help-face"),
             (Cap::Key("F7"), "help-wind"),
@@ -199,7 +218,7 @@ const MOTION_ON: &str = "help-motion-on";
 const MORE: [Group; 2] = [
     Group {
         title: "help-photo",
-        solo_only: false,
+        shown: Shown::Always,
         rows: &[
             (Cap::Key("F10 / ESC"), "help-photo-mode"),
             (Cap::Key("A D / , ."), "help-photo-orbit"),
@@ -214,7 +233,7 @@ const MORE: [Group; 2] = [
     },
     Group {
         title: "help-mix",
-        solo_only: false,
+        shown: Shown::Always,
         rows: &[
             (Cap::Key("M"), "help-sound"),
             (Cap::Key("F2 / F3"), "help-bus-world"),
@@ -328,7 +347,12 @@ fn spawn_for(
     const ROW: i32 = 17;
     const HEADING: i32 = 22;
     let page: &[Group] = if card.more { &MORE } else { &GROUPS };
-    let groups = || page.iter().filter(|group| !(connected && group.solo_only));
+    let hidden = if connected {
+        Shown::Solo
+    } else {
+        Shown::Connected
+    };
+    let groups = || page.iter().filter(|group| group.shown != hidden);
     let height = 44
         + groups()
             .map(|group| HEADING + ROW * group.rows.len() as i32)

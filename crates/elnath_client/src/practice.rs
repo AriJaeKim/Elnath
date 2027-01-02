@@ -2,8 +2,8 @@
 //! region intents, so saves, the journal and replay digests never contain them.
 use crate::facade::{CURTAINS, Finish, Kit, Part, TRIM, WOOD, batch, cuboid, lathe};
 use crate::{
-    Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, live, live::RegionJournal,
-    paint::Paint, sound::Cue, tea::TeaBreak,
+    Player, RegionVisual, Valley, dialogue::Speech, dialogue::tr, hud, input::HotbarAction, live,
+    live::RegionJournal, paint::Paint, sound::Cue, tea::TeaBreak,
 };
 use bevy::{ecs::change_detection::Tick, prelude::*};
 use elnath_sim::action_fsm::{
@@ -12,7 +12,8 @@ use elnath_sim::action_fsm::{
 };
 use elnath_sim::{
     CAPSULE_HALF_SEGMENT_MM, CAPSULE_RADIUS_MM, DUMMY_HEALTH, HEAVY_HITSTOP_TICKS, InputRing,
-    PositionMm, PracticeDummy, RegionId, STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome,
+    PRIMITIVE_GUARD_STANCE, PRIMITIVE_HEAVY_STRIKE, PRIMITIVE_LIGHT_STRIKE, PositionMm,
+    PracticeDummy, RegionId, RegionIntent, STRIKE_RECOVERY_TICKS, Strike, StrikeOutcome,
     StrikeWeight,
 };
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -58,10 +59,41 @@ const LEVEL_M: f32 = 0.12;
 const STRAW: u32 = 0xe0b667;
 const HINGE_M: f32 = 0.16;
 
+/// Strike and guard presses, for the solo dummy and for real combat in solo
+/// and connected play.
 #[derive(Resource, Default)]
-struct Input {
+pub(crate) struct Input {
     strike: Option<StrikeWeight>,
     guard: bool,
+}
+
+impl Input {
+    /// Add this frame's presses. A heavy strike wins over a light one.
+    pub(crate) fn read(&mut self, keys: &ButtonInput<KeyCode>) {
+        if keys.just_pressed(HotbarAction::LightStrike.key()) {
+            self.strike = Some(StrikeWeight::Light);
+        }
+        if keys.just_pressed(HotbarAction::HeavyStrike.key()) {
+            self.strike = Some(StrikeWeight::Heavy);
+        }
+        // Two edges between ticks cancel out.
+        self.guard ^= keys.just_pressed(HotbarAction::ToggleShield.key());
+    }
+
+    /// The region intent for these presses. A strike wins over the guard.
+    pub(crate) fn skill(&self, facing: Vec3) -> Option<RegionIntent> {
+        let skill = match self.strike {
+            Some(StrikeWeight::Light) => PRIMITIVE_LIGHT_STRIKE,
+            Some(StrikeWeight::Heavy) => PRIMITIVE_HEAVY_STRIKE,
+            None if self.guard => PRIMITIVE_GUARD_STANCE,
+            None => return None,
+        };
+        Some(RegionIntent::UseSkill {
+            skill,
+            target: None,
+            aim: permille(facing),
+        })
+    }
 }
 
 /// How far a strike owns the right arm, and the arm's lift in radians.
@@ -412,7 +444,6 @@ fn sample(
     mut input: ResMut<Input>,
     bout: Option<ResMut<Bout>>,
 ) {
-    use KeyCode::*;
     if !owner.gameplay() {
         *input = Input::default();
         // A fixed tick may already have buffered the next swing in the bout.
@@ -424,14 +455,7 @@ fn sample(
         }
         return;
     }
-    if keys.just_pressed(KeyJ) {
-        input.strike = Some(StrikeWeight::Light);
-    }
-    if keys.just_pressed(KeyN) {
-        input.strike = Some(StrikeWeight::Heavy);
-    }
-    // Two edges between ticks cancel out.
-    input.guard ^= keys.just_pressed(KeyH);
+    input.read(&keys);
 }
 
 /// Level open ground behind the spawn camera, in sight of the plaza centre.
@@ -521,15 +545,6 @@ fn stage(
     commands.insert_resource(Bout::new(valley.id, ground, front));
 }
 
-fn outside_sanctuary_skill(input: &Input) -> Option<elnath_sim::SkillPrimitiveId> {
-    match input.strike {
-        Some(StrikeWeight::Light) => Some(elnath_sim::PRIMITIVE_LIGHT_STRIKE),
-        Some(StrikeWeight::Heavy) => Some(elnath_sim::PRIMITIVE_HEAVY_STRIKE),
-        None if input.guard => Some(elnath_sim::PRIMITIVE_GUARD_STANCE),
-        None => None,
-    }
-}
-
 fn fight(
     journal: Res<RegionJournal>,
     mut input: ResMut<Input>,
@@ -547,14 +562,8 @@ fn fight(
     let bout_input = if sim.in_sanctuary([at.0[0], at.0[2]]) {
         input
     } else {
-        if queued.0.is_none()
-            && let Some(skill) = outside_sanctuary_skill(&input)
-        {
-            queued.0 = Some(elnath_sim::RegionIntent::UseSkill {
-                skill,
-                target: None,
-                aim: permille(facing),
-            });
+        if queued.0.is_none() {
+            queued.0 = input.skill(facing);
         }
         Input::default()
     };
