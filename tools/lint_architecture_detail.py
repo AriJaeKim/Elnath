@@ -336,17 +336,16 @@ def _read_accessor(
     has_buffer_view = "bufferView" in acc
     has_sparse = "sparse" in acc
 
-    if not has_buffer_view or has_sparse:
-        if expanded_state is not None:
-            if expanded_state[0] + needed_bytes > max_bytes:
-                raise ContainerError(
-                    f"accessors[{accessor_index}] ({where}) exceeds expanded byte limit of {max_bytes} bytes"
-                )
-            expanded_state[0] += needed_bytes
-        elif needed_bytes > max_bytes:
+    if expanded_state is not None:
+        if expanded_state[0] + needed_bytes > max_bytes:
             raise ContainerError(
                 f"accessors[{accessor_index}] ({where}) exceeds expanded byte limit of {max_bytes} bytes"
             )
+        expanded_state[0] += needed_bytes
+    elif needed_bytes > max_bytes:
+        raise ContainerError(
+            f"accessors[{accessor_index}] ({where}) exceeds expanded byte limit of {max_bytes} bytes"
+        )
 
     if has_buffer_view:
         view_index = acc["bufferView"]
@@ -565,35 +564,39 @@ def _collect_mesh_instances(document: dict[str, Any]) -> list[tuple[int | None, 
     referenced_meshes: set[int] = set()
     visited_count = 0
 
-    def walk(node_idx: int, parent_mat: tuple[float, ...], active: set[int]) -> None:
-        nonlocal visited_count
-        if node_idx in active:
-            raise ContainerError(f"Node cycle detected at nodes[{node_idx}]")
-        visited_count += 1
-        if visited_count > MAX_SCENE_NODE_VISITS:
-            raise ContainerError(f"Scene traversal exceeds {MAX_SCENE_NODE_VISITS} node visits")
-        active.add(node_idx)
-        node = nodes_raw[node_idx]
-        local_mat = _node_local_matrix(node, f"nodes[{node_idx}]")
-        world_mat = local_mat if parent_mat is IDENTITY_MATRIX_4X4 else (
-            parent_mat if local_mat is IDENTITY_MATRIX_4X4 else _matmul4_col(parent_mat, local_mat)
-        )
-        if "mesh" in node:
-            mesh_idx = node["mesh"]
-            if type(mesh_idx) is not int or not (0 <= mesh_idx < len(meshes_raw)):
-                raise ContainerError(f"nodes[{node_idx}].mesh is out of range: {mesh_idx!r}")
-            mesh_obj = meshes_raw[mesh_idx]
-            mesh_name = mesh_obj.get("name", "") if isinstance(mesh_obj, dict) else ""
-            label = str(node.get("name") or mesh_name or f"mesh_{mesh_idx}")
-            instances.append((node_idx, label, mesh_idx, world_mat))
-            referenced_meshes.add(mesh_idx)
-        children = node.get("children", [])
-        for child in children:
-            walk(child, world_mat, active)
-        active.remove(node_idx)
-
     for root in roots:
-        walk(root, IDENTITY_MATRIX_4X4, set())
+        active: set[int] = set()
+        # Stack entries: (node_idx, parent_mat) to enter, or (node_idx, None) to exit active path.
+        stack: list[tuple[int, tuple[float, ...] | None]] = [(root, IDENTITY_MATRIX_4X4)]
+        while stack:
+            node_idx, parent_mat = stack.pop()
+            if parent_mat is None:
+                active.remove(node_idx)
+                continue
+            if node_idx in active:
+                raise ContainerError(f"Node cycle detected at nodes[{node_idx}]")
+            visited_count += 1
+            if visited_count > MAX_SCENE_NODE_VISITS:
+                raise ContainerError(f"Scene traversal exceeds {MAX_SCENE_NODE_VISITS} node visits")
+            active.add(node_idx)
+            node = nodes_raw[node_idx]
+            local_mat = _node_local_matrix(node, f"nodes[{node_idx}]")
+            world_mat = local_mat if parent_mat is IDENTITY_MATRIX_4X4 else (
+                parent_mat if local_mat is IDENTITY_MATRIX_4X4 else _matmul4_col(parent_mat, local_mat)
+            )
+            if "mesh" in node:
+                mesh_idx = node["mesh"]
+                if type(mesh_idx) is not int or not (0 <= mesh_idx < len(meshes_raw)):
+                    raise ContainerError(f"nodes[{node_idx}].mesh is out of range: {mesh_idx!r}")
+                mesh_obj = meshes_raw[mesh_idx]
+                mesh_name = mesh_obj.get("name", "") if isinstance(mesh_obj, dict) else ""
+                label = str(node.get("name") or mesh_name or f"mesh_{mesh_idx}")
+                instances.append((node_idx, label, mesh_idx, world_mat))
+                referenced_meshes.add(mesh_idx)
+            stack.append((node_idx, None))
+            children = node.get("children", [])
+            for child in reversed(children):
+                stack.append((child, world_mat))
 
     # Include any meshes unreferenced by scene nodes at identity transform.
     for mesh_idx, mesh_obj in enumerate(meshes_raw):

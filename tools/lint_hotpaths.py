@@ -96,9 +96,15 @@ METHOD_READ_ALL_RE = re.compile(r"\.\s*(read_to_string|read_to_end)\s*\(")
 TAKE_TAIL_RE = re.compile(r"\.\s*take\s*$")
 BY_REF_TAIL_RE = re.compile(r"\.\s*by_ref\s*$")
 BUFREADER_NEW_TAIL_RE = re.compile(r"\b(?:(?:std::)?io::)?BufReader::new\s*$")
-UNBOUNDED_TAKE_ARG_RE = re.compile(r"\b(?:u64|usize|u128)::MAX\b")
+UNBOUNDED_TAKE_ARG_RE = re.compile(
+    r"\b(?:u64|usize|u128)\s*::\s*(?:MAX|max_value\s*\(\s*\))\b"
+)
 INT_LITERAL_RE = re.compile(
-    r"^(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize))?$"
+    r"^(?P<digits>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)"
+    r"(?:_*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize))?$"
+)
+INT_CAST_TAIL_RE = re.compile(
+    r"\s+as\s+(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$"
 )
 U64_MAX = (1 << 64) - 1
 LET_BINDING_START_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b")
@@ -858,21 +864,38 @@ def _find_matching_open_paren(src: str, close_pos: int) -> int | None:
 def _is_unbounded_take_arg(arg_text: str) -> bool:
     """Return True if a `.take(<arg>)` limit is empty or effectively unbounded."""
     arg = arg_text.strip()
+    if arg.endswith(","):
+        arg = arg[:-1].strip()
     if not arg:
         return True
-    while arg.startswith("(") and arg.endswith(")"):
-        open_idx = _find_matching_open_paren(arg, len(arg) - 1)
-        if open_idx != 0:
-            break
-        arg = arg[1:-1].strip()
+    while True:
+        if arg.startswith("(") and arg.endswith(")"):
+            open_idx = _find_matching_open_paren(arg, len(arg) - 1)
+            if open_idx == 0:
+                arg = arg[1:-1].strip()
+                continue
+        cast_m = INT_CAST_TAIL_RE.search(arg)
+        if cast_m:
+            arg = arg[: cast_m.start()].strip()
+            continue
+        break
     if not arg:
         return True
     if UNBOUNDED_TAKE_ARG_RE.search(arg):
         return True
-    if INT_LITERAL_RE.match(arg):
-        stripped = re.sub(r"_?(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)$", "", arg)
+    lit_m = INT_LITERAL_RE.match(arg)
+    if lit_m:
+        digits = lit_m.group("digits").replace("_", "")
         try:
-            if int(stripped.replace("_", ""), 0) >= U64_MAX:
+            if digits.startswith(("0x", "0X")):
+                val = int(digits[2:], 16)
+            elif digits.startswith(("0o", "0O")):
+                val = int(digits[2:], 8)
+            elif digits.startswith(("0b", "0B")):
+                val = int(digits[2:], 2)
+            else:
+                val = int(digits, 10)
+            if val >= U64_MAX:
                 return True
         except ValueError:
             pass
@@ -1228,15 +1251,29 @@ def lint_source(
     return findings, False, outline_tests
 
 
-def _has_symlink_component(path: Path, stop_at: Path) -> bool:
-    """Return True if `path` or any directory component strictly below `stop_at` is a symlink."""
+def _has_symlink_component(path: Path, stop_at: Path | None = None) -> bool:
+    """Return True if `path` or any ancestor directory strictly below `stop_at` is a symlink."""
     cur = path
     while True:
+        if stop_at is not None and cur == stop_at:
+            return False
         if cur.is_symlink():
             return True
-        if cur == stop_at or cur.parent == cur:
+        if cur.parent == cur:
             return False
         cur = cur.parent
+
+
+def _explicit_symlink_stop(abs_item: Path, root: Path) -> Path | None:
+    """Return the ancestor directory at which symlink checks stop for an explicit path."""
+    abs_root = root if root.is_absolute() else (Path.cwd() / root)
+    if abs_item == abs_root or abs_root in abs_item.parents:
+        return abs_root
+    root_ancestors = {abs_root, *abs_root.parents}
+    for parent in abs_item.parents:
+        if parent in root_ancestors:
+            return parent
+    return None
 
 
 def discover_rust_files(paths: Iterable[Path], root: Path) -> list[Path]:
@@ -1257,7 +1294,9 @@ def discover_rust_files(paths: Iterable[Path], root: Path) -> list[Path]:
                         collected.setdefault(rs_file.resolve(), rs_file)
     else:
         for item in explicit:
-            if item.is_symlink():
+            abs_item = item if item.is_absolute() else (Path.cwd() / item)
+            stop_at = _explicit_symlink_stop(abs_item, root)
+            if item.is_symlink() or _has_symlink_component(abs_item, stop_at):
                 continue
             if not item.exists():
                 raise ValueError(f"Path not found: {item}")

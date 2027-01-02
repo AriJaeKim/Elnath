@@ -523,6 +523,57 @@ class RustScanning(unittest.TestCase):
             self.assertEqual(target.read_bytes(), before)
             self.assertEqual(list(out_dir.iterdir()), [target])
 
+    def test_load_workspace_skips_symlinked_member_manifest_and_ancestors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root, {
+                "Cargo.toml": (
+                    '[workspace]\n'
+                    'members = [\n'
+                    '  "crates/good",\n'
+                    '  "crates/sym_manifest",\n'
+                    '  "crates/sym_crate",\n'
+                    '  "crates/sym_group/nested_app",\n'
+                    ']\n'
+                ),
+                "crates/good/Cargo.toml": '[package]\nname = "good"\n',
+                "crates/good/src/lib.rs": "pub fn ok() {}\n",
+                "crates/sym_manifest/Cargo.toml": '[package]\nname = "sym_manifest"\n',
+                "crates/sym_manifest/src/lib.rs": "pub fn bad1() {}\n",
+                "crates/sym_crate/Cargo.toml": '[package]\nname = "sym_crate"\n',
+                "crates/sym_crate/src/lib.rs": "pub fn bad2() {}\n",
+                "crates/sym_group/nested_app/Cargo.toml": '[package]\nname = "nested_app"\n',
+                "crates/sym_group/nested_app/src/lib.rs": "pub fn bad3() {}\n",
+            })
+            orig_is_symlink = Path.is_symlink
+            orig_read_text = Path.read_text
+            read_paths: list[Path] = []
+
+            def patched_is_symlink(p: Path) -> bool:
+                if p == root / "crates" / "sym_manifest" / "Cargo.toml":
+                    return True
+                if p.name in ("sym_crate", "sym_group"):
+                    return True
+                return orig_is_symlink(p)
+
+            def spy_read_text(p: Path, *args, **kwargs):
+                read_paths.append(p)
+                return orig_read_text(p, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "is_symlink", patched_is_symlink),
+                mock.patch.object(Path, "read_text", spy_read_text),
+            ):
+                crates = gen.load_workspace(root)
+
+            self.assertEqual([c.name for c in crates], ["good"])
+            self.assertEqual([sf.rel for c in crates for sf in c.files], ["crates/good/src/lib.rs"])
+            for forbidden in ("sym_manifest", "sym_crate", "sym_group"):
+                self.assertFalse(
+                    any(forbidden in p.parts for p in read_paths),
+                    f"Unexpected file read through symlinked component {forbidden}: {read_paths}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -296,12 +296,14 @@ def has_cfg_test_attr(attrs: str) -> bool:
 
 
 def _has_symlink_component(path: Path, stop_at: Path) -> bool:
-    """Return True if `path` or any component strictly below `stop_at` is a symlink."""
+    """Return True if `path` or any ancestor component strictly below `stop_at` is a symlink."""
     cur = path
     while True:
+        if cur == stop_at:
+            return False
         if cur.is_symlink():
             return True
-        if cur == stop_at or cur.parent == cur:
+        if cur.parent == cur:
             return False
         cur = cur.parent
 
@@ -509,13 +511,20 @@ def parse_source(crate: str, target: str, rel: str, text: str) -> SourceFile:
 
 
 def load_workspace(root: Path) -> list[Crate]:
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    root_manifest = root / "Cargo.toml"
+    if root_manifest.is_symlink():
+        raise ValueError(f"Workspace manifest is a symlink: {root_manifest}")
+    manifest = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
     workspace = manifest["workspace"]
     shared = workspace.get("dependencies", {})
     defaults = set(workspace.get("default-members", workspace["members"]))
     crates = []
     for member in sorted(workspace["members"]):
-        cargo = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))
+        crate_dir = root / member
+        member_manifest = crate_dir / "Cargo.toml"
+        if _has_symlink_component(member_manifest, root):
+            continue
+        cargo = tomllib.loads(member_manifest.read_text(encoding="utf-8"))
         name = cargo["package"]["name"]
         deps = []
         for dep, spec in sorted(cargo.get("dependencies", {}).items()):
@@ -533,15 +542,16 @@ def load_workspace(root: Path) -> list[Crate]:
                     "features": sorted(spec.get("features", [])),
                 }
             )
-        crate_dir = root / member
-        has_lib = "lib" in cargo or (crate_dir / "src" / "lib.rs").is_file()
+        lib_rs = crate_dir / "src" / "lib.rs"
+        has_lib = "lib" in cargo or (not _has_symlink_component(lib_rs, root) and lib_rs.is_file())
         bins = [(b["name"], f"{member}/{b['path']}") for b in cargo.get("bin", [])]
-        if not bins and (crate_dir / "src" / "main.rs").is_file():
+        main_rs = crate_dir / "src" / "main.rs"
+        if not bins and not _has_symlink_component(main_rs, root) and main_rs.is_file():
             bins = [(name, f"{member}/src/main.rs")]
         crate = Crate(name, member, member in defaults, has_lib, deps, sorted(bins))
         bin_paths = {path for _, path in bins}
         for path in sorted(crate_dir.rglob("*.rs"), key=lambda p: p.as_posix()):
-            if _has_symlink_component(path, crate_dir) or not path.is_file():
+            if _has_symlink_component(path, root) or not path.is_file():
                 continue
             rel = path.relative_to(root).as_posix()
             sub = path.relative_to(crate_dir).parts

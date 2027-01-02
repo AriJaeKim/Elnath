@@ -837,6 +837,68 @@ class LintArchitectureDetailTests(unittest.TestCase):
                 self.assertEqual(rep["status"], "fail")
                 self.assertEqual(self.finding_codes(rep).count("MATERIAL_FACTOR_OUT_OF_RANGE"), expected_count)
 
+    def test_deep_single_parent_node_chain_uses_iterative_traversal(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        chain_len = 1_501
+        nodes = [{"children": [i + 1], "translation": [0.001, 0.0, 0.0]} for i in range(chain_len - 1)]
+        nodes.append({"name": "deep_leaf", "mesh": 0})
+        doc, blob = _build_glb_from_meshes(
+            [{"name": "deep_prop", "positions": pos, "normals": norm, "indices": idx}],
+            nodes=nodes,
+            scenes=[{"nodes": [0]}],
+        )
+        deep_path = self.write("deep_chain_1501.glb", _pack_glb(doc, blob))
+        report = linter.lint_file(deep_path)
+        self.assertEqual(report["status"], "pass", report["findings"])
+        self.assertEqual(report["metrics"]["triangles"], 48)
+        # Default box has size_x=0.8 (x in [-0.4, +0.4]); 1,500 steps of +0.001 m shifts min.x to +1.1 m.
+        self.assertAlmostEqual(report["metrics"]["bounds_min_m"][0], 1.1, places=3)
+        self.assertAlmostEqual(report["metrics"]["min_y_mm"], 0.0, places=2)
+
+    def test_aliased_buffer_view_accessors_bounded_by_max_bytes(self):
+        pos, norm, idx = _subdivided_box_geometry()
+        base_doc, base_blob = _build_glb_from_meshes(
+            [{"name": "aliased_prop", "positions": pos, "normals": norm, "indices": idx}],
+        )
+        # Accessor 0 is POSITION (VEC3 float, len(pos) * 12 bytes = 648 bytes).
+        pos_acc_template = dict(base_doc["accessors"][0])
+        pos_bytes = pos_acc_template["count"] * 12
+
+        # 1. 30 distinct aliased accessors pointing at the same POSITION bufferView.
+        aliased_doc = json.loads(json.dumps(base_doc))
+        aliased_prims = []
+        base_prim = aliased_doc["meshes"][0]["primitives"][0]
+        for k in range(30):
+            if k == 0:
+                acc_idx = 0
+            else:
+                acc_idx = len(aliased_doc["accessors"])
+                aliased_doc["accessors"].append(dict(pos_acc_template))
+            aliased_prims.append({
+                "attributes": {"POSITION": acc_idx, "NORMAL": base_prim["attributes"]["NORMAL"]},
+                "indices": base_prim["indices"],
+                "material": base_prim["material"],
+            })
+        aliased_doc["meshes"][0]["primitives"] = aliased_prims
+        aliased_glb = _pack_glb(aliased_doc, base_blob)
+
+        # Budget sits comfortably above file size, but well below 30 * pos_bytes.
+        budget = len(aliased_glb) + 4 * pos_bytes
+        self.assertLess(budget, 30 * pos_bytes)
+        aliased_path = self.write("aliased_30.glb", aliased_glb)
+        rep_aliased = linter.lint_file(aliased_path, max_bytes=budget)
+        self.assertEqual(rep_aliased["status"], "error")
+        self.assertEqual(self.finding_codes(rep_aliased), ["CONTAINER_INVALID"])
+        self.assertIn("expanded byte limit", rep_aliased["findings"][0]["message"])
+
+        # 2. 30 primitives sharing the SAME cached accessor index stay within budget and pass.
+        shared_doc = json.loads(json.dumps(base_doc))
+        shared_doc["meshes"][0]["primitives"] = [dict(base_prim) for _ in range(30)]
+        shared_path = self.write("shared_30.glb", _pack_glb(shared_doc, base_blob))
+        rep_shared = linter.lint_file(shared_path, max_bytes=budget)
+        self.assertEqual(rep_shared["status"], "pass", rep_shared["findings"])
+        self.assertEqual(rep_shared["metrics"]["primitives"], 30)
+
 
 if __name__ == "__main__":
     unittest.main()

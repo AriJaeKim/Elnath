@@ -1046,6 +1046,95 @@ pub fn good_wrapped_and_and_then(p: &Path) -> io::Result<String> {
         self.assertNotIn(os_link.resolve(), [p.resolve() for p in found_os])
         self.assertNotIn("os_symlink.rs", [p.name for p in found_os])
 
+    def test_unbounded_take_whitespace_colon_suffixes_and_trailing_comma(self) -> None:
+        self.write_crate_file(
+            "elnath_net",
+            "take_syntax_variants.rs",
+            """
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+pub fn bad_spaced_u64_max(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(u64 :: MAX).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_spaced_usize_max_comma(p: &Path) -> io::Result<String> {
+    let mut s = String::new();
+    let mut r = File::open(p)?.take(usize :: MAX as u64,);
+    r.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+pub fn bad_decimal_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(18446744073709551615u64,).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn bad_hex_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(0xFFFF_FFFF_FFFF_FFFF_u64 , ).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+pub fn good_bounded_suffix_trailing_comma(p: &Path) -> io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    File::open(p)?.take(4096u64,).read_to_end(&mut b)?;
+    Ok(b)
+}
+""",
+        )
+        code, out, err = self.run_cli("--json")
+        self.assertEqual(code, 0, msg=out + err)
+        report = json.loads(out)
+        io_lines = [f["line"] for f in report["findings"] if f["rule"] == "io.unbounded_fs_read"]
+        self.assertEqual(io_lines, [8, 15, 21, 27])
+
+    def test_discover_rust_files_skips_symlinked_ancestors_on_explicit_paths(self) -> None:
+        real_file = self.write_crate_file(
+            "elnath_sim",
+            "real.rs",
+            "pub fn ok() -> u32 { 1 }\n",
+        )
+        nested_file = self.write_crate_file(
+            "elnath_sim",
+            "sym_parent/sub/leaf.rs",
+            "pub fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n",
+        )
+        nested_dir = nested_file.parent
+
+        orig_is_symlink = Path.is_symlink
+
+        def patched_is_symlink(p: Path) -> bool:
+            if p.name == "sym_parent":
+                return True
+            return orig_is_symlink(p)
+
+        with mock.patch.object(Path, "is_symlink", patched_is_symlink):
+            found_explicit_file = lint_hotpaths.discover_rust_files([nested_file, real_file], self.root)
+            self.assertEqual([p.resolve() for p in found_explicit_file], [real_file.resolve()])
+
+            found_explicit_dir = lint_hotpaths.discover_rust_files([nested_dir, real_file], self.root)
+            self.assertEqual([p.resolve() for p in found_explicit_dir], [real_file.resolve()])
+
+        # Also exercise a real OS symlinked ancestor directory when permitted by the host.
+        outside_dir = self.root / "outside_dir"
+        outside_dir.mkdir()
+        (outside_dir / "escaped.rs").write_text(
+            "pub fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n",
+            encoding="utf-8",
+        )
+        sym_dir = self.root / "crates" / "elnath_sim" / "src" / "os_sym_dir"
+        try:
+            os.symlink(outside_dir, sym_dir, target_is_directory=True)
+        except OSError:
+            return
+        found_os_explicit = lint_hotpaths.discover_rust_files([sym_dir / "escaped.rs", real_file], self.root)
+        self.assertEqual([p.resolve() for p in found_os_explicit], [real_file.resolve()])
+
 
 if __name__ == "__main__":
     unittest.main()
