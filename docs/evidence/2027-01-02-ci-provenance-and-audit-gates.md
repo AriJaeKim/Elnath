@@ -1,26 +1,26 @@
 # CI provenance, CodeQL client scope, and repository audit gates (Slice T1)
 
 - Date: 2027-01-02 JST
-- Tested commit: `b297f10ed144156c02a57b90a844e20a1d4b5373`
+- Tested commit: `4e45b3d166748a6dc0035f09cb0a7f2121d284ed` (R1 P2 fixes on top of `b297f10ed144156c02a57b90a844e20a1d4b5373` / `9e39b84f93330691eb27ef8357ccc2f91e4c32e4`)
 - Base: `origin/main` at `43d74cb8f69c2a97ca1121327b23b94ceb37e85f`
-- Host: Windows 11 x86_64, Python 3.14.2 (pure workflow/YAML/TOML configuration slice; no Cargo build, GPU capture, or Blender run)
+- Host: Windows 11 x86_64, Python 3.14.2 (pure workflow/YAML/TOML and documentation slice; no Cargo build, GPU capture, or Blender run)
 
 ## Commands
 
 | Command | Passed | Failed | Skipped |
 |---|---|---|---|
-| `python -B -c "import pathlib, yaml; [yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('.github/workflows/ci.yml','.github/workflows/codeql.yml','.github/workflows/scorecard.yml','.github/dependabot.yml')]"` | pass (exit 0; 4 YAML files parsed) | 0 | 0 |
+| `python -B -c "import pathlib, yaml; ..."` YAML parse + 40-hex SHA-pin, `permissions: contents: read`, `persist-credentials: false`, `cache-on-failure: false`, and zero `${{ }}` in `run:` checks across `.github/workflows/{ci,codeql,scorecard}.yml` and `.github/dependabot.yml` | pass (exit 0; 4 YAML files parsed, 23 40-hex SHA-pinned uses, 12 checkouts with `persist-credentials: false`, 2/2 `Swatinem/rust-cache` steps with `cache-on-failure: false`, 23 expression-free `run:` blocks) | 0 | 0 |
 | `python -I -B -c "import pathlib, tomllib; tomllib.loads(pathlib.Path('.osv-scanner.toml').read_text(encoding='utf-8'))"` | pass (exit 0; 12 advisory entries parsed) | 0 | 0 |
-| Extracted `ci.yml` `fast-checks` inline hygiene script (real repository + synthetic 6-class fail-closed negative fixture) | pass (exit 0 on real repo: 62 assets, 808 tracked files, 5 workspace crates, 12 OSV exceptions; exit 1 catching 6/6 synthetic violations with 0 echoed secrets) | 0 | 0 |
+| Extracted `ci.yml` `fast-checks` inline hygiene script (real repository + synthetic per-family OSV advisory ID tests + synthetic 6-class negative fixture) | pass (exit 0 on real repo: 62 assets, 809 tracked files, 5 workspace crates, 12 OSV exceptions; synthetic per-family regex and end-to-end `.osv-scanner.toml` fixture passed 3/3 valid IDs `RUSTSEC-2026-0574`, `CVE-2026-12345`, `GHSA-c2qf-rxjj-qqgw` and rejected 6/6 malformed IDs `GHSA-2026-1234`, `CVE-abcd-1234`, `RUSTSEC-2026-12`, `GHSA-C2QF-RXJJ-QQGW`, `GHSA-c2qf-rxjj`, `CVE-2026-123`; 6-class negative fixture exited 1 with 0 echoed secrets) | 0 | 0 |
 | `python -I -B tools/generate_architecture_map.py --check` | pass (exit 0; current) | 0 | 0 |
 | `python -I -B tools/audit_privacy.py` | pass (exit 0; 0 findings) | 0 | 0 |
 | `python -I -B tools/audit_provenance.py` | pass (exit 0; 62 assets, 899 crates, 39 SPDX expressions) | 0 | 0 |
-| `python -I -B tools/audit_save_compat.py --check-repo` | pass (exit 0; protocol 15 / `0x454C4E415448000F`, all schemas aligned) | 0 | 0 |
+| `python -I -B tools/audit_save_compat.py --check-repo` | pass (exit 0; protocol 15 / `0x454C4E415448000F` across `elnath_net`, `elnath_client`, `README.md`, and `docs/SYSTEMS.md`) | 0 | 0 |
 | `python -I -B tools/audit_locales.py` | pass (exit 0; 283 base keys + 8 panels / 253 panel keys per locale) | 0 | 0 |
 | `python -I -B tools/audit_shaders.py --strict` | pass (exit 0; 15 shaders, 0 errors, 0 warnings) | 0 | 0 |
 | `python -I -B tools/economy_audit.py` | pass (exit 0; 30/90/365-day conservation and surplus bounds verified) | 0 | 0 |
 | `python -I -B tools/lint_hotpaths.py` | pass (exit 0; 202 runtime files scanned, 23 test-only files skipped, 219 advisory findings reported) | 0 | 0 |
-| `python -I -B -m unittest discover -s tools -p "<file>"` across all 28 stdlib `tools/test_*.py` suites on Windows | 28 test modules passed (exit 0) | 0 | 1 (`tools/test_textures.py` requires Pillow 12.2; verified separately in 4/4 tests with Pillow 12.2.0) |
+| `python -I -B -m unittest discover -s tools -p "<file>"` stdlib suites on Windows | 28/28 modules passed at `b297f10e`; 4 affected suites (`test_audit_save_compat.py`, `test_provenance_audit.py`, `test_architecture_map.py`, `test_package_playtest.py`) re-run at `4e45b3d1` (73/73 tests passed, exit 0) | 0 | 1 (`tools/test_textures.py` requires Pillow 12.2; verified separately in 4/4 tests at `b297f10e`) |
 | `git diff --check 43d74cb8f69c2a97ca1121327b23b94ceb37e85f..HEAD` | pass (exit 0) | 0 | 0 |
 
 ## Summary of verified changes
@@ -37,10 +37,14 @@
   - Added `python-tools-windows` (`runs-on: windows-2025`, `core.autocrlf=false` before checkout) gated on `ci` or `python` changes to exercise Windows-specific tool paths (`_win_which.py`, `build_hygiene.py`, `package_playtest.py`, `dev_fast.py`) natively on Windows while keeping the existing `Python tool tests` (`ubuntu-24.04`) job name stable.
 - **`T-04` (P2) — Workflow hygiene, crate-drift guard, Dependabot, and OSV expiry watch (`.github/workflows/{ci,codeql,scorecard}.yml`, `.github/dependabot.yml`, `.osv-scanner.toml`):**
   - Replaced hardcoded 4-crate `changes` globs in `ci.yml` and `codeql.yml` with wildcard `crates/*` matching and added an automated `Cargo.toml` / `crates/*/Cargo.toml` workspace-member coverage check in `fast-checks` verifying every workspace crate is accounted for in both `ci.yml` and `codeql.yml`.
-  - Removed the `branches: [main]` filter from `pull_request` and added `workflow_dispatch:` in `codeql.yml`; added `workflow_dispatch:` and a `concurrency:` group to `scorecard.yml`; added `--no-install-recommends` to `apt-get install -y lld` and set `cache-on-failure: false` on the `headless-` build cache in `ci.yml`.
+  - Removed the `branches: [main]` filter from `pull_request` and added `workflow_dispatch:` in `codeql.yml`; added `workflow_dispatch:` and a `concurrency:` group to `scorecard.yml`; added `--no-install-recommends` to `apt-get install -y lld` and set `cache-on-failure: false` on both Cargo cache steps (`cargo-registry-` in `rust-fmt-and-provenance` and `headless-` in `rust`) in `ci.yml`.
   - Added `.github/dependabot.yml` for grouped weekly `github-actions` and `cargo` updates against the default branch (`open-pull-requests-limit: 2`).
-  - Added `.osv-scanner.toml` schema and `ignoreUntil` expiry enforcement in `fast-checks` (failing immediately on expired entries across all PRs and emitting a GitHub Actions warning within 21 days of the `2027-03-01T00:00:00Z` expiry window) and recorded the `2027-01-02` review note in `.osv-scanner.toml`.
+  - Added `.osv-scanner.toml` schema, strict per-family advisory ID (`^(?:RUSTSEC-\d{4}-\d{4,}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})$`), and `ignoreUntil` expiry enforcement in `fast-checks` (failing immediately on expired entries across all PRs and emitting a GitHub Actions warning within 21 days of the `2027-03-01T00:00:00Z` expiry window) and recorded the `2027-01-02` review note in `.osv-scanner.toml`.
   - Preserved all 40-hex SHA-pinned GitHub Actions, `persist-credentials: false` on every checkout, top-level `permissions: contents: read`, and zero `${{ ... }}` untrusted expression interpolations inside `run:` blocks.
+- **R1 blind-review P2 follow-up (`4e45b3d166748a6dc0035f09cb0a7f2121d284ed`):**
+  - Tightened `.osv-scanner.toml` `advisory_re` in `.github/workflows/ci.yml` from `^(?:RUSTSEC|GHSA|CVE)-\d{4}-[0-9A-Za-z-]+$` to per-family `^(?:RUSTSEC-\d{4}-\d{4,}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})$` so year-style `GHSA` IDs or truncated `RUSTSEC`/`CVE` suffixes fail closed.
+  - Set `cache-on-failure: false` on the `rust-fmt-and-provenance` Cargo registry cache step in `.github/workflows/ci.yml` so neither CI cache step persists partial caches on failure.
+  - Synced `docs/SYSTEMS.md` (`## Gates` + `Client outside CI`), `README.md` (`## Saves and checks`), and `docs/FEATURE_CATALOG.md` (`## Developer checks` + `## Gaps`) with the hardened `fast-checks`, `python-tools-windows`, `cache-on-failure: false`, and five-crate (`crates/*`, including `crates/elnath_client`) all-PR + `workflow_dispatch:` CodeQL configuration.
 
 ## Mandatory per-slice gates
 
@@ -55,8 +59,8 @@
 
 ## Callers checked
 
-- `.github/workflows/ci.yml`: YAML parsed via PyYAML; inline `fast-checks` Python block extracted and executed directly against the repository and a 6-failure synthetic fixture; every newly wired CLI script (`audit_save_compat.py --check-repo`, `audit_locales.py`, `audit_shaders.py --strict`, `economy_audit.py`, `lint_hotpaths.py`, `generate_architecture_map.py --check`, `audit_privacy.py`, `audit_provenance.py`) and all 28 stdlib `tools/test_*.py` suites verified locally with exit `0`.
-- `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`, `.github/dependabot.yml`, `.osv-scanner.toml`: parsed and verified for 40-hex action SHA pins, `persist-credentials: false`, `permissions: contents: read`, workspace-crate path parity with `Cargo.toml`, and `run:` expression hygiene.
+- `.github/workflows/ci.yml`: YAML parsed via PyYAML; inline `fast-checks` Python block extracted and executed directly against the repository, synthetic per-family `RUSTSEC`/`CVE`/`GHSA` valid/invalid `.osv-scanner.toml` fixtures, and a 6-failure synthetic hygiene fixture; every newly wired CLI script (`audit_save_compat.py --check-repo`, `audit_locales.py`, `audit_shaders.py --strict`, `economy_audit.py`, `lint_hotpaths.py`, `generate_architecture_map.py --check`, `audit_privacy.py`, `audit_provenance.py`), all 28 stdlib `tools/test_*.py` suites at `b297f10e`, and the 4 affected doc/provenance/map/packager suites at `4e45b3d1` verified locally with exit `0`.
+- `.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`, `.github/dependabot.yml`, `.osv-scanner.toml`, `docs/SYSTEMS.md`, `README.md`, `docs/FEATURE_CATALOG.md`: parsed and verified for 40-hex action SHA pins, `persist-credentials: false`, `cache-on-failure: false`, `permissions: contents: read`, workspace-crate path parity with `Cargo.toml`, `run:` expression hygiene, and `audit_save_compat.py --check-repo` protocol/schema documentation parity.
 
 ## Limitations
 
