@@ -17,8 +17,8 @@ use elnath_core::{
 };
 use elnath_net::{self as net, OwnerState, Who, ZoneView};
 use elnath_sim::{
-    ActionKind, ActorAction, LIGHT_FLINCH_TICKS, MovementTerrain, RegionIntent, WorldClock,
-    combat::CombatActionState, fighter::MELEE_INPUT_BUFFER_TICKS,
+    ActorAction, MovementTerrain, RegionIntent, WorldClock, combat::CombatActionState,
+    fighter::MELEE_INPUT_BUFFER_TICKS,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -513,26 +513,32 @@ fn receive(
     }
 }
 
-/// Why the server would still refuse a dodge that reaches it
-/// `DODGE_LEAD_TICKS` from now, in the order and words of `Simulation::check`.
-/// `None` when it would not, or when too little is known to say.
+/// Why the server would refuse a dodge that reaches it at any time from now to
+/// `DODGE_LEAD_TICKS` later, in the order and words of `Simulation::check`.
+/// `None` when it could accept one, or when too little is known to say.
 ///
-/// `flinch_age` is how long the player's flinch has been seen. Hitstop, strike
-/// recovery and a flinch longer than the shortest are not sent to the client,
-/// so the server alone refuses those.
+/// A strike, guard or flinch on show never holds a dodge back. [`ActorAction`]
+/// does not say how long it still lasts, and it may end, or come close enough
+/// to its end to buffer the press, before the press arrives. Hitstop and strike
+/// recovery are not sent at all. The server alone refuses those.
 fn dodge_refusal(
     snapshot: &Snapshot,
     ack: Option<&net::OwnerTickAck>,
     terrain: &MovementTerrain,
     walk: [i16; 3],
-    flinch_age: u64,
 ) -> Option<&'static str> {
-    let mut body = snapshot.owner.body;
-    for _ in 0..DODGE_LEAD_TICKS {
-        body = terrain.predict(body, walk);
-    }
-    // Only a body in the air moves without walking.
-    if terrain.predict(body, [0; 3]) != body {
+    // The walk may end on the way, so the body has to stay in the air with and
+    // without it, and one still on the ground can dodge at once.
+    let stays_airborne = |step| {
+        let mut body = snapshot.owner.body;
+        (0..=DODGE_LEAD_TICKS).all(|_| {
+            // Only a body in the air moves without walking.
+            let airborne = terrain.predict(body, [0; 3]) != body;
+            body = terrain.predict(body, step);
+            airborne
+        })
+    };
+    if stays_airborne([0; 3]) && stays_airborne(walk) {
         return Some("Dodge needs footing");
     }
     // A stagger and a guard break cannot be dodged out of early.
@@ -546,11 +552,6 @@ fn dodge_refusal(
         }
         _ => {}
     }
-    match snapshot.action.kind {
-        ActionKind::Startup(_) | ActionKind::Active(_) => return Some("Already mid-strike"),
-        ActionKind::Guard => return Some("Already guarding"),
-        _ => {}
-    }
     // A living world keeps a press made this early and starts it in time.
     let early = DODGE_LEAD_TICKS
         + if snapshot.owner.board.living_rev >= 1 {
@@ -560,11 +561,6 @@ fn dodge_refusal(
         };
     if ack.is_some_and(|ack| ack.dodge_remaining_ticks() > early) {
         return Some("Still dodging");
-    }
-    if snapshot.action.kind == ActionKind::Flinch
-        && flinch_age + u64::from(early) < u64::from(LIGHT_FLINCH_TICKS)
-    {
-        return Some("Flinching");
     }
     ack.filter(|ack| {
         let regen = DODGE_LEAD_TICKS.saturating_sub(ack.stamina_regen_delay());
@@ -582,17 +578,9 @@ fn send(
     valley: Res<Valley>,
     player: Option<Single<&Transform, With<Player>>>,
     mut conversation: Conversation,
-    // The `seq` of the flinch on show and the tick it was first seen.
-    mut flinch: Local<Option<(u8, u64)>>,
 ) {
     if snapshot.region != valley.id {
         return;
-    }
-    let ActorAction { kind, seq, .. } = snapshot.action;
-    if kind != ActionKind::Flinch {
-        *flinch = None;
-    } else if flinch.is_none_or(|(seen, _)| seen != seq) {
-        *flinch = Some((seq, snapshot.tick));
     }
     let nearest = snapshot.nearest(&valley);
     let nearby = nearest
@@ -627,10 +615,9 @@ fn send(
             _ => [0; 3],
         };
         let ack = link.client.world().resource::<net::Owner>().last_ack;
-        let age = flinch.map_or(0, |(_, since)| snapshot.tick.saturating_sub(since));
         // The old region's collision says nothing about this one.
         let refusal = (presentation.region == snapshot.region)
-            .then(|| dodge_refusal(&snapshot, ack.as_ref(), &presentation.terrain, walk, age))
+            .then(|| dodge_refusal(&snapshot, ack.as_ref(), &presentation.terrain, walk))
             .flatten();
         if let Some(reason) = refusal {
             conversation.rejection(snapshot.tick, reason);
@@ -842,7 +829,7 @@ mod tests {
     use super::*;
     use elnath_core::{ItemKind, RegionId};
     use elnath_net::{Pose, WorldInstanceId, ZoneStamp};
-    use elnath_sim::Simulation;
+    use elnath_sim::{ActionKind, Simulation};
 
     /// A seated client, its server and its snapshot. The client has taken in
     /// the server's last update, so nothing else arrives until the server runs.
@@ -1246,15 +1233,15 @@ mod tests {
     #[test]
     fn only_a_dodge_that_is_sure_to_be_refused_is_held_back() {
         use elnath_core::{MAX_STAMINA, STAMINA_REGEN_DELAY_TICKS, Stamina};
-        use elnath_sim::{Atlas, StrikeWeight};
+        use elnath_sim::Atlas;
         let start = || Atlas::new(crate::REGION.seed, 1, elnath_worldgen::generate).unwrap();
         let base = test_snapshot(crate::REGION, 100, 1, 0);
         let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
         let terrain = MovementTerrain::new(&bundle.region).unwrap();
-        let ask = |snapshot: &Snapshot, ack: Option<&net::OwnerTickAck>, age| {
-            dodge_refusal(snapshot, ack, &terrain, [0; 3], age)
+        let ask = |snapshot: &Snapshot, ack: Option<&net::OwnerTickAck>| {
+            dodge_refusal(snapshot, ack, &terrain, [0; 3])
         };
-        assert_eq!(ask(&base, None, 0), None);
+        assert_eq!(ask(&base, None), None);
 
         // A real dodge, asked about on each of its ticks. What is held back is
         // still refused when it would arrive, in the same words.
@@ -1287,7 +1274,7 @@ mod tests {
                         sim.dodge(0),
                         0,
                     );
-                    local.push(ask(&snapshot, Some(&ack), 0));
+                    local.push(ask(&snapshot, Some(&ack)));
                     server.push(atlas.check(0, dodge).is_err());
                     atlas.step(&[IDLE]).unwrap();
                 }
@@ -1315,12 +1302,12 @@ mod tests {
                 break;
             }
             air += 1;
-            held += usize::from(ask(&snapshot, None, 0) == Some("Dodge needs footing"));
+            held += usize::from(ask(&snapshot, None) == Some("Dodge needs footing"));
             atlas.step(&[IDLE]).unwrap();
         }
         assert!(air > 30, "{air}");
         assert!((air - 8..=air - 5).contains(&held), "{held} of {air}");
-        assert_eq!(ask(&snapshot, None, 0), None);
+        assert_eq!(ask(&snapshot, None), None);
 
         // Stuns count down in the private view.
         for (long, short, reason) in [
@@ -1345,37 +1332,9 @@ mod tests {
         ] {
             let mut snapshot = base.clone();
             snapshot.owner.mastery.fighter.action = long;
-            assert_eq!(ask(&snapshot, None, 0), Some(reason));
+            assert_eq!(ask(&snapshot, None), Some(reason));
             snapshot.owner.mastery.fighter.action = short;
-            assert_eq!(ask(&snapshot, None, 0), None);
-        }
-
-        // The public action gives no countdown. A flinch is at least 18 ticks.
-        let show = |kind| {
-            let mut snapshot = base.clone();
-            snapshot.action.kind = kind;
-            snapshot
-        };
-        let mut flinch = show(ActionKind::Flinch);
-        assert_eq!(ask(&flinch, None, 11), Some("Flinching"));
-        assert_eq!(ask(&flinch, None, 12), None);
-        flinch.owner.board.living_rev = 1;
-        assert_eq!(ask(&flinch, None, 5), Some("Flinching"));
-        assert_eq!(ask(&flinch, None, 6), None);
-        for (kind, reason) in [
-            (
-                ActionKind::Startup(StrikeWeight::Light),
-                Some("Already mid-strike"),
-            ),
-            (
-                ActionKind::Active(StrikeWeight::Heavy),
-                Some("Already mid-strike"),
-            ),
-            (ActionKind::Guard, Some("Already guarding")),
-            (ActionKind::Recovery, None),
-            (ActionKind::Neutral, None),
-        ] {
-            assert_eq!(ask(&show(kind), None, 0), reason);
+            assert_eq!(ask(&snapshot, None), None);
         }
 
         // Stamina that comes back before the press arrives counts.
@@ -1393,9 +1352,146 @@ mod tests {
             let ack = net::OwnerTickAck::new(1, 1, 0, base.owner.body, Some(tired), None, 0);
             let soon = tick + u16::from(DODGE_LEAD_TICKS) >= ready;
             let expected = (!soon).then_some("Not enough stamina");
-            assert_eq!(ask(&base, Some(&ack), 0), expected, "{tick}");
+            assert_eq!(ask(&base, Some(&ack)), expected, "{tick}");
             tired.recover();
         }
+    }
+
+    #[test]
+    fn a_dodge_pressed_while_guarding_or_flinching_is_sent() {
+        use elnath_sim::{ActionTracker, PRIMITIVE_GUARD_STANCE};
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let terrain = MovementTerrain::new(&bundle.region).unwrap();
+        let guard = RegionIntent::UseSkill {
+            skill: PRIMITIVE_GUARD_STANCE,
+            target: None,
+            aim: [1_000, 0],
+        };
+        let reach = usize::from(DODGE_LEAD_TICKS) + 1;
+        // The training spirit is awake and near. The player guards, or stands
+        // still until it hits them.
+        for (kind, first) in [(ActionKind::Guard, guard), (ActionKind::Flinch, IDLE)] {
+            let mut atlas = crate::sound::tests::missed_atlas();
+            while atlas.check(0, first).is_err() {
+                atlas.step(&[IDLE]).unwrap();
+            }
+            let mut snapshot = test_snapshot(crate::REGION, 100, 1, 0);
+            snapshot.owner.board.living_rev = atlas.living_rev();
+            let mut tracker = ActionTracker::default();
+            let (mut shown, mut server) = (vec![], vec![]);
+            for tick in 0..200 {
+                atlas.step(&[if tick == 0 { first } else { IDLE }]).unwrap();
+                let sim = atlas.region([0, 0]).unwrap();
+                tracker.observe(sim, 0);
+                snapshot.action = tracker.view();
+                snapshot.owner.body = sim.actor_body(0).unwrap();
+                snapshot.owner.mastery.fighter.action = sim.fighter(0).unwrap().action;
+                let ack = net::OwnerTickAck::new(
+                    1,
+                    1,
+                    0,
+                    snapshot.owner.body,
+                    sim.stamina(0),
+                    sim.dodge(0),
+                    0,
+                );
+                let held = dodge_refusal(&snapshot, Some(&ack), &terrain, [0; 3]);
+                shown.push((snapshot.action.kind, held));
+                server.push(atlas.check(0, RegionIntent::Dodge([1_000, 0])).is_ok());
+            }
+            // Refused now, accepted by the time the press arrives.
+            let (mut seen, mut late) = (0, 0);
+            for ((shown, held), accepted) in shown.iter().zip(server.windows(reach)) {
+                if *shown == kind {
+                    assert_eq!(*held, None, "{kind:?}");
+                    seen += 1;
+                    late += usize::from(!accepted[0] && accepted.contains(&true));
+                }
+            }
+            assert!(seen > 10 && late > 0, "{kind:?} {seen} {late}");
+        }
+    }
+
+    #[test]
+    fn a_dodge_pressed_mid_strike_is_sent() {
+        use elnath_core::{
+            RulesRegistry,
+            skill_forge::{
+                Catalyst, Delivery, FollowUp, Footwork, SkillRecipe, Trigger, compile_skill,
+            },
+        };
+        use elnath_sim::StrikeWeight::{Heavy, Light};
+        // Pressed on the last startup tick, a dodge may arrive once the
+        // recovery of a quick technique already buffers it.
+        let quick = Delivery::ALL.into_iter().any(|delivery| {
+            let recipe = SkillRecipe::from_slots(
+                delivery,
+                Footwork::Planted,
+                Trigger::Immediate,
+                Catalyst::None,
+                FollowUp::None,
+            );
+            compile_skill(&recipe, RulesRegistry::builtin()).is_ok_and(|skill| {
+                let locked = skill
+                    .dodge_cancel_lock_ticks
+                    .saturating_sub(MELEE_INPUT_BUFFER_TICKS);
+                1 + skill.active_ticks + locked <= DODGE_LEAD_TICKS
+            })
+        });
+        assert!(quick);
+        let bundle = elnath_worldgen::generate(crate::REGION).unwrap();
+        let terrain = MovementTerrain::new(&bundle.region).unwrap();
+        let mut snapshot = test_snapshot(crate::REGION, 100, 1, 0);
+        for living_rev in [0, 1] {
+            snapshot.owner.board.living_rev = living_rev;
+            for (kind, action) in [
+                (ActionKind::Startup(Light), CombatActionState::Startup),
+                (ActionKind::Startup(Heavy), CombatActionState::Startup),
+                (ActionKind::Active(Light), CombatActionState::Active),
+                (ActionKind::Active(Heavy), CombatActionState::Active),
+            ] {
+                snapshot.action.kind = kind;
+                snapshot.owner.mastery.fighter.action = action;
+                let held = dodge_refusal(&snapshot, None, &terrain, [0; 3]);
+                assert_eq!(held, None, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dodge_pressed_before_walking_off_a_ledge_is_sent() {
+        // Level ground that falls 40 m within one 8 m cell.
+        const EDGE_MM: i32 = 32_000;
+        let mut region = elnath_worldgen::generate(crate::REGION).unwrap().region;
+        region.scatter.clear();
+        region.settlement.buildings.clear();
+        region.water_mm.fill(None);
+        let (side, spacing) = (usize::from(region.side), region.spacing_mm);
+        for (i, height) in region.heights_mm.iter_mut().enumerate() {
+            let x = (i % side) as i32 * spacing as i32;
+            *height = if x <= EDGE_MM { 40_000 } else { 0 };
+        }
+        let terrain = MovementTerrain::new(&region).unwrap();
+        let mut snapshot = test_snapshot(crate::REGION, 100, 1, 0);
+        snapshot.owner.body.position = PositionMm([EDGE_MM - 1_000, 40_000, 20_000]);
+        let walk = [elnath_sim::MM_PER_TICK as i16, 0, 0];
+        let (mut airborne, mut held) = (vec![], vec![]);
+        for _ in 0..60 {
+            let body = snapshot.owner.body;
+            airborne.push(terrain.predict(body, [0; 3]) != body);
+            held.push(dodge_refusal(&snapshot, None, &terrain, walk));
+            snapshot.owner.body = terrain.predict(body, walk);
+        }
+        let lead = usize::from(DODGE_LEAD_TICKS);
+        let mut leaving = 0;
+        for (held, airborne) in held.iter().zip(airborne.windows(lead + 1)) {
+            if held.is_some() {
+                assert_eq!(*held, Some("Dodge needs footing"));
+                assert!(airborne.iter().all(|a| *a));
+            }
+            leaving += usize::from(!airborne[0] && airborne[lead]);
+        }
+        assert!(leaving > 0 && held.iter().any(Option::is_some), "{leaving}");
     }
 
     #[test]
