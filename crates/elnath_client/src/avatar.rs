@@ -264,7 +264,7 @@ impl DressingRoom<'_> {
             rig.insert((
                 timing,
                 crate::expression::Performance::seeded(timing.0),
-                ExpressionOverrides::default(),
+                crate::expression::override_slots(),
             ));
         });
         if slot.is_none() {
@@ -694,12 +694,17 @@ mod selection_tests {
         register_from(&mut app, Path::new(SHIPPED), None, None);
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Gltf>()
-            .init_asset::<VrmaAsset>()
-            .add_systems(Update, crate::secondary::breathe);
+            .init_asset::<Mesh>()
+            .init_asset::<VrmaAsset>();
+        crate::secondary::register_breathing(&mut app);
         crate::expression::register(&mut app);
         let world = app.world_mut();
         let chest = world
-            .spawn((RestTransform(Transform::IDENTITY), Transform::IDENTITY))
+            .spawn((
+                RestTransform(Transform::IDENTITY),
+                RestGlobalTransform::default(),
+                Transform::IDENTITY,
+            ))
             .id();
         let mut trace =
             |existing: Option<Entity>, who: Who, style: Option<usize>, padding: usize| {
@@ -721,21 +726,17 @@ mod selection_tests {
                     .unwrap();
                 world.entity_mut(rig).insert(ChestBoneEntity(chest));
                 world.insert_resource(Time::<()>::default());
-                let mut scales = Vec::new();
+                let mut breaths = Vec::new();
                 let mut blinks = Vec::new();
                 for _ in 0..720 {
                     world
                         .resource_mut::<Time>()
                         .advance_by(std::time::Duration::from_secs_f64(1. / 60.));
                     world.run_schedule(Update);
-                    scales.push(
-                        world
-                            .get::<Transform>(chest)
-                            .unwrap()
-                            .scale
-                            .to_array()
-                            .map(f32::to_bits),
-                    );
+                    world.run_schedule(PostUpdate);
+                    let chest = world.get::<Transform>(chest).unwrap();
+                    assert_eq!(chest.scale, Vec3::ONE);
+                    breaths.push(chest.rotation.to_array().map(f32::to_bits));
                     let weights = &world.get::<ExpressionOverrides>(rig).unwrap().0;
                     blinks.push(weights.get("blink").copied().unwrap_or_default().to_bits());
                 }
@@ -743,20 +744,20 @@ mod selection_tests {
                 if existing.is_some() {
                     world.despawn(actor);
                 }
-                (actor, rig.index(), scales, blinks)
+                (actor, rig.index(), breaths, blinks)
             };
         let who = Who::Actor(7);
-        let (actor, first, scales, blinks) = trace(None, who, Some(0), 0);
-        assert!(scales.windows(2).any(|w| w[0] != w[1]));
+        let (actor, first, breaths, blinks) = trace(None, who, Some(0), 0);
+        assert!(breaths.windows(2).any(|w| w[0] != w[1]));
         assert!(blinks.contains(&1_f32.to_bits()));
         for (existing, padding) in [(Some(actor), 3), (None, 9)] {
             let (_, next, reloaded, replayed) = trace(existing, who, Some(2), padding);
             assert_ne!(first, next);
-            assert_eq!(scales, reloaded);
+            assert_eq!(breaths, reloaded);
             assert_eq!(blinks, replayed);
         }
-        let (_, _, other_scales, other_blinks) = trace(None, Who::Actor(8), Some(0), 0);
-        assert_ne!(scales, other_scales);
+        let (_, _, other_breaths, other_blinks) = trace(None, Who::Actor(8), Some(0), 0);
+        assert_ne!(breaths, other_breaths);
         assert_ne!(blinks, other_blinks);
         // Custom rigs release idle overrides to let authored tracks play.
         let custom = trace(None, who, None, 1).3;

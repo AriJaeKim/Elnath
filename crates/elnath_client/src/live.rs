@@ -2674,14 +2674,14 @@ pub(crate) mod tests {
 
     #[test]
     fn dressed_aster_keeps_the_same_journal_across_presentation_clocks() {
-        use bevy_vrm1::prelude::{ChestBoneEntity, RestTransform};
+        use bevy_vrm1::prelude::{ChestBoneEntity, RestGlobalTransform, RestTransform};
 
         let walk = |hz: u32| {
             let mut app = scene();
             // Startup runs setup -> DressingRoom::dress on the solo player.
             // Only the imported chest binding is supplied by the fixture.
             avatar::register_test_aster(&mut app);
-            app.add_systems(PostUpdate, crate::secondary::breathe);
+            crate::secondary::register_breathing(&mut app);
             let mut app = start_client(app, REGION.seed, "en-US");
             let world = app.world_mut();
             let rig = world
@@ -2690,7 +2690,11 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(world.get::<avatar::Timing>(rig).unwrap().phase_rad() > 0.);
             let chest = world
-                .spawn((RestTransform(Transform::IDENTITY), Transform::IDENTITY))
+                .spawn((
+                    RestTransform(Transform::IDENTITY),
+                    RestGlobalTransform::default(),
+                    Transform::IDENTITY,
+                ))
                 .id();
             world.entity_mut(rig).insert(ChestBoneEntity(chest));
 
@@ -2708,7 +2712,9 @@ pub(crate) mod tests {
                 app.insert_resource(TimeUpdateStrategy::ManualDuration(at(i) - at(i - 1)));
                 app.update();
                 blinked |= weights(&app, rig).0.get("blink").is_some_and(|w| *w > 0.9);
-                breathed |= app.world().get::<Transform>(chest).unwrap().scale != Vec3::ONE;
+                let chest = app.world().get::<Transform>(chest).unwrap();
+                assert_eq!(chest.scale, Vec3::ONE);
+                breathed |= chest.rotation != Quat::IDENTITY;
             }
             assert!(
                 blinked && breathed,
