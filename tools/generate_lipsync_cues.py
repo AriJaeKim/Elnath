@@ -5,10 +5,19 @@ import json
 import math
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
+
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from _win_which import resolve_non_cwd_binary
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from _win_which import resolve_non_cwd_binary
 
 MAX_BYTES = 1 << 20
 MAX_CUES = 8192
@@ -45,11 +54,18 @@ def finite_float(token: str) -> float:
     return value
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
 def validate(data: bytes) -> None:
     if len(data) > MAX_BYTES:
         raise ValueError("Rhubarb JSON exceeds 1 MiB")
     document = json.loads(data.decode("utf-8"), parse_constant=finite_float,
-                          parse_float=finite_float)
+                          parse_float=finite_float, object_pairs_hook=unique_object)
     if not isinstance(document, dict) or not isinstance(document.get("metadata"), dict):
         raise ValueError("expected Rhubarb metadata")
     metadata = document["metadata"]
@@ -69,42 +85,13 @@ def validate(data: bytes) -> None:
         previous_end = end
 
 
-def resolve_binary(binary: str) -> str | None:
-    if not binary:
-        return None
-    if os.path.dirname(binary):
-        return shutil.which(binary)
-    # A bare name can trigger implicit working-directory lookup on Windows.
-    # Only give which() explicit paths, including for relative PATH entries.
-    cwd = Path.cwd()
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if os.name == "nt":
-            entry = entry.strip('"')
-        if not entry:
-            continue
-        try:
-            directory = Path(entry).resolve(strict=True)
-            if not directory.is_dir() or directory.samefile(cwd):
-                continue
-        except (OSError, RuntimeError):
-            continue
-        candidate = directory / binary
-        # Python 3.11 and earlier do not append PATHEXT for explicit paths.
-        if os.name == "nt" and not candidate.suffix:
-            candidate = candidate.with_suffix(".exe")
-        executable = shutil.which(str(candidate))
-        if executable:
-            return executable
-    return None
-
-
 def generate(audio: Path, out: Path, binary: str) -> None:
     check_audio(audio)
     if not out.parent.is_dir():
         raise ValueError(f"expected an existing output directory: {out.parent}")
     if out.suffix.lower() != ".json" or out.is_symlink() or (out.exists() and out.samefile(audio)):
         raise ValueError("choose a separate .json output file")
-    executable = resolve_binary(binary)
+    executable = resolve_non_cwd_binary(binary)
     if not executable:
         raise ValueError("Rhubarb not found. Set --rhubarb-bin or RHUBARB_BIN.")
     exe = Path(executable).absolute()
