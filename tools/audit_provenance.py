@@ -3,25 +3,43 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from _win_which import resolve_non_cwd_binary
+    finally:
+        sys.path.remove(_TOOLS_DIR)
+else:
+    from _win_which import resolve_non_cwd_binary
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "assets/PROVENANCE.json"
-MEDIA = {".vrm", ".vrma", ".glb", ".gltf", ".png", ".jpg", ".jpeg", ".webp",
-         ".ktx2", ".exr", ".hdr", ".dds", ".tga", ".gif", ".svg", ".wav",
-         ".ogg", ".mp3", ".flac", ".ttf", ".otf", ".woff2", ".blend", ".fbx",
-         ".bin", ".mp4"}
+MEDIA = frozenset({
+    ".vrm", ".vrma", ".glb", ".gltf", ".obj", ".stl", ".ply",
+    ".usdz", ".usda", ".usdc", ".blend", ".fbx", ".bin",
+    ".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".exr", ".hdr", ".dds",
+    ".tga", ".gif", ".svg", ".bmp", ".tif", ".tiff", ".avif", ".ico",
+    ".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus", ".aac",
+    ".mp4", ".webm", ".mov",
+    ".ttf", ".otf", ".woff", ".woff2", ".eot",
+})
 ASSET_LICENSES = {"MIT", "Apache-2.0", "CC0-1.0"}
 DIRECT_LICENSES = {
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause", "BSD-3-Clause", "Zlib", "PostgreSQL",
 }
 TRANSITIVE_LICENSES = DIRECT_LICENSES | {"BSL-1.0", "ISC", "MIT-0", "Unicode-3.0"}
-TEXT_CRLF_SUFFIXES = {".md", ".ftl", ".svg", ".gltf"}
+TEXT_CRLF_SUFFIXES = frozenset({
+    ".md", ".ftl", ".svg", ".gltf", ".json", ".txt", ".ron", ".toml",
+})
 
 
 def approved(expression, allowed=TRANSITIVE_LICENSES):
@@ -87,11 +105,36 @@ def unique_object(pairs):
     return result
 
 
+def _has_surrogate(text):
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _display_path(text):
+    if not _has_surrogate(text):
+        return text
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
+def _resolve_tool(spec, root=None):
+    binary = resolve_non_cwd_binary(str(spec))
+    if binary is None:
+        raise ValueError(f"{spec} executable not found on PATH")
+    if root is not None and not os.path.split(str(spec))[0]:
+        try:
+            root_resolved = Path(root).resolve()
+            if binary.resolve().parent == root_resolved:
+                raise ValueError(f"refusing to execute {spec} from audited root {root_resolved}")
+        except OSError as exc:
+            raise ValueError(f"failed to validate {spec} executable path: {exc}") from exc
+    return str(binary)
+
+
 def run(root, *args):
-    result = subprocess.run(args, cwd=root, capture_output=True)
+    cmd = (_resolve_tool(args[0], root), *args[1:])
+    result = subprocess.run(cmd, cwd=root, capture_output=True)
     if result.returncode:
         raise ValueError(f"{args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8")
+    return result.stdout.decode("utf-8", errors="surrogateescape")
 
 
 def inactive_leafwing(package, nodes, members):
@@ -187,7 +230,7 @@ def audit_assets(root, errors):
     )
     untracked.discard("")
     for name in sorted(untracked):
-        errors.append(f"{name}: untracked asset under assets/")
+        errors.append(f"{_display_path(name)}: untracked asset under assets/")
     assets = {name for name in tracked if name.startswith("assets/")
               or Path(name).suffix.lower() in MEDIA} - {MANIFEST}
     path = root / MANIFEST
@@ -197,9 +240,9 @@ def audit_assets(root, errors):
     if not isinstance(records, dict):
         raise ValueError(f"{MANIFEST} must map repository paths to records")
     for name in sorted(records.keys() - assets):
-        errors.append(f"{name}: stale manifest entry")
+        errors.append(f"{_display_path(name)}: stale manifest entry")
     for name in sorted(assets - records.keys()):
-        errors.append(f"{name}: missing manifest entry")
+        errors.append(f"{_display_path(name)}: missing manifest entry")
 
     required = {"sha256", "license", "origin", "author"}
     for name in sorted(assets & records.keys()):
@@ -235,16 +278,20 @@ def audit_assets(root, errors):
     return len(assets)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--metadata-json", type=Path, help="use a saved Cargo metadata document")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     errors = []
     crates = assets = None
     expressions, inactive, graph_checked = [], [], False
     try:
-        raw = (args.metadata_json.read_text(encoding="utf-8") if args.metadata_json else
-               run(ROOT, "cargo", "metadata", "--locked", "--format-version", "1", "--offline"))
+        if args.metadata_json:
+            raw = args.metadata_json.read_text(encoding="utf-8")
+        else:
+            raw = run(ROOT, "cargo", "metadata", "--locked", "--format-version", "1", "--offline")
+            if _has_surrogate(raw):
+                raise ValueError("Cargo metadata output is not valid UTF-8")
         metadata = json.loads(raw, object_pairs_hook=unique_object)
         crates, expressions, inactive, graph_checked = audit_crates(metadata, errors)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
